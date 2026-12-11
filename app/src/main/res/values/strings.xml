@@ -68,7 +68,7 @@
     <string name="error_tun_failed">Could not start the VPN tunnel on this device.</string>
     <string name="notif_connecting">WallWeb is connecting…</string>
     <string name="settings_licenses">Open-source licenses</string>
-    <string name="licenses_body">WallWeb is free and open source under AGPL-3.0.\n\nConnection core: Aether (CluvexStudio), AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nLight mode: ByeDPI ciadpi (hufrea), MIT — https://github.com/hufrea/byedpi\n\nVolunteer servers: VPN Gate (University of Tsukuba) — https://www.vpngate.net\nOpenVPN3 core (MPL-2.0) with mbedTLS (Apache-2.0), Asio (Boost-1.0), fmt (MIT), lz4 (BSD-2-Clause).\n\nTor (BSD-3-Clause) via tor-android/jtorctl (Guardian Project, BSD-3-Clause); pluggable transports via IPtProxy (MIT) — Lyrebird (GPL-3.0), Snowflake (BSD-3-Clause). Bridges are fetched from the Tor Project Moat service at runtime, never bundled.\n\nFont: Vazirmatn, SIL Open Font License 1.1.\n\nFull license texts are included in the app package (assets/licenses) and in the source repository.</string>
+    <string name="licenses_body">WallWeb is free and open source under AGPL-3.0.\n\nConnection core: Aether (CluvexStudio), AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nLight mode: ByeDPI ciadpi (hufrea), MIT — https://github.com/hufrea/byedpi\n\nVolunteer servers: VPN Gate (University of Tsukuba) — https://www.vpngate.net\nOpenVPN3 core (MPL-2.0) with mbedTLS (Apache-2.0), Asio (Boost-1.0), fmt (MIT), lz4 (BSD-2-Clause). SSTP client adapted from Open SSTP Client (KOBAYASHI Ittoku, MIT).\n\nTor (BSD-3-Clause) via tor-android/jtorctl (Guardian Project, BSD-3-Clause); pluggable transports via IPtProxy (MIT) — Lyrebird (GPL-3.0), Snowflake (BSD-3-Clause). Bridges are fetched from the Tor Project Moat service at runtime, never bundled.\n\nFont: Vazirmatn, SIL Open Font License 1.1.\n\nFull license texts are included in the app package (assets/licenses) and in the source repository.</string>
 
     <string name="dns_purpose_public">Public</string>
     <string name="dns_purpose_gaming">Gaming</string>
@@ -196,9 +196,16 @@
     <string name="notice_choice_timeout">No method was picked, so the fastest one connected automatically.</string>
 
     <string name="loc_vpngate">VPN Gate countries</string>
-    <string name="loc_vpngate_desc">Volunteer OpenVPN servers — pick a country below</string>
+    <string name="loc_vpngate_desc">Volunteer servers (OpenVPN + SSTP) — pick a country below</string>
     <string name="loc_tor_desc">Slow, private — bridges fetched automatically</string>
     <string name="loc_psiphon_desc">Not yet available — permission required</string>
+    <string name="tile_connected">Connected</string>
+    <string name="tile_connecting">Connecting…</string>
+    <string name="tile_disconnected">Tap to connect</string>
+    <string name="settings_always_on">Always-on VPN (kill switch)</string>
+    <string name="settings_always_on_desc">Android can keep WallWeb always on and block traffic when the VPN is off — the real kill switch. Turn it on in system VPN settings: choose WallWeb, enable Always-on VPN and Block connections without VPN. Note: if reconnecting fails while blocking is on, the phone stays offline until it reconnects.</string>
+    <string name="settings_always_on_button">Open VPN settings</string>
+    <string name="method_sstp">SSTP — foreign server</string>
     <string name="method_tor">Tor</string>
     <string name="vpngate_best_any">Best server (any country)</string>
     <string name="vpngate_selected">%1$s selected — tap Connect on Home</string>
@@ -218,6 +225,8 @@
     <string name="diag_openvpn">OpenVPN core (VPN Gate)</string>
     <string name="diag_tor">Tor (core, bridges, bootstrap)</string>
     <string name="diag_openvpn_ok">Core present — pick a VPN Gate country and connect to test a server</string>
+    <string name="diag_sstp">SSTP (VPN Gate, TLS/443)</string>
+    <string name="diag_sstp_ok">Built in — pick a VPN Gate country and connect to test a server</string>
     <string name="diag_openvpn_missing">OpenVPN core is not available for this phone.</string>
     <string name="diag_tor_ok">Bridges fetched (%1$s) — pick Tor and connect to test bootstrap</string>
     <string name="diag_tor_cached">Saved bridges ready (%1$s)</string>

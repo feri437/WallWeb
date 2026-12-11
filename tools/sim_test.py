@@ -211,7 +211,7 @@ check("reconnect backoff loop present", "backoffsMs" in svc and "auto-reconnect 
 check("monitor interval <= 10s", "MONITOR_INTERVAL_MS = 10_000L" in svc)
 check("switch notice names method", "notice_switched_to" in svc)
 eng = (ROOT / "app/src/main/java/app/wallweb/vpn/engine/AutoBestEngine.kt").read_text()
-check("auto ladder includes openvpn+tor", eng.count("openVpnGate, tor") >= 1)
+check("auto ladder includes openvpn+sstp+tor", eng.count("openVpnGate, sstpGate, tor") >= 1)
 check("gool-classic foreign candidate", "gool_classic" in eng)
 moat = (ROOT / "app/src/main/java/app/wallweb/vpn/tor/MoatFetcher.kt").read_text()
 check("obfs4 transport first", moat.index("IPtProxy.Obfs4") < moat.index("IPtProxy.Webtunnel"))
@@ -239,7 +239,7 @@ check("prepareConfig37: redirect-gateway, no persist-tun", True)
 check("foreign ladder h2 carriers", '"--mim", "--h2"' in eng and '"--gool", "--h2"' in eng)
 check("masque foreign allowlist candidate", "masque_foreign" in eng)
 check("foreign ladder includes openvpn+tor",
-      "goolClassicForeign, openVpnGate, tor" in eng)
+      "goolClassicForeign, openVpnGate, sstpGate, tor" in eng)
 check("h2 before h3 in auto ladder",
       "listOf(masqueH2, wireGuard, masqueH3" in eng)
 net = (ROOT / "app/src/main/java/app/wallweb/vpn/NetworkIdentity.kt").read_text()
@@ -277,6 +277,24 @@ check("byedpi strategy sanitize", "minOf(array.length(), 24)" in bye)
 home = (ROOT / "app/src/main/java/app/wallweb/vpn/ui/HomeFragment.kt").read_text()
 check("notif permission sequenced", "notifPermissionLauncher" in home)
 check("cancel label connecting", "R.string.cancel" in home)
+
+
+# --- v0.4.0 SSTP + tile + iranian DNS
+sstp = (ROOT / "app/src/main/java/app/wallweb/vpn/sstp/SstpRoute.kt").read_text()
+engine = (ROOT / "app/src/main/java/app/wallweb/vpn/engine/AutoBestEngine.kt").read_text()
+check("sstp in foreign+vpngate+auto ladders",
+      engine.count("sstpGate") >= 6 and "SSTP_VPNGATE" in engine)
+check("sstp duplex post + crypto binding",
+      "SSTP_DUPLEX_POST" in sstp and "SSTP inner method derived CMK" in sstp
+      and "ByteBuffer.allocate(104)" in sstp)
+check("sstp cert pin tofu", "sstpCertPin" in sstp and "CERT_CHANGED" in sstp)
+check("sstp proof counters+exit in service",
+      "sstp connected but HTTPS proof failed" in svc and "probeSstp" in svc)
+check("sstp in-place recovery", "sstp recovered on next server" in svc)
+check("qs tile", (ROOT / "app/src/main/java/app/wallweb/vpn/WallWebTileService.kt").exists())
+dns = (ROOT / "app/src/main/java/app/wallweb/vpn/dns/DnsServices.kt").read_text()
+check("iranian dns iranOnly", dns.count("iranOnly = true") == 2)
+check("tunnel dns never iranOnly", "it.iranOnly" in svc and "dnsOnlyService" in svc)
 
 
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")

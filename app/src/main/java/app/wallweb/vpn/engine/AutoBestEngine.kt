@@ -28,10 +28,11 @@ import app.wallweb.vpn.WarpMode
  * - Failover: tunnel drop or ping >800 ms for 3 samples -> next candidate.
  * - Manual Settings mode (Auto/WireGuard/MASQUE) always restricts the list.
  */
-enum class CandidateKind { MASQUE_H3, MASQUE_H2, WIREGUARD, GOOL_FOREIGN, MIM_FOREIGN, OPENVPN_VPNGATE, TOR }
+enum class CandidateKind { MASQUE_H3, MASQUE_H2, WIREGUARD, GOOL_FOREIGN, MIM_FOREIGN, OPENVPN_VPNGATE, SSTP_VPNGATE, TOR }
 
 val CandidateKind.isAether: Boolean
-    get() = this != CandidateKind.OPENVPN_VPNGATE && this != CandidateKind.TOR
+    get() = this != CandidateKind.OPENVPN_VPNGATE &&
+        this != CandidateKind.SSTP_VPNGATE && this != CandidateKind.TOR
 
 data class Candidate(
     val id: String,
@@ -130,6 +131,17 @@ object Candidates {
     )
 
     /**
+     * MS-SSTP to the same VPN Gate volunteers (v0.4.0): genuine
+     * TLS/443, no OpenVPN fingerprint — the DPI-resistant foreign
+     * exit. Probe = real connect (route owns its TUN), same gating
+     * as OpenVPN in Auto.
+     */
+    val sstpGate = Candidate(
+        "sstp_vpngate", CandidateKind.SSTP_VPNGATE, R.string.method_sstp,
+        emptyList(), budgetMs = 90_000, foreignExit = true,
+    )
+
+    /**
      * Tor via bridges + pluggable transports (phase 3). Slow by design:
      * last in the Auto ladder, probed only in ask-after-test mode or when
      * every faster route failed (or it is the learned fastest). Explicit
@@ -145,7 +157,7 @@ object Candidates {
     )
 
     val all: List<Candidate> =
-        listOf(masqueH2, wireGuard, masqueH3, mimForeign, goolForeign, masqueForeign, goolClassicForeign, openVpnGate, tor)
+        listOf(masqueH2, wireGuard, masqueH3, mimForeign, goolForeign, masqueForeign, goolClassicForeign, openVpnGate, sstpGate, tor)
 
     fun byId(id: String?): Candidate? = all.firstOrNull { it.id == id }
 
@@ -159,16 +171,16 @@ object Candidates {
             // exit) is only the fallback after all of these fail.
             LocationKind.FOREIGN -> return when (mode) {
                 WarpMode.WIREGUARD ->
-                    listOf(goolClassicForeign, openVpnGate, tor)
+                    listOf(goolClassicForeign, openVpnGate, sstpGate, tor)
                 WarpMode.MASQUE ->
-                    listOf(mimForeign, goolForeign, masqueForeign, openVpnGate, tor)
+                    listOf(mimForeign, goolForeign, masqueForeign, openVpnGate, sstpGate, tor)
                 WarpMode.AUTO -> listOf(
                     mimForeign, goolForeign, masqueForeign,
-                    goolClassicForeign, openVpnGate, tor,
+                    goolClassicForeign, openVpnGate, sstpGate, tor,
                 )
             }
             // Explicit route locations ignore the WARP mode setting.
-            LocationKind.VPNGATE -> return listOf(openVpnGate)
+            LocationKind.VPNGATE -> return listOf(openVpnGate, sstpGate)
             LocationKind.TOR -> return listOf(tor)
             else -> Unit
         }
@@ -185,7 +197,7 @@ object Candidates {
             // Auto mode never dead-ends at WARP: OpenVPN then Tor are
             // always in the ladder (gated: only probed when faster
             // routes fail), whatever location was picked.
-            WarpMode.AUTO -> listOf(masqueH2, wireGuard, masqueH3, openVpnGate, tor)
+            WarpMode.AUTO -> listOf(masqueH2, wireGuard, masqueH3, openVpnGate, sstpGate, tor)
         }
     }
 

@@ -535,3 +535,49 @@ code 14, minSdk 29, targetSdk 35, debug-signed (apksigner OK),
 libs/assets verified; sim_test ALL PASS (extended). Phone-only:
 every method connect + exit honesty, notification speed/ping/
 reconnect state, visual both themes FA/EN.
+
+## v0.4.0 — MS-SSTP + tile + always-on guidance + Iranian DNS (2026-12-12)
+
+Farham: «خوبه اگه چیز جدیدی هس اضافه کن». New-method research verdict:
+no new clean exit protocol beyond SSTP (permission-first services,
+aggregators, paid/decentralized, Conjure/I2P not ready, L2TP dead on
+modern Android). Wins shipped: SSTP + features below. Per-app split
+tunneling and Snowflake Kindness mode need Farham decisions
+(QUERY_ALL_PACKAGES; diaspora-only value) — not shipped.
+
+- **MS-SSTP route** (`sstp/SstpRoute.kt`, compact in-app client;
+  protocol/MS-CHAPv2/MD4/HLAK/crypto-binding adapted from Open SSTP
+  Client by KOBAYASHI Ittoku, MIT, license in assets/licenses/sstp +
+  Settings). TLS/443 to VPN Gate server IP (feed has no SSTP port;
+  SoftEther HTTPS listener default), SNI = opengw hostname, HTTP
+  duplex POST, Call Connect/Ack (server nonce + hash bitmask),
+  PPP LCP + MS-CHAPv2 (PAP fallback) + Call Connected crypto binding
+  + IPCP (IP/DNS), own TUN (MTU 1400, IPv6 routed+dropped), app not
+  excluded + TLS socket protect()ed (direct proof/monitor like
+  OpenVPN; smart Iran routing n/a). Cert policy: volunteers are
+  self-signed — accept + crypto-bind + TOFU SHA-256 pin per host;
+  changed pin fails that server; clear-memory clears pins.
+  Ladders: Foreign (after OpenVPN, before Tor), VPN Gate location
+  (OpenVPN → SSTP same country), Auto (gated like OpenVPN/Tor).
+  Proof = HTTPS through tunnel + TUN counters moving + non-IR exit;
+  8 servers × 15 s, AUTH_FAILED sink 7 d, in-place next-server
+  recovery, learning/notification/stats/diagnostics integrated.
+  Method name FA «SSTP — سرور خارجی».
+- **Quick Settings tile**: one-tap connect/disconnect, state +
+  subtitle; opens app if VPN consent not granted yet.
+- **Always-on/kill-switch guidance** in Settings (deep-link to
+  system VPN settings, honest offline-under-lockdown warning).
+  App cannot enable it programmatically.
+- **Iranian DNS**: Electro (official addresses/DoH) + Shecan free
+  (convergent sources) as `iranOnly` services — DNS-only/direct
+  only, never in-tunnel resolver (foreign-exit fallback Cloudflare),
+  never auto-picked. Radar/403 (private 10.202.x.x) + Begzar not
+  shipped. Reachability varies by ISP — phone-test needed.
+
+APK: `dist/WallWeb.apk` = `dist/wallweb-v0.4.0-debug.apk`, v0.4.0
+code 15, minSdk 29, targetSdk 35, debug-signed, 39,201,950 B,
+MD5 `c57fc61c800ad3a8eea95dfd0bcdf673`. Badging/native libs/assets
+(geoip, seed, sstp license) verified; sim_test ALL PASS (extended).
+Phone-only: SSTP handshake vs real SoftEther volunteers from Iran
+(cert pin, MS-CHAPv2, IPCP, traffic, exit country, ≥2 min stay),
+tile, always-on flow, Electro/Shecan on his operator.

@@ -24,6 +24,13 @@ data class DnsService(
     val primary: String,
     val secondary: String,
     val dohUrl: String? = null,
+    /**
+     * Iranian anti-sanction/gaming resolver: only works queried
+     * directly from inside Iran (answers are transparent-proxy IPs).
+     * Never used as the in-tunnel resolver on a foreign exit and
+     * never auto-picked; DNS-only/direct mode only.
+     */
+    val iranOnly: Boolean = false,
 )
 
 /**
@@ -31,10 +38,12 @@ data class DnsService(
  * (2026-12-11): Cloudflare 1.1.1.1, Google Public DNS, AdGuard DNS
  * (adguard-dns.io/public-dns), Quad9, OpenDNS.
  *
- * Iranian gaming / anti-sanction services (Electro, Radar Game, Shecan,
- * 403.online, Begzar) are intentionally NOT hardcoded yet: their addresses
- * must be verified from official sources before shipping — never guessed.
- * The data shape already supports them (DnsPurpose.GAMING / ANTI_SANCTION).
+ * Iranian services added v0.4.0: Electro (addresses + DoH from its
+ * official channel) and Shecan free tier (convergent sources; daily
+ * cap on free). Radar/403 use private 10.202.x.x addresses and
+ * Begzar has no encrypted endpoint — not shipped. Iranian resolvers
+ * see your queries and sanctioned-domain traffic transits their
+ * proxy: the UI purpose label says what they are for, nothing more.
  */
 object DnsServices {
     const val AUTO_ID = "auto"
@@ -59,6 +68,16 @@ object DnsServices {
         DnsService(
             "opendns", "OpenDNS", DnsPurpose.PUBLIC,
             "208.67.222.222", "208.67.220.220", null,
+        ),
+        DnsService(
+            "electro", "Electro", DnsPurpose.GAMING,
+            "78.157.42.100", "78.157.42.101",
+            "https://dns.electrotm.org/dns-query", iranOnly = true,
+        ),
+        DnsService(
+            "shecan", "Shecan", DnsPurpose.ANTI_SANCTION,
+            "178.22.122.100", "185.51.200.2",
+            "https://free.shecan.ir/dns-query", iranOnly = true,
         ),
     )
 

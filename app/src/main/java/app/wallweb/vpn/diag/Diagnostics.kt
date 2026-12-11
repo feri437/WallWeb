@@ -355,6 +355,16 @@ object Diagnostics {
             )
         )
 
+        // 7b) SSTP route (pure Kotlin, always present). Live test =
+        //     actually connecting to a VPN Gate country.
+        onStep(
+            DiagStep(
+                R.string.diag_sstp, DiagStep.Status.PASS,
+                detail = app.getString(R.string.diag_sstp_ok),
+                techDetail = "country=${Prefs.vpnGateCountry ?: "any"} port=443",
+            )
+        )
+
         // 8) Tor: core present, PT start, bridge fetch, bootstrap/exit.
         onStep(DiagStep(R.string.diag_tor, DiagStep.Status.RUNNING))
         val torLib = File(app.applicationInfo.nativeLibraryDir, "libtor.so")

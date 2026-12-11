@@ -119,6 +119,17 @@ class SettingsFragment : Fragment() {
             (activity as? app.wallweb.vpn.MainActivity)?.openDiagnostics()
         }
 
+        view.findViewById<Button>(R.id.always_on_button).setOnClickListener {
+            try {
+                startActivity(Intent("android.net.vpn.SETTINGS"))
+            } catch (_: Throwable) {
+                try {
+                    startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS))
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
         // Connection mode: Auto / WireGuard / MASQUE (Aether --wg / --masque).
         val modeGroup = view.findViewById<RadioGroup>(R.id.mode_group)
         modeGroup.check(
@@ -292,7 +303,9 @@ class SettingsFragment : Fragment() {
                 dnsPingResults.clear()
                 dnsPingResults.putAll(results)
                 // Auto = fastest responding service.
+                // Iranian resolvers are never auto-picked (direct-only).
                 results.filter { it.second != null }
+                    .filter { DnsServices.byId(it.first)?.iranOnly != true }
                     .minByOrNull { it.second!! }
                     ?.let { Prefs.dnsAutoPickedId = it.first }
                 renderDnsList()

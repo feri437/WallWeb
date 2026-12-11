@@ -377,12 +377,28 @@ object Prefs {
         }
     }
 
+    // SSTP certificate pins (TOFU per VPN Gate host; volunteers use
+    // self-signed certs, so first-seen fingerprint is pinned and a
+    // change fails that server). Cleared with connection memory.
+    fun sstpCertPin(host: String): String? = try {
+        prefs.getString("sstp_cert_$host", null)
+    } catch (_: Throwable) {
+        null
+    }
+
+    fun pinSstpCert(host: String, fingerprint: String) {
+        try {
+            prefs.edit().putString("sstp_cert_$host", fingerprint).apply()
+        } catch (_: Throwable) {
+        }
+    }
+
     fun clearConnectionMemory() {
         val editor = prefs.edit()
         editor.remove(KEY_HISTORY).remove(KEY_FAILURES)
             .remove("vpngate_servers").remove("dns_auto_picked")
         prefs.all.keys
-            .filter { it.startsWith("best:") || it.startsWith("byedpi_best_") }
+            .filter { it.startsWith("best:") || it.startsWith("byedpi_best_") || it.startsWith("sstp_cert_") }
             .forEach { editor.remove(it) }
         editor.apply()
     }

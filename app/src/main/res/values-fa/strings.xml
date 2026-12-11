@@ -68,7 +68,7 @@
     <string name="error_tun_failed">تونل وی‌پی‌ان روی این گوشی شروع نشد.</string>
     <string name="notif_connecting">وال‌وب در حال اتصال است…</string>
     <string name="settings_licenses">مجوزهای متن‌باز</string>
-    <string name="licenses_body">وال‌وب رایگان و متن‌باز است (AGPL-3.0).\n\nهسته اتصال: اتر (CluvexStudio) با مجوز AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nحالت سبک: ByeDPI ciadpi (hufrea) با مجوز MIT — https://github.com/hufrea/byedpi\n\nسرورهای داوطلبانه: VPN Gate (دانشگاه تسوکوبا) — https://www.vpngate.net\nهسته OpenVPN3 با مجوز MPL-2.0 و mbedTLS (Apache-2.0)، Asio (Boost-1.0)، fmt (MIT)، lz4 (BSD-2-Clause).\n\nتور (BSD-3-Clause) با tor-android/jtorctl (Guardian Project)؛ انتقال‌های پل با IPtProxy (MIT) — Lyrebird (GPL-3.0)، Snowflake (BSD-3-Clause). پل‌ها هنگام استفاده از سرویس Moat پروژه تور گرفته می‌شوند و داخل برنامه نیستند.\n\nفونت: وزیرمتن، مجوز SIL Open Font 1.1.\n\nمتن کامل مجوزها داخل برنامه (assets/licenses) و ریپوی سورس هست.</string>
+    <string name="licenses_body">وال‌وب رایگان و متن‌باز است (AGPL-3.0).\n\nهسته اتصال: اتر (CluvexStudio) با مجوز AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nحالت سبک: ByeDPI ciadpi (hufrea) با مجوز MIT — https://github.com/hufrea/byedpi\n\nسرورهای داوطلبانه: VPN Gate (دانشگاه تسوکوبا) — https://www.vpngate.net\nهسته OpenVPN3 با مجوز MPL-2.0 و mbedTLS (Apache-2.0)، Asio (Boost-1.0)، fmt (MIT)، lz4 (BSD-2-Clause). کلاینت SSTP اقتباس از Open SSTP Client (KOBAYASHI Ittoku، MIT).\n\nتور (BSD-3-Clause) با tor-android/jtorctl (Guardian Project)؛ انتقال‌های پل با IPtProxy (MIT) — Lyrebird (GPL-3.0)، Snowflake (BSD-3-Clause). پل‌ها هنگام استفاده از سرویس Moat پروژه تور گرفته می‌شوند و داخل برنامه نیستند.\n\nفونت: وزیرمتن، مجوز SIL Open Font 1.1.\n\nمتن کامل مجوزها داخل برنامه (assets/licenses) و ریپوی سورس هست.</string>
 
     <string name="dns_purpose_public">عمومی</string>
     <string name="dns_purpose_gaming">بازی</string>
@@ -196,9 +196,16 @@
     <string name="notice_choice_timeout">روشی انتخاب نشد، سریع‌ترین روش خودکار وصل شد.</string>
 
     <string name="loc_vpngate">کشورهای VPN Gate</string>
-    <string name="loc_vpngate_desc">سرورهای داوطلبانه OpenVPN — پایین یک کشور انتخاب کن</string>
+    <string name="loc_vpngate_desc">سرورهای داوطلبانه (OpenVPN و SSTP) — پایین یک کشور انتخاب کن</string>
     <string name="loc_tor_desc">کند و خصوصی — پل‌ها خودکار گرفته می‌شوند</string>
     <string name="loc_psiphon_desc">هنوز فعال نیست — اجازه لازم است</string>
+    <string name="tile_connected">متصل</string>
+    <string name="tile_connecting">در حال اتصال…</string>
+    <string name="tile_disconnected">برای اتصال بزن</string>
+    <string name="settings_always_on">VPN همیشه‌روشن (کیل‌سوییچ)</string>
+    <string name="settings_always_on_desc">اندروید می‌تواند WallWeb را همیشه روشن نگه دارد و وقتی VPN قطع است ترافیک را ببندد — کیل‌سوییچ واقعی همین است. در تنظیمات VPN سیستم روشنش کن: WallWeb را انتخاب کن، «VPN همیشه‌روشن» و «مسدود کردن اتصال بدون VPN» را فعال کن. توجه: اگر موقع مسدود بودن، اتصال دوباره ناموفق باشد گوشی تا وصل شدن آفلاین می‌ماند.</string>
+    <string name="settings_always_on_button">باز کردن تنظیمات VPN</string>
+    <string name="method_sstp">SSTP — سرور خارجی</string>
     <string name="method_tor">تور</string>
     <string name="vpngate_best_any">بهترین سرور (هر کشوری)</string>
     <string name="vpngate_selected">%1$s انتخاب شد — در خانه «اتصال» را بزن</string>
@@ -218,6 +225,8 @@
     <string name="diag_openvpn">هسته OpenVPN (VPN Gate)</string>
     <string name="diag_tor">تور (هسته، پل‌ها، اتصال)</string>
     <string name="diag_openvpn_ok">هسته موجود است — یک کشور VPN Gate انتخاب کن و وصل شو تا سرور تست شود</string>
+    <string name="diag_sstp">SSTP (VPN Gate، TLS/443)</string>
+    <string name="diag_sstp_ok">داخل برنامه است — یک کشور VPN Gate انتخاب کن و وصل شو تا سرور تست شود</string>
     <string name="diag_openvpn_missing">هسته OpenVPN روی این گوشی در دسترس نیست.</string>
     <string name="diag_tor_ok">پل‌ها گرفته شدند (%1$s) — تور را انتخاب کن و وصل شو تا اتصال تست شود</string>
     <string name="diag_tor_cached">پل‌های ذخیره‌شده آماده‌اند (%1$s)</string>
