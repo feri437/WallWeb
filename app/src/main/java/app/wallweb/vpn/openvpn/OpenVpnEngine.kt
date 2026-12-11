@@ -158,26 +158,25 @@ class OpenVpnEngine(private val host: Host) {
             //   ping/ping-restart     -> keepalive, dead-peer detect
             //   tun-mtu/mssfix        -> survive mobile MTU
             // CRLF from the feed -> LF.
-            // v0.4.1 DECRYPT_ERROR (field log 2026-12-12: JP TCP
-            // CONNECTED, then "Session invalidated: DECRYPT_ERROR"
-            // and a reconnect loop, tunIn/Out=0): SoftEther does not
-            // do OpenVPN NCP negotiation — it speaks exactly the
-            // cipher/auth in the generated profile (AES-128-CBC/SHA1).
-            // If the profile's cipher/data-ciphers/auth lines are
-            // missing, duplicated, or reordered by feed variants, the
-            // core can negotiate a data channel the server cannot
-            // decrypt. Normalize: read the generated cipher/auth,
-            // strip every cipher/auth/compression directive, and
-            // re-emit exactly one set incl. data-ciphers-fallback so
-            // both sides pin the same data channel. Compression
-            // directives are stripped too (SoftEther sends none; a
-            // stray comp-lzo stub byte also surfaces as DECRYPT_ERROR).
+            // DECRYPT_ERROR saga (field logs v0.4.1-v0.5.0: every
+            // CONNECTED JP TCP server -> immediate "Session
+            // invalidated: DECRYPT_ERROR", tunIn/Out=0): pinning the
+            // generated AES-128-CBC/SHA1 did NOT fix it, and
+            // data-ciphers-fallback is a no-op in OpenVPN3 core.
+            // SoftEther's OpenVPN clone negotiates heuristically
+            // from the client's IV_CIPHERS; other VPN Gate clients
+            // report CBC-pinned sessions decrypt-failing while
+            // AEAD-first negotiation works, with ChaCha20-Poly1305
+            // avoiding a SoftEther AES-GCM bug. So: strip every
+            // cipher/auth/compression directive and advertise
+            // CHACHA20-POLY1305 first, GCM next, CBC last (auth SHA1
+            // kept for the CBC fallback). Compression directives
+            // stripped too (SoftEther sends none).
             val rawLines = configText.replace("\r\n", "\n").lines()
             fun directive(name: String): String? = rawLines
                 .map { it.trim() }
                 .firstOrNull { it.startsWith("$name ") }
                 ?.substringAfter(' ')?.trim()?.takeIf { it.isNotEmpty() }
-            val cipher = directive("cipher") ?: "AES-128-CBC"
             val auth = directive("auth") ?: "SHA1"
             val strip = listOf(
                 "auth-user-pass", "persist-tun", "persist-key",
@@ -199,9 +198,8 @@ class OpenVpnEngine(private val host: Host) {
                 insertAt,
                 listOf(
                     "auth-user-pass",
-                    "cipher $cipher",
-                    "data-ciphers $cipher",
-                    "data-ciphers-fallback $cipher",
+                    "cipher CHACHA20-POLY1305",
+                    "data-ciphers CHACHA20-POLY1305:AES-256-GCM:AES-128-GCM:AES-128-CBC",
                     "auth $auth",
                     "redirect-gateway def1",
                     "ping 10",

@@ -178,7 +178,9 @@ class TorEngine(private val context: Context) {
             if (remaining < MIN_ATTEMPT_MS) break
             // First transport gets the largest share; later ones split rest.
             val share = if (index == 0 && attempts.size > 1) {
-                maxOf(remaining / 2, MIN_ATTEMPT_MS)
+                // v0.6.0: obfs4 was progressing (64%) when its half
+                // share expired; proven transport gets 2/3.
+                maxOf(remaining * 2 / 3, MIN_ATTEMPT_MS)
             } else {
                 remaining / (attempts.size - index)
             }

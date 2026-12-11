@@ -40,12 +40,16 @@ object ConfigChecker {
         configs: List<V2RayConfig>,
         onProgress: (Int, Int) -> Unit = { _, _ -> },
     ): List<CheckedConfig> {
+        // Resolve each distinct host once (v0.6.0): 300 links share
+        // far fewer hosts; per-link races flooded log/network.
+        val hostIps = configs.map { it.server }.distinct()
+            .associateWith { IpInfoLookup.resolveServerIp(it) }
         val pool = Executors.newFixedThreadPool(PARALLEL)
         val done = java.util.concurrent.atomic.AtomicInteger(0)
         try {
             val futures = configs.map { config ->
                 pool.submit(Callable {
-                    val checked = checkOne(config)
+                    val checked = checkOne(config, hostIps[config.server])
                     onProgress(done.incrementAndGet(), configs.size)
                     checked
                 })
@@ -71,9 +75,11 @@ object ConfigChecker {
         }
     }
 
-    fun checkOne(config: V2RayConfig): CheckedConfig {
-        val ip = IpInfoLookup.resolveServerIp(config.server)
-            ?: return CheckedConfig(config)
+    fun checkOne(
+        config: V2RayConfig,
+        resolvedIp: String? = IpInfoLookup.resolveServerIp(config.server),
+    ): CheckedConfig {
+        val ip = resolvedIp ?: return CheckedConfig(config)
         val started = System.currentTimeMillis()
         val ping = try {
             Socket().use { socket ->
@@ -96,11 +102,14 @@ object ConfigChecker {
     fun realDelay(
         context: Context,
         config: V2RayConfig,
-        timeoutMs: Int = 12_000,
+        timeoutMs: Int = 15_000,
     ): Long? {
         val xray = XrayProcess(context)
         if (!xray.binaryPresent()) return null
-        val json = XrayConfigBuilder.build(config, Config.XRAY_TEST_PORT)
+        val serverIp = IpInfoLookup.resolveServerIp(config.server)
+        val json = XrayConfigBuilder.build(
+            config, Config.XRAY_TEST_PORT, serverIpOverride = serverIp,
+        )
         if (!xray.start(json, tag = "test")) return null
         try {
             // Wait for SOCKS bind, then probe (warm: second attempt).

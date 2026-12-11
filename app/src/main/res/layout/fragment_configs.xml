@@ -37,6 +37,14 @@
             android:textAllCaps="false" />
 
         <CheckBox
+            android:id="@+id/configs_chain"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:minHeight="48dp"
+            android:text="@string/configs_chain" />
+
+        <CheckBox
             android:id="@+id/configs_show_dead"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"

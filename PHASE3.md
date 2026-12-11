@@ -728,3 +728,29 @@ sim_test ALL PASS (extended: parser/risk mirrors, wiring).
 Phone-only: source fetch from Iran (raw vs jsDelivr), link-check
 counts, country grouping, IP card fields, config connect +
 traffic + exit, real-delay, diagnostics full run.
+
+## v0.6.0 (2026-12-12, code 19)
+From Farham's v0.5.0 log + orders 01:28.
+- Config connect/ping reliability: Xray outbound uses DoH-resolved
+  server IP (SNI/Host unchanged), Xray dns section (DoH+1.1.1.1),
+  real-delay 15s + resolved IP, distinct hosts resolved once.
+- Tunnel proof probe: https://1.1.1.1/cdn-cgi/trace (no local DNS
+  dependency; hostname version failed proofs on working tunnels).
+- ResolverRacer cache (pos 10m / neg 60s) + single-flight + quiet
+  success logging (log spam fix).
+- IpInfo fetch via DoH-resolved IP + Host/SNI (ip-api UnknownHost fix).
+- Configs tab: auto-load only first entry; refresh button only after.
+- Proxy chain toggle «چین با اتر»: Aether MASQUE h2 -> WG fallback,
+  then Xray config outbound via Aether SOCKS (proxySettings);
+  exit = config location.
+- OpenVPN DECRYPT_ERROR: CBC pin removed; advertise
+  CHACHA20-POLY1305:AES-256-GCM:AES-128-GCM:AES-128-CBC
+  (SoftEther heuristic negotiation; data-ciphers-fallback was a
+  no-op in OpenVPN3). Needs phone verification.
+- SSTP IPCP: ack all server options (stall after Call Connected).
+- Tor: first transport gets 2/3 of budget (was 1/2).
+- Psiphon: BLOCKED on sponsor permission (Terms: published clients
+  only; issued config required). Ready behind flag in
+  psiphon/PsiphonRoute.kt; draft email docs/psiphon-sponsor-email-draft.md
+  NOT sent — needs Farham approval + public repo.
+- APK dist/WallWeb.apk 53,216,879 B MD5 1ca09c47f8e23703c1f1c5e60677fd99.

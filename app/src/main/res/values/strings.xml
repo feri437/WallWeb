@@ -295,4 +295,6 @@
     <string name="diag_ip_risk">IP risk check (ipin-style)</string>
     <string name="diag_ip_risk_ok">IP data providers reachable</string>
     <string name="diag_ip_risk_fail">IP data providers unreachable — risk badges may be missing.</string>
+    <string name="configs_chain">Chain via Aether</string>
+    <string name="configs_chain_desc">Proxy chain: Aether MASQUE first, then this config — exit is the config location.</string>
 </resources>

@@ -451,5 +451,25 @@ check("diagnostics full: methods+configs+xray+risk",
       and "diag_xray" in _diag and "diag_ip_risk" in _diag
       and "checkAll" in _diag)
 
+# --- v0.6.0 wiring (chain, manual refresh, DNS cache, ip fetch)
+_frag = (ROOT / "app/src/main/java/app/wallweb/vpn/ui/ConfigsFragment.kt").read_text()
+check("configs manual refresh only after first load",
+      "retainedLoaded" in _frag and "EXTRA_CONFIG_CHAIN" in _frag)
+_builder = (ROOT / "app/src/main/java/app/wallweb/vpn/configs/XrayConfigBuilder.kt").read_text()
+check("xray chain + server IP override + dns",
+      "proxySettings" in _builder and "serverIpOverride" in _builder
+      and "chainSocksPort" in _builder and "dns-query" in _builder)
+check("service proxy chain first hop",
+      "config chain first hop" in svc and "activeConfigChain" in svc)
+_racer = (ROOT / "app/src/main/java/app/wallweb/vpn/dns/ResolverRacer.kt").read_text()
+check("resolver cache + quiet success",
+      "ConcurrentHashMap" in _racer and "winner == null" in _racer)
+check("ip fetch via resolved IP",
+      "fetchText" in _ipinfo and "ResolverRacer.resolveA(host)" in _ipinfo)
+_psiphon = (ROOT / "app/src/main/java/app/wallweb/vpn/psiphon/PsiphonRoute.kt").read_text()
+check("psiphon ready behind flag, no placeholder config",
+      "isConfigured" in _psiphon and 'SPONSOR_ID = ""' in _psiphon)
+
+
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

@@ -243,22 +243,17 @@ object IpInfoLookup {
         for (chunk in missing.chunked(100)) {
             try {
                 val body = org.json.JSONArray(chunk).toString()
-                val conn = URL(
+                // v0.6.0: ip-api.com via DoH-resolved IP + Host header.
+                // Field log: system DNS cannot resolve ip-api.com in
+                // Iran (UnknownHost), so every batch lookup failed and
+                // risk badges/country grouping were empty.
+                val text = fetchText(
                     "http://ip-api.com/batch?fields=status,country," +
                         "countryCode,regionName,city,isp,org,as,mobile," +
                         "proxy,hosting,query",
-                ).openConnection() as HttpURLConnection
-                conn.requestMethod = "POST"
-                conn.doOutput = true
-                conn.connectTimeout = TIMEOUT_MS
-                conn.readTimeout = TIMEOUT_MS
-                conn.setRequestProperty("Content-Type", "application/json")
-                conn.setRequestProperty("User-Agent", "WallWeb-Android")
-                conn.outputStream.use { it.write(body.toByteArray()) }
-                if (conn.responseCode != 200) continue
-                val array = org.json.JSONArray(
-                    conn.inputStream.bufferedReader().use { it.readText() },
-                )
+                    postBody = body,
+                ) ?: continue
+                val array = org.json.JSONArray(text)
                 for (i in 0 until array.length()) {
                     val item = array.optJSONObject(i) ?: continue
                     if (item.optString("status") != "success") continue
@@ -327,19 +322,107 @@ object IpInfoLookup {
             ip.replace(Regex("[^0-9A-Za-z.]"), "_") + ".json",
         )
 
-    private fun getJson(url: String): JSONObject? = try {
-        val conn = URL(url).openConnection() as HttpURLConnection
-        conn.connectTimeout = TIMEOUT_MS
-        conn.readTimeout = TIMEOUT_MS
-        conn.setRequestProperty("User-Agent", "WallWeb-Android")
-        if (conn.responseCode != 200) {
-            null
-        } else {
-            JSONObject(
-                conn.inputStream.bufferedReader().use { it.readText() },
-            )
+    private fun getJson(url: String): JSONObject? =
+        fetchText(url)?.let {
+            try {
+                JSONObject(it)
+            } catch (_: Throwable) {
+                null
+            }
         }
-    } catch (_: Throwable) {
-        null
+
+    /**
+     * GET/POST [url] connecting to a DoH-resolved IP with the real
+     * Host header (and SNI + hostname verification for HTTPS), so a
+     * filtered system resolver cannot break IP-risk lookups
+     * (v0.5.0 field log: ip-api.com UnknownHost). Falls back to a
+     * plain connection when resolution yields nothing.
+     */
+    private fun fetchText(url: String, postBody: String? = null): String? {
+        val parsed = URL(url)
+        val host = parsed.host
+        val ips = try {
+            ResolverRacer.resolveA(host)
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        val targets = if (ips.isEmpty()) listOf(host) else ips.take(3)
+        for (target in targets) {
+            try {
+                val targetUrl = URL(
+                    parsed.protocol, target, parsed.port,
+                    parsed.file.ifEmpty { "/" },
+                )
+                val conn = targetUrl.openConnection() as HttpURLConnection
+                conn.connectTimeout = TIMEOUT_MS
+                conn.readTimeout = TIMEOUT_MS
+                conn.setRequestProperty("User-Agent", "WallWeb-Android")
+                conn.setRequestProperty("Host", host)
+                if (conn is javax.net.ssl.HttpsURLConnection &&
+                    target != host
+                ) {
+                    val defaultFactory =
+                        javax.net.ssl.SSLSocketFactory.getDefault()
+                            as javax.net.ssl.SSLSocketFactory
+                    conn.sslSocketFactory =
+                        object : javax.net.ssl.SSLSocketFactory() {
+                            override fun getDefaultCipherSuites() =
+                                defaultFactory.defaultCipherSuites
+                            override fun getSupportedCipherSuites() =
+                                defaultFactory.supportedCipherSuites
+                            override fun createSocket(
+                                s: java.net.Socket, h: String,
+                                port: Int, autoClose: Boolean,
+                            ): java.net.Socket {
+                                val socket = defaultFactory.createSocket(
+                                    s, h, port, autoClose,
+                                ) as javax.net.ssl.SSLSocket
+                                socket.sslParameters =
+                                    javax.net.ssl.SSLParameters().apply {
+                                        serverNames = listOf(
+                                            javax.net.ssl.SNIHostName(host),
+                                        )
+                                    }
+                                return socket
+                            }
+                            override fun createSocket(h: String, port: Int) =
+                                defaultFactory.createSocket(h, port)
+                            override fun createSocket(
+                                h: String, port: Int,
+                                lh: java.net.InetAddress, lp: Int,
+                            ) = defaultFactory.createSocket(h, port, lh, lp)
+                            override fun createSocket(
+                                a: java.net.InetAddress, port: Int,
+                            ) = defaultFactory.createSocket(a, port)
+                            override fun createSocket(
+                                a: java.net.InetAddress, port: Int,
+                                la: java.net.InetAddress, lp: Int,
+                            ) = defaultFactory.createSocket(a, port, la, lp)
+                        }
+                    conn.hostnameVerifier =
+                        javax.net.ssl.HostnameVerifier { _, session ->
+                            javax.net.ssl.HttpsURLConnection
+                                .getDefaultHostnameVerifier()
+                                .verify(host, session)
+                        }
+                }
+                if (postBody != null) {
+                    conn.requestMethod = "POST"
+                    conn.doOutput = true
+                    conn.setRequestProperty(
+                        "Content-Type", "application/json",
+                    )
+                    conn.outputStream.use {
+                        it.write(postBody.toByteArray())
+                    }
+                }
+                if (conn.responseCode != 200) continue
+                return conn.inputStream.bufferedReader()
+                    .use { it.readText() }
+            } catch (_: Throwable) {
+                // next resolved IP
+            }
+        }
+        return null
     }
 }

@@ -10,7 +10,20 @@ import org.json.JSONObject
  */
 object XrayConfigBuilder {
 
-    fun build(config: V2RayConfig, socksPort: Int): String {
+    /**
+     * [serverIpOverride]: pre-resolved server IP (via DoH racer).
+     * Xray otherwise resolves the hostname with the system resolver,
+     * which Iran filters — the v0.5.0 config connect/ping failure.
+     * SNI/Host stay the original names. [chainSocksPort]: proxy-chain
+     * — the config outbound dials through a local SOCKS5 (Aether
+     * MASQUE first hop), so exit = config's location (Farham order).
+     */
+    fun build(
+        config: V2RayConfig,
+        socksPort: Int,
+        serverIpOverride: String? = null,
+        chainSocksPort: Int? = null,
+    ): String {
         val root = JSONObject()
         root.put(
             "log",
@@ -33,9 +46,39 @@ object XrayConfigBuilder {
             ),
         )
         root.put(
+            "dns",
+            JSONObject()
+                .put(
+                    "servers",
+                    JSONArray()
+                        .put("https://1.1.1.1/dns-query")
+                        .put("1.1.1.1"),
+                )
+                .put("queryStrategy", "UseIPv4"),
+        )
+        val outbounds = JSONArray()
+            .put(proxyOutbound(config, serverIpOverride, chainSocksPort))
+        if (chainSocksPort != null) {
+            outbounds.put(
+                JSONObject()
+                    .put("tag", "chain")
+                    .put("protocol", "socks")
+                    .put(
+                        "settings",
+                        JSONObject().put(
+                            "servers",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("address", "127.0.0.1")
+                                    .put("port", chainSocksPort),
+                            ),
+                        ),
+                    ),
+            )
+        }
+        root.put(
             "outbounds",
-            JSONArray()
-                .put(proxyOutbound(config))
+            outbounds
                 .put(
                     JSONObject()
                         .put("tag", "direct")
@@ -64,10 +107,21 @@ object XrayConfigBuilder {
         return root.toString()
     }
 
-    private fun proxyOutbound(config: V2RayConfig): JSONObject {
+    private fun proxyOutbound(
+        config: V2RayConfig,
+        serverIpOverride: String?,
+        chainSocksPort: Int?,
+    ): JSONObject {
+        val address = serverIpOverride ?: config.server
         val outbound = JSONObject()
             .put("tag", "proxy")
             .put("protocol", config.protocol)
+        if (chainSocksPort != null) {
+            outbound.put(
+                "proxySettings",
+                JSONObject().put("tag", "chain"),
+            )
+        }
         when (config.protocol) {
             "vless" -> outbound.put(
                 "settings",
@@ -75,7 +129,7 @@ object XrayConfigBuilder {
                     "vnext",
                     JSONArray().put(
                         JSONObject()
-                            .put("address", config.server)
+                            .put("address", address)
                             .put("port", config.port)
                             .put(
                                 "users",
@@ -99,7 +153,7 @@ object XrayConfigBuilder {
                     "vnext",
                     JSONArray().put(
                         JSONObject()
-                            .put("address", config.server)
+                            .put("address", address)
                             .put("port", config.port)
                             .put(
                                 "users",
@@ -122,7 +176,7 @@ object XrayConfigBuilder {
                     "servers",
                     JSONArray().put(
                         JSONObject()
-                            .put("address", config.server)
+                            .put("address", address)
                             .put("port", config.port)
                             .put("password", config.password),
                     ),
@@ -134,7 +188,7 @@ object XrayConfigBuilder {
                     "servers",
                     JSONArray().put(
                         JSONObject()
-                            .put("address", config.server)
+                            .put("address", address)
                             .put("port", config.port)
                             .put("method", config.method)
                             .put("password", config.password),

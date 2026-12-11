@@ -9,6 +9,7 @@ import java.net.InetAddress
 import java.net.URL
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SNIHostName
@@ -55,6 +56,14 @@ object ResolverRacer {
     )
 
     private val plainServers = listOf("1.1.1.1", "8.8.8.8", "9.9.9.9", "223.5.5.5")
+
+    // v0.6.0: result cache + single-flight. Field log: checking 300
+    // config links fired a full 28-task race per host (many repeats),
+    // flooding the log and the network. Positive answers cache 10 min,
+    // failures 60 s; concurrent lookups of one host share one race.
+    private data class CacheEntry(val ips: List<String>, val expiresAtMs: Long)
+    private val cache = ConcurrentHashMap<String, CacheEntry>()
+    private val inFlight = ConcurrentHashMap<String, Any>()
 
     /**
      * Resolve [hostname] A record, racing transports. Returns raw DNS
@@ -127,10 +136,14 @@ object ResolverRacer {
                 }
             }
             futures.forEach { it.second.cancel(true) }
-            DiagLog.log(
-                "resolver race $hostname",
-                "winner=${winner?.transport} ${outcomes.joinToString(" ")}",
-            )
+            // Quiet on success (v0.6.0): 300 config hosts must not
+            // flood the diagnostic log; failures keep full detail.
+            if (winner == null) {
+                DiagLog.log(
+                    "resolver race $hostname",
+                    "winner=null ${outcomes.joinToString(" ")}",
+                )
+            }
             winner?.also {
                 Log.i(TAG, "resolver winner ${it.transport} ${it.latencyMs}ms for $hostname")
             }
@@ -146,8 +159,31 @@ object ResolverRacer {
      * win the race (see [resolve]). Blocking — IO.
      */
     fun resolveA(hostname: String, timeoutMs: Long = 9_000): List<String> {
-        val result = resolve(hostname, timeoutMs) ?: return emptyList()
-        return parseARecords(result.response).filter { isPublicIpv4(it) }
+        val key = hostname.lowercase()
+        cache[key]?.takeIf { it.expiresAtMs > System.currentTimeMillis() }
+            ?.let { return it.ips }
+        val lock = inFlight.computeIfAbsent(key) { Any() }
+        synchronized(lock) {
+            try {
+                cache[key]?.takeIf {
+                    it.expiresAtMs > System.currentTimeMillis()
+                }?.let { return it.ips }
+                val result = resolve(hostname, timeoutMs)
+                val ips = if (result == null) {
+                    emptyList()
+                } else {
+                    parseARecords(result.response).filter { isPublicIpv4(it) }
+                }
+                cache[key] = CacheEntry(
+                    ips,
+                    System.currentTimeMillis() +
+                        if (ips.isEmpty()) 60_000 else 600_000,
+                )
+                return ips
+            } finally {
+                inFlight.remove(key, lock)
+            }
+        }
     }
 
     /** Parse A records out of a raw DNS response. */

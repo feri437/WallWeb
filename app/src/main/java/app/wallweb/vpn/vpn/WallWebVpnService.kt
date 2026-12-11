@@ -110,6 +110,8 @@ class WallWebVpnService : VpnService() {
     private lateinit var xrayProcess: XrayProcess
     /** Active public config (config section); reconnect reuses it. */
     @Volatile private var activeConfig: V2RayConfig? = null
+    /** Proxy-chain: Aether MASQUE first hop, config second (v0.6.0). */
+    @Volatile private var activeConfigChain: Boolean = false
     private var tunFd: ParcelFileDescriptor? = null
     private var tun2Socks: Tun2Socks? = null
     private var dnsForwarder: DnsOnlyForwarder? = null
@@ -352,7 +354,12 @@ class WallWebVpnService : VpnService() {
                         }
                         stopTunnel(userInitiated = false)
                     } else {
-                        startConfigTunnel(config)
+                        startConfigTunnel(
+                            config,
+                            chain = intent.getBooleanExtra(
+                                EXTRA_CONFIG_CHAIN, false,
+                            ),
+                        )
                     }
                 }
                 ACTION_START_DNS -> {
@@ -2101,7 +2108,8 @@ class WallWebVpnService : VpnService() {
                     // OpenVPN core reconnects internally; dead = thread gone.
                     CandidateKind.OPENVPN_VPNGATE -> !openVpnRoute.isRunning
                     CandidateKind.SSTP_VPNGATE -> !sstpRoute.isRunning
-                    CandidateKind.XRAY_CONFIG -> !xrayProcess.isRunning
+                    CandidateKind.XRAY_CONFIG -> !xrayProcess.isRunning ||
+                        (activeConfigChain && !aether.isRunning)
                     else -> if (activeByeDpi) byeDpi?.isRunning != true
                         else !aether.isRunning
                 }
@@ -2521,12 +2529,13 @@ class WallWebVpnService : VpnService() {
      * Proof before TUN: real HTTPS through Xray SOCKS5 + exit country.
      * Public server, unknown operator — UI warns; never fake-connected.
      */
-    private fun startConfigTunnel(config: V2RayConfig) {
+    private fun startConfigTunnel(config: V2RayConfig, chain: Boolean = activeConfigChain) {
         if (connectJob?.isActive == true) return
         if (reconnectJob?.isActive != true) userStopped.set(false)
         val generation = ++connectGeneration
         cancelled.set(false)
         activeConfig = config
+        activeConfigChain = chain
         VpnState.clearError()
         VpnState.set(ConnectionState.CONNECTING)
         VpnState.updateInfo {
@@ -2540,7 +2549,8 @@ class WallWebVpnService : VpnService() {
         DiagLog.log(
             "config connect tapped",
             "name=${config.name} protocol=${config.protocol} " +
-                "server=${config.server}:${config.port} source=${config.source}",
+                "server=${config.server}:${config.port} " +
+                "source=${config.source} chain=$chain",
         )
         val snapshot = NetworkIdentity.snapshot(this)
         activeNetworkKey = snapshot.key
@@ -2551,8 +2561,44 @@ class WallWebVpnService : VpnService() {
                     if (!xrayProcess.binaryPresent()) {
                         return@withContext null
                     }
+                    // Proxy chain (Farham): Aether MASQUE first, then
+                    // the config dials through it — exit is the
+                    // config's location even when the config server
+                    // is unreachable/filtered directly from Iran.
+                    if (chain) {
+                        var hop = tryCandidate(
+                            Candidates.masqueH2, 75_000, generation,
+                        )
+                        if (!hop.success &&
+                            generation == connectGeneration
+                        ) {
+                            aether.stop()
+                            hop = tryCandidate(
+                                Candidates.wireGuard, 75_000, generation,
+                            )
+                        }
+                        if (!hop.success) {
+                            DiagLog.log(
+                                "config chain first hop failed",
+                                "name=${config.name}",
+                            )
+                            return@withContext null
+                        }
+                        DiagLog.log(
+                            "config chain first hop ok",
+                            "exit=${hop.exitCountry} ping=${hop.latencyMs}ms",
+                        )
+                    }
+                    val serverIp = app.wallweb.vpn.configs.IpInfoLookup
+                        .resolveServerIp(config.server)
                     val json = XrayConfigBuilder.build(
                         config, Config.XRAY_SOCKS_PORT,
+                        serverIpOverride = serverIp,
+                        chainSocksPort = if (chain) {
+                            Config.AETHER_SOCKS_PORT
+                        } else {
+                            null
+                        },
                     )
                     if (!xrayProcess.start(json)) return@withContext null
                     // Wait for SOCKS bind + tunnel proof, bounded 25 s.
@@ -3043,6 +3089,7 @@ class WallWebVpnService : VpnService() {
         const val EXTRA_CANDIDATE_ID = "candidate_id"
         const val EXTRA_CONFIG_LINK = "config_link"
         const val EXTRA_CONFIG_SOURCE = "config_source"
+        const val EXTRA_CONFIG_CHAIN = "config_chain"
         private const val TAG = "WallWebVpnService"
         private const val CHANNEL_ID = "vpn_status"
         private const val NOTIF_ID = 1

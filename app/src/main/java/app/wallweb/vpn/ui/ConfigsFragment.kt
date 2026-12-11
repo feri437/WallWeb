@@ -43,7 +43,9 @@ import kotlinx.coroutines.withContext
  */
 class ConfigsFragment : Fragment() {
 
-    private var checked: List<CheckedConfig> = emptyList()
+    private var checked: List<CheckedConfig>
+        get() = retainedChecked
+        set(value) { retainedChecked = value }
     private var selectedCountry: String? = null // null = all
     private var showDead = false
     private var pendingConfig: CheckedConfig? = null
@@ -80,7 +82,19 @@ class ConfigsFragment : Fragment() {
                 showDead = isChecked
                 render(view)
             }
-        load(forceFetch = false)
+        val chainBox = view.findViewById<CheckBox>(R.id.configs_chain)
+        chainBox.isChecked = retainedChain
+        chainBox.setOnCheckedChangeListener { _, isChecked ->
+            retainedChain = isChecked
+        }
+        // Farham: auto-load ONLY the first time; afterwards the list
+        // refreshes only via the Refresh button (no auto-refresh on
+        // every tab entry).
+        if (retainedLoaded) {
+            render(view)
+        } else {
+            load(forceFetch = false)
+        }
     }
 
     private fun load(forceFetch: Boolean) {
@@ -130,6 +144,7 @@ class ConfigsFragment : Fragment() {
                 }
             }
             loading = false
+            retainedLoaded = true
             if (!isAdded) return@launch
             checked = result.second
             render(view)
@@ -407,6 +422,9 @@ class ConfigsFragment : Fragment() {
                 .putExtra(
                     WallWebVpnService.EXTRA_CONFIG_SOURCE, item.config.source,
                 )
+                .putExtra(
+                    WallWebVpnService.EXTRA_CONFIG_CHAIN, retainedChain,
+                )
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 ctx.startForegroundService(intent)
             } else {
@@ -421,6 +439,14 @@ class ConfigsFragment : Fragment() {
                 ctx, R.string.error_connect_failed, Toast.LENGTH_LONG,
             ).show()
         }
+    }
+
+    companion object {
+        // Retained across tab switches (fragment recreated per tab):
+        // first entry auto-loads, later entries render as-is.
+        private var retainedChecked: List<CheckedConfig> = emptyList()
+        private var retainedLoaded = false
+        private var retainedChain = false
     }
 
     private sealed class ConfigRow {

@@ -266,7 +266,13 @@ object TunnelProber {
     private fun socksProxy(port: Int = Config.AETHER_SOCKS_PORT): Proxy =
         Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port))
 
-    /** Single trace probe. Blocking — call on IO dispatcher. */
+    /**
+     * Single trace probe. Blocking — call on IO dispatcher.
+     * IP-literal URL (v0.6.0): www.cloudflare.com was resolved by the
+     * local (filtered) resolver before the SOCKS request, so proof
+     * failed on working tunnels/configs. 1.1.1.1 serves the same
+     * trace with a valid cert and needs no DNS.
+     */
     fun probeOnce(
         timeoutMs: Int = 12_000,
         port: Int = Config.AETHER_SOCKS_PORT,
@@ -274,7 +280,7 @@ object TunnelProber {
     ): TunnelProbe {
         val started = System.currentTimeMillis()
         return try {
-            val conn = URL("https://www.cloudflare.com/cdn-cgi/trace")
+            val conn = URL("https://1.1.1.1/cdn-cgi/trace")
                 .openConnection(socksProxy(port)) as HttpURLConnection
             conn.connectTimeout = timeoutMs
             conn.readTimeout = timeoutMs
@@ -313,7 +319,7 @@ object TunnelProber {
     fun probeDirect(timeoutMs: Int = 12_000): TunnelProbe {
         val started = System.currentTimeMillis()
         return try {
-            val conn = URL("https://www.cloudflare.com/cdn-cgi/trace")
+            val conn = URL("https://1.1.1.1/cdn-cgi/trace")
                 .openConnection() as HttpURLConnection
             conn.connectTimeout = timeoutMs
             conn.readTimeout = timeoutMs

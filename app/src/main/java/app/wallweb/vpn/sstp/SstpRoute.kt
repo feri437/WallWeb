@@ -629,18 +629,21 @@ class SstpRoute(
         fun handleIpcp(payload: ByteArray, postConnect: Boolean) {
             if (payload.size < 4) return
             val code = payload[0].toInt() and 0xFF
+            if (!postConnect) {
+                DiagLog.log(
+                    "sstp ipcp", "host=${server.hostName} code=$code",
+                )
+            }
             val id = payload[1].toInt() and 0xFF
             val options = payload.copyOfRange(4, payload.size)
             when (code) {
-                1 -> { // server request: ack its IP, reject DNS/unknown
-                    val parsed = parseOptions(options)
-                    val reject = parsed.filter { it.first != 3 }
-                    if (reject.isNotEmpty()) {
-                        sendPpp(PPP_IPCP, configFrame(4, id, joinOptions(reject)))
-                    } else {
-                        sendPpp(PPP_IPCP, configFrame(2, id, options))
-                        ipcpServerAcked = true
-                    }
+                1 -> { // server request: ack all its options.
+                    // v0.6.0: rejecting DNS/unknown options stalled
+                    // SoftEther IPCP after Call Connected (auth ok,
+                    // then silence). Acking is harmless — we use our
+                    // own DNS in the TUN builder.
+                    sendPpp(PPP_IPCP, configFrame(2, id, options))
+                    ipcpServerAcked = true
                 }
                 2 -> if (id == ipcpId) ipcpClientAcked = true
                 3 -> { // Nak: adopt suggested IP/DNS, resend
