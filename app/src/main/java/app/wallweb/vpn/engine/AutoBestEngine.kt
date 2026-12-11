@@ -28,7 +28,10 @@ import app.wallweb.vpn.WarpMode
  * - Failover: tunnel drop or ping >800 ms for 3 samples -> next candidate.
  * - Manual Settings mode (Auto/WireGuard/MASQUE) always restricts the list.
  */
-enum class CandidateKind { MASQUE_H3, MASQUE_H2, WIREGUARD, GOOL_FOREIGN, MIM_FOREIGN, OPENVPN_VPNGATE }
+enum class CandidateKind { MASQUE_H3, MASQUE_H2, WIREGUARD, GOOL_FOREIGN, MIM_FOREIGN, OPENVPN_VPNGATE, TOR }
+
+val CandidateKind.isAether: Boolean
+    get() = this != CandidateKind.OPENVPN_VPNGATE && this != CandidateKind.TOR
 
 data class Candidate(
     val id: String,
@@ -74,30 +77,59 @@ object Candidates {
     // in silence -- a big part of the v0.2.1 Outside-Iran hang. Only the
     // nested routes (--gool/--mim) actually change the exit country.
 
-    /** VPN Gate via OpenVPN3 — candidate route once the core lands (phase 3). */
+    /**
+     * VPN Gate volunteer servers via OpenVPN3 (phase 3). Probe = real
+     * connect (core owns the TUN); bounded 45 s across up to 3 servers of
+     * the selected country. In Auto it sits after the Aether routes and
+     * is only probed when they fail (or it is the learned fastest, or
+     * ask-after-test is on) — probing it always would churn the TUN and
+     * add up to 45 s to every connect.
+     */
     val openVpnGate = Candidate(
         "openvpn_vpngate", CandidateKind.OPENVPN_VPNGATE, R.string.method_openvpn,
-        emptyList(), available = false,
+        emptyList(), budgetMs = 45_000,
+    )
+
+    /**
+     * Tor via bridges + pluggable transports (phase 3). Slow by design:
+     * last in the Auto ladder, probed only in ask-after-test mode or when
+     * every faster route failed (or it is the learned fastest). Explicit
+     * Tor location gets a larger budget (bridge fetch + bootstrap).
+     */
+    val tor = Candidate(
+        "tor", CandidateKind.TOR, R.string.method_tor,
+        emptyList(), budgetMs = 150_000,
     )
 
     val all: List<Candidate> =
-        listOf(masqueH3, masqueH2, wireGuard, goolForeign, mimForeign, openVpnGate)
+        listOf(masqueH3, masqueH2, wireGuard, goolForeign, mimForeign, openVpnGate, tor)
 
     fun byId(id: String?): Candidate? = all.firstOrNull { it.id == id }
 
     /** Ordered candidate list for a location + manual mode selection. */
     fun forSelection(location: LocationKind, mode: WarpMode): List<Candidate> {
-        if (location == LocationKind.FOREIGN) {
-            return when (mode) {
+        when (location) {
+            LocationKind.FOREIGN -> return when (mode) {
                 WarpMode.WIREGUARD -> listOf(goolForeign)
                 WarpMode.MASQUE -> listOf(mimForeign)
                 WarpMode.AUTO -> listOf(goolForeign, mimForeign)
             }
+            // Explicit route locations ignore the WARP mode setting.
+            LocationKind.VPNGATE -> return listOf(openVpnGate)
+            LocationKind.TOR -> return listOf(tor)
+            else -> Unit
         }
         return when (mode) {
             WarpMode.WIREGUARD -> listOf(wireGuard)
             WarpMode.MASQUE -> listOf(masqueH3, masqueH2)
-            WarpMode.AUTO -> listOf(masqueH3, masqueH2, wireGuard)
+            // Auto location + Auto mode: Aether routes, then OpenVPN
+            // (VPN Gate), then Tor last. Manual WARP mode restricts the
+            // ladder to WARP only, as before.
+            WarpMode.AUTO -> if (location == LocationKind.AUTO) {
+                listOf(masqueH3, masqueH2, wireGuard, openVpnGate, tor)
+            } else {
+                listOf(masqueH3, masqueH2, wireGuard)
+            }
         }
     }
 

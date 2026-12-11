@@ -185,6 +185,38 @@ object TunnelProber {
         }
     }
 
+    /**
+     * Direct HTTPS trace probe (no SOCKS). Used on the OpenVPN route,
+     * where the app is not excluded from the TUN, so a direct request
+     * really travels through the tunnel and proves ping + exit country.
+     * Blocking — call on IO dispatcher.
+     */
+    fun probeDirect(timeoutMs: Int = 12_000): TunnelProbe {
+        val started = System.currentTimeMillis()
+        return try {
+            val conn = URL("https://www.cloudflare.com/cdn-cgi/trace")
+                .openConnection() as HttpURLConnection
+            conn.connectTimeout = timeoutMs
+            conn.readTimeout = timeoutMs
+            conn.setRequestProperty("User-Agent", "WallWeb-Android")
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val fields = body.lineSequence()
+                .mapNotNull { line ->
+                    val idx = line.indexOf('=')
+                    if (idx > 0) line.substring(0, idx) to line.substring(idx + 1) else null
+                }
+                .toMap()
+            TunnelProbe(
+                success = conn.responseCode == 200,
+                latencyMs = System.currentTimeMillis() - started,
+                exitCountry = fields["loc"],
+                warpOn = fields["warp"] == "on" || fields["warp"] == "plus",
+            )
+        } catch (t: Throwable) {
+            TunnelProbe(success = false)
+        }
+    }
+
     /** Quick throughput sample (~256 KB). Blocking — call on IO dispatcher. */
     fun probeThroughputKbps(timeoutMs: Int = 20_000): Long {
         val started = System.currentTimeMillis()

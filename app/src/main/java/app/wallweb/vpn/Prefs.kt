@@ -350,10 +350,15 @@ object Prefs {
         prefs.edit().putString("byedpi_best_$networkKey", strategy).apply()
     }
 
-    /** Selected VPN Gate country (ISO code), null = none. */
+    /** Selected VPN Gate country (ISO code), null = best server overall. */
     var vpnGateCountry: String?
         get() = prefs.getString("vpngate_country", null)
         set(value) = prefs.edit().putString("vpngate_country", value).apply()
+
+    /** Selected Tor exit country (ISO code), null = Auto (any exit). */
+    var torExitCountry: String?
+        get() = prefs.getString("tor_exit_country", null)
+        set(value) = prefs.edit().putString("tor_exit_country", value).apply()
 
     fun forgetBest(networkKey: String) {
         prefs.edit().remove("best:$networkKey").apply()

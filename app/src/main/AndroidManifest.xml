@@ -48,6 +48,12 @@
                 android:value="vpn" />
         </service>
 
+        <!-- Tor daemon (vendored tor-android TorService, in-process libtor).
+             Bound by TorEngine only; not exported, no foreground type. -->
+        <service
+            android:name="org.torproject.jni.TorService"
+            android:exported="false" />
+
         <!-- AppCompat per-app language backport (FA/EN switch, persisted). -->
         <service
             android:name="androidx.appcompat.app.AppLocalesMetadataHolderService"

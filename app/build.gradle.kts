@@ -12,8 +12,8 @@ android {
         applicationId = "app.wallweb.vpn"
         minSdk = 29 // Aether v2.4.0 Android builds require API 29+
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.2.3"
+        versionCode = 6
+        versionName = "0.3.0"
     }
 
     buildTypes {
@@ -39,6 +39,13 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            // Tor stack is arm64-only in this build (Aether already is):
+            // IPtProxy's libgojni is ~9.6/10.1 MB compressed per extra ABI.
+            // OpenVPN/ByeDPI keep all ABIs. Revisit with per-ABI splits.
+            excludes += setOf(
+                "lib/armeabi-v7a/libgojni.so",
+                "lib/x86_64/libgojni.so",
+            )
         }
         resources {
             // POM-only offline resolution pulls KMP JVM-variant jars whose
@@ -78,4 +85,11 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     // Aether native binary ships in jniLibs/<abi>/libaether.so (see BUILD-AETHER.md).
     // TUN forwarding is our own Tun2Socks (Kotlin) -> Aether SOCKS5.
+    // Phase 3 Tor: pluggable transports (Lyrebird/Snowflake/DNSTT) via
+    // IPtProxy AAR; tor itself is vendored (libtor.so in jniLibs/arm64-v8a
+    // + TorService/jtorctl sources recompiled in-app — the tor-android AAR
+    // needs minCompileSdk 37, see tools-fetch-tor.sh / PHASE3.md).
+    // localbroadcastmanager is used by the vendored TorService.
+    implementation("com.netzarchitekten:IPtProxy:5.10.0")
+    implementation("androidx.localbroadcastmanager:localbroadcastmanager:1.0.0")
 }

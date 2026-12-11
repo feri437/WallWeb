@@ -1,5 +1,6 @@
 package app.wallweb.vpn.diag
 
+import IPtProxy.IPtProxy
 import android.content.Context
 import android.os.Build
 import androidx.annotation.StringRes
@@ -13,6 +14,9 @@ import app.wallweb.vpn.byedpi.ByeDpiProcess
 import app.wallweb.vpn.byedpi.ByeDpiStrategies
 import app.wallweb.vpn.dns.DnsPing
 import app.wallweb.vpn.dns.DnsServices
+import app.wallweb.vpn.openvpn.OpenVpnRoute
+import app.wallweb.vpn.tor.MoatFetcher
+import app.wallweb.vpn.tor.PtController
 import app.wallweb.vpn.vpn.AetherProcess
 import app.wallweb.vpn.vpn.TunnelProber
 import kotlinx.coroutines.Dispatchers
@@ -145,25 +149,41 @@ object Diagnostics {
                         )
                     }
                 }
-                val socksUp = waitForSocks(Config.AETHER_SOCKS_PORT, 25_000) {
+                // Probe the actually-connected route: Tor/OpenVPN/ByeDPI
+                // have their own ports (OpenVPN: direct, app rides TUN).
+                val connectedMethodRes = VpnState.info.value.methodNameRes
+                val probePort = when {
+                    !alreadyConnected -> Config.AETHER_SOCKS_PORT
+                    connectedMethodRes == R.string.method_tor -> Config.TOR_SOCKS_PORT
+                    connectedMethodRes == R.string.method_byedpi -> Config.BYEDPI_SOCKS_PORT
+                    else -> Config.AETHER_SOCKS_PORT
+                }
+                val probeDirect = alreadyConnected &&
+                    connectedMethodRes == R.string.method_openvpn
+                val socksUp = probeDirect || waitForSocks(probePort, 25_000) {
                     alreadyConnected || aether.isRunning
                 }
                 if (!socksUp) {
                     tunnelStep = DiagStep(
                         R.string.diag_tunnel, DiagStep.Status.FAIL,
                         detail = app.getString(R.string.diag_fix_tunnel),
-                        techDetail = "SOCKS5 127.0.0.1:${Config.AETHER_SOCKS_PORT} not up; " +
+                        techDetail = "SOCKS5 127.0.0.1:$probePort not up; " +
                             "core tail=${aether.logTail().takeLast(5)}",
                     )
                 } else {
                     // Tunnel proof may lag SOCKS bind; probe a few times.
-                    var probe = TunnelProber.probeOnce(timeoutMs = 12_000)
+                    fun probeTunnel() = if (probeDirect) {
+                        TunnelProber.probeDirect(timeoutMs = 12_000)
+                    } else {
+                        TunnelProber.probeOnce(timeoutMs = 12_000, port = probePort)
+                    }
+                    var probe = probeTunnel()
                     var tries = 0
                     while (!probe.success && tries < 4 &&
                         (alreadyConnected || aether.isRunning)
                     ) {
                         delay(3_000)
-                        probe = TunnelProber.probeOnce(timeoutMs = 12_000)
+                        probe = probeTunnel()
                         tries++
                     }
                     tunnelStep = if (probe.success) {
@@ -270,6 +290,109 @@ object Diagnostics {
                 detail = if (feed) "" else app.getString(R.string.diag_fix_vpngate),
             )
         )
+
+        // 7) OpenVPN core present (VPN Gate route). A live server test
+        //    happens by actually connecting — diagnostics never hijacks
+        //    the TUN just to test.
+        onStep(DiagStep(R.string.diag_openvpn, DiagStep.Status.RUNNING))
+        val ovpnLib = File(app.applicationInfo.nativeLibraryDir, "libwallwebovpn.so")
+        val ovpnOk = ovpnLib.exists() && OpenVpnRoute.coreAvailable()
+        onStep(
+            DiagStep(
+                R.string.diag_openvpn,
+                if (ovpnOk) DiagStep.Status.PASS else DiagStep.Status.FAIL,
+                detail = if (ovpnOk) app.getString(R.string.diag_openvpn_ok)
+                else app.getString(R.string.diag_openvpn_missing),
+                techDetail = "path=${ovpnLib.absolutePath} size=${ovpnLib.length()} " +
+                    "country=${Prefs.vpnGateCountry ?: "any"}",
+            )
+        )
+
+        // 8) Tor: core present, PT start, bridge fetch, bootstrap/exit.
+        onStep(DiagStep(R.string.diag_tor, DiagStep.Status.RUNNING))
+        val torLib = File(app.applicationInfo.nativeLibraryDir, "libtor.so")
+        val torConnected = alreadyConnected &&
+            VpnState.info.value.methodNameRes == R.string.method_tor
+        when {
+            !torLib.exists() -> onStep(
+                DiagStep(
+                    R.string.diag_tor, DiagStep.Status.FAIL,
+                    detail = app.getString(R.string.diag_tor_missing),
+                    techDetail = "path=${torLib.absolutePath} " +
+                        "abis=${Build.SUPPORTED_ABIS.joinToString(",")}",
+                )
+            )
+            torConnected -> {
+                val probe = TunnelProber.probeOnce(
+                    timeoutMs = 15_000, port = Config.TOR_SOCKS_PORT,
+                )
+                onStep(
+                    DiagStep(
+                        R.string.diag_tor,
+                        if (probe.success) DiagStep.Status.PASS else DiagStep.Status.FAIL,
+                        detail = app.getString(
+                            R.string.diag_tor_connected,
+                            "Tor", 100, probe.exitCountry ?: "?",
+                        ),
+                        techDetail = "exit=${probe.exitCountry ?: "?"} " +
+                            "ping=${probe.latencyMs}ms exitChoice=${Prefs.torExitCountry ?: "auto"}",
+                    )
+                )
+            }
+            else -> {
+                // PT core loads + starts (meek_lite listener), then a real
+                // bounded Moat bridge fetch. Bridge lines never shown.
+                val ptPort = try {
+                    PtController.start(app, IPtProxy.MeekLite)
+                } catch (_: Throwable) {
+                    0
+                }
+                if (ptPort > 0) {
+                    try { PtController.stop(app, IPtProxy.MeekLite) } catch (_: Throwable) {}
+                }
+                val cached = MoatFetcher.cached(app)
+                val fetched = if (ptPort > 0) {
+                    try {
+                        MoatFetcher.fetch(app, budgetMs = 40_000)
+                    } catch (t: Throwable) {
+                        DiagLog.log("diag moat fetch failed", t.toString())
+                        null
+                    }
+                } else {
+                    null
+                }
+                when {
+                    !fetched.isNullOrEmpty() -> onStep(
+                        DiagStep(
+                            R.string.diag_tor, DiagStep.Status.PASS,
+                            detail = app.getString(
+                                R.string.diag_tor_ok,
+                                fetched.joinToString(", ") { it.transport },
+                            ),
+                            techDetail = "ptPort=$ptPort options=" +
+                                fetched.map { "${it.transport}/${it.source}x${it.lines.size}" },
+                        )
+                    )
+                    cached != null -> onStep(
+                        DiagStep(
+                            R.string.diag_tor, DiagStep.Status.PASS,
+                            detail = app.getString(
+                                R.string.diag_tor_cached,
+                                cached.options.joinToString(", ") { it.transport },
+                            ),
+                            techDetail = "ptPort=$ptPort cacheAgeH=${cached.ageMs / 3_600_000}",
+                        )
+                    )
+                    else -> onStep(
+                        DiagStep(
+                            R.string.diag_tor, DiagStep.Status.FAIL,
+                            detail = app.getString(R.string.diag_tor_fail),
+                            techDetail = "ptPort=$ptPort libtor=${torLib.length()}B",
+                        )
+                    )
+                }
+            }
+        }
 
         DiagLog.log("diagnostics finished")
     }

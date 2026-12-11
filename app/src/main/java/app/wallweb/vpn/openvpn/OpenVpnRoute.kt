@@ -1,0 +1,176 @@
+package app.wallweb.vpn.openvpn
+
+import android.net.VpnService
+import android.util.Log
+import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.vpngate.VpnGateServer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * One OpenVPN (VPN Gate) session: owns the engine + its blocking connect
+ * thread. The core establishes the TUN itself (see [VpnServiceOpenVpnHost]),
+ * so "connected" here means the TUN is up and user traffic already flows
+ * through the volunteer server — there is no separate establish step and
+ * no Tun2Socks hop on this route.
+ *
+ * Probe semantics (auto-best): a probe is a real connect. The service
+ * stops the session after measuring unless OpenVPN is the chosen winner,
+ * in which case the winner is reconnected (bounded, next-server failover)
+ * — same stop/restart pattern as the Aether candidates, so a TUN is never
+ * held while other methods are tested or while the user picks.
+ */
+class OpenVpnRoute(
+    private val service: VpnService,
+    /** DNS used when the server pushes none (selected DNS service). */
+    private val fallbackDns: () -> List<String>,
+) {
+    private var engine: OpenVpnEngine? = null
+    private var thread: Thread? = null
+    private val connectedLatch = AtomicReference<CountDownLatch?>(null)
+    private val everConnected = AtomicBoolean(false)
+
+    /** True after the core reported CONNECTED and before final teardown. */
+    @Volatile
+    var isConnected: Boolean = false
+        private set
+
+    /** Last core event name (CONNECTING/CONNECTED/AUTH_FAILED/...). */
+    @Volatile
+    var lastEvent: String = ""
+        private set
+
+    /** Server this session connected (or is connecting) to. */
+    @Volatile
+    var server: VpnGateServer? = null
+        private set
+
+    /**
+     * Start connecting to [server] on a dedicated thread and wait up to
+     * [timeoutMs] for the CONNECTED event. Blocking — IO dispatcher.
+     * Returns true if CONNECTED arrived in time. On false the caller
+     * should [stop] before trying the next server.
+     */
+    fun connect(server: VpnGateServer, timeoutMs: Long): Boolean {
+        stop(waitMs = 3_000)
+        this.server = server
+        isConnected = false
+        everConnected.set(false)
+        lastEvent = ""
+        val latch = CountDownLatch(1)
+        connectedLatch.set(latch)
+        val host = VpnServiceOpenVpnHost(
+            service = service,
+            fallbackDns = try {
+                fallbackDns()
+            } catch (_: Throwable) {
+                listOf("1.1.1.1", "8.8.8.8")
+            },
+            onEvent = { name, info, error, fatal ->
+                lastEvent = name
+                DiagLog.log(
+                    "openvpn event $name",
+                    "server=${server.hostName} info=$info error=$error fatal=$fatal",
+                )
+                Log.i(TAG, "event $name $info (error=$error fatal=$fatal)")
+                when (name) {
+                    "CONNECTED" -> {
+                        isConnected = true
+                        everConnected.set(true)
+                        latch.countDown()
+                    }
+                    "DISCONNECTED" -> {
+                        isConnected = false
+                        latch.countDown()
+                    }
+                    else -> if (fatal) latch.countDown()
+                }
+            },
+            onLog = { text ->
+                val line = text.trim()
+                if (line.isNotEmpty()) Log.i(TAG, line)
+            },
+        )
+        val created = try {
+            OpenVpnEngine(host)
+        } catch (t: Throwable) {
+            // UnsatisfiedLinkError etc.: core .so missing for this ABI.
+            Log.e(TAG, "OpenVPN core load failed", t)
+            DiagLog.log("openvpn core load failed", t.toString())
+            return false
+        }
+        if (!created.isCreated) {
+            DiagLog.log("openvpn nativeCreate failed")
+            return false
+        }
+        engine = created
+        val connTimeoutSec = ((timeoutMs / 1000).toInt()).coerceIn(5, 30)
+        thread = Thread({
+            var error: String? = null
+            try {
+                error = created.connect(
+                    server.configText, "vpn", "vpn",
+                    connTimeoutSec = connTimeoutSec,
+                )
+            } catch (t: Throwable) {
+                error = "EXCEPTION: $t"
+                Log.e(TAG, "openvpn connect threw", t)
+            } finally {
+                isConnected = false
+                connectedLatch.get()?.countDown()
+                DiagLog.log(
+                    "openvpn connect returned",
+                    "server=${server.hostName} error=${error ?: "clean"}",
+                )
+                try { created.destroy() } catch (_: Throwable) {}
+            }
+        }, "wallweb-openvpn").apply { isDaemon = true; start() }
+        val arrived = try {
+            latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            false
+        }
+        return arrived && isConnected
+    }
+
+    /**
+     * Stop the session. With [waitMs] > 0, wait (bounded) for the connect
+     * thread to return so the TUN is fully torn down before the next
+     * server/route — only call that from a background thread. From the
+     * main thread use waitMs = 0; the daemon thread cleans up async.
+     */
+    fun stop(waitMs: Long = 0) {
+        val currentEngine = engine
+        val currentThread = thread
+        engine = null
+        thread = null
+        isConnected = false
+        try { currentEngine?.stop() } catch (_: Throwable) {}
+        if (waitMs > 0 && currentThread != null && currentThread !== Thread.currentThread()) {
+            try { currentThread.join(waitMs) } catch (_: InterruptedException) {}
+        }
+    }
+
+    val isRunning: Boolean get() = thread?.isAlive == true
+
+    /** Core byte counters, or null when no session. Never throws. */
+    fun stats(): OpenVpnEngine.Stats? = try {
+        engine?.stats()
+    } catch (_: Throwable) {
+        null
+    }
+
+    companion object {
+        private const val TAG = "OpenVpnRoute"
+
+        /** True when the native core library loads on this device/ABI. */
+        fun coreAvailable(): Boolean = try {
+            System.loadLibrary("wallwebovpn")
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+}

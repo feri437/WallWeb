@@ -49,7 +49,7 @@
     <string name="update_failed">Could not check for updates. Try again later.</string>
     <string name="loc_foreign">Outside Iran</string>
     <string name="loc_foreign_desc">Aether nested exit — foreign IP</string>
-    <string name="loc_psiphon">Psiphon countries</string>
+    <string name="loc_psiphon">Psiphon</string>
     <string name="loc_tor">Tor</string>
     <string name="loc_soon_desc">Coming soon</string>
     <string name="settings_mode">Connection mode</string>
@@ -68,7 +68,7 @@
     <string name="error_tun_failed">Could not start the VPN tunnel on this device.</string>
     <string name="notif_connecting">WallWeb is connecting…</string>
     <string name="settings_licenses">Open-source licenses</string>
-    <string name="licenses_body">WallWeb is free and open source under AGPL-3.0.\n\nConnection core: Aether (CluvexStudio), AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nLight mode: ByeDPI ciadpi (hufrea), MIT — https://github.com/hufrea/byedpi\n\nVolunteer servers list: VPN Gate (University of Tsukuba) — https://www.vpngate.net\n\nFont: Vazirmatn, SIL Open Font License 1.1.\n\nFull license texts are included in the app package (assets/licenses) and in the source repository.</string>
+    <string name="licenses_body">WallWeb is free and open source under AGPL-3.0.\n\nConnection core: Aether (CluvexStudio), AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nLight mode: ByeDPI ciadpi (hufrea), MIT — https://github.com/hufrea/byedpi\n\nVolunteer servers: VPN Gate (University of Tsukuba) — https://www.vpngate.net\nOpenVPN3 core (MPL-2.0) with mbedTLS (Apache-2.0), Asio (Boost-1.0), fmt (MIT), lz4 (BSD-2-Clause).\n\nTor (BSD-3-Clause) via tor-android/jtorctl (Guardian Project, BSD-3-Clause); pluggable transports via IPtProxy (MIT) — Lyrebird (GPL-3.0), Snowflake (BSD-3-Clause). Bridges are fetched from the Tor Project Moat service at runtime, never bundled.\n\nFont: Vazirmatn, SIL Open Font License 1.1.\n\nFull license texts are included in the app package (assets/licenses) and in the source repository.</string>
 
     <string name="dns_purpose_public">Public</string>
     <string name="dns_purpose_gaming">Gaming</string>
@@ -186,4 +186,35 @@
     <string name="probe_cancel">Cancel</string>
     <string name="stage_awaiting_choice">Pick a method to connect</string>
     <string name="notice_choice_timeout">No method was picked, so the fastest one connected automatically.</string>
+
+    <string name="loc_vpngate">VPN Gate countries</string>
+    <string name="loc_vpngate_desc">Volunteer OpenVPN servers — pick a country below</string>
+    <string name="loc_tor_desc">Slow, private — bridges fetched automatically</string>
+    <string name="loc_psiphon_desc">Not yet available — permission required</string>
+    <string name="method_tor">Tor</string>
+    <string name="vpngate_best_any">Best server (any country)</string>
+    <string name="vpngate_selected">%1$s selected — tap Connect on Home</string>
+    <string name="vpngate_no_smart_routing">Note: smart routing (Iranian sites direct) does not apply on VPN Gate — all traffic uses the volunteer server.</string>
+    <string name="tor_exit_title">Tor exit country</string>
+    <string name="tor_exit_desc">Country your Tor connection exits in. Auto is usually fastest. UDP, calls and games do not work over Tor.</string>
+    <string name="tor_exit_auto">Auto (any country)</string>
+    <string name="tor_exit_selected">Tor exit: %1$s — tap Connect on Home</string>
+    <string name="stage_tor_bridges">Tor: fetching bridges…</string>
+    <string name="stage_tor_starting">Tor: starting core…</string>
+    <string name="stage_tor_bootstrap">Tor: connecting… %1$d%%</string>
+    <string name="error_tor_failed">Tor could not connect on this network. Try again later, or open Troubleshooting.</string>
+    <string name="error_openvpn_failed">VPN Gate servers did not connect. Pick another country or try again later.</string>
+    <string name="psiphon_title">Psiphon — not yet available</string>
+    <string name="psiphon_body">Psiphon can only be included with permission from Psiphon Inc. We have not received that permission yet, so this route is disabled. You can use the official Psiphon app in the meantime.</string>
+    <string name="psiphon_get_official">Get the official Psiphon app</string>
+    <string name="diag_openvpn">OpenVPN core (VPN Gate)</string>
+    <string name="diag_tor">Tor (core, bridges, bootstrap)</string>
+    <string name="diag_openvpn_ok">Core present — pick a VPN Gate country and connect to test a server</string>
+    <string name="diag_openvpn_missing">OpenVPN core is not available for this phone.</string>
+    <string name="diag_tor_ok">Bridges fetched (%1$s) — pick Tor and connect to test bootstrap</string>
+    <string name="diag_tor_cached">Saved bridges ready (%1$s)</string>
+    <string name="diag_tor_connected">Connected via %1$s — bootstrap %2$d%%, exit %3$s</string>
+    <string name="diag_tor_fail">Tor bridges could not be fetched on this network. It may work later or on another network.</string>
+    <string name="diag_tor_missing">Tor core is not available for this phone (needs a 64-bit ARM processor).</string>
+    <string name="probe_fail_not_needed">Not needed — a faster route connected</string>
 </resources>

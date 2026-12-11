@@ -2,17 +2,21 @@
 
 **فارسی:** وال‌وب یک وی‌پی‌ان رایگان و متن‌باز اندرویدی است. هیچ کانفیگی نه لازم
 است وارد کنی نه داخل برنامه هست؛ مسیرها خودِ سرویس‌های رایگان‌اند: اتر/WARP،
-ByeDPI و DNS تحریم‌شکن (سایفون و تور به‌زودی). یک دکمه، اتصال. فارسی و انگلیسی.
+سرورهای داوطلبانه VPN Gate با OpenVPN، تور (پل‌ها خودکار از Moat گرفته
+می‌شوند)، ByeDPI و DNS تحریم‌شکن. سایفون فقط با اجازه شرکت سایفون اضافه
+می‌شود و هنوز فعال نیست. یک دکمه، اتصال. فارسی و انگلیسی.
 
 **English:** WallWeb is a free, open-source Android VPN. No configs to add,
 import, or bundled — routes are the free services themselves: Aether/WARP,
-ByeDPI and anti-sanction DNS (Psiphon/Tor later). One tap to connect.
+VPN Gate volunteer servers via OpenVPN, Tor (bridges fetched automatically
+from Moat), ByeDPI and anti-sanction DNS. Psiphon needs Psiphon Inc.
+sponsor permission and is not available yet. One tap to connect.
 Persian (RTL) and English UI.
 
 ## Status
 
-Phase 1 skeleton (v0.1.0): UI, locations, settings, VPN service skeleton.
-Tunnel core (Aether) lands in phase 2 — see `PHASE1.md`.
+v0.3.0 (phase 3): Aether/WARP + ByeDPI + DNS + OpenVPN/VPN Gate + Tor.
+See `PHASE1.md`, `PHASE2.md`, `PHASE3.md`.
 
 ## Build
 
@@ -20,9 +24,18 @@ Tunnel core (Aether) lands in phase 2 — see `PHASE1.md`.
 source ~/workspace/tools/env.sh   # JDK 17 + Android SDK
 ./gradlew assembleDebug
 # APK: app/build/outputs/apk/debug/app-debug.apk
+
+# Native cores (binaries in jniLibs are gitignored):
+./tools-build-aether.sh     # libaether.so (arm64)
+./tools-build-byedpi.sh     # libbyedpi.so
+./tools-build-openvpn.sh    # libwallwebovpn.so (OpenVPN3 core + JNI glue)
+./tools-fetch-tor.sh        # libtor.so + geoip (tor-android AAR, pinned)
 ```
 
 ## License
 
 AGPL-3.0 — see [LICENSE](LICENSE). Bundled Vazirmatn font is SIL OFL 1.1
 (see `licenses/Vazirmatn-OFL.txt`). Aether core © CluvexStudio (AGPL-3.0).
+OpenVPN3 core MPL-2.0; Tor BSD-3-Clause (tor-android/jtorctl, Guardian
+Project); pluggable transports via IPtProxy (MIT) / Lyrebird (GPL-3.0) /
+Snowflake (BSD-3-Clause). Full texts in `app/src/main/assets/licenses/`.

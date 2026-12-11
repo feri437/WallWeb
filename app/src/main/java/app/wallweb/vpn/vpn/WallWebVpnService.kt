@@ -33,12 +33,17 @@ import app.wallweb.vpn.R
 import app.wallweb.vpn.VpnState
 import app.wallweb.vpn.engine.AutoBestPolicy
 import app.wallweb.vpn.engine.Candidate
+import app.wallweb.vpn.engine.CandidateKind
 import app.wallweb.vpn.engine.Candidates
+import app.wallweb.vpn.engine.isAether
 import app.wallweb.vpn.dns.DnsServices
+import app.wallweb.vpn.openvpn.OpenVpnRoute
 import app.wallweb.vpn.routing.IranRoutes
 import app.wallweb.vpn.byedpi.ByeDpiProcess
 import app.wallweb.vpn.byedpi.ByeDpiStrategies
 import app.wallweb.vpn.engine.ProbeResult
+import app.wallweb.vpn.tor.TorEngine
+import app.wallweb.vpn.vpngate.VpnGateFeed
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -54,18 +59,25 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Real tunnel (phase 2):
+ * Real tunnels (phase 2 + 3):
  *
- *   apps -> VpnService TUN -> Tun2Socks -> SOCKS5 127.0.0.1:1819 -> Aether
- *   core child process (WARP MASQUE / WireGuard / nested foreign exit)
+ *   Aether:  apps -> TUN -> Tun2Socks -> SOCKS5 127.0.0.1:1819 -> Aether
+ *            core child process (WARP MASQUE / WireGuard / nested foreign)
+ *   Tor:     apps -> TUN -> Tun2Socks (Tor mode) -> SOCKS5 127.0.0.1:19050
+ *            -> libtor in-process + IPtProxy bridges (Moat-fetched)
+ *   OpenVPN: apps -> TUN owned by OpenVPN3 core in-process -> VPN Gate
+ *            volunteer server (no Tun2Socks hop; protect() guards the
+ *            transport socket, app itself rides the TUN for probing)
  *
- * Our own package is excluded from the VPN (addDisallowedApplication) so the
- * Aether child's sockets and our probes never loop into the TUN.
+ * Our own package is excluded from the VPN on Aether/Tor routes so core
+ * sockets and probes never loop into the TUN.
  *
- * Connect flow: auto-best picks a candidate (remembered winner first, else
- * probe in order with latency/throughput scoring), TUN is established only
- * after the tunnel proves itself with a real HTTPS request through SOCKS5,
- * then a monitor watches ping and fails over to the next candidate.
+ * Connect flow: auto-best probes candidates (remembered/learned order),
+ * TUN is established only after a tunnel proves itself with a real HTTPS
+ * request, then a monitor watches ping and fails over / reconnects.
+ * OpenVPN/Tor sit after Aether in the Auto ladder and are gated in auto
+ * mode (probed when faster routes fail, when learned-fastest, or in
+ * ask-after-test mode) — see pickCandidate.
  */
 class WallWebVpnService : VpnService() {
 
@@ -87,11 +99,15 @@ class WallWebVpnService : VpnService() {
     private val cancelled = AtomicBoolean(false)
 
     private lateinit var aether: AetherProcess
+    private lateinit var torEngine: TorEngine
+    private lateinit var openVpnRoute: OpenVpnRoute
     private var tunFd: ParcelFileDescriptor? = null
     private var tun2Socks: Tun2Socks? = null
     private var dnsForwarder: DnsOnlyForwarder? = null
     private var byeDpi: ByeDpiProcess? = null
     private var activeCandidate: Candidate? = null
+    /** True while Tor is up and proven (kept across probe -> winner). */
+    private var torProven = false
     private var activeNetworkKey: String = "unknown"
     private var activeNetworkLabel: String = "—"
     private var connectGeneration = 0
@@ -104,6 +120,10 @@ class WallWebVpnService : VpnService() {
     override fun onCreate() {
         super.onCreate()
         aether = AetherProcess(this)
+        torEngine = TorEngine(applicationContext)
+        openVpnRoute = OpenVpnRoute(this) {
+            listOf(dnsService().primary, dnsService().secondary)
+        }
         registerNetworkWatcher()
     }
 
@@ -185,23 +205,37 @@ class WallWebVpnService : VpnService() {
     }
 
     private fun reconnectForNetworkChange(snapshot: NetworkIdentity.Snapshot) {
-        if (reconnectJob?.isActive == true) return
         DiagLog.log("auto-reconnecting on new network", "network=${snapshot.key}")
-        VpnState.updateInfo { it.copy(noticeRes = R.string.notice_network_reconnecting) }
+        scheduleReconnect(
+            noticeRes = R.string.notice_network_reconnecting,
+            reconnectedNoticeRes = R.string.notice_network_reconnected,
+        )
+    }
+
+    /**
+     * Full reconnect through the normal ladder (memory-ranked). Used on
+     * network change and when an OpenVPN/Tor tunnel dies or degrades —
+     * those routes own/rebuild their TUN, so the Aether in-place failover
+     * does not apply; the failing method was already recorded so ranking
+     * demotes it. Runs on reconnectJob, which teardown does not cancel.
+     */
+    private fun scheduleReconnect(noticeRes: Int, reconnectedNoticeRes: Int) {
+        if (reconnectJob?.isActive == true) return
+        VpnState.updateInfo { it.copy(noticeRes = noticeRes) }
         reconnectJob = scope.launch {
             try {
                 teardownConnection(stopService = false)
                 VpnState.set(ConnectionState.CONNECTING)
-                VpnState.updateInfo { it.copy(noticeRes = R.string.notice_network_reconnecting) }
+                VpnState.updateInfo { it.copy(noticeRes = noticeRes) }
                 delay(400)
                 if (!cancelled.get() || VpnState.state.value == ConnectionState.DISCONNECTED) {
-                    startTunnel(noticeRes = R.string.notice_network_reconnected)
+                    startTunnel(noticeRes = reconnectedNoticeRes)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                Log.e(TAG, "network reconnect failed", t)
-                CrashLog.record("networkReconnect", t)
+                Log.e(TAG, "reconnect failed", t)
+                CrashLog.record("scheduleReconnect", t)
                 VpnState.updateInfo { it.copy(errorRes = R.string.error_connect_failed) }
                 stopTunnel(userInitiated = false)
             }
@@ -300,8 +334,15 @@ class WallWebVpnService : VpnService() {
             stopTunnel(userInitiated = false)
             return
         }
-        if (!Prefs.byeDpiEnabled && !aether.binaryFile().exists()) {
-            // No arm64 Aether binary on this device (armv7/x86): say so
+        val location = Locations.byId(Prefs.selectedLocationId)
+        val mode = Prefs.warpModeEnum
+        val candidates = Candidates.forSelection(location.kind, mode)
+        val fallbackCandidates = Candidates.fallbackFor(location.kind, mode)
+        if (!Prefs.byeDpiEnabled && !aether.binaryFile().exists() &&
+            candidates.all { it.kind.isAether }
+        ) {
+            // No arm64 Aether binary on this device (armv7/x86) and the
+            // ladder has no OpenVPN/Tor route to fall back to: say so
             // honestly instead of probing candidates that cannot start.
             CrashLog.note(
                 "libaether.so missing: nativeLibraryDir=" +
@@ -311,11 +352,6 @@ class WallWebVpnService : VpnService() {
             stopTunnel(userInitiated = false)
             return
         }
-
-        val location = Locations.byId(Prefs.selectedLocationId)
-        val mode = Prefs.warpModeEnum
-        val candidates = Candidates.forSelection(location.kind, mode)
-        val fallbackCandidates = Candidates.fallbackFor(location.kind, mode)
         activeNetworkKey = snapshot.key
         activeNetworkLabel = snapshot.label
         val autoBest = mode == app.wallweb.vpn.WarpMode.AUTO
@@ -335,8 +371,12 @@ class WallWebVpnService : VpnService() {
             // ByeDPI light mode first (if enabled): probe strategies on this
             // network; fail through to Aether when none passes. In
             // ask-after-test mode it becomes one tested method among the
-            // Aether routes and the user picks.
-            if (Prefs.byeDpiEnabled) {
+            // Aether routes and the user picks. Explicit Tor/VPN Gate
+            // locations are never hijacked by light mode.
+            val byeDpiApplies = Prefs.byeDpiEnabled && location.kind in setOf(
+                LocationKind.AUTO, LocationKind.WARP, LocationKind.FOREIGN,
+            )
+            if (byeDpiApplies) {
                 DiagLog.log("ByeDPI probing strategies")
                 VpnState.updateInfo { it.copy(stage = ConnectStage.BYEDPI_PROBING) }
                 val probed = withContext(Dispatchers.IO) {
@@ -444,14 +484,22 @@ class WallWebVpnService : VpnService() {
                 startStats()
                 return@launch
             }
-            // Aether winner: ByeDPI light process is no longer needed.
+            // Tunnel winner: ByeDPI light process is no longer needed.
             try { byeDpi?.stop() } catch (_: Throwable) {}
             byeDpi = null
             val winner = outcome.winner
             if (winner == null) {
                 Log.w(TAG, "no candidate connected")
                 DiagLog.log("all routes failed", "core tail=${aether.logTail().takeLast(3)}")
-                VpnState.updateInfo { it.copy(errorRes = R.string.error_all_routes_failed) }
+                VpnState.updateInfo {
+                    it.copy(
+                        errorRes = when (location.kind) {
+                            LocationKind.TOR -> R.string.error_tor_failed
+                            LocationKind.VPNGATE -> R.string.error_openvpn_failed
+                            else -> R.string.error_all_routes_failed
+                        }
+                    )
+                }
                 stopTunnel(userInitiated = false)
                 return@launch
             }
@@ -461,7 +509,15 @@ class WallWebVpnService : VpnService() {
                 if (winner.fellBack) "warp" else location.id,
                 winner.latencyMs, winner.connectDurationMs,
             )
-            if (!establishTun()) {
+            // TUN per route: OpenVPN core already established its own TUN
+            // during the winner connect; Tor gets our TUN -> Tun2Socks in
+            // Tor mode; Aether the usual TUN -> SOCKS5.
+            val tunOk = when (winner.candidate.kind) {
+                CandidateKind.OPENVPN_VPNGATE -> openVpnRoute.isConnected
+                CandidateKind.TOR -> establishTunTor()
+                else -> establishTun()
+            }
+            if (!tunOk) {
                 VpnState.updateInfo { it.copy(errorRes = R.string.error_tun_failed) }
                 stopTunnel(userInitiated = false)
                 return@launch
@@ -478,6 +534,7 @@ class WallWebVpnService : VpnService() {
                         else -> noticeRes
                     },
                     awaitingChoice = false,
+                    torBootstrapPct = null,
                 )
             }
             VpnState.set(ConnectionState.CONNECTED)
@@ -583,6 +640,26 @@ class WallWebVpnService : VpnService() {
             var anySuccess = results.any { it.success }
             for ((index, candidate) in ordered.withIndex()) {
                 if (cancelled.get()) break
+                // OpenVPN/Tor gating (phase 3): in auto mode they are only
+                // probed when no faster route connected yet (or they are
+                // the learned fastest). Probing OpenVPN always would churn
+                // the TUN + add up to 45 s; Tor is slow by design. In
+                // ask-after-test mode every method is tested, as asked.
+                // Explicit Tor/VPN Gate locations have a single-candidate
+                // ladder and are never gated.
+                if (!candidate.kind.isAether && ordered.size > 1 &&
+                    !Prefs.askAfterTest && anySuccess &&
+                    candidate.id != learnedBestId
+                ) {
+                    results += RouteProbeUi(
+                        candidateId = candidate.id,
+                        methodNameRes = candidate.plainNameRes,
+                        success = false,
+                        failureReasonRes = R.string.probe_fail_not_needed,
+                    )
+                    publish()
+                    continue
+                }
                 val remaining = deadline - System.currentTimeMillis()
                 if (remaining < MIN_ROUTE_BUDGET_MS) {
                     results += RouteProbeUi(
@@ -606,16 +683,20 @@ class WallWebVpnService : VpnService() {
                 val left = ordered.size - index
                 val fairShare = remaining / left
                 var budget = minOf(
-                    if (candidate.id == learnedBestId) AutoBestPolicy.REMEMBERED_BUDGET_MS
-                    else candidate.budgetMs,
+                    if (candidate.id == learnedBestId && candidate.kind.isAether) {
+                        AutoBestPolicy.REMEMBERED_BUDGET_MS
+                    } else {
+                        candidate.budgetMs
+                    },
                     maxOf(fairShare, MIN_ROUTE_BUDGET_MS),
                     remaining,
                 )
-                if (anySuccess) budget = minOf(budget, 30_000)
-                val result = tryCandidate(candidate, budget).copy(fellBack = fellBack)
+                if (anySuccess && candidate.kind.isAether) budget = minOf(budget, 30_000)
+                val result = probeCandidate(candidate, budget, keepConnected = false)
+                    .copy(fellBack = fellBack)
                 lastProbedId = candidate.id
                 if (cancelled.get()) {
-                    aether.stop()
+                    stopRoutesExcept(null)
                     break
                 }
                 probed += result
@@ -630,11 +711,15 @@ class WallWebVpnService : VpnService() {
                 publish()
                 if (result.success) {
                     anySuccess = true
-                    // Keep the process only if this is the last route to
-                    // probe; otherwise stop it to test the next method.
-                    if (index != ordered.lastIndex) aether.stop()
+                    // Aether: keep the process only if this is the last
+                    // route to probe. OpenVPN probe already disconnected
+                    // (TUN released). Tor stays up (no TUN yet, restart
+                    // is expensive) until the winner is known.
+                    if (candidate.kind.isAether && index != ordered.lastIndex) {
+                        aether.stop()
+                    }
                 } else {
-                    aether.stop()
+                    stopRoute(candidate)
                     Prefs.recordFailure(activeNetworkKey, candidate.id, locationId)
                 }
             }
@@ -648,7 +733,7 @@ class WallWebVpnService : VpnService() {
                 "primary routes failed, probing fallback",
                 "location=$locationKind elapsed=${System.currentTimeMillis() - startedAt}ms"
             )
-            probed = probeLadder(fallbackCandidates, probingDeadline, fellBack = true)
+            probed = probed + probeLadder(fallbackCandidates, probingDeadline, fellBack = true)
             if (cancelled.get()) return PickOutcome()
         }
 
@@ -683,6 +768,7 @@ class WallWebVpnService : VpnService() {
         }
 
         if (chosenId == "byedpi") {
+            stopRoutesExcept(null)
             publish(winnerId = "byedpi")
             return PickOutcome(useByeDpi = true, choiceTimedOut = choiceTimedOut)
         }
@@ -696,11 +782,21 @@ class WallWebVpnService : VpnService() {
         for (choice in orderedChoices) {
             if (cancelled.get()) return PickOutcome()
             publish(winnerId = choice.candidate.id)
-            if (choice.candidate.id == lastProbedId && aether.isRunning) {
+            // Still up from its probe? Aether (last probed) and Tor are
+            // kept running; OpenVPN probes always disconnect, so its
+            // winner reconnects here (bounded, server failover).
+            val stillUp = when (choice.candidate.kind) {
+                CandidateKind.TOR -> torProven && torEngine.isAlive
+                CandidateKind.OPENVPN_VPNGATE -> false
+                else -> choice.candidate.id == lastProbedId && aether.isRunning
+            }
+            if (stillUp) {
+                stopRoutesExcept(choice.candidate)
                 DiagLog.log("connecting with tested method", "method=${choice.candidate.id} ping=${choice.latencyMs}ms")
                 return PickOutcome(winner = choice, choiceTimedOut = choiceTimedOut)
             }
-            aether.stop()
+            stopRoutesExcept(choice.candidate)
+            stopRoute(choice.candidate)
             VpnState.updateInfo {
                 it.copy(
                     stage = ConnectStage.TRYING_ROUTE,
@@ -708,16 +804,23 @@ class WallWebVpnService : VpnService() {
                     awaitingChoice = false,
                 )
             }
-            val restarted = tryCandidate(choice.candidate, RESTART_BUDGET_MS)
-                .copy(fellBack = choice.fellBack)
+            val restartBudget = when (choice.candidate.kind) {
+                CandidateKind.OPENVPN_VPNGATE -> choice.candidate.budgetMs
+                CandidateKind.TOR -> choice.candidate.budgetMs
+                else -> RESTART_BUDGET_MS
+            }
+            val restarted = probeCandidate(
+                choice.candidate, restartBudget, keepConnected = true,
+            ).copy(fellBack = choice.fellBack)
             if (restarted.success) {
+                stopRoutesExcept(choice.candidate)
                 DiagLog.log(
                     "connecting with tested method",
                     "method=${choice.candidate.id} ping=${restarted.latencyMs}ms"
                 )
                 return PickOutcome(winner = restarted, choiceTimedOut = choiceTimedOut)
             }
-            aether.stop()
+            stopRoute(choice.candidate)
             Prefs.recordFailure(
                 activeNetworkKey, choice.candidate.id,
                 if (choice.fellBack) "warp" else Prefs.selectedLocationId,
@@ -776,6 +879,213 @@ class WallWebVpnService : VpnService() {
         )
     }
 
+    /** Probe one candidate by kind. IO dispatcher. */
+    private suspend fun probeCandidate(
+        candidate: Candidate,
+        budgetMs: Long,
+        keepConnected: Boolean,
+    ): ProbeResult = when (candidate.kind) {
+        CandidateKind.OPENVPN_VPNGATE -> probeOpenVpn(candidate, budgetMs, keepConnected)
+        CandidateKind.TOR -> probeTor(candidate, budgetMs)
+        else -> tryCandidate(candidate, budgetMs)
+    }
+
+    /**
+     * OpenVPN (VPN Gate) probe = real connect to the selected country's
+     * best servers (failover to the next, max 3, bounded by [budgetMs]),
+     * then HTTPS proof through the tunnel (the app is not excluded from
+     * this TUN, so a direct request really uses it). Unless
+     * [keepConnected] (winner reconnect), the session is stopped after
+     * measuring so no TUN is held while other methods are tested or the
+     * user picks. Smart Iran routing does not apply to this route.
+     * IO dispatcher.
+     */
+    private fun probeOpenVpn(
+        candidate: Candidate,
+        budgetMs: Long,
+        keepConnected: Boolean,
+    ): ProbeResult {
+        val attemptStartedAt = System.currentTimeMillis()
+        val deadline = attemptStartedAt + budgetMs
+        DiagLog.log(
+            "trying route ${candidate.id}",
+            "budget=${budgetMs}ms country=${Prefs.vpnGateCountry ?: "any"} keep=$keepConnected",
+        )
+        if (!OpenVpnRoute.coreAvailable()) {
+            return ProbeResult(
+                candidate, success = false,
+                failureReasonRes = R.string.probe_fail_core,
+                connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
+            )
+        }
+        var servers = VpnGateFeed.cached(this)
+        if (servers.isEmpty()) {
+            servers = try {
+                VpnGateFeed.fetch(this)
+            } catch (t: Throwable) {
+                DiagLog.log("vpngate feed fetch failed", t.toString())
+                emptyList()
+            }
+        }
+        val countryCode = Prefs.vpnGateCountry
+        val pool = if (countryCode != null) {
+            VpnGateFeed.countries(servers)
+                .firstOrNull { it.countryShort.equals(countryCode, ignoreCase = true) }
+                ?.sortedServers ?: emptyList()
+        } else {
+            // Best overall: same UDP/ping/speed order across all countries.
+            app.wallweb.vpn.vpngate.VpnGateCountry("", "", servers).sortedServers
+        }
+        if (pool.isEmpty()) {
+            DiagLog.log("openvpn: no servers", "country=${countryCode ?: "any"} feed=${servers.size}")
+            return ProbeResult(
+                candidate, success = false,
+                failureReasonRes = R.string.probe_fail_timeout,
+                connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
+            )
+        }
+        val attempts = pool.take(OPENVPN_MAX_SERVERS)
+        for ((index, server) in attempts.withIndex()) {
+            if (cancelled.get()) break
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining < MIN_ROUTE_BUDGET_MS) break
+            val perServerMs = (remaining / (attempts.size - index))
+                .coerceIn(MIN_ROUTE_BUDGET_MS, OPENVPN_PER_SERVER_MS)
+            DiagLog.log(
+                "openvpn trying server",
+                "host=${server.hostName} country=${server.countryShort} " +
+                    "udp=${server.usesUdp} attempt=${index + 1}/${attempts.size} budget=${perServerMs}ms",
+            )
+            val connected = try {
+                openVpnRoute.connect(server, perServerMs)
+            } catch (t: Throwable) {
+                Log.e(TAG, "openvpn connect threw", t)
+                CrashLog.record("probeOpenVpn", t)
+                false
+            }
+            if (connected && !cancelled.get()) {
+                // HTTPS proof through the tunnel; routes/DNS may need a
+                // moment to settle after CONNECTED.
+                var probe = TunnelProber.probeDirect(timeoutMs = 8_000)
+                var tries = 0
+                while (!probe.success && tries < 2 && !cancelled.get() &&
+                    System.currentTimeMillis() < deadline
+                ) {
+                    Thread.sleep(1_000)
+                    probe = TunnelProber.probeDirect(timeoutMs = 8_000)
+                    tries++
+                }
+                if (probe.success) {
+                    DiagLog.log(
+                        "openvpn connected",
+                        "host=${server.hostName} ping=${probe.latencyMs}ms exit=${probe.exitCountry}",
+                    )
+                    if (!keepConnected) openVpnRoute.stop(waitMs = 3_000)
+                    return ProbeResult(
+                        candidate = candidate,
+                        success = true,
+                        latencyMs = probe.latencyMs,
+                        exitCountry = probe.exitCountry ?: server.countryShort,
+                        connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
+                    )
+                }
+                DiagLog.log("openvpn connected but HTTPS proof failed", "host=${server.hostName}")
+            }
+            openVpnRoute.stop(waitMs = 3_000)
+        }
+        return ProbeResult(
+            candidate, success = false,
+            failureReasonRes = R.string.probe_fail_timeout,
+            connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
+        )
+    }
+
+    /**
+     * Tor probe = bridge fetch (cached) + PT + bootstrap + HTTPS proof
+     * through Tor SOCKS, bounded by [budgetMs]. On success Tor stays
+     * running (no TUN yet) until the winner is known. IO dispatcher.
+     */
+    private fun probeTor(candidate: Candidate, budgetMs: Long): ProbeResult {
+        val attemptStartedAt = System.currentTimeMillis()
+        DiagLog.log(
+            "trying route ${candidate.id}",
+            "budget=${budgetMs}ms exit=${Prefs.torExitCountry ?: "auto"}",
+        )
+        val probe = torEngine.connect(
+            exitCountryCode = Prefs.torExitCountry,
+            budgetMs = budgetMs,
+            cancelled = cancelled,
+        ) { stageRes, pct ->
+            VpnState.updateInfo {
+                it.copy(
+                    stage = when (stageRes) {
+                        R.string.stage_tor_bridges -> ConnectStage.TOR_BRIDGES
+                        R.string.stage_tor_starting -> ConnectStage.TOR_STARTING
+                        else -> ConnectStage.TOR_BOOTSTRAP
+                    },
+                    attemptMethodRes = candidate.plainNameRes,
+                    torBootstrapPct = pct,
+                )
+            }
+        }
+        torProven = probe.success
+        return if (probe.success) {
+            ProbeResult(
+                candidate = candidate,
+                success = true,
+                latencyMs = probe.latencyMs,
+                exitCountry = probe.exitCountry,
+                connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
+            )
+        } else {
+            ProbeResult(
+                candidate, success = false,
+                failureReasonRes = if (torEngine.corePresent()) {
+                    R.string.probe_fail_timeout
+                } else {
+                    R.string.probe_fail_core
+                },
+                connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
+            )
+        }
+    }
+
+    /** Stop one route's core. IO dispatcher (OpenVPN stop may wait). */
+    private fun stopRoute(candidate: Candidate) {
+        try {
+            when (candidate.kind) {
+                CandidateKind.OPENVPN_VPNGATE -> openVpnRoute.stop(waitMs = 3_000)
+                CandidateKind.TOR -> {
+                    torEngine.stop()
+                    torProven = false
+                }
+                else -> aether.stop()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** Stop every route except [winner] (null = stop all). IO dispatcher. */
+    private fun stopRoutesExcept(winner: Candidate?) {
+        try {
+            if (winner?.kind?.isAether != true) aether.stop()
+        } catch (_: Throwable) {
+        }
+        try {
+            if (winner?.kind != CandidateKind.TOR) {
+                torEngine.stop()
+                torProven = false
+            }
+        } catch (_: Throwable) {
+        }
+        try {
+            if (winner?.kind != CandidateKind.OPENVPN_VPNGATE) {
+                openVpnRoute.stop(waitMs = 3_000)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun establishTun(proxyPort: Int = Config.AETHER_SOCKS_PORT): Boolean {
       return try {
         val builder = Builder()
@@ -798,9 +1108,12 @@ class WallWebVpnService : VpnService() {
         val fd = builder.establish() ?: return false
         tunFd = fd
         IranRoutes.load(this)
-        tun2Socks = Tun2Socks(fd, "127.0.0.1", proxyPort) { address ->
-            Prefs.smartRouting && IranRoutes.isIranian(address)
-        }.also { it.start() }
+        tun2Socks = Tun2Socks(
+            fd, "127.0.0.1", proxyPort,
+            directBypass = { address ->
+                Prefs.smartRouting && IranRoutes.isIranian(address)
+            },
+        ).also { it.start() }
         DiagLog.log("TUN established", "proxyPort=$proxyPort")
         true
       } catch (t: Throwable) {
@@ -810,9 +1123,51 @@ class WallWebVpnService : VpnService() {
       }
     }
 
+    /**
+     * Tor TUN: all IPv4 into Tun2Socks Tor mode -> Tor SOCKS5. DNS server
+     * is a placeholder in Tor's virtual range; Tun2Socks forwards queries
+     * to Tor DNSPort. No Iran direct-bypass in Tor mode (exit-country
+     * semantics + leak), non-DNS UDP dropped (Tor is TCP-only). Own
+     * package excluded so tor/PT/Moat traffic never loops.
+     */
+    private fun establishTunTor(): Boolean {
+      return try {
+        val builder = Builder()
+            .setSession(getString(R.string.app_name))
+            .setMtu(TUN_MTU)
+            .addAddress(TUN_ADDRESS, 32)
+            .addRoute("0.0.0.0", 0)
+            .addDnsServer("10.192.0.1")
+            .setBlocking(true)
+        try {
+            builder.addDisallowedApplication(packageName)
+        } catch (e: PackageManager.NameNotFoundException) {
+            Log.w(TAG, "addDisallowedApplication failed", e)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            builder.setMetered(false)
+        }
+        val fd = builder.establish() ?: return false
+        tunFd = fd
+        tun2Socks = Tun2Socks(
+            fd, "127.0.0.1", Config.TOR_SOCKS_PORT,
+            directBypass = { false },
+            udpDropNonDns = true,
+            dnsUdpPort = Config.TOR_DNS_PORT,
+        ).also { it.start() }
+        DiagLog.log("TUN established (Tor)", "socksPort=${Config.TOR_SOCKS_PORT}")
+        true
+      } catch (t: Throwable) {
+        Log.e(TAG, "establishTunTor failed", t)
+        CrashLog.record("establishTunTor", t)
+        false
+      }
+    }
+
     // ------------------------------------------------------------- monitor
 
     private fun startMonitor(candidates: List<Candidate>) {
+        lastSwitchAtMs = System.currentTimeMillis()
         monitorJob?.cancel()
         monitorJob = scope.launch {
             var badSamples = 0
@@ -824,8 +1179,21 @@ class WallWebVpnService : VpnService() {
                     NetworkIdentity.batteryConstrained(this@WallWebVpnService)
                 delay(if (constrained) MONITOR_INTERVAL_BATTERY_MS else MONITOR_INTERVAL_MS)
                 if (VpnState.state.value != ConnectionState.CONNECTED) continue
+                val activeKind = activeCandidate?.kind
+                // Ping via HTTPS through the active tunnel: Aether/Tor via
+                // their SOCKS5, OpenVPN direct (app rides its TUN).
                 val probe = withContext(Dispatchers.IO) {
-                    TunnelProber.probeOnce(timeoutMs = if (constrained) 6_000 else 10_000)
+                    when (activeKind) {
+                        CandidateKind.TOR -> TunnelProber.probeOnce(
+                            timeoutMs = 15_000, port = Config.TOR_SOCKS_PORT,
+                        )
+                        CandidateKind.OPENVPN_VPNGATE -> TunnelProber.probeDirect(
+                            timeoutMs = if (constrained) 6_000 else 10_000,
+                        )
+                        else -> TunnelProber.probeOnce(
+                            timeoutMs = if (constrained) 6_000 else 10_000,
+                        )
+                    }
                 }
                 if (cancelled.get()) break
                 if (probe.success) {
@@ -834,18 +1202,32 @@ class WallWebVpnService : VpnService() {
                         it.copy(pingMs = probe.latencyMs, exitCountry = probe.exitCountry ?: it.exitCountry)
                     }
                     // Hysteresis: very bad ping counts double, good ping
-                    // resets, middling ping only decays the counter.
-                    badSamples = when {
-                        probe.latencyMs > 1_200 -> badSamples + 2
-                        probe.latencyMs > AutoBestPolicy.FAILOVER_PING_MS -> badSamples + 1
-                        probe.latencyMs < 500 -> 0
-                        else -> (badSamples - 1).coerceAtLeast(0)
+                    // resets, middling ping only decays the counter. Tor
+                    // ping is naturally high — only extreme values count.
+                    badSamples = if (activeKind == CandidateKind.TOR) {
+                        when {
+                            probe.latencyMs > 3_000 -> badSamples + 1
+                            probe.latencyMs < 1_500 -> 0
+                            else -> (badSamples - 1).coerceAtLeast(0)
+                        }
+                    } else {
+                        when {
+                            probe.latencyMs > 1_200 -> badSamples + 2
+                            probe.latencyMs > AutoBestPolicy.FAILOVER_PING_MS -> badSamples + 1
+                            probe.latencyMs < 500 -> 0
+                            else -> (badSamples - 1).coerceAtLeast(0)
+                        }
                     }
                 } else {
                     failures++
                     badSamples++
                 }
-                val coreDied = !aether.isRunning
+                val coreDied = when (activeKind) {
+                    CandidateKind.TOR -> !torEngine.isAlive
+                    // OpenVPN core reconnects internally; dead = thread gone.
+                    CandidateKind.OPENVPN_VPNGATE -> !openVpnRoute.isRunning
+                    else -> !aether.isRunning
+                }
                 val tunnelDead = coreDied || failures >= 2
                 val degraded = badSamples >= AutoBestPolicy.FAILOVER_SAMPLES
                 if (!tunnelDead && !degraded) continue
@@ -865,10 +1247,25 @@ class WallWebVpnService : VpnService() {
                 }
                 DiagLog.log(
                     "connection degraded, switching route",
-                    "coreDied=$coreDied failures=$failures badSamples=$badSamples"
+                    "coreDied=$coreDied failures=$failures badSamples=$badSamples kind=$activeKind"
                 )
                 Log.w(TAG, "failover: coreDied=$coreDied failures=$failures bad=$badSamples")
                 VpnState.updateInfo { it.copy(noticeRes = R.string.notice_quality_switching) }
+                val active = activeCandidate
+                if (active != null && !active.kind.isAether) {
+                    // OpenVPN/Tor own/rebuild their TUN: full reconnect
+                    // through the ladder (failing method demoted first).
+                    // Explicit Tor/VPN Gate reconnects the same route
+                    // (new bridges / next servers).
+                    Prefs.recordFailure(
+                        activeNetworkKey, active.id, Prefs.selectedLocationId,
+                    )
+                    scheduleReconnect(
+                        noticeRes = R.string.notice_quality_switching,
+                        reconnectedNoticeRes = R.string.notice_quality_switched,
+                    )
+                    break
+                }
                 failover(candidates)
                 badSamples = 0
                 failures = 0
@@ -882,12 +1279,17 @@ class WallWebVpnService : VpnService() {
         }
     }
 
-    /** Restart Aether with the next candidate; TUN stays up throughout. */
+    /**
+     * Restart Aether with the next Aether candidate; TUN stays up
+     * throughout. OpenVPN/Tor are not in this rotation (they rebuild
+     * their TUN) — if every Aether route fails and the ladder has them,
+     * a full reconnect through the ladder takes over.
+     */
     private suspend fun failover(candidates: List<Candidate>) {
         val current = activeCandidate
         lastSwitchAtMs = System.currentTimeMillis()
         // Next-best by learned score for this network; current method last.
-        val others = candidates.filter { it != current }
+        val others = candidates.filter { it != current && it.kind.isAether }
         val rankedIds = Prefs.rankCandidates(
             activeNetworkKey, Prefs.selectedLocationId, others.map { it.id }
         )
@@ -919,9 +1321,17 @@ class WallWebVpnService : VpnService() {
         }
         if (cancelled.get()) return
         if (winner == null) {
-            DiagLog.log("failover: no route reconnected")
-            VpnState.updateInfo { it.copy(errorRes = R.string.error_all_routes_failed) }
-            stopTunnel(userInitiated = false)
+            DiagLog.log("failover: no Aether route reconnected")
+            if (candidates.any { !it.kind.isAether }) {
+                // Auto ladder still has OpenVPN/Tor to try.
+                scheduleReconnect(
+                    noticeRes = R.string.notice_quality_switching,
+                    reconnectedNoticeRes = R.string.notice_quality_switched,
+                )
+            } else {
+                VpnState.updateInfo { it.copy(errorRes = R.string.error_all_routes_failed) }
+                stopTunnel(userInitiated = false)
+            }
             return
         }
         activeCandidate = winner.candidate
@@ -954,9 +1364,17 @@ class WallWebVpnService : VpnService() {
                     NetworkIdentity.batteryConstrained(this@WallWebVpnService)
                 delay(if (constrained) 3_000 else 1_000)
                 try {
-                    val forwarder = tun2Socks ?: continue
-                    val up = forwarder.bytesUp.get()
-                    val down = forwarder.bytesDown.get()
+                    // OpenVPN: core TUN counters (in=up, out=down).
+                    // Aether/Tor/ByeDPI: Tun2Socks payload counters.
+                    val (up, down) = if (
+                        activeCandidate?.kind == CandidateKind.OPENVPN_VPNGATE
+                    ) {
+                        val stats = openVpnRoute.stats()
+                        (stats?.tunBytesIn ?: 0L) to (stats?.tunBytesOut ?: 0L)
+                    } else {
+                        val forwarder = tun2Socks ?: continue
+                        forwarder.bytesUp.get() to forwarder.bytesDown.get()
+                    }
                     val now = System.currentTimeMillis()
                     val elapsedSec = ((now - lastAt) / 1000.0).coerceAtLeast(0.1)
                     VpnState.updateInfo {
@@ -1011,6 +1429,10 @@ class WallWebVpnService : VpnService() {
         try { tunFd?.close() } catch (_: Throwable) {}
         tunFd = null
         try { if (::aether.isInitialized) aether.stop() } catch (_: Throwable) {}
+        try { if (::torEngine.isInitialized) torEngine.stop() } catch (_: Throwable) {}
+        torProven = false
+        // No join here (may be main thread); daemon thread cleans up.
+        try { if (::openVpnRoute.isInitialized) openVpnRoute.stop(waitMs = 0) } catch (_: Throwable) {}
         try { byeDpi?.stop() } catch (_: Throwable) {}
         byeDpi = null
         activeCandidate = null
@@ -1119,6 +1541,8 @@ class WallWebVpnService : VpnService() {
         try { dnsForwarder?.stop() } catch (_: Throwable) {}
         try { tunFd?.close() } catch (_: Throwable) {}
         try { if (::aether.isInitialized) aether.stop() } catch (_: Throwable) {}
+        try { if (::torEngine.isInitialized) torEngine.stop() } catch (_: Throwable) {}
+        try { if (::openVpnRoute.isInitialized) openVpnRoute.stop(waitMs = 0) } catch (_: Throwable) {}
         try { byeDpi?.stop() } catch (_: Throwable) {}
         byeDpi = null
         if (VpnState.state.value != ConnectionState.DISCONNECTED) {
@@ -1185,5 +1609,7 @@ class WallWebVpnService : VpnService() {
         private const val CHOICE_TIMEOUT_MS = 90_000L
         private const val RESTART_BUDGET_MS = 30_000L
         private const val MIN_ROUTE_BUDGET_MS = 8_000L
+        private const val OPENVPN_MAX_SERVERS = 3
+        private const val OPENVPN_PER_SERVER_MS = 20_000L
     }
 }

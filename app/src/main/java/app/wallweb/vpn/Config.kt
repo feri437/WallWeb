@@ -14,4 +14,9 @@ object Config {
     /** Local SOCKS5 port the ByeDPI (ciadpi) core listens on. */
     const val BYEDPI_SOCKS_PORT = 1080
 
+    /** Local SOCKS5 port Tor listens on (pinned in TorService defaults). */
+    const val TOR_SOCKS_PORT = 19050
+
+    /** Local UDP DNS port Tor listens on (DNSPort in torrc). */
+    const val TOR_DNS_PORT = 19053
 }

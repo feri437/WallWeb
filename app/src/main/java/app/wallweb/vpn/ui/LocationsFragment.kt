@@ -8,12 +8,18 @@ import android.widget.TextView
 import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import android.content.Intent
+import android.net.Uri
+import androidx.appcompat.app.AlertDialog
+import app.wallweb.vpn.LocationKind
 import app.wallweb.vpn.Locations
 import app.wallweb.vpn.Prefs
 import app.wallweb.vpn.R
 import app.wallweb.vpn.VpnLocation
+import app.wallweb.vpn.tor.TorEngine
 import app.wallweb.vpn.vpngate.VpnGateCountry
 import app.wallweb.vpn.vpngate.VpnGateFeed
+import java.util.Locale
 import android.graphics.Typeface
 import android.widget.Button
 import android.widget.LinearLayout
@@ -27,8 +33,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Free routes/locations only (flags + ping). No bundled configs, no
- * add/import UI anywhere — free services only, by design. Psiphon/Tor are
- * shown as coming soon until integrated (no fake locations).
+ * add/import UI anywhere — free services only, by design. VPN Gate
+ * countries and Tor exit countries are real selections; Psiphon stays
+ * unavailable with an honest permission explanation (no fake route).
  */
 class LocationsFragment : Fragment() {
 
@@ -40,27 +47,135 @@ class LocationsFragment : Fragment() {
         super.onViewCreated(view, savedInstanceState)
         val list = view.findViewById<RecyclerView>(R.id.locations_list)
         list.layoutManager = LinearLayoutManager(requireContext())
-        list.adapter = LocationAdapter(Locations.all) { location ->
-            Prefs.selectedLocationId = location.id
-            list.adapter?.notifyDataSetChanged()
+        list.adapter = LocationAdapter(
+            Locations.all,
+            onSelect = { location ->
+                Prefs.selectedLocationId = location.id
+                list.adapter?.notifyDataSetChanged()
+            },
+            onUnavailable = { location ->
+                if (location.kind == LocationKind.PSIPHON) showPsiphonDialog()
+            },
+        )
+        setupVpnGate(view, list)
+        setupTorExit(view, list)
+    }
+
+    /**
+     * Psiphon cannot be embedded without Psiphon Inc. sponsor permission
+     * (phase-3 spike verdict). Say so plainly and link the official app;
+     * no placeholder config, no fake route.
+     */
+    private fun showPsiphonDialog() {
+        AlertDialog.Builder(requireContext())
+            .setTitle(R.string.psiphon_title)
+            .setMessage(R.string.psiphon_body)
+            .setPositiveButton(R.string.psiphon_get_official) { _, _ ->
+                val urls = listOf(
+                    "https://play.google.com/store/apps/details?id=com.psiphon3.subscription",
+                    "https://psiphon.ca/en/download",
+                )
+                for (url in urls) {
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        break
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+            .setNegativeButton(R.string.probe_cancel, null)
+            .show()
+    }
+
+    /** Tor exit country: Auto + curated list; picking one selects Tor. */
+    private fun setupTorExit(view: View, locationsList: RecyclerView) {
+        val container = view.findViewById<LinearLayout>(R.id.tor_exit_list)
+
+        fun row(label: String, code: String?) {
+            val selected = Prefs.torExitCountry == code &&
+                Prefs.selectedLocationId == "tor"
+            val textView = TextView(requireContext()).apply {
+                text = (if (selected) "✓ " else "") + label
+                textSize = 15f
+                minHeight = (48 * resources.displayMetrics.density).toInt()
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setTextColor(
+                    ContextCompat.getColor(
+                        requireContext(),
+                        if (selected) R.color.ww_orange else R.color.ww_text
+                    )
+                )
+                if (selected) setTypeface(typeface, Typeface.BOLD)
+                setOnClickListener {
+                    Prefs.torExitCountry = code
+                    Prefs.selectedLocationId = "tor"
+                    locationsList.adapter?.notifyDataSetChanged()
+                    setupTorExit(view, locationsList)
+                    Toast.makeText(
+                        requireContext(),
+                        getString(R.string.tor_exit_selected, label),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+            container.addView(textView)
         }
-        setupVpnGate(view)
+
+        container.removeAllViews()
+        row(getString(R.string.tor_exit_auto), null)
+        TorEngine.EXIT_COUNTRIES.forEach { code ->
+            val name = Locale("", code).getDisplayCountry(Locale.getDefault())
+                .ifBlank { code }
+            row("${VpnGateCountry.flagEmoji(code)} $name", code)
+        }
     }
 
     /**
      * VPN Gate volunteer servers by country (Farham-approved exception).
-     * Feed + cache are real now; the OpenVPN3 core lands in phase 3, so
-     * picking a country stores the choice and says so honestly.
+     * Picking a country selects the VPN Gate location; Connect uses that
+     * country's best server with failover to the next ones.
      */
-    private fun setupVpnGate(view: View) {
+    private fun setupVpnGate(view: View, locationsList: RecyclerView) {
         val container = view.findViewById<LinearLayout>(R.id.vpngate_list)
         val status = view.findViewById<TextView>(R.id.vpngate_status)
         val refresh = view.findViewById<Button>(R.id.vpngate_refresh)
 
         fun render(countries: List<VpnGateCountry>) {
             container.removeAllViews()
+            // Best server overall (no country pinned).
+            val anySelected = Prefs.vpnGateCountry == null &&
+                Prefs.selectedLocationId == "vpngate"
+            container.addView(TextView(requireContext()).apply {
+                text = (if (anySelected) "✓ " else "") +
+                    getString(R.string.vpngate_best_any)
+                textSize = 15f
+                minHeight = (48 * resources.displayMetrics.density).toInt()
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setTextColor(
+                    ContextCompat.getColor(
+                        requireContext(),
+                        if (anySelected) R.color.ww_orange else R.color.ww_text
+                    )
+                )
+                if (anySelected) setTypeface(typeface, Typeface.BOLD)
+                setOnClickListener {
+                    Prefs.vpnGateCountry = null
+                    Prefs.selectedLocationId = "vpngate"
+                    locationsList.adapter?.notifyDataSetChanged()
+                    render(countries)
+                    Toast.makeText(
+                        requireContext(),
+                        getString(
+                            R.string.vpngate_selected,
+                            getString(R.string.vpngate_best_any),
+                        ),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            })
             countries.take(30).forEach { country ->
-                val selected = Prefs.vpnGateCountry == country.countryShort
+                val selected = Prefs.vpnGateCountry == country.countryShort &&
+                    Prefs.selectedLocationId == "vpngate"
                 val ping = if (country.bestPingMs == Long.MAX_VALUE) "—"
                 else "${country.bestPingMs}ms"
                 val row = TextView(requireContext()).apply {
@@ -80,9 +195,16 @@ class LocationsFragment : Fragment() {
                     if (selected) setTypeface(typeface, Typeface.BOLD)
                     setOnClickListener {
                         Prefs.vpnGateCountry = country.countryShort
+                        Prefs.selectedLocationId = "vpngate"
+                        locationsList.adapter?.notifyDataSetChanged()
                         render(countries)
                         Toast.makeText(
-                            requireContext(), R.string.vpngate_core_soon, Toast.LENGTH_LONG
+                            requireContext(),
+                            getString(
+                                R.string.vpngate_selected,
+                                "${country.flag} ${country.countryLong}",
+                            ),
+                            Toast.LENGTH_LONG,
                         ).show()
                     }
                 }
@@ -142,6 +264,7 @@ class LocationsFragment : Fragment() {
     private class LocationAdapter(
         private val items: List<VpnLocation>,
         private val onSelect: (VpnLocation) -> Unit,
+        private val onUnavailable: (VpnLocation) -> Unit = {},
     ) : RecyclerView.Adapter<LocationAdapter.Holder>() {
 
         class Holder(view: View) : RecyclerView.ViewHolder(view) {
@@ -175,7 +298,7 @@ class LocationsFragment : Fragment() {
                 if (selected) View.VISIBLE else View.GONE
             holder.itemView.alpha = if (location.available) 1f else 0.45f
             holder.itemView.setOnClickListener {
-                if (location.available) onSelect(location)
+                if (location.available) onSelect(location) else onUnavailable(location)
             }
         }
     }

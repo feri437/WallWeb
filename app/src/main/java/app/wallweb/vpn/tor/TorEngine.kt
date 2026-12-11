@@ -1,0 +1,484 @@
+package app.wallweb.vpn.tor
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.IBinder
+import android.util.Log
+import app.wallweb.vpn.Config
+import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.R
+import app.wallweb.vpn.vpn.TunnelProbe
+import app.wallweb.vpn.vpn.TunnelProber
+import net.freehaven.tor.control.RawEventListener
+import net.freehaven.tor.control.TorControlConnection
+import org.torproject.jni.TorService
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Tor route engine (phase 3): vendored TorService/jtorctl (tor-android
+ * 0.4.9.18.1, BSD-3) running libtor.so in-process + IPtProxy pluggable
+ * transports + Moat-fetched bridges. Tor exposes SOCKS5 on
+ * 127.0.0.1:[Config.TOR_SOCKS_PORT]; the service's Tun2Socks forwards the
+ * TUN there in Tor mode (TCP only, DNS via Tor DNSPort, no Iran bypass).
+ *
+ * Connect flow, all bounded by the caller's budget:
+ * bridges (cached, else Moat fetch) -> start PT -> write torrc -> bind
+ * TorService (starts with DisableNetwork 1) -> control connection ->
+ * exit-country SETCONF -> DisableNetwork 0 -> bootstrap % polling ->
+ * HTTPS proof through Tor SOCKS. Transports are tried in Moat order;
+ * if cached bridges all fail, one refetch + retry when budget remains.
+ *
+ * Tor globals are process-wide: stop() signals SHUTDOWN and unbinds;
+ * the next bind waits on TorService's runLock for the old thread.
+ */
+class TorEngine(private val context: Context) {
+
+    /** Progress callback: plain stage + bootstrap percent when known. */
+    fun interface Progress {
+        fun onProgress(stageRes: Int, bootstrapPct: Int?)
+    }
+
+    @Volatile
+    var bootstrapPct: Int = 0
+        private set
+
+    @Volatile
+    var activeTransport: String? = null
+        private set
+
+    @Volatile
+    var exitCountry: String? = null
+        private set
+
+    private var boundService: TorService? = null
+    private var connection: ServiceConnection? = null
+    private var control: TorControlConnection? = null
+    private var ptTransport: String? = null
+    private val circuitEstablished = AtomicBoolean(false)
+
+    val isBound: Boolean get() = boundService != null
+    val isAlive: Boolean get() = boundService != null && control != null
+
+    private val rawListener = RawEventListener { keyword, data ->
+        try {
+            if (keyword == "STATUS_CLIENT" && data != null &&
+                data.contains("CIRCUIT_ESTABLISHED")
+            ) {
+                circuitEstablished.set(true)
+            }
+            if (keyword == "NOTICE" && data != null && data.contains("BOOTSTRAP")) {
+                parseBootstrapPct(data)?.let { bootstrapPct = it }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * Connect Tor within [budgetMs]. Blocking — IO dispatcher.
+     * [exitCountryCode] ISO code or null for Auto. On success Tor stays
+     * running (SOCKS proof in the returned probe); on failure everything
+     * is stopped. Never throws.
+     */
+    fun connect(
+        exitCountryCode: String?,
+        budgetMs: Long,
+        cancelled: AtomicBoolean,
+        progress: Progress,
+    ): TunnelProbe {
+        val deadline = System.currentTimeMillis() + budgetMs
+        exitCountry = exitCountryCode
+        try {
+            if (!corePresent()) {
+                DiagLog.log("tor core missing", "libtor.so not in nativeLibraryDir")
+                return TunnelProbe(success = false)
+            }
+            if (!PtController.available(context)) {
+                DiagLog.log("tor PT core unavailable")
+                return TunnelProbe(success = false)
+            }
+            ensureGeoIp()
+            progress.onProgress(R.string.stage_tor_bridges, null)
+            val initialOptions = bridgeOptions(deadline, cancelled)
+            if (initialOptions.isNullOrEmpty() || cancelled.get()) {
+                DiagLog.log("tor: no bridges available")
+                return TunnelProbe(success = false)
+            }
+            var options: List<BridgeOption> = initialOptions
+            var refetched = false
+            while (true) {
+                val probe = tryOptions(options, exitCountryCode, deadline, cancelled, progress)
+                if (probe.success || cancelled.get()) return probe
+                // Cached bridges may be dead/blocked: refetch once if the
+                // budget still allows a real second attempt.
+                val remaining = deadline - System.currentTimeMillis()
+                if (refetched || remaining < REFETCH_MIN_REMAINING_MS) return probe
+                refetched = true
+                DiagLog.log("tor: all transports failed, refetching bridges")
+                MoatFetcher.invalidateCache(context)
+                progress.onProgress(R.string.stage_tor_bridges, null)
+                val fresh = MoatFetcher.fetch(
+                    context,
+                    minOf(MOAT_FETCH_BUDGET_MS, remaining / 3),
+                )
+                if (fresh.isNullOrEmpty()) return probe
+                options = fresh
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "Tor connect failed", t)
+            DiagLog.log("tor connect failed", t.toString())
+            stop()
+            return TunnelProbe(success = false)
+        }
+    }
+
+    /** Cached bridges if fresh; else Moat fetch; else stale cache. */
+    private fun bridgeOptions(
+        deadlineMs: Long,
+        cancelled: AtomicBoolean,
+    ): List<BridgeOption>? {
+        val cached = MoatFetcher.cached(context)
+        if (cached != null && cached.isFresh) {
+            DiagLog.log(
+                "tor bridges from cache",
+                "ageH=${cached.ageMs / 3_600_000} options=${cached.options.map { it.transport }}",
+            )
+            return cached.options
+        }
+        if (cancelled.get()) return null
+        val remaining = deadlineMs - System.currentTimeMillis()
+        val fetched = MoatFetcher.fetch(
+            context,
+            minOf(MOAT_FETCH_BUDGET_MS, (remaining * 2 / 5).coerceAtLeast(10_000)),
+        )
+        if (!fetched.isNullOrEmpty()) return fetched
+        if (cached != null) {
+            DiagLog.log("tor: Moat fetch failed, using stale cached bridges")
+            return cached.options
+        }
+        return null
+    }
+
+    private fun tryOptions(
+        options: List<BridgeOption>,
+        exitCountryCode: String?,
+        deadlineMs: Long,
+        cancelled: AtomicBoolean,
+        progress: Progress,
+    ): TunnelProbe {
+        val attempts = options.take(MAX_TRANSPORT_ATTEMPTS)
+        for ((index, option) in attempts.withIndex()) {
+            if (cancelled.get()) break
+            val remaining = deadlineMs - System.currentTimeMillis()
+            if (remaining < MIN_ATTEMPT_MS) break
+            // First transport gets the largest share; later ones split rest.
+            val share = if (index == 0 && attempts.size > 1) {
+                maxOf(remaining * 3 / 5, MIN_ATTEMPT_MS)
+            } else {
+                remaining / (attempts.size - index)
+            }
+            val attemptDeadline = minOf(deadlineMs, System.currentTimeMillis() + share)
+            DiagLog.log(
+                "tor trying transport",
+                "transport=${option.transport} source=${option.source} " +
+                    "bridges=${option.lines.size} budgetMs=${attemptDeadline - System.currentTimeMillis()}",
+            )
+            val probe = tryTransport(option, exitCountryCode, attemptDeadline, cancelled, progress)
+            if (probe.success) {
+                activeTransport = option.transport
+                return probe
+            }
+            stop()
+            if (cancelled.get()) break
+        }
+        return TunnelProbe(success = false)
+    }
+
+    private fun tryTransport(
+        option: BridgeOption,
+        exitCountryCode: String?,
+        deadlineMs: Long,
+        cancelled: AtomicBoolean,
+        progress: Progress,
+    ): TunnelProbe {
+        bootstrapPct = 0
+        circuitEstablished.set(false)
+        // 1) Pluggable transport (unless direct).
+        var ptPort = 0
+        if (option.transport != BridgeOption.DIRECT) {
+            ptPort = PtController.start(
+                context, option.transport,
+                snowflakeLine = option.lines.firstOrNull(),
+            )
+            if (ptPort <= 0) {
+                DiagLog.log("tor PT start failed", "transport=${option.transport}")
+                return TunnelProbe(success = false)
+            }
+            ptTransport = option.transport
+        }
+        // 2) torrc (bridge lines only from Moat cache/fetch).
+        writeTorrc(option, ptPort, exitCountryCode)
+        // 3) Bind TorService; it starts tor with DisableNetwork 1.
+        progress.onProgress(R.string.stage_tor_starting, 0)
+        val service = bindTorService(deadlineMs) ?: run {
+            DiagLog.log("tor service bind failed")
+            return TunnelProbe(success = false)
+        }
+        // 4) Wait for the control connection.
+        val conn = awaitControl(service, deadlineMs, cancelled) ?: run {
+            DiagLog.log("tor control connection timeout")
+            return TunnelProbe(success = false)
+        }
+        control = conn
+        try {
+            conn.addRawEventListener(rawListener)
+            conn.setEvents(listOf("STATUS_CLIENT", "NOTICE", "WARN"))
+        } catch (t: Throwable) {
+            Log.w(TAG, "tor setEvents failed", t)
+        }
+        // 5) Exit country via SETCONF (also in torrc), then networking on.
+        try {
+            if (exitCountryCode != null) {
+                conn.setConf("ExitNodes", "{${exitCountryCode.lowercase()}}")
+                conn.setConf("StrictNodes", "1")
+            } else {
+                conn.resetConf(listOf("ExitNodes", "StrictNodes"))
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "tor exit-country SETCONF failed", t)
+            DiagLog.log("tor exit SETCONF failed", t.toString())
+        }
+        try {
+            conn.setConf("DisableNetwork", "0")
+        } catch (t: Throwable) {
+            Log.w(TAG, "tor DisableNetwork=0 failed", t)
+            return TunnelProbe(success = false)
+        }
+        // 6) Bootstrap polling with plain progress.
+        progress.onProgress(R.string.stage_tor_bootstrap, 0)
+        var lastReported = -1
+        while (System.currentTimeMillis() < deadlineMs && !cancelled.get()) {
+            val pct = pollBootstrapPct(conn)
+            if (pct != null) bootstrapPct = pct
+            if (bootstrapPct != lastReported) {
+                lastReported = bootstrapPct
+                progress.onProgress(R.string.stage_tor_bootstrap, bootstrapPct)
+                DiagLog.log("tor bootstrap", "pct=$bootstrapPct transport=${option.transport}")
+            }
+            if (bootstrapPct >= 100 || circuitEstablished.get()) break
+            Thread.sleep(1_000)
+        }
+        if (cancelled.get()) return TunnelProbe(success = false)
+        if (bootstrapPct < 100 && !circuitEstablished.get()) {
+            DiagLog.log(
+                "tor bootstrap timeout",
+                "pct=$bootstrapPct transport=${option.transport}",
+            )
+            return TunnelProbe(success = false)
+        }
+        bootstrapPct = 100
+        progress.onProgress(R.string.stage_tor_bootstrap, 100)
+        // 7) Real HTTPS proof through Tor SOCKS (exit + ping).
+        val remaining = deadlineMs - System.currentTimeMillis()
+        var probe = TunnelProber.probeOnce(
+            timeoutMs = minOf(25_000L, remaining.coerceAtLeast(5_000)).toInt(),
+            port = Config.TOR_SOCKS_PORT,
+        )
+        var tries = 0
+        while (!probe.success && tries < 2 &&
+            System.currentTimeMillis() < deadlineMs && !cancelled.get()
+        ) {
+            Thread.sleep(2_000)
+            val left = deadlineMs - System.currentTimeMillis()
+            probe = TunnelProber.probeOnce(
+                timeoutMs = minOf(25_000L, left.coerceAtLeast(5_000)).toInt(),
+                port = Config.TOR_SOCKS_PORT,
+            )
+            tries++
+        }
+        if (probe.success) {
+            DiagLog.log(
+                "tor connected",
+                "transport=${option.transport} ping=${probe.latencyMs}ms exit=${probe.exitCountry}",
+            )
+        } else {
+            DiagLog.log("tor SOCKS proof failed", "transport=${option.transport}")
+        }
+        return probe
+    }
+
+    /** Stop Tor + PT. Safe from any thread; never throws. */
+    fun stop() {
+        try {
+            control?.removeRawEventListener(rawListener)
+        } catch (_: Throwable) {
+        }
+        try {
+            control?.shutdownTor("SHUTDOWN")
+        } catch (_: Throwable) {
+        }
+        control = null
+        val conn = connection
+        connection = null
+        boundService = null
+        if (conn != null) {
+            try {
+                context.unbindService(conn)
+            } catch (_: Throwable) {
+            }
+        }
+        ptTransport?.let { PtController.stop(context, it) }
+        ptTransport = null
+        activeTransport = null
+        bootstrapPct = 0
+        circuitEstablished.set(false)
+    }
+
+    fun corePresent(): Boolean =
+        File(context.applicationInfo.nativeLibraryDir, "libtor.so").exists()
+
+    /** Copy bundled GeoIP (res/raw/geoip from tor-android AAR) to files. */
+    private fun ensureGeoIp() {
+        try {
+            val dir = File(context.filesDir, "tor")
+            dir.mkdirs()
+            val dest = File(dir, "geoip")
+            val expected = context.resources.openRawResourceFd(R.raw.geoip)?.use {
+                it.length
+            } ?: -1L
+            if (dest.exists() && expected > 0 && dest.length() == expected) return
+            context.resources.openRawResource(R.raw.geoip).use { input ->
+                dest.outputStream().use { output -> input.copyTo(output) }
+            }
+            DiagLog.log("tor geoip copied", "bytes=${dest.length()}")
+        } catch (t: Throwable) {
+            // ExitNodes needs GeoIP; Auto still works without it.
+            Log.w(TAG, "geoip copy failed", t)
+            DiagLog.log("tor geoip copy failed", t.toString())
+        }
+    }
+
+    private fun writeTorrc(
+        option: BridgeOption,
+        ptPort: Int,
+        exitCountryCode: String?,
+    ) {
+        val geoip = File(context.filesDir, "tor/geoip")
+        val logFile = File(context.filesDir, "tor/tor.log")
+        val lines = mutableListOf(
+            // SOCKSPort/HTTPTunnelPort/DisableNetwork live in the defaults
+            // torrc (TorService.setDefaultProxyPorts) — SOCKSPort lines
+            // accumulate, so they must not be repeated here.
+            "DNSPort 127.0.0.1:${Config.TOR_DNS_PORT}",
+            "AutomapHostsOnResolve 1",
+            "VirtualAddrNetworkIPv4 10.192.0.0/10",
+            "ClientOnly 1",
+            "AvoidDiskWrites 1",
+            "DormantClientTimeout 10 minutes",
+            "DormantCanceledByStartup 1",
+            "SafeLogging 1",
+            "Log notice file ${logFile.absolutePath}",
+        )
+        if (geoip.exists()) lines += "GeoIPFile ${geoip.absolutePath}"
+        if (option.transport == BridgeOption.DIRECT) {
+            lines += "UseBridges 0"
+        } else {
+            lines += "UseBridges 1"
+            lines += "ClientTransportPlugin ${option.transport} socks5 127.0.0.1:$ptPort"
+            option.lines.forEach { lines += "Bridge $it" }
+        }
+        if (exitCountryCode != null) {
+            lines += "ExitNodes {${exitCountryCode.lowercase()}}"
+            lines += "StrictNodes 1"
+        }
+        try {
+            TorService.getTorrc(context).writeText(lines.joinToString("\n") + "\n")
+        } catch (t: Throwable) {
+            Log.e(TAG, "torrc write failed", t)
+            DiagLog.log("torrc write failed", t.toString())
+        }
+    }
+
+    private fun bindTorService(deadlineMs: Long): TorService? {
+        val latch = CountDownLatch(1)
+        var service: TorService? = null
+        val conn = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+                service = (binder as? TorService.LocalBinder)?.service
+                latch.countDown()
+            }
+
+            override fun onServiceDisconnected(name: ComponentName?) {
+                boundService = null
+                control = null
+            }
+        }
+        connection = conn
+        val intent = Intent(context, TorService::class.java)
+        val bound = try {
+            context.bindService(intent, conn, Context.BIND_AUTO_CREATE)
+        } catch (t: Throwable) {
+            Log.e(TAG, "bindService TorService failed", t)
+            false
+        }
+        if (!bound) {
+            connection = null
+            return null
+        }
+        val waitMs = (deadlineMs - System.currentTimeMillis()).coerceIn(1_000, 20_000)
+        try {
+            latch.await(waitMs, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+        }
+        boundService = service
+        return service
+    }
+
+    private fun awaitControl(
+        service: TorService,
+        deadlineMs: Long,
+        cancelled: AtomicBoolean,
+    ): TorControlConnection? {
+        while (System.currentTimeMillis() < deadlineMs && !cancelled.get()) {
+            val conn = try {
+                service.torControlConnection
+            } catch (_: Throwable) {
+                null
+            }
+            if (conn != null) return conn
+            Thread.sleep(500)
+        }
+        return null
+    }
+
+    private fun pollBootstrapPct(conn: TorControlConnection): Int? = try {
+        // "NOTICE BOOTSTRAP PROGRESS=85 TAG=... SUMMARY=\"...\""
+        parseBootstrapPct(conn.getInfo("status/bootstrap-phase"))
+    } catch (_: Throwable) {
+        null
+    }
+
+    companion object {
+        private const val TAG = "TorEngine"
+        private const val MOAT_FETCH_BUDGET_MS = 45_000L
+        private const val MAX_TRANSPORT_ATTEMPTS = 3
+        private const val MIN_ATTEMPT_MS = 20_000L
+        private const val REFETCH_MIN_REMAINING_MS = 60_000L
+
+        fun parseBootstrapPct(text: String?): Int? {
+            if (text == null) return null
+            val match = Regex("""PROGRESS=(\d+)""").find(text) ?: return null
+            return match.groupValues[1].toIntOrNull()?.coerceIn(0, 100)
+        }
+
+        /** Curated exit countries (many Tor exits) + Auto in the UI. */
+        val EXIT_COUNTRIES = listOf(
+            "DE", "NL", "SE", "CH", "FR", "US", "CA", "JP",
+            "GB", "AT", "FI", "NO", "DK", "PL", "CZ", "RO",
+        )
+    }
+}

@@ -305,6 +305,14 @@ class HomeFragment : Fragment() {
             suggestionButton.setOnClickListener {
                 when (bestId) {
                     "byedpi" -> Prefs.byeDpiEnabled = true
+                    "tor" -> {
+                        Prefs.byeDpiEnabled = false
+                        Prefs.selectedLocationId = "tor"
+                    }
+                    "openvpn_vpngate" -> {
+                        Prefs.byeDpiEnabled = false
+                        Prefs.selectedLocationId = "vpngate"
+                    }
                     "gool" -> {
                         Prefs.byeDpiEnabled = false
                         Prefs.selectedLocationId = "foreign"
@@ -411,6 +419,15 @@ class HomeFragment : Fragment() {
                                 )
                                 info.stage == app.wallweb.vpn.ConnectStage.BYEDPI_PROBING ->
                                     getString(R.string.byedpi_probing)
+                                info.stage == app.wallweb.vpn.ConnectStage.TOR_BRIDGES ->
+                                    getString(R.string.stage_tor_bridges)
+                                info.stage == app.wallweb.vpn.ConnectStage.TOR_STARTING ->
+                                    getString(R.string.stage_tor_starting)
+                                info.stage == app.wallweb.vpn.ConnectStage.TOR_BOOTSTRAP ->
+                                    getString(
+                                        R.string.stage_tor_bootstrap,
+                                        info.torBootstrapPct ?: 0,
+                                    )
                                 info.stage == app.wallweb.vpn.ConnectStage.AWAITING_CHOICE ->
                                     getString(R.string.stage_awaiting_choice)
                                 info.stage == app.wallweb.vpn.ConnectStage.FINDING_BEST ->

@@ -54,14 +54,18 @@ data class VpnGateCountry(
     val flag: String get() = flagEmoji(countryShort)
     val bestPingMs: Long get() = servers.minOfOrNull { it.pingMs } ?: Long.MAX_VALUE
 
-    /** Best server: prefer UDP, then lowest ping, then highest speed/score. */
-    val bestServer: VpnGateServer?
+    /** Servers best-first: prefer UDP, then lowest ping, then speed/score. */
+    val sortedServers: List<VpnGateServer>
         get() = servers.sortedWith(
             compareByDescending<VpnGateServer> { it.usesUdp }
                 .thenBy { it.pingMs }
                 .thenByDescending { it.speedBps }
                 .thenByDescending { it.score }
-        ).firstOrNull()
+        )
+
+    /** Best server: prefer UDP, then lowest ping, then highest speed/score. */
+    val bestServer: VpnGateServer?
+        get() = sortedServers.firstOrNull()
 
     companion object {
         fun flagEmoji(countryShort: String): String {

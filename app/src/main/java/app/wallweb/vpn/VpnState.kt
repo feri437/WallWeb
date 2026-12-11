@@ -6,7 +6,10 @@ import kotlinx.coroutines.flow.StateFlow
 enum class ConnectionState { DISCONNECTED, CONNECTING, CONNECTED }
 
 /** Plain-words stage shown while connecting. */
-enum class ConnectStage { FINDING_BEST, CONNECTING, BYEDPI_PROBING, TRYING_ROUTE, FALLBACK, AWAITING_CHOICE, NONE }
+enum class ConnectStage {
+    FINDING_BEST, CONNECTING, BYEDPI_PROBING, TRYING_ROUTE, FALLBACK,
+    AWAITING_CHOICE, TOR_BRIDGES, TOR_STARTING, TOR_BOOTSTRAP, NONE,
+}
 
 /** One tested method/route shown to the user with its ping. */
 data class RouteProbeUi(
@@ -43,6 +46,8 @@ data class ConnectionInfo(
     /** True when connected in lightweight DNS-only mode (no full tunnel). */
     val dnsOnly: Boolean = false,
     val dnsServiceName: String? = null,
+    /** Tor bootstrap percent while connecting via Tor, else null. */
+    val torBootstrapPct: Int? = null,
     /** Methods tested during this connect, with pings (winner marked). */
     val probeResults: List<RouteProbeUi> = emptyList(),
     /** True while waiting for the user to pick a tested method. */
@@ -65,7 +70,7 @@ object VpnState {
                 upBps = 0, downBps = 0,
                 attemptMethodRes = null, attemptIndex = 0, attemptTotal = 0,
                 exitCountry = null, dnsOnly = false, dnsServiceName = null,
-                awaitingChoice = false,
+                awaitingChoice = false, torBootstrapPct = null,
             )
         }
     }

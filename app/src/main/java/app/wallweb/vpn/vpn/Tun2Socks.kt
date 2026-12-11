@@ -37,6 +37,14 @@ class Tun2Socks(
     private val proxyPort: Int,
     /** Smart routing: destinations matching this go direct, not via SOCKS. */
     private val directBypass: (InetAddress) -> Boolean = { false },
+    /**
+     * Tor mode: Tor SOCKS5 is TCP-only. Non-DNS UDP is dropped immediately
+     * (QUIC/apps fall back to TCP) instead of attempting UDP ASSOCIATE,
+     * and DNS goes to Tor's DNSPort on loopback ([dnsUdpPort]) so queries
+     * resolve through Tor, never leaking to a clearnet resolver.
+     */
+    private val udpDropNonDns: Boolean = false,
+    private val dnsUdpPort: Int? = null,
 ) {
     val bytesUp = AtomicLong(0)    // client -> internet payload
     val bytesDown = AtomicLong(0)  // internet -> client payload
@@ -189,6 +197,12 @@ class Tun2Socks(
         var flow = tcpFlows[key]
 
         if (isSyn && !isAck) {
+            if (dnsUdpPort != null && dstPort == 53) {
+                // Tor mode: DNS is UDP via Tor DNSPort; TCP DNS to the
+                // placeholder resolver cannot work through Tor SOCKS.
+                sendRst(srcIp, srcPort, dstIp, dstPort, seq + 1)
+                return
+            }
             if (flow != null) {
                 // Retransmitted SYN: resend SYN-ACK if already established.
                 if (flow.established) sendTcp(flow, FLAG_SYN or FLAG_ACK, null, withMss = true, seqOverride = flow.serverSeqNext - 1)
@@ -447,8 +461,18 @@ class Tun2Socks(
         val key = FlowKey(srcIp, srcPort, dstIp, dstPort)
 
         if (dstPort == 53) {
-            // DNS over TCP through SOCKS5: reliable even if UDP relay is weak.
-            safeExecute { dnsOverTcp(key, payload) }
+            if (dnsUdpPort != null) {
+                // Tor mode: DNS via Tor DNSPort (resolves through Tor).
+                safeExecute { dnsViaTor(key, payload) }
+            } else {
+                // DNS over TCP through SOCKS5: reliable even if UDP relay is weak.
+                safeExecute { dnsOverTcp(key, payload) }
+            }
+            return
+        }
+        if (udpDropNonDns) {
+            // Tor mode: no UDP ASSOCIATE exists; drop so apps fall back
+            // to TCP instead of hanging on a dead relay attempt.
             return
         }
 
@@ -578,6 +602,26 @@ class Tun2Socks(
             }
         } catch (e: Exception) {
             Log.d(TAG, "DNS-over-TCP failed: ${e.message}")
+        }
+    }
+
+    /** Forward one DNS query to Tor's DNSPort (UDP loopback) and reply. */
+    private fun dnsViaTor(key: FlowKey, query: ByteArray) {
+        val port = dnsUdpPort ?: return
+        try {
+            DatagramSocket().use { socket ->
+                socket.soTimeout = 15_000
+                socket.connect(java.net.InetSocketAddress("127.0.0.1", port))
+                socket.send(DatagramPacket(query, query.size))
+                val buffer = ByteArray(65535)
+                val response = DatagramPacket(buffer, buffer.size)
+                socket.receive(response)
+                val payload = buffer.copyOfRange(0, response.length)
+                bytesDown.addAndGet(payload.size.toLong())
+                writeTun(buildUdpPacket(key, payload))
+            }
+        } catch (e: Exception) {
+            Log.d(TAG, "DNS via Tor failed: ${e.message}")
         }
     }
 
