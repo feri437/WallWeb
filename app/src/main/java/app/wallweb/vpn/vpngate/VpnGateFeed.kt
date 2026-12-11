@@ -80,11 +80,14 @@ object VpnGateFeed {
     private const val FEED_URL = "https://www.vpngate.net/api/iphone/"
     private const val CACHE_FILE = "vpngate.csv"
 
+    /** UI-level cap so the list never sits on "Loading…" indefinitely. */
+    const val FETCH_TIMEOUT_MS = 15_000L
+
     /** Fetch fresh feed, cache it, return parsed servers. Blocking — IO dispatcher. */
     fun fetch(context: Context): List<VpnGateServer> {
         val conn = URL(FEED_URL).openConnection() as HttpURLConnection
-        conn.connectTimeout = 20_000
-        conn.readTimeout = 30_000
+        conn.connectTimeout = 8_000
+        conn.readTimeout = 12_000
         conn.setRequestProperty("User-Agent", "WallWeb-Android")
         val text = conn.inputStream.bufferedReader().use { it.readText() }
         val servers = parse(text)

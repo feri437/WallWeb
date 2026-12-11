@@ -14,12 +14,17 @@ import app.wallweb.vpn.WarpMode
  * the core with the candidate's args and measuring a real HTTPS request
  * through its SOCKS5 (latency + quick throughput sample).
  *
- * Policy:
+ * Policy (v0.2.2, after Farham's Outside-Iran hang):
+ * - Every route has a hard per-route budget and the whole connect has an
+ *   overall deadline; nothing probes silently for minutes.
+ * - First success wins immediately. (v0.2.1 kept probing other routes for
+ *   a better score after a success, stopped the working tunnel, then had
+ *   to restart it — slow and could lose the connection entirely.)
  * - Remembered winner for this network (7-day expiry) goes first with a
  *   short budget; if it works, connect immediately.
- * - Otherwise candidates are tried in order; a success with ping below
- *   [AutoBestPolicy.GOOD_ENOUGH_PING_MS] is accepted at once, otherwise
- *   successes are scored (latency-dominated, throughput tie-break).
+ * - Outside Iran: nested routes (--gool, then --mim) get a bounded window;
+ *   if neither produces a foreign exit, fall back to WARP nearest and say
+ *   so plainly instead of hanging on "Finding the best connection…".
  * - Failover: tunnel drop or ping >800 ms for 3 samples -> next candidate.
  * - Manual Settings mode (Auto/WireGuard/MASQUE) always restricts the list.
  */
@@ -35,33 +40,39 @@ data class Candidate(
     val exitLoc: String? = null,
     /** False until the route's core is embedded (OpenVPN: phase 3). */
     val available: Boolean = true,
+    /** Hard budget for this route's probe (first connect incl. registration). */
+    val budgetMs: Long = AutoBestPolicy.CANDIDATE_BUDGET_MS,
+    /** True for nested foreign-exit routes (must prove a non-IR exit). */
+    val foreignExit: Boolean = false,
 )
 
 object Candidates {
     val masqueH3 = Candidate(
         "masque_h3", CandidateKind.MASQUE_H3, R.string.method_masque,
-        listOf("--masque", "--h3"),
+        listOf("--masque", "--h3"), budgetMs = 40_000,
     )
     val masqueH2 = Candidate(
         "masque_h2", CandidateKind.MASQUE_H2, R.string.method_masque,
-        listOf("--masque", "--h2", "--fragment"),
+        listOf("--masque", "--h2", "--fragment"), budgetMs = 40_000,
     )
     val wireGuard = Candidate(
         "wg", CandidateKind.WIREGUARD, R.string.method_wg,
-        listOf("--wg"),
+        listOf("--wg"), budgetMs = 40_000,
     )
     val goolForeign = Candidate(
         "gool", CandidateKind.GOOL_FOREIGN, R.string.method_foreign,
-        listOf("--gool"), exitLoc = "!IR",
+        listOf("--gool"), exitLoc = "!IR", budgetMs = 60_000, foreignExit = true,
     )
     val mimForeign = Candidate(
         "mim", CandidateKind.MIM_FOREIGN, R.string.method_foreign,
-        listOf("--mim"), exitLoc = "!IR",
+        listOf("--mim"), exitLoc = "!IR", budgetMs = 60_000, foreignExit = true,
     )
-    val masqueForeign = Candidate(
-        "masque_foreign", CandidateKind.MASQUE_H3, R.string.method_foreign,
-        listOf("--masque", "--h3"), exitLoc = "!IR",
-    )
+    // NOTE: no plain-MASQUE + --exit-loc '!IR' candidate. --exit-loc only
+    // filters the finished tunnel (checked before SOCKS5 serves, dropped
+    // and retried internally); a plain nearest tunnel from Iran exits in
+    // IR, so that candidate can never pass and just burns its whole budget
+    // in silence -- a big part of the v0.2.1 Outside-Iran hang. Only the
+    // nested routes (--gool/--mim) actually change the exit country.
 
     /** VPN Gate via OpenVPN3 — candidate route once the core lands (phase 3). */
     val openVpnGate = Candidate(
@@ -70,7 +81,7 @@ object Candidates {
     )
 
     val all: List<Candidate> =
-        listOf(masqueH3, masqueH2, wireGuard, goolForeign, mimForeign, masqueForeign, openVpnGate)
+        listOf(masqueH3, masqueH2, wireGuard, goolForeign, mimForeign, openVpnGate)
 
     fun byId(id: String?): Candidate? = all.firstOrNull { it.id == id }
 
@@ -79,8 +90,8 @@ object Candidates {
         if (location == LocationKind.FOREIGN) {
             return when (mode) {
                 WarpMode.WIREGUARD -> listOf(goolForeign)
-                WarpMode.MASQUE -> listOf(mimForeign, masqueForeign)
-                WarpMode.AUTO -> listOf(goolForeign, mimForeign, masqueForeign)
+                WarpMode.MASQUE -> listOf(mimForeign)
+                WarpMode.AUTO -> listOf(goolForeign, mimForeign)
             }
         }
         return when (mode) {
@@ -89,6 +100,15 @@ object Candidates {
             WarpMode.AUTO -> listOf(masqueH3, masqueH2, wireGuard)
         }
     }
+
+    /**
+     * Fallback ladder if the selected location's routes all fail.
+     * Outside Iran falls back to WARP nearest (same manual mode); other
+     * locations already are the nearest routes, so no second ladder.
+     */
+    fun fallbackFor(location: LocationKind, mode: WarpMode): List<Candidate> =
+        if (location == LocationKind.FOREIGN) forSelection(LocationKind.WARP, mode)
+        else emptyList()
 }
 
 data class ProbeResult(
@@ -97,6 +117,8 @@ data class ProbeResult(
     val latencyMs: Long = Long.MAX_VALUE,
     val throughputKbps: Long = 0,
     val exitCountry: String? = null,
+    /** True when this winner came from the fallback ladder. */
+    val fellBack: Boolean = false,
 ) {
     /** Lower is better: latency dominates, throughput breaks ties. */
     val score: Double
@@ -117,11 +139,18 @@ object AutoBestPolicy {
     const val GOOD_ENOUGH_PING_MS: Long = 350
 
     /** Budget for the remembered winner (quick reconnect path). */
-    const val REMEMBERED_BUDGET_MS: Long = 45_000
+    const val REMEMBERED_BUDGET_MS: Long = 30_000
 
-    /** Budget per fresh candidate (first connect incl. registration + scan). */
-    const val CANDIDATE_BUDGET_MS: Long = 90_000
+    /** Default budget per fresh candidate (first connect incl. registration). */
+    const val CANDIDATE_BUDGET_MS: Long = 40_000
 
-    /** Overall cap for one connect attempt across candidates. */
-    const val TOTAL_BUDGET_MS: Long = 300_000
+    /** Overall cap for one connect attempt, fallback ladder included. */
+    const val TOTAL_BUDGET_MS: Long = 180_000
+
+    /**
+     * Outside-Iran primary window: nested routes must prove a foreign exit
+     * within this long, then the WARP-nearest fallback takes over (the
+     * remaining total budget is reserved for it).
+     */
+    const val FOREIGN_PRIMARY_BUDGET_MS: Long = 120_000
 }

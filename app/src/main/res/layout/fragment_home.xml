@@ -67,6 +67,16 @@
             android:textSize="13sp"
             android:visibility="gone" />
 
+        <TextView
+            android:id="@+id/notice_text"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="center"
+            android:textColor="@color/ww_orange"
+            android:textSize="13sp"
+            android:visibility="gone" />
+
         <!-- One obvious connect action. Ring pulses while connecting. -->
         <FrameLayout
             android:layout_width="232dp"

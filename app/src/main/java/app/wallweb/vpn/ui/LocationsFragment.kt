@@ -23,6 +23,7 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Free routes/locations only (flags + ping). No bundled configs, no
@@ -90,36 +91,52 @@ class LocationsFragment : Fragment() {
         }
 
         fun load(fetchFresh: Boolean) {
-            status.visibility = View.VISIBLE
-            status.setText(R.string.vpngate_loading)
-            refresh.isEnabled = false
             val appContext = requireContext().applicationContext
+            refresh.isEnabled = false
             viewLifecycleOwner.lifecycleScope.launch {
-                val servers = withContext(Dispatchers.IO) {
-                    if (fetchFresh) {
-                        runCatching { VpnGateFeed.fetch(appContext) }
-                            .getOrElse {
-                                runCatching { VpnGateFeed.cached(appContext) }
-                                    .getOrDefault(emptyList())
-                            }
-                    } else {
-                        runCatching { VpnGateFeed.cached(appContext) }
-                            .getOrDefault(emptyList())
+                // Cached list first: never stare at "Loading…" if we have one.
+                val cachedServers = withContext(Dispatchers.IO) {
+                    runCatching { VpnGateFeed.cached(appContext) }.getOrDefault(emptyList())
+                }
+                if (cachedServers.isNotEmpty()) {
+                    render(VpnGateFeed.countries(cachedServers))
+                    status.visibility = View.VISIBLE
+                    status.setText(
+                        if (fetchFresh) R.string.vpngate_saved_list else R.string.vpngate_loading
+                    )
+                } else {
+                    status.visibility = View.VISIBLE
+                    status.setText(R.string.vpngate_loading)
+                }
+                // Fresh fetch with a hard UI cap; on timeout/failure keep the
+                // cached list (or a clear error + retry when there is none).
+                val fresh = withTimeoutOrNull(VpnGateFeed.FETCH_TIMEOUT_MS) {
+                    withContext(Dispatchers.IO) {
+                        runCatching { VpnGateFeed.fetch(appContext) }.getOrNull()
                     }
                 }
-                if (servers.isEmpty() && !fetchFresh) {
-                    load(fetchFresh = true)
-                    return@launch
+                if (!isAdded) return@launch
+                when {
+                    !fresh.isNullOrEmpty() -> {
+                        render(VpnGateFeed.countries(fresh))
+                        status.visibility = View.GONE
+                    }
+                    cachedServers.isNotEmpty() -> {
+                        status.visibility = View.VISIBLE
+                        status.setText(R.string.vpngate_saved_list_failed)
+                    }
+                    else -> {
+                        container.removeAllViews()
+                        status.visibility = View.VISIBLE
+                        status.setText(R.string.vpngate_failed_no_cache)
+                    }
                 }
-                render(VpnGateFeed.countries(servers))
-                status.visibility = if (servers.isEmpty()) View.VISIBLE else View.GONE
-                if (servers.isEmpty()) status.setText(R.string.vpngate_failed)
                 refresh.isEnabled = true
             }
         }
 
         refresh.setOnClickListener { load(fetchFresh = true) }
-        load(fetchFresh = false)
+        load(fetchFresh = true)
     }
 
     private class LocationAdapter(

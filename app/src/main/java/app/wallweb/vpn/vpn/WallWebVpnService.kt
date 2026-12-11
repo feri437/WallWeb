@@ -185,6 +185,7 @@ class WallWebVpnService : VpnService() {
         val location = Locations.byId(Prefs.selectedLocationId)
         val mode = Prefs.warpModeEnum
         val candidates = Candidates.forSelection(location.kind, mode)
+        val fallbackCandidates = Candidates.fallbackFor(location.kind, mode)
         activeNetworkKey = networkKey()
         val autoBest = mode == app.wallweb.vpn.WarpMode.AUTO
         VpnState.updateInfo {
@@ -217,10 +218,15 @@ class WallWebVpnService : VpnService() {
                         stopTunnel(userInitiated = false)
                         return@launch
                     }
+                    val byeProbe = withContext(Dispatchers.IO) {
+                        TunnelProber.probeOnce(timeoutMs = 8_000, port = Config.BYEDPI_SOCKS_PORT)
+                    }
                     VpnState.setInfo(
                         ConnectionInfo(
                             methodNameRes = R.string.method_byedpi,
+                            pingMs = byeProbe.latencyMs.takeIf { byeProbe.success },
                             stage = ConnectStage.NONE,
+                            exitCountry = byeProbe.exitCountry,
                         )
                     )
                     VpnState.set(ConnectionState.CONNECTED)
@@ -234,7 +240,9 @@ class WallWebVpnService : VpnService() {
                     it.copy(stage = if (autoBest) ConnectStage.FINDING_BEST else ConnectStage.CONNECTING)
                 }
             }
-            val winner = withContext(Dispatchers.IO) { pickCandidate(candidates, autoBest) }
+            val winner = withContext(Dispatchers.IO) {
+                pickCandidate(candidates, fallbackCandidates, location.kind)
+            }
             if (cancelled.get()) return@launch
             if (winner == null) {
                 Log.w(TAG, "no candidate connected")
@@ -244,7 +252,9 @@ class WallWebVpnService : VpnService() {
                 return@launch
             }
             activeCandidate = winner.candidate
-            Prefs.rememberBest(activeNetworkKey, winner.candidate.id, winner.latencyMs)
+            if (!winner.fellBack) {
+                Prefs.rememberBest(activeNetworkKey, winner.candidate.id, winner.latencyMs)
+            }
             if (!establishTun()) {
                 VpnState.updateInfo { it.copy(errorRes = R.string.error_tun_failed) }
                 stopTunnel(userInitiated = false)
@@ -256,12 +266,16 @@ class WallWebVpnService : VpnService() {
                     pingMs = winner.latencyMs,
                     stage = ConnectStage.NONE,
                     exitCountry = winner.exitCountry,
+                    noticeRes = if (winner.fellBack) R.string.notice_fell_back_nearest else null,
                 )
             )
             VpnState.set(ConnectionState.CONNECTED)
-            DiagLog.log("connected", "method=${winner.candidate.id} ping=${winner.latencyMs}ms")
+            DiagLog.log(
+                "connected",
+                "method=${winner.candidate.id} ping=${winner.latencyMs}ms fellBack=${winner.fellBack}"
+            )
             startForegroundSafe(connected = true)
-            startMonitor(candidates)
+            startMonitor(candidates + fallbackCandidates)
             startStats()
           } catch (e: CancellationException) {
             throw e
@@ -275,61 +289,79 @@ class WallWebVpnService : VpnService() {
     }
 
     /**
-     * Auto-best probing. Runs on IO. Leaves the winning candidate's Aether
-     * process running; stops losers. Null if nothing connected.
+     * Auto-best probing with hard bounds (v0.2.2). Runs on IO. Leaves the
+     * winning candidate's Aether process running; stops losers. Null if
+     * nothing connected within the overall deadline.
+     *
+     * First success wins — no score-comparison probing afterwards.
+     * Outside Iran: nested routes get [AutoBestPolicy.FOREIGN_PRIMARY_BUDGET_MS],
+     * then the WARP-nearest fallback ladder runs with the reserved remainder
+     * of [AutoBestPolicy.TOTAL_BUDGET_MS] and the winner is marked fellBack.
      */
-    private suspend fun pickCandidate(candidates: List<Candidate>, autoBest: Boolean): ProbeResult? {
-        val deadline = System.currentTimeMillis() + AutoBestPolicy.TOTAL_BUDGET_MS
+    private suspend fun pickCandidate(
+        candidates: List<Candidate>,
+        fallbackCandidates: List<Candidate>,
+        locationKind: LocationKind,
+    ): ProbeResult? {
+        val startedAt = System.currentTimeMillis()
+        val totalDeadline = startedAt + AutoBestPolicy.TOTAL_BUDGET_MS
+        val primaryDeadline = if (fallbackCandidates.isEmpty()) totalDeadline
+            else minOf(totalDeadline, startedAt + AutoBestPolicy.FOREIGN_PRIMARY_BUDGET_MS)
+        val attemptTotal = candidates.size + fallbackCandidates.size
+        var attempt = 0
 
-        // Remembered winner first (fast repeat connects).
-        val remembered = Prefs.rememberedBest(activeNetworkKey)
-            ?.let { Candidates.byId(it.candidateId) }
-            ?.takeIf { it in candidates }
-        val ordered = if (remembered != null) {
-            listOf(remembered) + candidates.filter { it != remembered }
-        } else candidates
-
-        var best: ProbeResult? = null
-        for ((index, candidate) in ordered.withIndex()) {
-            if (cancelled.get() || System.currentTimeMillis() > deadline) break
-            val isRemembered = candidate == remembered
-            val budget = when {
-                isRemembered -> AutoBestPolicy.REMEMBERED_BUDGET_MS
-                else -> AutoBestPolicy.CANDIDATE_BUDGET_MS
-            }.coerceAtMost((deadline - System.currentTimeMillis()).coerceAtLeast(5_000))
-
-            val result = tryCandidate(candidate, budget)
-            if (cancelled.get()) {
-                aether.stop()
-                return null
-            }
-            if (!result.success) {
-                aether.stop()
-                if (isRemembered) Prefs.forgetBest(activeNetworkKey)
-                continue
-            }
-
-            // Success: Aether is running with this candidate.
-            val acceptImmediately = !autoBest || isRemembered ||
-                result.latencyMs <= AutoBestPolicy.GOOD_ENOUGH_PING_MS ||
-                index == ordered.lastIndex
-            if (acceptImmediately) {
-                if (best != null && best.score < result.score) {
-                    // Earlier success was better; restart it.
-                    val restarted = tryCandidate(best.candidate, AutoBestPolicy.CANDIDATE_BUDGET_MS)
-                    if (restarted.success) return restarted
+        suspend fun runLadder(
+            ladder: List<Candidate>,
+            deadline: Long,
+            fellBack: Boolean,
+        ): ProbeResult? {
+            // Remembered winner first (fast repeat connects), primary only.
+            val remembered = if (fellBack) null else Prefs.rememberedBest(activeNetworkKey)
+                ?.let { Candidates.byId(it.candidateId) }
+                ?.takeIf { it in ladder }
+            val ordered = if (remembered != null) {
+                listOf(remembered) + ladder.filter { it != remembered }
+            } else ladder
+            for (candidate in ordered) {
+                if (cancelled.get()) return null
+                val remaining = deadline - System.currentTimeMillis()
+                if (remaining < MIN_ROUTE_BUDGET_MS) {
+                    DiagLog.log("route ${candidate.id} skipped", "deadline reached")
+                    break
                 }
-                return result
+                attempt++
+                VpnState.updateInfo {
+                    it.copy(
+                        stage = if (fellBack) ConnectStage.FALLBACK else ConnectStage.TRYING_ROUTE,
+                        attemptMethodRes = candidate.plainNameRes,
+                        attemptIndex = attempt,
+                        attemptTotal = attemptTotal,
+                    )
+                }
+                val budget = minOf(
+                    if (candidate == remembered) AutoBestPolicy.REMEMBERED_BUDGET_MS
+                    else candidate.budgetMs,
+                    remaining,
+                )
+                val result = tryCandidate(candidate, budget)
+                if (cancelled.get()) {
+                    aether.stop()
+                    return null
+                }
+                if (result.success) return result.copy(fellBack = fellBack)
+                aether.stop()
+                if (candidate == remembered) Prefs.forgetBest(activeNetworkKey)
             }
-            // Keep as best-so-far and probe the next candidate for comparison.
-            if (best == null || result.score < best.score) best = result
-            aether.stop()
+            return null
         }
 
-        // All probed: restart the best success, if any.
-        val winner = best ?: return null
-        val restarted = tryCandidate(winner.candidate, AutoBestPolicy.CANDIDATE_BUDGET_MS)
-        return if (restarted.success) restarted else null
+        runLadder(candidates, primaryDeadline, fellBack = false)?.let { return it }
+        if (cancelled.get() || fallbackCandidates.isEmpty()) return null
+        DiagLog.log(
+            "primary routes failed, falling back",
+            "location=$locationKind elapsed=${System.currentTimeMillis() - startedAt}ms"
+        )
+        return runLadder(fallbackCandidates, totalDeadline, fellBack = true)
     }
 
     /** Start Aether with [candidate], wait for proof, measure. IO thread. */
@@ -342,24 +374,27 @@ class WallWebVpnService : VpnService() {
         val probe = TunnelProber.awaitReady(budgetMs, stillAlive = { aether.isRunning }, cancelled)
         if (!probe.success) {
             Log.w(TAG, "candidate ${candidate.id} failed; log tail: ${aether.logTail().takeLast(3)}")
+            DiagLog.log("route ${candidate.id} failed", "core tail=${aether.logTail().takeLast(3)}")
             return ProbeResult(candidate, success = false)
         }
-        // Second sample for a steadier latency + quick throughput.
-        val second = withContext(Dispatchers.IO) { TunnelProber.probeOnce() }
-        val latency = listOf(probe.latencyMs, second.latencyMs)
-            .filter { it != Long.MAX_VALUE }.minOrNull() ?: probe.latencyMs
-        val throughput = withContext(Dispatchers.IO) { TunnelProber.probeThroughputKbps() }
+        if (candidate.foreignExit && probe.exitCountry.equals("IR", ignoreCase = true)) {
+            // --exit-loc should have prevented this; never claim foreign
+            // while the exit is still Iran.
+            DiagLog.log("route ${candidate.id} exit still IR, rejecting")
+            return ProbeResult(candidate, success = false)
+        }
+        // Accept immediately: extra latency/throughput sampling here only
+        // delayed "Connected" (up to ~30s in v0.2.1). Monitor refreshes ping.
         DiagLog.log(
             "route ${candidate.id} connected",
-            "ping=${latency}ms down=${throughput}kbps exit=${probe.exitCountry}"
+            "ping=${probe.latencyMs}ms exit=${probe.exitCountry}"
         )
-        Log.i(TAG, "candidate ${candidate.id} OK ping=${latency}ms down=${throughput}kbps loc=${probe.exitCountry}")
+        Log.i(TAG, "candidate ${candidate.id} OK ping=${probe.latencyMs}ms loc=${probe.exitCountry}")
         return ProbeResult(
             candidate = candidate,
             success = true,
-            latencyMs = latency,
-            throughputKbps = throughput,
-            exitCountry = probe.exitCountry ?: second.exitCountry,
+            latencyMs = probe.latencyMs,
+            exitCountry = probe.exitCountry,
         )
     }
 
@@ -452,9 +487,17 @@ class WallWebVpnService : VpnService() {
         val winner = withContext(Dispatchers.IO) {
             aether.stop()
             var found: ProbeResult? = null
-            for (candidate in rotated) {
+            for ((index, candidate) in rotated.withIndex()) {
                 if (cancelled.get()) break
-                val result = tryCandidate(candidate, AutoBestPolicy.CANDIDATE_BUDGET_MS)
+                VpnState.updateInfo {
+                    it.copy(
+                        stage = ConnectStage.TRYING_ROUTE,
+                        attemptMethodRes = candidate.plainNameRes,
+                        attemptIndex = index + 1,
+                        attemptTotal = rotated.size,
+                    )
+                }
+                val result = tryCandidate(candidate, candidate.budgetMs)
                 if (result.success) {
                     found = result
                     break
@@ -477,6 +520,7 @@ class WallWebVpnService : VpnService() {
                 methodNameRes = winner.candidate.plainNameRes,
                 pingMs = winner.latencyMs,
                 stage = ConnectStage.NONE,
+                attemptMethodRes = null,
                 exitCountry = winner.exitCountry ?: it.exitCountry,
             )
         }
@@ -485,13 +529,28 @@ class WallWebVpnService : VpnService() {
     private fun startStats() {
         statsJob?.cancel()
         statsJob = scope.launch {
+            var lastUp = 0L
+            var lastDown = 0L
+            var lastAt = System.currentTimeMillis()
             while (isActive && !cancelled.get()) {
                 delay(1_000)
                 try {
                     val forwarder = tun2Socks ?: continue
+                    val up = forwarder.bytesUp.get()
+                    val down = forwarder.bytesDown.get()
+                    val now = System.currentTimeMillis()
+                    val elapsedSec = ((now - lastAt) / 1000.0).coerceAtLeast(0.1)
                     VpnState.updateInfo {
-                        it.copy(bytesUp = forwarder.bytesUp.get(), bytesDown = forwarder.bytesDown.get())
+                        it.copy(
+                            bytesUp = up,
+                            bytesDown = down,
+                            upBps = ((up - lastUp).coerceAtLeast(0) / elapsedSec).toLong(),
+                            downBps = ((down - lastDown).coerceAtLeast(0) / elapsedSec).toLong(),
+                        )
                     }
+                    lastUp = up
+                    lastDown = down
+                    lastAt = now
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
@@ -681,5 +740,6 @@ class WallWebVpnService : VpnService() {
         private const val TUN_ADDRESS = "10.10.10.2"
         private const val TUN_MTU = 1400
         private const val MONITOR_INTERVAL_MS = 20_000L
+        private const val MIN_ROUTE_BUDGET_MS = 8_000L
     }
 }

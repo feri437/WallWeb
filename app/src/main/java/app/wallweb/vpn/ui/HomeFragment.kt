@@ -68,6 +68,7 @@ class HomeFragment : Fragment() {
         val progress = view.findViewById<View>(R.id.connect_progress)
         val errorText = view.findViewById<TextView>(R.id.error_text)
         val diagButton = view.findViewById<Button>(R.id.home_diag_button)
+        val noticeText = view.findViewById<TextView>(R.id.notice_text)
         diagButton.setOnClickListener {
             (activity as? MainActivity)?.openDiagnostics()
         }
@@ -119,8 +120,15 @@ class HomeFragment : Fragment() {
                                 )
                             )
                         }
-                        statDown.text = formatBytes(info.bytesDown)
-                        statUp.text = formatBytes(info.bytesUp)
+                        val connected = VpnState.state.value == ConnectionState.CONNECTED
+                        statDown.text = if (connected) formatSpeed(info.downBps) else "—"
+                        statUp.text = if (connected) formatSpeed(info.upBps) else "—"
+                        if (info.noticeRes != null) {
+                            noticeText.setText(info.noticeRes)
+                            noticeText.visibility = View.VISIBLE
+                        } else {
+                            noticeText.visibility = View.GONE
+                        }
                         info.errorRes?.let { errorRes ->
                             errorText.setText(errorRes)
                             errorText.visibility = View.VISIBLE
@@ -131,15 +139,24 @@ class HomeFragment : Fragment() {
                             VpnState.clearError()
                         }
                         if (VpnState.state.value == ConnectionState.CONNECTING) {
-                            statusText.setText(
-                                when (info.stage) {
-                                    app.wallweb.vpn.ConnectStage.FINDING_BEST ->
-                                        R.string.finding_best
-                                    app.wallweb.vpn.ConnectStage.BYEDPI_PROBING ->
-                                        R.string.byedpi_probing
-                                    else -> R.string.status_connecting
-                                }
-                            )
+                            val methodRes = info.attemptMethodRes
+                            statusText.text = when {
+                                info.stage == app.wallweb.vpn.ConnectStage.TRYING_ROUTE &&
+                                    methodRes != null -> getString(
+                                    R.string.stage_trying_route, getString(methodRes),
+                                    info.attemptIndex, info.attemptTotal,
+                                )
+                                info.stage == app.wallweb.vpn.ConnectStage.FALLBACK &&
+                                    methodRes != null -> getString(
+                                    R.string.stage_fallback_route, getString(methodRes),
+                                    info.attemptIndex, info.attemptTotal,
+                                )
+                                info.stage == app.wallweb.vpn.ConnectStage.BYEDPI_PROBING ->
+                                    getString(R.string.byedpi_probing)
+                                info.stage == app.wallweb.vpn.ConnectStage.FINDING_BEST ->
+                                    getString(R.string.finding_best)
+                                else -> getString(R.string.status_connecting)
+                            }
                         }
                     }
                 }
@@ -216,12 +233,11 @@ class HomeFragment : Fragment() {
         super.onDestroyView()
     }
 
-    private fun formatBytes(bytes: Long): String = when {
-        bytes <= 0 -> "—"
-        bytes < 1024 -> "${bytes}B"
-        bytes < 1024 * 1024 -> "${bytes / 1024}KB"
-        bytes < 1024L * 1024 * 1024 -> String.format("%.1fMB", bytes / 1048576.0)
-        else -> String.format("%.2fGB", bytes / 1073741824.0)
+    /** Live speed; 0 shows as 0KB/s once connected (dashes are pre-connect). */
+    private fun formatSpeed(bytesPerSec: Long): String = when {
+        bytesPerSec < 1024 -> "${bytesPerSec}B/s"
+        bytesPerSec < 1024 * 1024 -> "${bytesPerSec / 1024}KB/s"
+        else -> String.format("%.1fMB/s", bytesPerSec / 1048576.0)
     }
 
     private fun startRing(ring: View) {

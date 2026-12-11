@@ -6,7 +6,7 @@ import kotlinx.coroutines.flow.StateFlow
 enum class ConnectionState { DISCONNECTED, CONNECTING, CONNECTED }
 
 /** Plain-words stage shown while connecting. */
-enum class ConnectStage { FINDING_BEST, CONNECTING, BYEDPI_PROBING, NONE }
+enum class ConnectStage { FINDING_BEST, CONNECTING, BYEDPI_PROBING, TRYING_ROUTE, FALLBACK, NONE }
 
 /** Single source of truth for connection state, observed by UI + service. */
 data class ConnectionInfo(
@@ -18,6 +18,15 @@ data class ConnectionInfo(
     val errorRes: Int? = null,
     val bytesUp: Long = 0,
     val bytesDown: Long = 0,
+    /** Live throughput (bytes/sec), updated once a second while connected. */
+    val upBps: Long = 0,
+    val downBps: Long = 0,
+    /** Route currently being tried while connecting (visible progress). */
+    val attemptMethodRes: Int? = null,
+    val attemptIndex: Int = 0,
+    val attemptTotal: Int = 0,
+    /** Plain notice that stays visible (e.g. fell back to WARP nearest). */
+    val noticeRes: Int? = null,
     val exitCountry: String? = null,
     /** True when connected in lightweight DNS-only mode (no full tunnel). */
     val dnsOnly: Boolean = false,
@@ -37,6 +46,8 @@ object VpnState {
             _info.value = _info.value.copy(
                 methodNameRes = null, pingMs = null,
                 stage = ConnectStage.NONE, bytesUp = 0, bytesDown = 0,
+                upBps = 0, downBps = 0,
+                attemptMethodRes = null, attemptIndex = 0, attemptTotal = 0,
                 exitCountry = null, dnsOnly = false, dnsServiceName = null,
             )
         }

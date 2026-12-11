@@ -167,3 +167,56 @@ NOT verified on device: connect path, diagnostics run, light theme —
 Farham phone test is the proof. If it still fails: Settings →
 «عیب‌یابی» → run tests → «اشتراک گزارش» and send the report; or
 Settings → «گزارش خطا» → copy and send.
+
+## v0.2.2 — Outside-Iran hang fix (2026-12-11)
+
+Farham's phone (v0.2.1): no crash; Home stuck on «Finding the best
+connection…» with Location = Outside Iran, stats all «—»; VPN Gate list
+stuck on «Loading server list…». «اوتساید ایران وصل نمیشه برام کلا».
+
+Root causes found in code:
+- Foreign ladder was gool → mim → plain-MASQUE+`--exit-loc '!IR'`, each
+  with a 90 s budget under a 300 s total: up to ~5 min of silent probing.
+  The plain-MASQUE candidate can never pass from Iran (`--exit-loc` only
+  filters the finished tunnel before SOCKS5 serves; nearest exit is IR,
+  so Aether drops/retries internally and SOCKS never answers).
+- After a success with ping >350 ms, auto-best stopped the working
+  tunnel to probe other routes for score, then restarted the winner —
+  extra delay and a chance to lose a working connection.
+- Success path then spent up to ~30 s on a second sample + throughput.
+- `awaitReady` probes could overshoot the route budget by ~10 s each.
+- VPN Gate fetch had 20 s/30 s socket timeouts and no UI cap; cached
+  list was not shown while fetching.
+- Download/Upload showed cumulative bytes, «—» at zero even connected.
+
+Fixes:
+- Per-route hard budgets (nearest 40 s, nested foreign 60 s, remembered
+  winner 30 s); overall connect deadline 180 s. Outside Iran: nested
+  routes (`--gool` → `--mim`, exit verified non-IR) get a 120 s primary
+  window, then automatic fallback to WARP nearest (same manual mode)
+  with the reserved remainder; Home says plainly «خارج از ایران نشد، با
+  نزدیک‌ترین خروجی وصل شدم» / EN equivalent, kept visible while
+  connected. Fallback winner is not remembered as the foreign winner.
+- First success wins immediately; no score probing, no restart, no
+  throughput sample on the connect path. Probes never overshoot budget.
+- Home shows visible stage progress while connecting: «در حال امتحان
+  خروجی خارجی (۱ از ۵)…» / fallback wording with attempt x/y.
+- Stats: Ping from probe + monitor; Download/Upload are live speeds
+  (B/s, KB/s, MB/s, 0 shown) once connected, «—» only pre-connect.
+  ByeDPI connect now measures ping/exit via its own SOCKS port.
+- VPN Gate: cached list renders immediately; fresh fetch capped at
+  15 s UI timeout (socket 8 s/12 s); failure keeps cached list with a
+  note, or a clear error + Refresh retry when no cache exists.
+- Aether flags unchanged (`--gool`/`--mim` + `--exit-loc '!IR'`,
+  `--scan balanced --dual --quick-reconnect`, identity in
+  `filesDir/aether/` never wiped); first connect stays patient
+  (60 s/route for nested registration+scan) but bounded.
+
+APK: `dist/WallWeb.apk` (= `dist/wallweb-v0.2.2-debug.apk`), 18 MB,
+versionCode 4, versionName 0.2.2, minSdk 29, targetSdk 35, debug-signed,
+MD5 `e7fb7734b6ccf4aa87904f205550a399`. Badging + native libs verified.
+NOT verified on device: whether gool/mim actually produce a foreign
+exit on Farham's network — if not, v0.2.2 must fall back to nearest
+within ~2–3 min and say so. Farham test: Auto, WARP nearest, Outside
+Iran (watch stage text + fallback notice), VPN Gate list, stats while
+connected; if anything fails, Settings → «عیب‌یابی» → run → share report.

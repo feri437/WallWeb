@@ -136,4 +136,11 @@
     <string name="error_no_internet">اتصال اینترنت نیست. وای‌فای یا اینترنت سیم‌کارت را چک کن و دوباره تلاش کن.</string>
     <string name="error_core_failed">هسته اتصال روی این گوشی شروع نشد. عیب‌یابی را باز کن و گزارش را بفرست.</string>
     <string name="error_all_routes_failed">هیچ مسیری روی این شبکه وصل نشد. دوباره تلاش کن، حالت اتصال را در تنظیمات عوض کن یا عیب‌یابی را باز کن.</string>
+    <string name="stage_trying_route">در حال امتحان %1$s (%2$d از %3$d)…</string>
+    <string name="stage_fallback_route">خارج از ایران نشد — در حال امتحان %1$s (%2$d از %3$d)…</string>
+    <string name="notice_fell_back_nearest">خارج از ایران نشد، با نزدیک‌ترین خروجی وصل شدی.</string>
+    <string name="error_connect_timeout">اتصال خیلی طول کشید و متوقف شد. اینترنتت را چک کن، دوباره تلاش کن یا عیب‌یابی را باز کن.</string>
+    <string name="vpngate_failed_no_cache">لیست سرورها روی این شبکه گرفته نشد. برای تلاش دوباره «به‌روزرسانی لیست» را بزن.</string>
+    <string name="vpngate_saved_list">آخرین لیست ذخیره‌شده نمایش داده می‌شود — در حال به‌روزرسانی…</string>
+    <string name="vpngate_saved_list_failed">به‌روزرسانی نشد — آخرین لیست ذخیره‌شده نمایش داده می‌شود.</string>
 </resources>

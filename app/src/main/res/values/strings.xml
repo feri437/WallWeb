@@ -136,4 +136,11 @@
     <string name="error_no_internet">No internet connection. Check Wi-Fi or mobile data and try again.</string>
     <string name="error_core_failed">The connection core could not start on this phone. Open Troubleshooting and share the report.</string>
     <string name="error_all_routes_failed">No route connected on this network. Try again, switch the connection mode in Settings, or open Troubleshooting.</string>
+    <string name="stage_trying_route">Trying %1$s (%2$d of %3$d)…</string>
+    <string name="stage_fallback_route">Outside Iran did not connect — trying %1$s (%2$d of %3$d)…</string>
+    <string name="notice_fell_back_nearest">Outside Iran did not connect, so you are connected via the nearest exit instead.</string>
+    <string name="error_connect_timeout">Connecting took too long and was stopped. Check your internet, try again, or open Troubleshooting.</string>
+    <string name="vpngate_failed_no_cache">Could not load the server list on this network. Tap Refresh list to try again.</string>
+    <string name="vpngate_saved_list">Showing the last saved list — refreshing…</string>
+    <string name="vpngate_saved_list_failed">Could not refresh — showing the last saved list.</string>
 </resources>

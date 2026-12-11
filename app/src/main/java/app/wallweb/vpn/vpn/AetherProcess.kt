@@ -154,15 +154,15 @@ data class TunnelProbe(
  */
 object TunnelProber {
 
-    private fun socksProxy(): Proxy =
-        Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", Config.AETHER_SOCKS_PORT))
+    private fun socksProxy(port: Int = Config.AETHER_SOCKS_PORT): Proxy =
+        Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port))
 
     /** Single trace probe. Blocking — call on IO dispatcher. */
-    fun probeOnce(timeoutMs: Int = 12_000): TunnelProbe {
+    fun probeOnce(timeoutMs: Int = 12_000, port: Int = Config.AETHER_SOCKS_PORT): TunnelProbe {
         val started = System.currentTimeMillis()
         return try {
             val conn = URL("https://www.cloudflare.com/cdn-cgi/trace")
-                .openConnection(socksProxy()) as HttpURLConnection
+                .openConnection(socksProxy(port)) as HttpURLConnection
             conn.connectTimeout = timeoutMs
             conn.readTimeout = timeoutMs
             conn.setRequestProperty("User-Agent", "WallWeb-Android")
@@ -221,11 +221,16 @@ object TunnelProber {
     ): TunnelProbe = withContext(Dispatchers.IO) {
         val deadline = System.currentTimeMillis() + budgetMs
         var last = TunnelProbe(success = false)
-        while (System.currentTimeMillis() < deadline && !cancelled.get()) {
+        while (!cancelled.get()) {
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining <= 0) break
             if (!stillAlive()) break
-            last = probeOnce(timeoutMs = 10_000)
+            // Never let one probe overshoot the route budget.
+            last = probeOnce(timeoutMs = minOf(8_000L, remaining).toInt().coerceAtLeast(500))
             if (last.success) return@withContext last
-            delay(1_500)
+            val left = deadline - System.currentTimeMillis()
+            if (left <= 0) break
+            delay(minOf(1_500L, left))
         }
         last
     }
