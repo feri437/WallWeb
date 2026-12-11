@@ -60,6 +60,11 @@ class OpenVpnRoute(
     var disconnectedSinceMs: Long = 0
         private set
 
+    /** RECONNECTING events this session (loop detection). */
+    @Volatile
+    var reconnectCount: Int = 0
+        private set
+
     /** True while the core is renegotiating/reconnecting internally. */
     val isReconnecting: Boolean
         get() = isRunning && !isConnected && everConnected.get()
@@ -82,6 +87,7 @@ class OpenVpnRoute(
         isConnected = false
         lastConnectedAtMs = 0
         disconnectedSinceMs = 0
+        reconnectCount = 0
         everConnected.set(false)
         lastEvent = ""
         val latch = CountDownLatch(1)
@@ -123,7 +129,10 @@ class OpenVpnRoute(
                         if (everConnected.get() && disconnectedSinceMs == 0L) {
                             disconnectedSinceMs = System.currentTimeMillis()
                         }
-                        if (name == "RECONNECTING") isConnected = false
+                        if (name == "RECONNECTING") {
+                            isConnected = false
+                            reconnectCount++
+                        }
                         if (fatal) latch.countDown()
                     }
                 }
@@ -131,7 +140,21 @@ class OpenVpnRoute(
             },
             onLog = { text ->
                 val line = text.trim()
-                if (line.isNotEmpty()) Log.i(TAG, line)
+                if (line.isNotEmpty()) {
+                    Log.i(TAG, line)
+                    // Core reason lines into the diagnostic report:
+                    // v0.3.6 RECONNECTING loop was undiagnosable
+                    // because core log never reached DiagLog.
+                    val low = line.lowercase()
+                    if (listOf(
+                            "push", "route", "ping", "restart", "error",
+                            "auth", "tls", "tun", "mtu", "gateway", "dns",
+                            "reconnect", "timeout", "failed", "options",
+                        ).any { it in low }
+                    ) {
+                        DiagLog.log("openvpn core", line.take(220))
+                    }
+                }
             },
         )
         val created = try {

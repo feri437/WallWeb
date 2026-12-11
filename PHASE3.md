@@ -413,3 +413,65 @@ code 12, minSdk 29, targetSdk 35, debug-signed, 38,719,434 B,
 MD5 `c27cb4d87da0e9605b61f0bb6b839b75`. Badging + native libs +
 assets verified. Phone-only: failover/reconnect behavior, OpenVPN
 AUTH_FAILED rate across 8 servers, gool-classic foreign exit.
+
+## v0.3.7 — foreign exit first (2026-12-11 late)
+
+Farham: «سرور خارجی نیاز دارم ایرانی خوب وصل میشه خارجی نه» +
+«ظاهرشو کامل چک بکن» + «تو ناتیفیکشن سرعتو نشون بده مث v2rayng».
+Field v0.3.6: MASQUE h2 2.9 s/142 ms, Tor obfs4 277 ms, WG 9.5 s —
+all Iranian-exit or Tor; gool verified scan 2072 candidates failed;
+OpenVPN CONNECTED then RECONNECTING, proof exit=IR; learning scores
+all "new" (carrier key "SAMANTEL" vs "SamanTel" orphaned history).
+
+1. **Foreign ladder rebuilt.** gool/mim defaulted to an h3/QUIC outer
+   hop — the carrier that never finds a gateway on SamanTel. Both now
+   `--h2 --fragment` (proven TCP carrier). New `masque_foreign`:
+   plain MASQUE h2 + foreign-exit allowlist, core reconnects gateways
+   until exit is foreign. Foreign primary ladder = mim-h2, gool-h2,
+   masque_foreign, gool-classic, OpenVPN (VPN Gate abroad), Tor;
+   nearest WARP only as fallback with plain notice. Budgets 75 s
+   nested, primary window 660 s, learning ranks proven route first.
+2. **OpenVPN routing root cause**: SoftEther profile has no
+   redirect-gateway/route/ping and server pushes none — TUN had an
+   address but no routes, traffic never entered it (proof exit=IR),
+   plus persist-tun fighting builder rebuild (RECONNECTING loop).
+   prepareConfig now inserts redirect-gateway def1, ping 10,
+   ping-restart 60, tun-mtu 1380, mssfix 1340; strips persist-*.
+   Host guarantees default route + v6 blackhole, logs TUN routes/DNS;
+   core log reason lines reach DiagLog; stability gate (3 s
+   continuous CONNECTED) + TUN byte counters in proof log; monitor
+   treats exit=IR on a foreign server as failure (failover).
+3. **Learning persistence**: carrier key normalized lowercase,
+   sameNetwork case-insensitive (old records match), history commit()
+   not apply(). Default ladder h2 → WG → h3 (h3 no longer burns 40 s
+   first on a fresh network).
+4. **Tor exit country real**: trace loc=T1 replaced via SOCKS lookup
+   (ipapi.co), fallback to picked country; monitor never overwrites
+   with T1. SE exit now displays SE.
+5. **Feed noise**: throttle persisted across restarts (30 min fail
+   backoff / 12 h success, seed counts usable), dead SOCKS ports
+   skipped silently, one summary failure line.
+6. **Notification speed (v2rayNG-style)**: ongoing notification shows
+   ↓/↑ live speed + total traffic, title method + exit country,
+   Persian digits in FA, tap opens app, Disconnect action, updates
+   on the existing 1 s stats loop (3 s battery-constrained).
+7. **Visual pass** (all screens, both themes, FA/EN RTL — code/layout
+   audit, no device render): no hardcoded colors, start/end RTL
+   throughout, touch targets ≥48 dp; fixes: 11sp→12sp small labels
+   (Home stats, Diagnostics, Settings/Diag dynamic rows), light-theme
+   orange #E65100→#C24E00 (contrast 3.79→~4.8), light green darkened,
+   Home speed Persian digits in FA.
+8. **New protocol evaluated, none added**: MS-SSTP = same VPN Gate
+   volunteer servers, needs a from-scratch SSTP client; AmneziaWG
+   WARP exit is anycast-nearest (still IR); Shadowsocks free relays =
+   aggregators/ready configs (his rule: no); Aether Tor-over-WARP
+   needs tor-feature rebuild and duplicates proven direct Tor.
+   Foreign routes now: nested WARP h2, foreign-gateway hunt,
+   gool-classic, VPN Gate OpenVPN, Tor.
+
+APK: `dist/WallWeb.apk` = `dist/wallweb-v0.3.7-debug.apk`, v0.3.7
+code 13, minSdk 29, targetSdk 35, debug-signed, 39,857,485 B,
+MD5 `52b787e01b5bdabced03f98fb6bbf98b`. Badging + native libs +
+assets verified; sim_test ALL PASS (extended). Phone-only: foreign
+ladder on SamanTel (which route lands + exit country), OpenVPN
+traffic through TUN, notification speed, visual check both themes.

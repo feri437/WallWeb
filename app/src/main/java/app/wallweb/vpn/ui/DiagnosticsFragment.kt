@@ -170,7 +170,7 @@ class DiagnosticsFragment : Fragment() {
         row.addView(header)
 
         val tech = TextView(ctx).apply {
-            textSize = 11f
+            textSize = 12f
             setTextIsSelectable(true)
             setTextColor(ContextCompat.getColor(ctx, R.color.ww_text_dim))
             visibility = View.GONE

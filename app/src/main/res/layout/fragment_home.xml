@@ -224,7 +224,7 @@
                     android:layout_height="wrap_content"
                     android:text="@string/stat_ping"
                     android:textColor="@color/ww_text_dim"
-                    android:textSize="11sp" />
+                    android:textSize="12sp" />
             </LinearLayout>
 
             <LinearLayout
@@ -246,7 +246,7 @@
                     android:layout_height="wrap_content"
                     android:text="@string/stat_download"
                     android:textColor="@color/ww_text_dim"
-                    android:textSize="11sp" />
+                    android:textSize="12sp" />
             </LinearLayout>
 
             <LinearLayout
@@ -268,7 +268,7 @@
                     android:layout_height="wrap_content"
                     android:text="@string/stat_upload"
                     android:textColor="@color/ww_text_dim"
-                    android:textSize="11sp" />
+                    android:textSize="12sp" />
             </LinearLayout>
         </LinearLayout>
 

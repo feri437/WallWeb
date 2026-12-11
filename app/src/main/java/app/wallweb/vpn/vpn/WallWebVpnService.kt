@@ -1230,13 +1230,32 @@ class WallWebVpnService : VpnService() {
                 false
             }
             if (connected && !stale(generation)) {
-                // HTTPS proof through the tunnel; routes/DNS may need a
-                // moment to settle after CONNECTED. The proof only
-                // counts while the core still reports CONNECTED and
-                // the exit is not Iran for a foreign server — field
-                // log showed exit=IR for a JP server because the probe
-                // ran during a core RECONNECTING window with the TUN
-                // down, i.e. it measured the real connection.
+                // Stability gate (v0.3.6: CONNECTED -> RECONNECTING
+                // 2 s later, twice): require 3 s of continuous
+                // CONNECTED before proof; a server that loops or
+                // AUTH_FAILEDs on renegotiation is skipped fast
+                // instead of burning proof retries.
+                val stableDeadline = minOf(
+                    deadline, System.currentTimeMillis() + 20_000,
+                )
+                while (!stale(generation) &&
+                    System.currentTimeMillis() < stableDeadline
+                ) {
+                    if (openVpnRoute.lastEvent == "AUTH_FAILED" ||
+                        !openVpnRoute.isRunning
+                    ) break
+                    if (openVpnRoute.isConnected &&
+                        System.currentTimeMillis() -
+                        openVpnRoute.lastConnectedAtMs >= 3_000
+                    ) break
+                    Thread.sleep(250)
+                }
+                // HTTPS proof through the tunnel (app is inside this
+                // TUN; default route now guaranteed by prepareConfig
+                // redirect-gateway + host safety net). Proof counts
+                // only while CONNECTED, exit != IR for a foreign
+                // server, and TUN byte counters actually move.
+                val statsBefore = openVpnRoute.stats()
                 var probe = TunnelProber.probeDirect(timeoutMs = 8_000)
                 var tries = 0
                 fun proofValid(p: TunnelProbe): Boolean =
@@ -1272,10 +1291,14 @@ class WallWebVpnService : VpnService() {
                         connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
                     )
                 }
+                val statsAfter = openVpnRoute.stats()
                 DiagLog.log(
                     "openvpn connected but HTTPS proof failed",
                     "host=${server.hostName} exit=${probe.exitCountry} " +
-                        "coreConnected=${openVpnRoute.isConnected}",
+                        "coreConnected=${openVpnRoute.isConnected} " +
+                        "reconnects=${openVpnRoute.reconnectCount} " +
+                        "tunIn=${(statsAfter?.tunBytesIn ?: 0) - (statsBefore?.tunBytesIn ?: 0)} " +
+                        "tunOut=${(statsAfter?.tunBytesOut ?: 0) - (statsBefore?.tunBytesOut ?: 0)}",
                 )
             }
             val authFailed = openVpnRoute.lastEvent == "AUTH_FAILED"
@@ -1561,10 +1584,23 @@ class WallWebVpnService : VpnService() {
                     }
                 }
                 if (cancelled.get()) break
-                if (probe.success) {
+                // OpenVPN proof must stay foreign: exit=IR means
+                // traffic escaped the tunnel (v0.3.6 routing bug) —
+                // count it as failure so failover kicks in.
+                val openVpnEscaped = activeKind ==
+                    CandidateKind.OPENVPN_VPNGATE && probe.success &&
+                    probe.exitCountry.equals("IR", ignoreCase = true) &&
+                    openVpnRoute.server?.countryShort != "IR"
+                if (probe.success && !openVpnEscaped) {
                     failures = 0
                     VpnState.updateInfo {
-                        it.copy(pingMs = probe.latencyMs, exitCountry = probe.exitCountry ?: it.exitCountry)
+                        it.copy(
+                            pingMs = probe.latencyMs,
+                            // Tor trace loc=T1 is not a country.
+                            exitCountry = probe.exitCountry
+                                ?.takeUnless { c -> c == "T1" }
+                                ?: it.exitCountry,
+                        )
                     }
                     // Hysteresis: very bad ping counts double, good ping
                     // resets, middling ping only decays the counter. Tor
@@ -1838,6 +1874,16 @@ class WallWebVpnService : VpnService() {
                     lastUp = up
                     lastDown = down
                     lastAt = now
+                    // v2rayNG-style persistent notification with live
+                    // speed (Farham's request). Loop cadence is 1 s
+                    // (3 s battery-constrained) — no extra wakeups.
+                    if (VpnState.state.value == ConnectionState.CONNECTED) {
+                        updateSpeedNotification(
+                            upBps = VpnState.info.value.upBps,
+                            downBps = VpnState.info.value.downBps,
+                            totalUp = up, totalDown = down,
+                        )
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
@@ -2010,7 +2056,73 @@ class WallWebVpnService : VpnService() {
 
     // ------------------------------------------------------------- helpers
 
-    private fun buildNotification(connected: Boolean, dnsOnly: Boolean = false): Notification {
+    private fun faDigits(text: String): String {
+        val lang = try {
+            resources.configuration.locales[0].language
+        } catch (_: Throwable) {
+            ""
+        }
+        if (lang != "fa") return text
+        val fa = "۰۱۲۳۴۵۶۷۸۹"
+        return text.map { c -> if (c in '0'..'9') fa[c - '0'] else c }
+            .joinToString("")
+    }
+
+    private fun formatSpeed(bytesPerSec: Long): String = faDigits(
+        when {
+            bytesPerSec < 1024 -> "${bytesPerSec}B/s"
+            bytesPerSec < 1024 * 1024 -> "${bytesPerSec / 1024}KB/s"
+            else -> String.format(
+                java.util.Locale.US, "%.1fMB/s", bytesPerSec / 1048576.0,
+            )
+        },
+    )
+
+    private fun formatBytes(bytes: Long): String = faDigits(
+        when {
+            bytes < 1024 -> "${bytes}B"
+            bytes < 1024 * 1024 -> "${bytes / 1024}KB"
+            bytes < 1024L * 1024 * 1024 -> String.format(
+                java.util.Locale.US, "%.1fMB", bytes / 1048576.0,
+            )
+            else -> String.format(
+                java.util.Locale.US, "%.2fGB", bytes / 1073741824.0,
+            )
+        },
+    )
+
+    /** Refresh the ongoing notification with live speed + totals. */
+    private fun updateSpeedNotification(
+        upBps: Long, downBps: Long, totalUp: Long, totalDown: Long,
+    ) {
+        try {
+            val info = VpnState.info.value
+            val method = info.methodNameRes?.let {
+                try { getString(it) } catch (_: Throwable) { null }
+            }
+            val exit = info.exitCountry?.takeUnless { it == "T1" }
+            val title = listOfNotNull(
+                getString(R.string.app_name), method, exit,
+            ).joinToString(" • ")
+            val text = "↓ ${formatSpeed(downBps)}  ↑ ${formatSpeed(upBps)}" +
+                "  •  ${formatBytes(totalDown + totalUp)}"
+            val manager = getSystemService(NotificationManager::class.java)
+            manager?.notify(
+                NOTIF_ID,
+                buildNotification(
+                    connected = true, titleOverride = title, textOverride = text,
+                ),
+            )
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun buildNotification(
+        connected: Boolean,
+        dnsOnly: Boolean = false,
+        titleOverride: String? = null,
+        textOverride: String? = null,
+    ): Notification {
         val manager = getSystemService(NotificationManager::class.java)
         if (manager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
@@ -2031,9 +2143,9 @@ class WallWebVpnService : VpnService() {
             PendingIntent.FLAG_IMMUTABLE,
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(getString(R.string.app_name))
+            .setContentTitle(titleOverride ?: getString(R.string.app_name))
             .setContentText(
-                getString(
+                textOverride ?: getString(
                     when {
                         connected && dnsOnly -> R.string.notif_dns_connected
                         connected -> R.string.notif_connected
@@ -2041,6 +2153,8 @@ class WallWebVpnService : VpnService() {
                     }
                 )
             )
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
             .setSmallIcon(R.drawable.ic_power)
             .setContentIntent(openIntent)
             .addAction(0, getString(R.string.disconnect), stopIntent)

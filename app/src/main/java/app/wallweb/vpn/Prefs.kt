@@ -185,7 +185,7 @@ object Prefs {
                 .put("ping", r.pingMs).put("dur", r.connectDurationMs)
                 .put("at", r.atMs).put("bucket", r.timeBucket))
         }
-        prefs.edit().putString(KEY_HISTORY, array.toString()).apply()
+        prefs.edit().putString(KEY_HISTORY, array.toString()).commit()
     }
 
     private fun saveFailures(records: List<FailureRecord>) {
@@ -196,7 +196,7 @@ object Prefs {
                 .put("loc", r.locationId).put("at", r.atMs)
                 .put("bucket", r.timeBucket))
         }
-        prefs.edit().putString(KEY_FAILURES, array.toString()).apply()
+        prefs.edit().putString(KEY_FAILURES, array.toString()).commit()
     }
 
     /** Keys that should count as "this network" (SSID key + legacy wifi). */
@@ -204,7 +204,11 @@ object Prefs {
         if (networkKey.startsWith("wifi:")) listOf(networkKey, "wifi") else listOf(networkKey)
 
     private fun sameNetwork(recordKey: String, networkKey: String): Boolean =
-        recordKey in legacyKeys(networkKey) ||
+        // Case-insensitive: pre-v0.3.7 records keyed the carrier with
+        // whatever casing Android reported ("cell:SAMANTEL" vs
+        // "cell:SamanTel") — they are the same network.
+        recordKey.equals(networkKey, ignoreCase = true) ||
+            legacyKeys(networkKey).any { recordKey.equals(it, ignoreCase = true) } ||
             (networkKey == "wifi" && recordKey.startsWith("wifi:"))
 
     /**

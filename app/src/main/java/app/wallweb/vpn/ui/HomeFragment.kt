@@ -531,11 +531,25 @@ class HomeFragment : Fragment() {
         super.onDestroyView()
     }
 
-    /** Live speed; 0 shows as 0KB/s once connected (dashes are pre-connect). */
-    private fun formatSpeed(bytesPerSec: Long): String = when {
-        bytesPerSec < 1024 -> "${bytesPerSec}B/s"
-        bytesPerSec < 1024 * 1024 -> "${bytesPerSec / 1024}KB/s"
-        else -> String.format("%.1fMB/s", bytesPerSec / 1048576.0)
+    /** Live speed; 0 shows as 0KB/s once connected (dashes are pre-connect).
+     *  Persian digits in FA locale, matching the notification. */
+    private fun formatSpeed(bytesPerSec: Long): String {
+        val raw = when {
+            bytesPerSec < 1024 -> "${bytesPerSec}B/s"
+            bytesPerSec < 1024 * 1024 -> "${bytesPerSec / 1024}KB/s"
+            else -> String.format(
+                java.util.Locale.US, "%.1fMB/s", bytesPerSec / 1048576.0,
+            )
+        }
+        val lang = try {
+            resources.configuration.locales[0].language
+        } catch (_: Throwable) {
+            ""
+        }
+        if (lang != "fa") return raw
+        val fa = "۰۱۲۳۴۵۶۷۸۹"
+        return raw.map { c -> if (c in '0'..'9') fa[c - '0'] else c }
+            .joinToString("")
     }
 
     private fun startRing(ring: View) {

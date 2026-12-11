@@ -140,22 +140,49 @@ class OpenVpnEngine(private val host: Host) {
          * algorithms so CBC is accepted instead of stripped/rewritten.
          */
         fun prepareConfig(configText: String): String {
-            // Normalize (field log v0.3.5: TCP servers AUTH_FAILED in
-            // ~2 s): drop every commented/active auth-user-pass line
-            // wherever it sits, then insert exactly one active
-            // directive BEFORE the inline <ca>/<cert>/<key> blocks, so
-            // no parser position quirk can make the profile autologin
-            // and skip sending vpn/vpn. CRLF from the feed -> LF.
+            // Normalize. Field evidence:
+            // - v0.3.5: TCP servers AUTH_FAILED (autologin profile).
+            // - v0.3.6: CONNECTED then RECONNECTING 2 s later, HTTPS
+            //   proof exit=IR. The SoftEther-generated profile has NO
+            //   redirect-gateway/route/ping directives at all, and the
+            //   server does not push them either — so the TUN was
+            //   established with an address but NO routes and traffic
+            //   never entered the tunnel. It also ships persist-tun,
+            //   which fights the Android builder rebuild
+            //   (tunPersist=false) on every core reconnect.
+            // Fix: strip auth-user-pass/persist-*/resolv-retry wherever
+            // they sit, then insert our own directives BEFORE the
+            // inline <ca>/<cert>/<key> blocks:
+            //   auth-user-pass        -> send vpn/vpn
+            //   redirect-gateway def1 -> reroute default via TUN
+            //   ping/ping-restart     -> keepalive, dead-peer detect
+            //   tun-mtu/mssfix        -> survive mobile MTU
+            // CRLF from the feed -> LF.
+            val strip = listOf(
+                "auth-user-pass", "persist-tun", "persist-key",
+                "resolv-retry", "redirect-gateway", "ping ",
+                "ping-restart", "keepalive", "tun-mtu", "mssfix",
+            )
             val lines = configText.replace("\r\n", "\n").lines()
-                .filterNot {
-                    it.trim().trimStart('#', ';', ' ')
-                        .startsWith("auth-user-pass")
+                .filterNot { line ->
+                    val t = line.trim().trimStart('#', ';', ' ')
+                    strip.any { t.startsWith(it) }
                 }
             val insertAt = lines.indexOfFirst {
                 it.trim().startsWith("<ca>") || it.trim().startsWith("<cert>")
             }.let { if (it < 0) lines.size else it }
             val out = lines.toMutableList()
-            out.add(insertAt, "auth-user-pass")
+            out.addAll(
+                insertAt,
+                listOf(
+                    "auth-user-pass",
+                    "redirect-gateway def1",
+                    "ping 10",
+                    "ping-restart 60",
+                    "tun-mtu 1380",
+                    "mssfix 1340",
+                ),
+            )
             return out.joinToString("\n").trimEnd() + "\n"
         }
     }
@@ -188,6 +215,9 @@ class VpnServiceOpenVpnHost(
     private var builder: VpnService.Builder? = null
     private var dnsServers: List<String> = emptyList()
     private var sawAddress = false
+    private var sawDefaultRoute = false
+    private var sawV6Address = false
+    private val routeLog = mutableListOf<String>()
 
     override fun onEvent(name: String, info: String, error: Boolean, fatal: Boolean) =
         onEvent.invoke(name, info, error, fatal)
@@ -200,6 +230,9 @@ class VpnServiceOpenVpnHost(
             .setBlocking(true)
         dnsServers = emptyList()
         sawAddress = false
+        sawDefaultRoute = false
+        sawV6Address = false
+        routeLog.clear()
         // No addDisallowedApplication here: protect() guards the transport
         // socket, and the app must be able to probe through the tunnel
         // (see class doc).
@@ -216,6 +249,8 @@ class VpnServiceOpenVpnHost(
     ): Boolean = try {
         builder?.addAddress(address, prefixLength)
         sawAddress = true
+        if (ipv6) sawV6Address = true
+        routeLog += "addr $address/$prefixLength"
         true
     } catch (e: Exception) {
         Log.w(TAG, "addAddress $address/$prefixLength failed", e)
@@ -223,8 +258,12 @@ class VpnServiceOpenVpnHost(
     }
 
     override fun tunRerouteGw(ipv4: Boolean, ipv6: Boolean): Boolean = try {
-        if (ipv4) builder?.addRoute("0.0.0.0", 0)
+        if (ipv4) {
+            builder?.addRoute("0.0.0.0", 0)
+            sawDefaultRoute = true
+        }
         if (ipv6) builder?.addRoute("::", 0)
+        routeLog += "rerouteGw v4=$ipv4 v6=$ipv6"
         true
     } catch (e: Exception) {
         Log.w(TAG, "rerouteGw failed", e)
@@ -234,6 +273,9 @@ class VpnServiceOpenVpnHost(
     override fun tunAddRoute(address: String, prefixLength: Int, ipv6: Boolean): Boolean =
         try {
             builder?.addRoute(address, prefixLength)
+            // redirect-gateway def1 arrives as 0.0.0.0/1 + 128.0.0.0/1.
+            if (!ipv6 && prefixLength <= 1) sawDefaultRoute = true
+            routeLog += "route $address/$prefixLength"
             true
         } catch (e: Exception) {
             Log.w(TAG, "addRoute $address/$prefixLength failed", e)
@@ -293,7 +335,33 @@ class VpnServiceOpenVpnHost(
     override fun tunEstablish(): Int {
         val b = builder ?: return -1
         if (!sawAddress) return -1
+        // Safety net (v0.3.6 field log: TUN up, no routes, proof
+        // exit=IR): if neither the profile nor the server produced a
+        // default route, add it ourselves — a VPN TUN without a
+        // default route silently carries nothing.
+        if (!sawDefaultRoute) {
+            try {
+                b.addRoute("0.0.0.0", 0)
+                routeLog += "route 0.0.0.0/0 (added by app)"
+            } catch (e: Exception) {
+                Log.w(TAG, "fallback addRoute failed", e)
+            }
+        }
+        if (!sawV6Address) {
+            // v4-only tunnel: blackhole IPv6 into the TUN so apps do
+            // not leak/hang on IPv6 outside the VPN.
+            try {
+                b.addAddress("fd00::2", 128)
+                b.addRoute("::", 0)
+                routeLog += "v6 blackhole"
+            } catch (_: Exception) {
+            }
+        }
         val dns = dnsServers.ifEmpty { fallbackDns }
+        app.wallweb.vpn.DiagLog.log(
+            "openvpn tun",
+            routeLog.joinToString(" ") + " dns=$dns",
+        )
         for (server in dns) {
             try {
                 b.addDnsServer(server)

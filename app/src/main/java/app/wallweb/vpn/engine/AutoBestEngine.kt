@@ -72,29 +72,46 @@ object Candidates {
         "wg", CandidateKind.WIREGUARD, R.string.method_wg,
         listOf("--wg"), budgetMs = 60_000,
     )
-    val goolForeign = Candidate(
-        "gool", CandidateKind.GOOL_FOREIGN, R.string.method_foreign,
-        listOf("--gool"), exitLoc = "!IR", budgetMs = 120_000, foreignExit = true,
-        scanMode = "verified",
-    )
+    // Foreign-exit routes (Farham 2026-12-11: «سرور خارجی نیاز دارم
+    // ایرانی خوب وصل میشه خارجی نه»). Field evidence: QUIC/h3 scans
+    // never find a gateway on SamanTel (2072 candidates, 120 s, fail)
+    // while MASQUE h2/TCP connects in ~3 s and WG in ~10 s. gool/mim
+    // default to an h3 outer hop — that was the foreign-exit failure.
+    // Both now run their outer hop over h2/TCP with ClientHello
+    // fragmentation, the exact carrier proven on his network.
     val mimForeign = Candidate(
         "mim", CandidateKind.MIM_FOREIGN, R.string.method_foreign,
-        listOf("--mim"), exitLoc = "!IR", budgetMs = 120_000, foreignExit = true,
-        scanMode = "verified",
+        listOf("--mim", "--h2", "--fragment"), exitLoc = "!IR",
+        budgetMs = 75_000, foreignExit = true, scanMode = "verified",
     )
-    /** WireGuard-in-WireGuard nested route: third foreign-exit chance
-     *  when gool (WG-in-MASQUE) and mim (MASQUE-in-MASQUE) both fail. */
+    val goolForeign = Candidate(
+        "gool", CandidateKind.GOOL_FOREIGN, R.string.method_foreign,
+        listOf("--gool", "--h2", "--fragment"), exitLoc = "!IR",
+        budgetMs = 75_000, foreignExit = true, scanMode = "verified",
+    )
+    /**
+     * Plain MASQUE h2 with a foreign-exit allowlist: the core checks
+     * the finished tunnel's exit country before serving SOCKS and
+     * reconnects to another gateway when the exit is not wanted, so
+     * this hunts for a gateway whose WARP exit is already foreign —
+     * no nesting, full speed when it lands.
+     */
+    val masqueForeign = Candidate(
+        "masque_foreign", CandidateKind.MASQUE_H2, R.string.method_foreign,
+        listOf("--masque", "--h2", "--fragment"),
+        exitLoc = "DE,NL,GB,FR,SE,FI,PL,CZ,AT,CH,BE,DK,NO,IE,ES,IT,PT,GR,HU,RO,BG,HR,SK,SI,EE,LV,LT,LU,IS,CA,US,JP,KR,SG,AU",
+        budgetMs = 75_000, foreignExit = true, scanMode = "verified",
+    )
+    /** WireGuard-in-WireGuard nested route (WG carrier proven). */
     val goolClassicForeign = Candidate(
         "gool_classic", CandidateKind.GOOL_FOREIGN, R.string.method_foreign,
-        listOf("--gool-classic"), exitLoc = "!IR", budgetMs = 120_000,
+        listOf("--gool-classic"), exitLoc = "!IR", budgetMs = 75_000,
         foreignExit = true, scanMode = "verified",
     )
-    // NOTE: no plain-MASQUE + --exit-loc '!IR' candidate. --exit-loc only
-    // filters the finished tunnel (checked before SOCKS5 serves, dropped
-    // and retried internally); a plain nearest tunnel from Iran exits in
-    // IR, so that candidate can never pass and just burns its whole budget
-    // in silence -- a big part of the v0.2.1 Outside-Iran hang. Only the
-    // nested routes (--gool/--mim) actually change the exit country.
+    // NOTE: masqueForeign is a bounded gateway hunt (75 s, verified
+    // scan, allowlist), not the v0.2.1 unbounded plain+exit-loc hang:
+    // if no foreign-exit gateway answers, it fails and the ladder
+    // moves on to gool-classic/OpenVPN/Tor.
 
     /**
      * VPN Gate volunteer servers via OpenVPN3 (phase 3). Probe = real
@@ -125,17 +142,27 @@ object Candidates {
     )
 
     val all: List<Candidate> =
-        listOf(masqueH3, masqueH2, wireGuard, goolForeign, mimForeign, goolClassicForeign, openVpnGate, tor)
+        listOf(masqueH2, wireGuard, masqueH3, mimForeign, goolForeign, masqueForeign, goolClassicForeign, openVpnGate, tor)
 
     fun byId(id: String?): Candidate? = all.firstOrNull { it.id == id }
 
     /** Ordered candidate list for a location + manual mode selection. */
     fun forSelection(location: LocationKind, mode: WarpMode): List<Candidate> {
         when (location) {
+            // Foreign exit is the priority: every genuinely-foreign
+            // route is in the primary ladder (nested WARP over the
+            // proven h2 carrier, foreign-gateway hunt, VPN Gate
+            // volunteer server abroad, Tor). Nearest WARP (Iranian
+            // exit) is only the fallback after all of these fail.
             LocationKind.FOREIGN -> return when (mode) {
-                WarpMode.WIREGUARD -> listOf(goolForeign)
-                WarpMode.MASQUE -> listOf(mimForeign)
-                WarpMode.AUTO -> listOf(goolForeign, mimForeign, goolClassicForeign)
+                WarpMode.WIREGUARD ->
+                    listOf(goolClassicForeign, openVpnGate, tor)
+                WarpMode.MASQUE ->
+                    listOf(mimForeign, goolForeign, masqueForeign, openVpnGate, tor)
+                WarpMode.AUTO -> listOf(
+                    mimForeign, goolForeign, masqueForeign,
+                    goolClassicForeign, openVpnGate, tor,
+                )
             }
             // Explicit route locations ignore the WARP mode setting.
             LocationKind.VPNGATE -> return listOf(openVpnGate)
@@ -144,14 +171,18 @@ object Candidates {
         }
         return when (mode) {
             WarpMode.WIREGUARD -> listOf(wireGuard)
-            WarpMode.MASQUE -> listOf(masqueH3, masqueH2)
+            // h2 first: QUIC/h3 scans repeatedly find no gateway on
+            // Iranian mobile networks while h2 connects in seconds
+            // (field logs 2026-12-11). h3 stays as a later chance;
+            // learning reorders once real results exist.
+            WarpMode.MASQUE -> listOf(masqueH2, masqueH3)
             // Auto location + Auto mode: Aether routes, then OpenVPN
             // (VPN Gate), then Tor last. Manual WARP mode restricts the
             // ladder to WARP only, as before.
             // Auto mode never dead-ends at WARP: OpenVPN then Tor are
             // always in the ladder (gated: only probed when faster
             // routes fail), whatever location was picked.
-            WarpMode.AUTO -> listOf(masqueH3, masqueH2, wireGuard, openVpnGate, tor)
+            WarpMode.AUTO -> listOf(masqueH2, wireGuard, masqueH3, openVpnGate, tor)
         }
     }
 
@@ -162,9 +193,14 @@ object Candidates {
      */
     fun fallbackFor(location: LocationKind, mode: WarpMode): List<Candidate> =
         if (location == LocationKind.FOREIGN) {
-            // Foreign exit failed -> WARP nearest, then OpenVPN/Tor in
-            // auto mode: some working route beats a dead end.
-            forSelection(LocationKind.WARP, mode)
+            // Every foreign route (incl. OpenVPN/Tor, already in the
+            // primary ladder) failed -> WARP nearest only, with the
+            // plain fell-back notice. No re-probing OpenVPN/Tor.
+            when (mode) {
+                WarpMode.WIREGUARD -> listOf(wireGuard)
+                WarpMode.MASQUE -> listOf(masqueH2, masqueH3)
+                WarpMode.AUTO -> listOf(masqueH2, wireGuard, masqueH3)
+            }
         } else emptyList()
 }
 
@@ -231,9 +267,12 @@ object AutoBestPolicy {
     const val ASK_TOTAL_BUDGET_MS: Long = 1_050_000
 
     /**
-     * Outside-Iran primary window: nested routes (120 s each, verified
-     * scan) must prove a foreign exit within this long, then the
-     * WARP-nearest fallback takes over with its own full budgets.
+     * Outside-Iran primary window: all foreign routes (nested WARP
+     * 75 s ×4 + OpenVPN 90 s + Tor) get their chance to prove a
+     * foreign exit within this long, then the WARP-nearest fallback
+     * takes over with its own full budgets and a plain notice.
+     * Learning puts the proven foreign route first, so the common
+     * case connects in seconds, not at this cap.
      */
-    const val FOREIGN_PRIMARY_BUDGET_MS: Long = 380_000
+    const val FOREIGN_PRIMARY_BUDGET_MS: Long = 660_000
 }

@@ -216,5 +216,42 @@ check("gool-classic foreign candidate", "gool_classic" in eng)
 moat = (ROOT / "app/src/main/java/app/wallweb/vpn/tor/MoatFetcher.kt").read_text()
 check("obfs4 transport first", moat.index("IPtProxy.Obfs4") < moat.index("IPtProxy.Webtunnel"))
 
+# --- v0.3.7 foreign-exit mirrors
+def prepare_config37(text):
+    strip = ("auth-user-pass", "persist-tun", "persist-key", "resolv-retry",
+             "redirect-gateway", "ping ", "ping-restart", "keepalive",
+             "tun-mtu", "mssfix")
+    lines = [l for l in text.replace("\r\n", "\n").splitlines()
+             if not l.strip().lstrip("#; ").startswith(strip)]
+    at = next((i for i, l in enumerate(lines)
+               if l.strip().startswith(("<ca>", "<cert>"))), len(lines))
+    lines[at:at] = ["auth-user-pass", "redirect-gateway def1", "ping 10",
+                    "ping-restart 60", "tun-mtu 1380", "mssfix 1340"]
+    return "\n".join(lines).strip() + "\n"
+
+for row in rows[:20]:
+    cfg = base64.b64decode(row.split(",")[-1]).decode(errors="replace")
+    out = prepare_config37(cfg)
+    assert out.count("redirect-gateway def1") == 1
+    assert "persist-tun" not in out and "resolv-retry" not in out
+    assert out.index("redirect-gateway") < out.index("<ca>")
+check("prepareConfig37: redirect-gateway, no persist-tun", True)
+check("foreign ladder h2 carriers", '"--mim", "--h2"' in eng and '"--gool", "--h2"' in eng)
+check("masque foreign allowlist candidate", "masque_foreign" in eng)
+check("foreign ladder includes openvpn+tor",
+      "goolClassicForeign, openVpnGate, tor" in eng)
+check("h2 before h3 in auto ladder",
+      "listOf(masqueH2, wireGuard, masqueH3" in eng)
+net = (ROOT / "app/src/main/java/app/wallweb/vpn/NetworkIdentity.kt").read_text()
+check("carrier key normalized", "keyCarrier" in net and "lowercase()" in net)
+prefs = (ROOT / "app/src/main/java/app/wallweb/vpn/Prefs.kt").read_text()
+check("sameNetwork case-insensitive", "ignoreCase = true" in prefs)
+check("history commit", "KEY_HISTORY, array.toString()).commit()" in prefs)
+ovpn = (ROOT / "app/src/main/java/app/wallweb/vpn/openvpn/OpenVpnEngine.kt").read_text()
+check("tun default-route safety net", "sawDefaultRoute" in ovpn)
+feed = (ROOT / "app/src/main/java/app/wallweb/vpn/vpngate/VpnGateFeed.kt").read_text()
+check("feed throttle persisted", "vpngate_fetch_attempt" in feed)
+
+
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

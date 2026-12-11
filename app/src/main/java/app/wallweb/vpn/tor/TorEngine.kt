@@ -331,6 +331,16 @@ class TorEngine(private val context: Context) {
             tries++
         }
         if (probe.success) {
+            // Cloudflare trace reports loc=T1 for Tor exits, so the
+            // real exit country (SE picked in field log) was never
+            // shown. Look it up through the Tor SOCKS itself.
+            val realExit = lookupExitCountry()
+            if (realExit != null) {
+                probe = probe.copy(exitCountry = realExit)
+            } else if (exitCountryCode != null) {
+                probe = probe.copy(exitCountry = exitCountryCode.uppercase())
+            }
+            exitCountry = probe.exitCountry
             DiagLog.log(
                 "tor connected",
                 "transport=${option.transport} ping=${probe.latencyMs}ms exit=${probe.exitCountry}",
@@ -339,6 +349,26 @@ class TorEngine(private val context: Context) {
             DiagLog.log("tor SOCKS proof failed", "transport=${option.transport}")
         }
         return probe
+    }
+
+    /** Real Tor exit country via SOCKS lookup; null on any failure. */
+    private fun lookupExitCountry(): String? = try {
+        val proxy = java.net.Proxy(
+            java.net.Proxy.Type.SOCKS,
+            java.net.InetSocketAddress.createUnresolved(
+                "127.0.0.1", Config.TOR_SOCKS_PORT,
+            ),
+        )
+        val conn = java.net.URL("https://ipapi.co/country_code/")
+            .openConnection(proxy) as java.net.HttpURLConnection
+        conn.connectTimeout = 10_000
+        conn.readTimeout = 10_000
+        conn.setRequestProperty("User-Agent", "WallWeb-Android")
+        val body = conn.inputStream.bufferedReader().use { it.readText() }
+            .trim().uppercase()
+        body.takeIf { it.length == 2 && it.all { c -> c in 'A'..'Z' } }
+    } catch (_: Throwable) {
+        null
     }
 
     /** Stop Tor + PT. Safe from any thread; never throws. */

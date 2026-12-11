@@ -83,7 +83,7 @@
                 android:layout_height="wrap_content"
                 android:textColor="@color/ww_text_dim"
                 android:textIsSelectable="true"
-                android:textSize="11sp" />
+                android:textSize="12sp" />
         </LinearLayout>
 
         <LinearLayout

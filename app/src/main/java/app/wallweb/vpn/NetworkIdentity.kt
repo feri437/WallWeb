@@ -77,7 +77,13 @@ object NetworkIdentity {
                     val carrier = tm?.networkOperatorName?.takeIf { it.isNotBlank() }
                         ?: tm?.simOperatorName?.takeIf { it.isNotBlank() }
                         ?: "?"
-                    Snapshot("cell:$carrier", carrier, "cellular", internet, validated, captive)
+                    // Normalized key: field log showed the same carrier
+                    // as both "SAMANTEL" and "SamanTel" across sessions,
+                    // which orphaned all learning history (scores=new,
+                    // h3 burned 40 s first again). Label keeps display.
+                    val keyCarrier = carrier.trim().lowercase()
+                        .replace(Regex("\\s+"), " ")
+                    Snapshot("cell:$keyCarrier", carrier, "cellular", internet, validated, captive)
                 }
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ->
                     Snapshot("ethernet", "Ethernet", "ethernet", internet, validated, captive)

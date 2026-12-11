@@ -143,8 +143,32 @@ object VpnGateFeed {
     // gets the cache/seed quietly.
     @Volatile private var lastFetchAttemptMs = 0L
     @Volatile private var lastFetchOkMs = 0L
-    private const val FETCH_MIN_INTERVAL_MS = 10L * 60 * 1000
-    private const val FETCH_FAIL_BACKOFF_MS = 3L * 60 * 1000
+    // v0.3.7: throttle state persists across app restarts (field log:
+    // resolver race + full ladder on every launch/Locations open).
+    // Seed/cache is a usable list, so failures back off 30 min and
+    // successes refresh at most every 12 h unless forced manually.
+    private const val FETCH_MIN_INTERVAL_MS = 12L * 60 * 60 * 1000
+    private const val FETCH_FAIL_BACKOFF_MS = 30L * 60 * 1000
+
+    private fun loadThrottle(context: Context) {
+        if (lastFetchAttemptMs > 0) return
+        try {
+            val prefs = context.getSharedPreferences("wallweb", Context.MODE_PRIVATE)
+            lastFetchAttemptMs = prefs.getLong("vpngate_fetch_attempt", 0L)
+            lastFetchOkMs = prefs.getLong("vpngate_fetch_ok", 0L)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun saveThrottle(context: Context) {
+        try {
+            context.getSharedPreferences("wallweb", Context.MODE_PRIVATE).edit()
+                .putLong("vpngate_fetch_attempt", lastFetchAttemptMs)
+                .putLong("vpngate_fetch_ok", lastFetchOkMs)
+                .apply()
+        } catch (_: Throwable) {
+        }
+    }
 
     /**
      * Fetch fresh feed unless throttled. [force] (manual refresh,
@@ -155,6 +179,7 @@ object VpnGateFeed {
      */
     fun fetch(context: Context, force: Boolean = false): List<VpnGateServer> =
         synchronized(fetchLock) {
+            loadThrottle(context)
             val now = System.currentTimeMillis()
             val age = cacheAgeMs(context)
             if (!force && age in 0 until CACHE_STALE_MS) {
@@ -166,13 +191,20 @@ object VpnGateFeed {
             } else {
                 FETCH_FAIL_BACKOFF_MS
             }
-            if (lastFetchAttemptMs > 0 && sinceAttempt < backoff) {
+            if (!force && lastFetchAttemptMs > 0 && sinceAttempt < backoff) {
                 val saved = cached(context)
                 if (saved.isNotEmpty()) return@synchronized saved
             }
             lastFetchAttemptMs = now
-            val fresh = fetchLocked(context)
+            saveThrottle(context)
+            val fresh = try {
+                fetchLocked(context)
+            } catch (t: Throwable) {
+                saveThrottle(context)
+                throw t
+            }
             lastFetchOkMs = System.currentTimeMillis()
+            saveThrottle(context)
             fresh
         }
 
@@ -197,7 +229,19 @@ object VpnGateFeed {
         for (port in listOf(
             Config.AETHER_SOCKS_PORT, Config.TOR_SOCKS_PORT, Config.BYEDPI_SOCKS_PORT,
         )) {
-            attempts += "https-socks:$port" to { fetchViaSocks(port) }
+            // Only when a tunnel proxy is actually listening; dead
+            // ports used to log 3 ECONNREFUSED lines per fetch.
+            val listening = try {
+                java.net.Socket().use {
+                    it.connect(InetSocketAddress("127.0.0.1", port), 300)
+                }
+                true
+            } catch (_: Throwable) {
+                false
+            }
+            if (listening) {
+                attempts += "https-socks:$port" to { fetchViaSocks(port) }
+            }
         }
         attempts += "https" to { fetchPlain("https://$FEED_HOST$FEED_PATH") }
         attempts += "https-bare" to { fetchPlain("https://vpngate.net$FEED_PATH") }
@@ -206,6 +250,7 @@ object VpnGateFeed {
         }
         attempts += "http" to { fetchPlain("http://$FEED_HOST$FEED_PATH") }
         attempts += "http-bare" to { fetchPlain("http://vpngate.net$FEED_PATH") }
+        val failedAttempts = mutableListOf<String>()
         for ((name, attempt) in attempts) {
             if (System.currentTimeMillis() > deadline) {
                 DiagLog.log("vpngate feed deadline", "skipping remaining attempts")
@@ -235,9 +280,13 @@ object VpnGateFeed {
                 DiagLog.log("vpngate feed empty", "via=$name")
             } catch (t: Throwable) {
                 lastError = t
-                DiagLog.log("vpngate feed attempt failed", "via=$name error=$t")
+                failedAttempts += name
             }
         }
+        DiagLog.log(
+            "vpngate feed failed",
+            "attempts=$failedAttempts error=${lastError?.javaClass?.simpleName}",
+        )
         throw lastError ?: IllegalStateException("VPN Gate feed unreachable")
     }
 

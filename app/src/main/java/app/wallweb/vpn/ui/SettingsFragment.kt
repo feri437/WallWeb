@@ -373,7 +373,7 @@ class SettingsFragment : Fragment() {
             }
             val textView = TextView(ctx).apply {
                 text = log
-                textSize = 11f
+                textSize = 12f
                 setTextIsSelectable(true)
                 val pad = (16 * resources.displayMetrics.density).toInt()
                 setPadding(pad, pad, pad, pad)
