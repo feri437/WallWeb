@@ -224,13 +224,18 @@ object Prefs {
     ): Double? {
         val now = System.currentTimeMillis()
         val bucket = NetworkIdentity.timeBucket(now)
+        // Per-location scoring (v0.3.8 audit): a Tor success under the
+        // Tor location must not reorder the Foreign ladder ahead of
+        // untried nested routes. Null location = any (best-for-network).
         val successes = connectionHistory().filter {
             it.candidateId == candidateId && sameNetwork(it.networkKey, networkKey) &&
-                now - it.atMs <= HISTORY_RETENTION_MS
+                now - it.atMs <= HISTORY_RETENTION_MS &&
+                (locationId == null || it.locationId == locationId)
         }
         val failures = failureHistory().filter {
             it.candidateId == candidateId && sameNetwork(it.networkKey, networkKey) &&
-                now - it.atMs <= FAILURE_PENALTY_WINDOW_MS
+                now - it.atMs <= FAILURE_PENALTY_WINDOW_MS &&
+                (locationId == null || it.locationId == locationId)
         }
         if (successes.isEmpty() && failures.isEmpty()) return null
         var score = if (successes.isEmpty()) {
@@ -254,7 +259,9 @@ object Prefs {
         // while; the penalty decays as failures age out of the window.
         for (f in failures) {
             val ageHours = (now - f.atMs) / 3_600_000.0
-            score += 900.0 * exp(-ageHours / 6.0)
+            // 450, not 900: one outage must not demote a proven h2
+            // below untried h3 and burn its scan next connect.
+            score += 450.0 * exp(-ageHours / 6.0)
         }
         return score
     }
@@ -373,6 +380,7 @@ object Prefs {
     fun clearConnectionMemory() {
         val editor = prefs.edit()
         editor.remove(KEY_HISTORY).remove(KEY_FAILURES)
+            .remove("vpngate_servers").remove("dns_auto_picked")
         prefs.all.keys
             .filter { it.startsWith("best:") || it.startsWith("byedpi_best_") }
             .forEach { editor.remove(it) }

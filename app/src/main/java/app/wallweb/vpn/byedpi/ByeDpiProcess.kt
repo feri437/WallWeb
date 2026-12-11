@@ -90,7 +90,10 @@ class ByeDpiProcess(private val context: Context) {
             strategies: List<String>,
             cachedWinner: String?,
             onProgress: (Int, Int) -> Unit = { _, _ -> },
+            budgetMs: Long = 60_000,
+            cancelled: java.util.concurrent.atomic.AtomicBoolean? = null,
         ): Pair<ByeDpiProcess, String>? {
+            val deadline = System.currentTimeMillis() + budgetMs
             val ordered = if (cachedWinner != null && cachedWinner in strategies) {
                 listOf(cachedWinner) + (strategies - cachedWinner)
             } else {
@@ -98,6 +101,14 @@ class ByeDpiProcess(private val context: Context) {
             }
             val runner = ByeDpiProcess(context)
             ordered.forEachIndexed { index, strategy ->
+                // Bounded: 10 strategies x ~24 s worst case must not
+                // block the Aether ladder for minutes (v0.3.8 audit).
+                if (cancelled?.get() == true ||
+                    System.currentTimeMillis() > deadline
+                ) {
+                    runner.stop()
+                    return null
+                }
                 onProgress(index + 1, ordered.size)
                 if (!runner.start(strategy)) return@forEachIndexed
                 if (testThroughSocks()) {

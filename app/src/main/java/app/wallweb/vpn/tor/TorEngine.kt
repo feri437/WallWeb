@@ -335,10 +335,23 @@ class TorEngine(private val context: Context) {
             // real exit country (SE picked in field log) was never
             // shown. Look it up through the Tor SOCKS itself.
             val realExit = lookupExitCountry()
+            // Never fabricate the requested country: if the lookup
+            // fails, exit stays unknown (T1 filtered by UI); if a
+            // country was requested and the real exit differs, the
+            // restriction did not hold — fail the proof honestly.
             if (realExit != null) {
+                if (exitCountryCode != null &&
+                    !realExit.equals(exitCountryCode, ignoreCase = true)
+                ) {
+                    DiagLog.log(
+                        "tor exit country mismatch",
+                        "wanted=$exitCountryCode got=$realExit",
+                    )
+                    return TunnelProbe(success = false)
+                }
                 probe = probe.copy(exitCountry = realExit)
-            } else if (exitCountryCode != null) {
-                probe = probe.copy(exitCountry = exitCountryCode.uppercase())
+            } else {
+                probe = probe.copy(exitCountry = null)
             }
             exitCountry = probe.exitCountry
             DiagLog.log(
@@ -454,7 +467,7 @@ class TorEngine(private val context: Context) {
             "SafeLogging 1",
             "Log notice file ${logFile.absolutePath}",
         )
-        if (geoip.exists()) lines += "GeoIPFile ${geoip.absolutePath}"
+        if (geoIpReady) lines += "GeoIPFile ${geoip.absolutePath}"
         if (option.transport == BridgeOption.DIRECT) {
             lines += "UseBridges 0"
         } else {
@@ -471,7 +484,7 @@ class TorEngine(private val context: Context) {
                 }
             }
         }
-        if (exitCountryCode != null && geoip.exists()) {
+        if (exitCountryCode != null && geoIpReady) {
             lines += "ExitNodes {${exitCountryCode.lowercase()}}"
             lines += "StrictNodes 1"
         }

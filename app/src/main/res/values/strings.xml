@@ -225,4 +225,13 @@
     <string name="diag_tor_fail">Tor bridges could not be fetched on this network. It may work later or on another network.</string>
     <string name="diag_tor_missing">Tor core is not available for this phone (needs a 64-bit ARM processor).</string>
     <string name="probe_fail_not_needed">Not needed — a faster route connected</string>
+    <string name="notif_channel_desc">Connection status, speed and traffic</string>
+    <string name="notif_open">Open</string>
+    <string name="notif_reconnecting">Reconnecting…</string>
+    <string name="notif_reconnecting_attempt">Reconnecting… attempt %1$s of %2$s</string>
+    <string name="notif_ping">ping %1$s ms</string>
+    <string name="notif_total_down">downloaded %1$s</string>
+    <string name="notif_total_up">uploaded %1$s</string>
+    <string name="notif_exit">exit %1$s</string>
+    <string name="cancel">Cancel</string>
 </resources>

@@ -13,6 +13,17 @@
         <item name="android:statusBarColor">@color/ww_bg</item>
         <item name="android:navigationBarColor">@color/ww_surface</item>
         <item name="android:windowLightStatusBar">true</item>
+        <item name="colorPrimaryContainer">@color/ww_primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/ww_on_primary_container</item>
+        <item name="colorSecondaryContainer">@color/ww_primary_container</item>
+        <item name="colorOnSecondaryContainer">@color/ww_on_primary_container</item>
+        <item name="colorSurfaceContainer">@color/ww_surface_container</item>
+        <item name="colorSurfaceContainerHigh">@color/ww_surface_container_high</item>
+        <item name="colorSurfaceContainerHighest">@color/ww_surface_container_high</item>
+        <item name="colorError">@color/ww_red</item>
+        <item name="colorOutlineVariant">@color/ww_outline</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowSplashScreenBackground">@color/ww_bg</item>
         <item name="android:fontFamily">@font/vazirmatn</item>
     </style>
 </resources>

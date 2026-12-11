@@ -72,8 +72,19 @@ object ByeDpiStrategies {
 
     private fun parse(json: String): List<String> {
         val array = JSONArray(json)
-        return (0 until array.length()).mapNotNull { i ->
-            array.optString(i).takeIf { it.isNotBlank() }
+        // Remote list is untrusted input: cap count/length and reject
+        // listen-address/port overrides (-i/-p/--ip/--port) that could
+        // expose the SOCKS listener on the LAN (v0.3.8 audit).
+        return (0 until minOf(array.length(), 24)).mapNotNull { i ->
+            array.optString(i).takeIf { s ->
+                s.isNotBlank() && s.length <= 200 &&
+                    argv(s).none {
+                        it == "-i" || it == "-p" ||
+                            it.startsWith("--ip") || it.startsWith("--port") ||
+                            it.startsWith("-i") && it.length > 2 ||
+                            it.startsWith("-p") && it.length > 2
+                    }
+            }
         }
     }
 

@@ -12,4 +12,12 @@
     <color name="ww_red">#FF5252</color>
     <color name="ww_outline">#2C2C38</color>
     <color name="ww_on_orange">#1A0E00</color>
+    <color name="ww_primary_container">#4A2600</color>
+    <color name="ww_on_primary_container">#FFD9B3</color>
+    <color name="ww_surface_container">#1B1B24</color>
+    <color name="ww_surface_container_high">#262633</color>
+    <color name="ww_ripple">#33FF7A00</color>
+    <color name="ww_ring">#55FF7A00</color>
+    <color name="ww_gradient_start">#FF9A2E</color>
+    <color name="ww_gradient_end">#E65F00</color>
 </resources>

@@ -1,15 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Disconnected hero button: orange gradient ring disc, original. -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_pressed="true">
         <shape android:shape="oval">
-            <solid android:color="@color/ww_orange_dark"/>
+            <gradient android:type="linear" android:angle="135"
+                android:startColor="@color/ww_gradient_end"
+                android:endColor="@color/ww_gradient_start"/>
             <stroke android:width="3dp" android:color="@color/ww_orange"/>
         </shape>
     </item>
     <item>
         <shape android:shape="oval">
-            <solid android:color="@color/ww_surface_variant"/>
-            <stroke android:width="3dp" android:color="@color/ww_orange"/>
+            <gradient android:type="linear" android:angle="135"
+                android:startColor="@color/ww_gradient_start"
+                android:endColor="@color/ww_gradient_end"/>
+            <stroke android:width="3dp" android:color="@color/ww_orange_dark"/>
         </shape>
     </item>
 </selector>

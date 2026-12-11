@@ -116,11 +116,20 @@ class AetherProcess(private val context: Context) {
     @Volatile
     private var lastCarrier: String? = null
 
+    // Core lastconn files (vendored source): MASQUE/gool/mim identity
+    // is aether-masque.toml -> aether-masque-lastconn.toml; WireGuard
+    // identity is aether.toml -> aether-lastconn.toml. mim/gool-classic
+    // keep no lastconn. Carrier tag inside the file separates h2/h3.
     private fun carrierOf(modeArgs: List<String>): String = when {
+        "--mim" in modeArgs || "--gool-classic" in modeArgs -> "none"
         "--wg" in modeArgs -> "wireguard"
         "--h2" in modeArgs -> "masque-h2"
         else -> "masque-h3"
     }
+
+    private fun liveLastConnFile(dir: File, carrier: String): File =
+        if (carrier == "wireguard") File(dir, "aether-lastconn.toml")
+        else File(dir, "aether-masque-lastconn.toml")
 
     private fun lastConnCarrier(file: File): String? = try {
         if (!file.exists()) null
@@ -131,8 +140,9 @@ class AetherProcess(private val context: Context) {
     }
 
     private fun restoreLastConn(dir: File, carrier: String) {
+        if (carrier == "none") return
         try {
-            val live = File(dir, "aether-lastconn.toml")
+            val live = liveLastConnFile(dir, carrier)
             val cache = File(dir, "lastconn-cache-$carrier.toml")
             if (lastConnCarrier(live) == carrier) {
                 // Newest copy already in place; refresh the cache copy.
@@ -151,9 +161,10 @@ class AetherProcess(private val context: Context) {
 
     private fun snapshotLastConn() {
         val carrier = lastCarrier ?: return
+        if (carrier == "none") return
         try {
             val dir = identityDir()
-            val live = File(dir, "aether-lastconn.toml")
+            val live = liveLastConnFile(dir, carrier)
             if (lastConnCarrier(live) == carrier) {
                 live.copyTo(
                     File(dir, "lastconn-cache-$carrier.toml"), overwrite = true
@@ -200,9 +211,13 @@ class AetherProcess(private val context: Context) {
      *  cached gateway is likely the one that just failed). */
     fun invalidateLastConnCache() {
         try {
-            identityDir().listFiles { f ->
-                f.name.startsWith("lastconn") || f.name == "aether-lastconn.toml"
-            }?.forEach { it.delete() }
+            // Only the current carrier's cache: invalidating h3 must
+            // not delete the WireGuard gateway cache (v0.3.8 audit).
+            val carrier = lastCarrier
+            if (carrier != null && carrier != "none") {
+                File(identityDir(), "lastconn-cache-$carrier.toml").delete()
+                liveLastConnFile(identityDir(), carrier).delete()
+            }
             DiagLog.log("aether lastconn cache invalidated")
         } catch (_: Throwable) {
         }

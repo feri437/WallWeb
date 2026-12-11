@@ -475,3 +475,63 @@ MD5 `52b787e01b5bdabced03f98fb6bbf98b`. Badging + native libs +
 assets verified; sim_test ALL PASS (extended). Phone-only: foreign
 ladder on SamanTel (which route lands + exit country), OpenVPN
 traffic through TUN, notification speed, visual check both themes.
+
+## v0.3.8 — method-by-method audit + notification + design (2026-12-12)
+
+Farham: «همه روشا رو تک به تک تست بزن» + «ظاهرشو بهتر و شیک تر کن» +
+«رو ناتیفیکشن کار کن» + «روش جدیدی میتونی اضافه کنی یا نه».
+Three read-only audits (routes, UI/notification, new-method research)
+against field logs + code; fixes below. No new method shipped:
+research verdict = MS-SSTP to the same VPN Gate servers is the only
+clean addable method (MIT Kotlin client exists, TLS/443, foreign
+exit, already-approved exception) but it is a 3–5 day vendor job
+with a cert-verification policy to design — scoped as v0.4.0, not
+rushed. Lantern/Geph/Riseup/Psiphon = permission-first (drafts only,
+nothing sent); Aether Tor-over-WARP duplicates proven direct Tor;
+DoQ gives no exit and needs a vetted QUIC library.
+
+Route fixes: ByeDPI no longer hijacks Foreign/WARP locations (Auto
+only; it never changes IP) + 60 s probe budget/cancel + remote
+strategy sanitize (cap 24, no -i/-p LAN exposure) + remember only
+after trace proof. Foreign proof strict: warp=on required, exit
+non-null/non-IR, masque_foreign inside allowlist; monitor treats
+foreign exit drifting to IR as failure; failover keeps exit class
+by foreignExit flag (masque_foreign was silently downgradable).
+Tor exit never fabricated (lookup fail = unknown, mismatch = fail),
+GeoIP-ready gating in torrc. OpenVPN proof requires TUN counters
+moving + non-null exit, AUTH_FAILED latched, v6 default-route
+blackhole. Budgets vs core timelines: mim/gool/gool-classic 120 s,
+masque_foreign 150 s, WG 90 s, h3 75 s; h3 drops fail-closed
+--ech auto (UDP ECH lookup filtered = core refuses to start) for
+--fragment + ECH GREASE; --fragment added to WG/gool-classic.
+Lastconn cache fixed to real core files (aether-masque-lastconn.toml
+vs aether-lastconn.toml; mim/gool-classic none; invalidate only
+current carrier). Learning per-location (Tor success no longer
+reorders Foreign), failure penalty 900→450, winner recorded once
+after TUN up. DNS: no Cloudflare DoH substitution for OpenDNS;
+LAN/private direct bypass. VpnState updates atomic.
+
+Notification (v2rayNG-style, original wording): title app • connected
+• flag + localized exit country; collapsed ↓/↑ speed + ping;
+expanded separate download/upload totals + method/exit/ping;
+chronometer duration; subText state; reconnecting/failover updates
+with attempt x of y + indeterminate progress (never frozen speeds);
+Open + Disconnect actions, hardened intents; silent/low/category/
+color/immediate FGS; EMA-smoothed speeds, notify only on change,
+session totals survive route switches; FA digits incl. ٫ decimal,
+bidi isolates. Permission sequenced before VPN consent (launcher,
+check-first), no dialog race.
+
+Design: gradient hero connect button (readable pressed state),
+radial hero backdrop card, reserved status slots (no layout jump),
+probe-results flicker guard, ring REVERSE pulse, Cancel label while
+connecting, full Material3 tonal colors both themes (no baseline
+purple leak), edge-to-edge insets (Android 15), splash background,
+theme-aware ripple/ring colors, error shown once (no toast dup).
+
+APK: `dist/WallWeb.apk` = `dist/wallweb-v0.3.8-debug.apk`, v0.3.8
+code 14, minSdk 29, targetSdk 35, debug-signed (apksigner OK),
+38,753,628 B, MD5 `17e147ba905613b9a7eed84464cb40ce`. Badging/native
+libs/assets verified; sim_test ALL PASS (extended). Phone-only:
+every method connect + exit honesty, notification speed/ping/
+reconnect state, visual both themes FA/EN.

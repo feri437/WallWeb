@@ -49,6 +49,12 @@ class HomeFragment : Fragment() {
     private var resultsShownAtMs: Long = 0
     private var resultsKey: String? = null
 
+    // Notification permission first, then VPN consent: two system
+    // dialogs must never race/stack (v0.3.8 audit).
+    private val notifPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { requestVpnAndStart() }
+
     private val vpnPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -93,7 +99,7 @@ class HomeFragment : Fragment() {
                 val pad = (8 * resources.displayMetrics.density).toInt()
                 setPadding(pad, pad, pad, pad)
                 if (result.winner) setBackgroundResource(R.drawable.bg_card_selected)
-                alpha = if (result.success) 1f else 0.45f
+                alpha = if (result.success) 1f else 0.65f
             }
             val texts = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
@@ -188,8 +194,17 @@ class HomeFragment : Fragment() {
                 probeCard.visibility = View.GONE
             } else {
                 probeCard.visibility = View.VISIBLE
-                probeList.removeAllViews()
-                results.forEach { probeList.addView(probeRow(it, clickable = false)) }
+                // Rebuild only when results actually changed; info
+                // emits every second while connected (flicker fix).
+                if (probeList.childCount != results.size ||
+                    probeList.tag != key
+                ) {
+                    probeList.tag = key
+                    probeList.removeAllViews()
+                    results.forEach {
+                        probeList.addView(probeRow(it, clickable = false))
+                    }
+                }
             }
             // Ask-after-test sheet.
             if (info.awaitingChoice) {
@@ -353,15 +368,18 @@ class HomeFragment : Fragment() {
         connectButton.setOnClickListener {
             when (VpnState.state.value) {
                 ConnectionState.DISCONNECTED -> {
-                    // Foreground notification (with Disconnect) needs the
-                    // runtime permission on API 33+ (audit UI-9).
-                    if (android.os.Build.VERSION.SDK_INT >= 33) {
-                        requestPermissions(
-                            arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
-                            1001,
+                    val ctx = context
+                    if (android.os.Build.VERSION.SDK_INT >= 33 && ctx != null &&
+                        ContextCompat.checkSelfPermission(
+                            ctx, android.Manifest.permission.POST_NOTIFICATIONS,
+                        ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                    ) {
+                        notifPermissionLauncher.launch(
+                            android.Manifest.permission.POST_NOTIFICATIONS,
                         )
+                    } else {
+                        requestVpnAndStart()
                     }
-                    requestVpnAndStart()
                 }
                 ConnectionState.CONNECTING, ConnectionState.CONNECTED -> stopVpnService()
             }
@@ -418,9 +436,6 @@ class HomeFragment : Fragment() {
                             errorText.setText(errorRes)
                             errorText.visibility = View.VISIBLE
                             diagButton.visibility = View.VISIBLE
-                            context?.let {
-                                Toast.makeText(it, errorRes, Toast.LENGTH_LONG).show()
-                            }
                             VpnState.clearError()
                         }
                         if (VpnState.state.value == ConnectionState.CONNECTING) {
@@ -465,7 +480,7 @@ class HomeFragment : Fragment() {
                             )
                             connectButton.setBackgroundResource(R.drawable.bg_connect_button)
                             connectButton.setTextColor(
-                                ContextCompat.getColor(requireContext(), R.color.ww_orange)
+                                ContextCompat.getColor(requireContext(), R.color.ww_on_orange)
                             )
                             statusText.setText(R.string.status_disconnected)
                             context?.let {
@@ -496,7 +511,8 @@ class HomeFragment : Fragment() {
                                     ContextCompat.getColor(it, R.color.ww_orange)
                                 )
                             }
-                            connectButton.setText(R.string.disconnect)
+                            // While connecting the button cancels.
+                            connectButton.setText(R.string.cancel)
                             startRing(ring)
                         }
                         ConnectionState.CONNECTED -> {
@@ -548,8 +564,13 @@ class HomeFragment : Fragment() {
         }
         if (lang != "fa") return raw
         val fa = "۰۱۲۳۴۵۶۷۸۹"
-        return raw.map { c -> if (c in '0'..'9') fa[c - '0'] else c }
-            .joinToString("")
+        return raw.map { c ->
+            when {
+                c in '0'..'9' -> fa[c - '0']
+                c == '.' -> '٫'
+                else -> c
+            }
+        }.joinToString("")
     }
 
     private fun startRing(ring: View) {
@@ -563,7 +584,7 @@ class HomeFragment : Fragment() {
         ).apply {
             duration = 1100
             repeatCount = ObjectAnimator.INFINITE
-            repeatMode = ObjectAnimator.RESTART
+            repeatMode = ObjectAnimator.REVERSE
             interpolator = AccelerateDecelerateInterpolator()
             start()
         }

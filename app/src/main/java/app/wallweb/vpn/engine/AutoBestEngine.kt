@@ -62,7 +62,10 @@ data class Candidate(
 object Candidates {
     val masqueH3 = Candidate(
         "masque_h3", CandidateKind.MASQUE_H3, R.string.method_masque,
-        listOf("--masque", "--h3", "--ech", "auto"), budgetMs = 50_000,
+        // No --ech auto: fail-closed when its UDP ECH lookup is
+        // filtered (core refuses to start). GREASE + fragment instead.
+        listOf("--masque", "--h3", "--fragment", "--enable-ech-grease"),
+        budgetMs = 75_000,
     )
     val masqueH2 = Candidate(
         "masque_h2", CandidateKind.MASQUE_H2, R.string.method_masque,
@@ -70,7 +73,7 @@ object Candidates {
     )
     val wireGuard = Candidate(
         "wg", CandidateKind.WIREGUARD, R.string.method_wg,
-        listOf("--wg"), budgetMs = 60_000,
+        listOf("--wg", "--fragment"), budgetMs = 90_000,
     )
     // Foreign-exit routes (Farham 2026-12-11: «سرور خارجی نیاز دارم
     // ایرانی خوب وصل میشه خارجی نه»). Field evidence: QUIC/h3 scans
@@ -82,12 +85,12 @@ object Candidates {
     val mimForeign = Candidate(
         "mim", CandidateKind.MIM_FOREIGN, R.string.method_foreign,
         listOf("--mim", "--h2", "--fragment"), exitLoc = "!IR",
-        budgetMs = 75_000, foreignExit = true, scanMode = "verified",
+        budgetMs = 120_000, foreignExit = true, scanMode = "verified",
     )
     val goolForeign = Candidate(
         "gool", CandidateKind.GOOL_FOREIGN, R.string.method_foreign,
         listOf("--gool", "--h2", "--fragment"), exitLoc = "!IR",
-        budgetMs = 75_000, foreignExit = true, scanMode = "verified",
+        budgetMs = 120_000, foreignExit = true, scanMode = "verified",
     )
     /**
      * Plain MASQUE h2 with a foreign-exit allowlist: the core checks
@@ -100,12 +103,12 @@ object Candidates {
         "masque_foreign", CandidateKind.MASQUE_H2, R.string.method_foreign,
         listOf("--masque", "--h2", "--fragment"),
         exitLoc = "DE,NL,GB,FR,SE,FI,PL,CZ,AT,CH,BE,DK,NO,IE,ES,IT,PT,GR,HU,RO,BG,HR,SK,SI,EE,LV,LT,LU,IS,CA,US,JP,KR,SG,AU",
-        budgetMs = 75_000, foreignExit = true, scanMode = "verified",
+        budgetMs = 150_000, foreignExit = true, scanMode = "verified",
     )
     /** WireGuard-in-WireGuard nested route (WG carrier proven). */
     val goolClassicForeign = Candidate(
         "gool_classic", CandidateKind.GOOL_FOREIGN, R.string.method_foreign,
-        listOf("--gool-classic"), exitLoc = "!IR", budgetMs = 75_000,
+        listOf("--gool-classic", "--fragment"), exitLoc = "!IR", budgetMs = 120_000,
         foreignExit = true, scanMode = "verified",
     )
     // NOTE: masqueForeign is a bounded gateway hunt (75 s, verified
@@ -257,14 +260,14 @@ object AutoBestPolicy {
      * immediately in auto mode, so this cap is only reached when
      * everything is failing.
      */
-    const val TOTAL_BUDGET_MS: Long = 900_000
+    const val TOTAL_BUDGET_MS: Long = 1_200_000
 
     /**
      * Ask-after-test total cap: every method gets its full budget
      * (Aether 75+75+60 + OpenVPN 45 + Tor 150 = 405 s) plus winner
      * restart. Only reached when the user opted into testing everything.
      */
-    const val ASK_TOTAL_BUDGET_MS: Long = 1_050_000
+    const val ASK_TOTAL_BUDGET_MS: Long = 1_350_000
 
     /**
      * Outside-Iran primary window: all foreign routes (nested WARP
@@ -274,5 +277,5 @@ object AutoBestPolicy {
      * Learning puts the proven foreign route first, so the common
      * case connects in seconds, not at this cap.
      */
-    const val FOREIGN_PRIMARY_BUDGET_MS: Long = 660_000
+    const val FOREIGN_PRIMARY_BUDGET_MS: Long = 960_000
 }

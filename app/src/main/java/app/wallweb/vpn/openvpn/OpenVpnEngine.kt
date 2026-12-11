@@ -217,6 +217,7 @@ class VpnServiceOpenVpnHost(
     private var sawAddress = false
     private var sawDefaultRoute = false
     private var sawV6Address = false
+    private var sawV6DefaultRoute = false
     private val routeLog = mutableListOf<String>()
 
     override fun onEvent(name: String, info: String, error: Boolean, fatal: Boolean) =
@@ -232,6 +233,7 @@ class VpnServiceOpenVpnHost(
         sawAddress = false
         sawDefaultRoute = false
         sawV6Address = false
+        sawV6DefaultRoute = false
         routeLog.clear()
         // No addDisallowedApplication here: protect() guards the transport
         // socket, and the app must be able to probe through the tunnel
@@ -262,7 +264,10 @@ class VpnServiceOpenVpnHost(
             builder?.addRoute("0.0.0.0", 0)
             sawDefaultRoute = true
         }
-        if (ipv6) builder?.addRoute("::", 0)
+        if (ipv6) {
+            builder?.addRoute("::", 0)
+            sawV6DefaultRoute = true
+        }
         routeLog += "rerouteGw v4=$ipv4 v6=$ipv6"
         true
     } catch (e: Exception) {
@@ -275,6 +280,7 @@ class VpnServiceOpenVpnHost(
             builder?.addRoute(address, prefixLength)
             // redirect-gateway def1 arrives as 0.0.0.0/1 + 128.0.0.0/1.
             if (!ipv6 && prefixLength <= 1) sawDefaultRoute = true
+            if (ipv6 && prefixLength <= 1) sawV6DefaultRoute = true
             routeLog += "route $address/$prefixLength"
             true
         } catch (e: Exception) {
@@ -347,11 +353,12 @@ class VpnServiceOpenVpnHost(
                 Log.w(TAG, "fallback addRoute failed", e)
             }
         }
-        if (!sawV6Address) {
-            // v4-only tunnel: blackhole IPv6 into the TUN so apps do
+        if (!sawV6DefaultRoute) {
+            // No v6 default route (v4-only tunnel, or v6 address
+            // without ::/0): blackhole IPv6 into the TUN so apps do
             // not leak/hang on IPv6 outside the VPN.
             try {
-                b.addAddress("fd00::2", 128)
+                if (!sawV6Address) b.addAddress("fd00::2", 128)
                 b.addRoute("::", 0)
                 routeLog += "v6 blackhole"
             } catch (_: Exception) {

@@ -45,6 +45,12 @@ class OpenVpnRoute(
     var lastEvent: String = ""
         private set
 
+    /** Latched AUTH_FAILED: a following DISCONNECTED must not erase it
+     *  before the service records the bad host (v0.3.8 audit). */
+    @Volatile
+    var authFailed: Boolean = false
+        private set
+
     /** When CONNECTED last arrived (0 = never this session). */
     @Volatile
     var lastConnectedAtMs: Long = 0
@@ -90,6 +96,7 @@ class OpenVpnRoute(
         reconnectCount = 0
         everConnected.set(false)
         lastEvent = ""
+        authFailed = false
         val latch = CountDownLatch(1)
         connectedLatch.set(latch)
         val host = VpnServiceOpenVpnHost(
@@ -102,6 +109,7 @@ class OpenVpnRoute(
             onEvent = { name, info, error, fatal ->
                 if (gen == generation.get()) {
                 lastEvent = name
+                if (name == "AUTH_FAILED") authFailed = true
                 DiagLog.log(
                     "openvpn event $name",
                     "server=${server.hostName} info=$info error=$error fatal=$fatal",

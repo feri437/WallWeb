@@ -54,6 +54,12 @@ data class ConnectionInfo(
     val probeResults: List<RouteProbeUi> = emptyList(),
     /** True while waiting for the user to pick a tested method. */
     val awaitingChoice: Boolean = false,
+    /** Wall time the current session connected (notification chronometer). */
+    val connectedSinceMs: Long = 0,
+    /** True during auto-reconnect/failover (notification + Home state). */
+    val reconnecting: Boolean = false,
+    val reconnectAttempt: Int = 0,
+    val reconnectTotal: Int = 0,
 )
 
 object VpnState {
@@ -73,6 +79,8 @@ object VpnState {
                 attemptMethodRes = null, attemptIndex = 0, attemptTotal = 0,
                 exitCountry = null, dnsOnly = false, dnsServiceName = null,
                 awaitingChoice = false, torBootstrapPct = null,
+                connectedSinceMs = 0, reconnecting = false,
+                reconnectAttempt = 0, reconnectTotal = 0,
                 noticeRes = null, noticeArgRes = null, probeResults = emptyList(),
             )
         }
@@ -82,8 +90,13 @@ object VpnState {
         _info.value = info
     }
 
+    // Atomic: monitor/stats/connect threads update concurrently;
+    // plain read-modify-write lost updates (v0.3.8 audit).
     fun updateInfo(transform: (ConnectionInfo) -> ConnectionInfo) {
-        _info.value = transform(_info.value)
+        while (true) {
+            val current = _info.value
+            if (_info.compareAndSet(current, transform(current))) return
+        }
     }
 
     fun clearError() {

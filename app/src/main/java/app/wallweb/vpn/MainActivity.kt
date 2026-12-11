@@ -14,6 +14,16 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        // Edge-to-edge (targetSdk 35 / Android 15): keep content clear
+        // of status/navigation bars.
+        val root = findViewById<android.view.View>(R.id.root_layout)
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val bars = insets.getInsets(
+                androidx.core.view.WindowInsetsCompat.Type.systemBars(),
+            )
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
 
         val nav = findViewById<BottomNavigationView>(R.id.bottom_nav)
         if (savedInstanceState == null) {

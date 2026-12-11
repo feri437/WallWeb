@@ -255,7 +255,15 @@ class WallWebVpnService : VpnService() {
                 for ((attempt, backoff) in backoffsMs.withIndex()) {
                     teardownConnection(stopService = false)
                     VpnState.set(ConnectionState.CONNECTING)
-                    VpnState.updateInfo { it.copy(noticeRes = noticeRes) }
+                    VpnState.updateInfo {
+                        it.copy(
+                            noticeRes = noticeRes, reconnecting = true,
+                            reconnectAttempt = attempt + 1,
+                            reconnectTotal = backoffsMs.size,
+                        )
+                    }
+                    // Never leave a frozen speed notification behind.
+                    updateReconnectNotification(attempt + 1, backoffsMs.size)
                     delay(backoff)
                     if (userStopped.get()) return@launch
                     DiagLog.log(
@@ -265,6 +273,7 @@ class WallWebVpnService : VpnService() {
                     startTunnel(noticeRes = reconnectedNoticeRes)
                     connectJob?.join()
                     if (VpnState.state.value == ConnectionState.CONNECTED) {
+                        VpnState.updateInfo { it.copy(reconnecting = false) }
                         val methodRes = VpnState.info.value.methodNameRes
                         if (methodRes != null) {
                             VpnState.updateInfo {
@@ -430,9 +439,11 @@ class WallWebVpnService : VpnService() {
             // ask-after-test mode it becomes one tested method among the
             // Aether routes and the user picks. Explicit Tor/VPN Gate
             // locations are never hijacked by light mode.
-            val byeDpiApplies = Prefs.byeDpiEnabled && location.kind in setOf(
-                LocationKind.AUTO, LocationKind.WARP, LocationKind.FOREIGN,
-            )
+            // ByeDPI does not change the IP: it must never hijack an
+            // explicit Foreign/WARP location with an Iranian exit
+            // (v0.3.8 audit P0). Auto location only.
+            val byeDpiApplies = Prefs.byeDpiEnabled &&
+                location.kind == LocationKind.AUTO
             if (byeDpiApplies) {
                 DiagLog.log("ByeDPI probing strategies")
                 VpnState.updateInfo { it.copy(stage = ConnectStage.BYEDPI_PROBING) }
@@ -441,6 +452,7 @@ class WallWebVpnService : VpnService() {
                     ByeDpiProcess.probe(
                         this@WallWebVpnService, strategies,
                         Prefs.byeDpiBest(activeNetworkKey),
+                        budgetMs = 60_000, cancelled = cancelled,
                     )
                 }
                 if (cancelled.get() || generation != connectGeneration) {
@@ -449,7 +461,6 @@ class WallWebVpnService : VpnService() {
                 }
                 if (probed != null) {
                     byeDpi = probed.first
-                    Prefs.rememberByeDpiBest(activeNetworkKey, probed.second)
                     val byeProbe = withContext(Dispatchers.IO) {
                         TunnelProber.probeOnce(timeoutMs = 8_000, port = Config.BYEDPI_SOCKS_PORT)
                     }
@@ -463,6 +474,14 @@ class WallWebVpnService : VpnService() {
                         failureReasonRes = if (byeProbe.success) null
                             else R.string.probe_fail_timeout,
                     )
+                    if (byeProbe.success) {
+                        Prefs.rememberByeDpiBest(activeNetworkKey, probed.second)
+                    } else {
+                        // Trace failed: do not leave ciadpi running
+                        // while Aether probes (port/state confusion).
+                        try { probed.first.stop() } catch (_: Throwable) {}
+                        byeDpi = null
+                    }
                     if (!Prefs.askAfterTest && byeProbe.success) {
                         // Auto mode keeps the old light-mode-first behavior.
                         if (!establishTun(Config.BYEDPI_SOCKS_PORT)) {
@@ -568,11 +587,6 @@ class WallWebVpnService : VpnService() {
             }
             activeCandidate = winner.candidate
             activeFellBack = winner.fellBack
-            Prefs.recordSuccess(
-                activeNetworkKey, activeNetworkLabel, winner.candidate.id,
-                if (winner.fellBack) "warp" else location.id,
-                winner.latencyMs, winner.connectDurationMs,
-            )
             // TUN per route: OpenVPN core already established its own TUN
             // during the winner connect; Tor gets our TUN -> Tun2Socks in
             // Tor mode; Aether the usual TUN -> SOCKS5.
@@ -586,6 +600,12 @@ class WallWebVpnService : VpnService() {
                 stopTunnel(userInitiated = false)
                 return@launch
             }
+            // Learn only once traffic can really flow (TUN up).
+            Prefs.recordSuccess(
+                activeNetworkKey, activeNetworkLabel, winner.candidate.id,
+                if (winner.fellBack) "warp" else location.id,
+                winner.latencyMs, winner.connectDurationMs,
+            )
             VpnState.updateInfo {
                 it.copy(
                     methodNameRes = winner.candidate.plainNameRes,
@@ -820,7 +840,10 @@ class WallWebVpnService : VpnService() {
                 publish()
                 if (result.success) {
                     anySuccess = true
-                    Prefs.recordProbeSuccess(
+                    // Ask mode: record each tested success. Auto: the
+                    // winner is recorded once after TUN is up (below),
+                    // not twice (v0.3.8 audit).
+                    if (askMode) Prefs.recordProbeSuccess(
                         activeNetworkKey, activeNetworkLabel, candidate.id,
                         locationId, result.latencyMs, result.connectDurationMs,
                     )
@@ -1016,10 +1039,21 @@ class WallWebVpnService : VpnService() {
                 connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
             )
         }
-        if (candidate.foreignExit && probe.exitCountry.equals("IR", ignoreCase = true)) {
-            // --exit-loc should have prevented this; never claim foreign
-            // while the exit is still Iran.
-            DiagLog.log("route ${candidate.id} exit still IR, rejecting")
+        // Proof strictness (v0.3.8 audit): Aether routes must show
+        // warp=on (a stale SOCKS listener answering is not proof);
+        // foreign routes must prove a non-null, non-IR exit, and
+        // masque_foreign must land inside its allowlist.
+        val exit = probe.exitCountry?.uppercase()
+        val allowlist = candidate.exitLoc?.takeIf { it.contains(",") }
+            ?.split(",")?.map { it.trim().uppercase() }?.toSet()
+        if (!probe.warpOn || (candidate.foreignExit &&
+                (exit == null || exit == "IR" ||
+                    (allowlist != null && exit !in allowlist)))
+        ) {
+            DiagLog.log(
+                "route ${candidate.id} proof rejected",
+                "warpOn=${probe.warpOn} exit=${probe.exitCountry}",
+            )
             return ProbeResult(
                 candidate, success = false,
                 failureReasonRes = R.string.probe_fail_exit_ir,
@@ -1241,7 +1275,7 @@ class WallWebVpnService : VpnService() {
                 while (!stale(generation) &&
                     System.currentTimeMillis() < stableDeadline
                 ) {
-                    if (openVpnRoute.lastEvent == "AUTH_FAILED" ||
+                    if (openVpnRoute.authFailed ||
                         !openVpnRoute.isRunning
                     ) break
                     if (openVpnRoute.isConnected &&
@@ -1258,10 +1292,19 @@ class WallWebVpnService : VpnService() {
                 val statsBefore = openVpnRoute.stats()
                 var probe = TunnelProber.probeDirect(timeoutMs = 8_000)
                 var tries = 0
-                fun proofValid(p: TunnelProbe): Boolean =
-                    p.success && openVpnRoute.isConnected &&
+                fun proofValid(p: TunnelProbe): Boolean {
+                    val after = openVpnRoute.stats()
+                    val moved = ((after?.tunBytesIn ?: 0) -
+                        (statsBefore?.tunBytesIn ?: 0)) > 0 &&
+                        ((after?.tunBytesOut ?: 0) -
+                            (statsBefore?.tunBytesOut ?: 0)) > 0
+                    // Non-null exit required: never claim a foreign
+                    // exit from the feed country alone (v0.3.8 audit).
+                    return p.success && openVpnRoute.isConnected && moved &&
+                        p.exitCountry != null &&
                         !(server.countryShort != "IR" &&
                             p.exitCountry.equals("IR", ignoreCase = true))
+                }
                 while (!proofValid(probe) && tries < 3 && !stale(generation) &&
                     System.currentTimeMillis() < deadline
                 ) {
@@ -1275,9 +1318,6 @@ class WallWebVpnService : VpnService() {
                     // Exit country from the tunnel trace; fall back to
                     // the server's country, never a stray IR reading.
                     val exit = probe.exitCountry
-                        ?.takeUnless {
-                            it.equals("IR", true) && server.countryShort != "IR"
-                        } ?: server.countryShort
                     DiagLog.log(
                         "openvpn connected",
                         "host=${server.hostName} ping=${probe.latencyMs}ms exit=$exit",
@@ -1301,7 +1341,7 @@ class WallWebVpnService : VpnService() {
                         "tunOut=${(statsAfter?.tunBytesOut ?: 0) - (statsBefore?.tunBytesOut ?: 0)}",
                 )
             }
-            val authFailed = openVpnRoute.lastEvent == "AUTH_FAILED"
+            val authFailed = openVpnRoute.authFailed
             if (authFailed) {
                 DiagLog.log(
                     "openvpn auth failed, skipping host",
@@ -1437,10 +1477,15 @@ class WallWebVpnService : VpnService() {
         tun2Socks = Tun2Socks(
             fd, "127.0.0.1", proxyPort,
             directBypass = { address ->
-                Prefs.smartRouting && IranRoutes.isIranian(address)
+                // LAN/private always direct (printer/router/NAS must
+                // keep working); Iranian ranges direct when smart
+                // routing is on.
+                address.isSiteLocalAddress || address.isLinkLocalAddress ||
+                    (Prefs.smartRouting && IranRoutes.isIranian(address))
             },
-            dnsDohUrl = dnsService().dohUrl
-                ?: "https://cloudflare-dns.com/dns-query",
+            // No substitution: OpenDNS has no DoH; queries then go
+            // DNS-over-TCP to the chosen resolver, not Cloudflare.
+            dnsDohUrl = dnsService().dohUrl,
         ).also { it.start() }
         DiagLog.log("TUN established", "proxyPort=$proxyPort")
         true
@@ -1511,9 +1556,7 @@ class WallWebVpnService : VpnService() {
             val result = withContext(Dispatchers.IO) {
                 var attempt = ForwarderSelfTest.run(
                     proxyPort = proxyPort,
-                    dnsDohUrl = if (torMode) null
-                        else dnsService().dohUrl
-                            ?: "https://cloudflare-dns.com/dns-query",
+                    dnsDohUrl = if (torMode) null else dnsService().dohUrl,
                     dnsUdpPort = if (torMode) Config.TOR_DNS_PORT else null,
                     timeoutMs = selfTestTimeout,
                 )
@@ -1591,7 +1634,10 @@ class WallWebVpnService : VpnService() {
                     CandidateKind.OPENVPN_VPNGATE && probe.success &&
                     probe.exitCountry.equals("IR", ignoreCase = true) &&
                     openVpnRoute.server?.countryShort != "IR"
-                if (probe.success && !openVpnEscaped) {
+                val foreignEscaped = activeCandidate?.foreignExit == true &&
+                    probe.success &&
+                    probe.exitCountry.equals("IR", ignoreCase = true)
+                if (probe.success && !openVpnEscaped && !foreignEscaped) {
                     failures = 0
                     VpnState.updateInfo {
                         it.copy(
@@ -1671,7 +1717,13 @@ class WallWebVpnService : VpnService() {
                     "coreDied=$coreDied failures=$failures badSamples=$badSamples kind=$activeKind"
                 )
                 Log.w(TAG, "failover: coreDied=$coreDied failures=$failures bad=$badSamples")
-                VpnState.updateInfo { it.copy(noticeRes = R.string.notice_quality_switching) }
+                VpnState.updateInfo {
+                    it.copy(
+                        noticeRes = R.string.notice_quality_switching,
+                        reconnecting = true,
+                    )
+                }
+                updateReconnectNotification(0, 0)
                 val active = activeCandidate
                 if (activeByeDpi) {
                     Prefs.recordFailure(
@@ -1766,14 +1818,12 @@ class WallWebVpnService : VpnService() {
                 if (activeFellBack) "warp" else Prefs.selectedLocationId,
             )
         }
-        // Keep the exit class: a Foreign (gool/mim) winner must not
-        // silently fail over to a nearest/IR-exit route (audit).
-        val foreignKinds = setOf(
-            CandidateKind.GOOL_FOREIGN, CandidateKind.MIM_FOREIGN,
-        )
+        // Keep the exit class by foreignExit flag (masque_foreign is
+        // kind MASQUE_H2): a foreign winner must not silently fail
+        // over to a nearest/IR-exit route (v0.3.8 audit P0).
         val others = candidates.filter {
             it != current && it.kind.isAether &&
-                (current?.kind !in foreignKinds || it.kind in foreignKinds)
+                (current?.foreignExit != true || it.foreignExit)
         }
         val rankedIds = Prefs.rankCandidates(
             activeNetworkKey, Prefs.selectedLocationId, others.map { it.id }
@@ -1820,6 +1870,8 @@ class WallWebVpnService : VpnService() {
             return
         }
         activeCandidate = winner.candidate
+        activeFellBack = !winner.candidate.foreignExit &&
+            Prefs.selectedLocationId == "foreign"
         Prefs.recordSuccess(
             activeNetworkKey, activeNetworkLabel, winner.candidate.id,
             if (winner.candidate.foreignExit) "foreign" else Prefs.selectedLocationId,
@@ -1839,11 +1891,26 @@ class WallWebVpnService : VpnService() {
         }
     }
 
+    // Session traffic base: counters restart per core, totals must not.
+    @Volatile private var sessionBaseUp = 0L
+    @Volatile private var sessionBaseDown = 0L
+    @Volatile private var lastNotifText: String? = null
+
     private fun startStats() {
+        if (VpnState.info.value.connectedSinceMs == 0L) {
+            VpnState.updateInfo {
+                it.copy(
+                    connectedSinceMs = System.currentTimeMillis(),
+                    reconnecting = false,
+                )
+            }
+        }
         statsJob?.cancel()
         statsJob = scope.launch {
-            var lastUp = 0L
-            var lastDown = 0L
+            var lastUp = -1L
+            var lastDown = -1L
+            var emaUp = 0.0
+            var emaDown = 0.0
             var lastAt = System.currentTimeMillis()
             while (isActive && !cancelled.get()) {
                 val constrained = Prefs.batteryAware &&
@@ -1863,12 +1930,24 @@ class WallWebVpnService : VpnService() {
                     }
                     val now = System.currentTimeMillis()
                     val elapsedSec = ((now - lastAt) / 1000.0).coerceAtLeast(0.1)
+                    if (lastUp < 0) { lastUp = up; lastDown = down }
+                    // Counter reset (route switch): fold old totals
+                    // into the session base instead of dropping to 0.
+                    if (up < lastUp) sessionBaseUp += lastUp
+                    if (down < lastDown) sessionBaseDown += lastDown
+                    val rawUp = ((up - lastUp).coerceAtLeast(0) / elapsedSec)
+                    val rawDown = ((down - lastDown).coerceAtLeast(0) / elapsedSec)
+                    // EMA smoothing: no 1 s jitter/flicker in UI/notif.
+                    emaUp = if (emaUp == 0.0) rawUp else emaUp * 0.65 + rawUp * 0.35
+                    emaDown = if (emaDown == 0.0) rawDown else emaDown * 0.65 + rawDown * 0.35
+                    val totalUp = sessionBaseUp + up
+                    val totalDown = sessionBaseDown + down
                     VpnState.updateInfo {
                         it.copy(
-                            bytesUp = up,
-                            bytesDown = down,
-                            upBps = ((up - lastUp).coerceAtLeast(0) / elapsedSec).toLong(),
-                            downBps = ((down - lastDown).coerceAtLeast(0) / elapsedSec).toLong(),
+                            bytesUp = totalUp,
+                            bytesDown = totalDown,
+                            upBps = emaUp.toLong(),
+                            downBps = emaDown.toLong(),
                         )
                     }
                     lastUp = up
@@ -1881,7 +1960,7 @@ class WallWebVpnService : VpnService() {
                         updateSpeedNotification(
                             upBps = VpnState.info.value.upBps,
                             downBps = VpnState.info.value.downBps,
-                            totalUp = up, totalDown = down,
+                            totalUp = totalUp, totalDown = totalDown,
                         )
                     }
                 } catch (e: CancellationException) {
@@ -1939,6 +2018,11 @@ class WallWebVpnService : VpnService() {
         }, "wallweb-teardown").apply { isDaemon = true }.start()
         activeCandidate = null
         activeByeDpi = false
+        if (stopService) {
+            sessionBaseUp = 0L
+            sessionBaseDown = 0L
+            lastNotifText = null
+        }
         VpnState.set(ConnectionState.DISCONNECTED)
         if (stopService) {
             try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Throwable) {}
@@ -2056,42 +2140,65 @@ class WallWebVpnService : VpnService() {
 
     // ------------------------------------------------------------- helpers
 
+    private fun appLocale(): java.util.Locale = try {
+        resources.configuration.locales[0]
+    } catch (_: Throwable) {
+        java.util.Locale.getDefault()
+    }
+
     private fun faDigits(text: String): String {
-        val lang = try {
-            resources.configuration.locales[0].language
-        } catch (_: Throwable) {
-            ""
-        }
-        if (lang != "fa") return text
+        if (appLocale().language != "fa") return text
         val fa = "۰۱۲۳۴۵۶۷۸۹"
-        return text.map { c -> if (c in '0'..'9') fa[c - '0'] else c }
-            .joinToString("")
+        return text.map { c ->
+            when {
+                c in '0'..'9' -> fa[c - '0']
+                c == '.' -> '٫'
+                else -> c
+            }
+        }.joinToString("")
     }
 
     private fun formatSpeed(bytesPerSec: Long): String = faDigits(
         when {
-            bytesPerSec < 1024 -> "${bytesPerSec}B/s"
-            bytesPerSec < 1024 * 1024 -> "${bytesPerSec / 1024}KB/s"
-            else -> String.format(
-                java.util.Locale.US, "%.1fMB/s", bytesPerSec / 1048576.0,
-            )
+            bytesPerSec < 1024 -> "${bytesPerSec} B/s"
+            bytesPerSec < 1024 * 1024 ->
+                String.format(java.util.Locale.US, "%.0f KB/s", bytesPerSec / 1024.0)
+            bytesPerSec < 1024L * 1024 * 1024 ->
+                String.format(java.util.Locale.US, "%.1f MB/s", bytesPerSec / 1048576.0)
+            else ->
+                String.format(java.util.Locale.US, "%.2f GB/s", bytesPerSec / 1073741824.0)
         },
     )
 
     private fun formatBytes(bytes: Long): String = faDigits(
         when {
-            bytes < 1024 -> "${bytes}B"
-            bytes < 1024 * 1024 -> "${bytes / 1024}KB"
-            bytes < 1024L * 1024 * 1024 -> String.format(
-                java.util.Locale.US, "%.1fMB", bytes / 1048576.0,
-            )
-            else -> String.format(
-                java.util.Locale.US, "%.2fGB", bytes / 1073741824.0,
-            )
+            bytes < 1024 -> "${bytes} B"
+            bytes < 1024 * 1024 ->
+                String.format(java.util.Locale.US, "%.0f KB", bytes / 1024.0)
+            bytes < 1024L * 1024 * 1024 ->
+                String.format(java.util.Locale.US, "%.1f MB", bytes / 1048576.0)
+            else ->
+                String.format(java.util.Locale.US, "%.2f GB", bytes / 1073741824.0)
         },
     )
 
-    /** Refresh the ongoing notification with live speed + totals. */
+    /** Localized exit country name + flag (never a bare code, never T1). */
+    private fun exitLabel(code: String?): String? {
+        val cc = code?.uppercase()?.takeUnless { it == "T1" || it.length != 2 }
+            ?: return null
+        val name = try {
+            java.util.Locale("", cc).getDisplayCountry(appLocale())
+                .ifBlank { cc }
+        } catch (_: Throwable) {
+            cc
+        }
+        val flag = cc.map { c ->
+            Character.toChars(0x1F1E6 + (c - 'A')).concatToString()
+        }.joinToString("")
+        return "$flag $name"
+    }
+
+    /** Refresh the ongoing notification: live speed, totals, ping, exit. */
     private fun updateSpeedNotification(
         upBps: Long, downBps: Long, totalUp: Long, totalDown: Long,
     ) {
@@ -2100,17 +2207,66 @@ class WallWebVpnService : VpnService() {
             val method = info.methodNameRes?.let {
                 try { getString(it) } catch (_: Throwable) { null }
             }
-            val exit = info.exitCountry?.takeUnless { it == "T1" }
+            val exit = exitLabel(info.exitCountry)
             val title = listOfNotNull(
-                getString(R.string.app_name), method, exit,
+                getString(R.string.app_name),
+                getString(R.string.status_connected), exit,
             ).joinToString(" • ")
-            val text = "↓ ${formatSpeed(downBps)}  ↑ ${formatSpeed(upBps)}" +
-                "  •  ${formatBytes(totalDown + totalUp)}"
+            val ping = info.pingMs?.let {
+                getString(R.string.notif_ping, faDigits(it.toString()))
+            }
+            // Bidi isolates keep ↓/↑ segments ordered in RTL text.
+            val text = "⁦↓ ${formatSpeed(downBps)}⁩  ⁦↑ ${formatSpeed(upBps)}⁩" +
+                (ping?.let { "  •  $it" } ?: "")
+            val big = buildString {
+                append("⁦↓ ${formatSpeed(downBps)}⁩ • ")
+                append(getString(R.string.notif_total_down, formatBytes(totalDown)))
+                append("\n⁦↑ ${formatSpeed(upBps)}⁩ • ")
+                append(getString(R.string.notif_total_up, formatBytes(totalUp)))
+                val meta = listOfNotNull(
+                    method,
+                    exit?.let { getString(R.string.notif_exit, it) },
+                    ping,
+                ).joinToString(" • ")
+                if (meta.isNotEmpty()) append("\n").append(meta)
+            }
+            val key = "$title|$text|$big"
+            if (key == lastNotifText) return // no flicker, no waste
+            lastNotifText = key
             val manager = getSystemService(NotificationManager::class.java)
             manager?.notify(
                 NOTIF_ID,
                 buildNotification(
-                    connected = true, titleOverride = title, textOverride = text,
+                    connected = true, titleOverride = title,
+                    textOverride = text, bigText = big,
+                    subText = getString(R.string.status_connected),
+                    sinceMs = info.connectedSinceMs,
+                ),
+            )
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** Reconnecting/failover notification (never frozen stale speeds). */
+    private fun updateReconnectNotification(attempt: Int, total: Int) {
+        try {
+            lastNotifText = null
+            val text = if (attempt > 0 && total > 0) {
+                getString(
+                    R.string.notif_reconnecting_attempt,
+                    faDigits(attempt.toString()),
+                    faDigits(total.toString()),
+                )
+            } else {
+                getString(R.string.notif_reconnecting)
+            }
+            val manager = getSystemService(NotificationManager::class.java)
+            manager?.notify(
+                NOTIF_ID,
+                buildNotification(
+                    connected = false, textOverride = text,
+                    subText = getString(R.string.notif_reconnecting),
+                    progress = true,
                 ),
             )
         } catch (_: Throwable) {
@@ -2122,6 +2278,10 @@ class WallWebVpnService : VpnService() {
         dnsOnly: Boolean = false,
         titleOverride: String? = null,
         textOverride: String? = null,
+        bigText: String? = null,
+        subText: String? = null,
+        sinceMs: Long = 0,
+        progress: Boolean = false,
     ): Notification {
         val manager = getSystemService(NotificationManager::class.java)
         if (manager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -2129,37 +2289,79 @@ class WallWebVpnService : VpnService() {
                 CHANNEL_ID,
                 getString(R.string.notif_channel_name),
                 NotificationManager.IMPORTANCE_LOW,
-            )
+            ).apply {
+                description = getString(R.string.notif_channel_desc)
+                setShowBadge(false)
+            }
             try { manager.createNotificationChannel(channel) } catch (_: Throwable) {}
         }
         val openIntent = PendingIntent.getActivity(
             this, 0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE,
+            Intent(this, MainActivity::class.java).addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP,
+            ),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val stopIntent = PendingIntent.getService(
             this, 1,
             Intent(this, WallWebVpnService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_IMMUTABLE,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(titleOverride ?: getString(R.string.app_name))
+        val info = VpnState.info.value
+        val defaultTitle = when {
+            connected && dnsOnly -> listOfNotNull(
+                getString(R.string.app_name),
+                getString(R.string.method_dns), info.dnsServiceName,
+            ).joinToString(" • ")
+            connected -> listOfNotNull(
+                getString(R.string.app_name),
+                getString(R.string.status_connected),
+                exitLabel(info.exitCountry),
+            ).joinToString(" • ")
+            else -> getString(R.string.app_name)
+        }
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(titleOverride ?: defaultTitle)
             .setContentText(
                 textOverride ?: getString(
                     when {
                         connected && dnsOnly -> R.string.notif_dns_connected
                         connected -> R.string.notif_connected
+                        info.reconnecting -> R.string.notif_reconnecting
                         else -> R.string.notif_connecting
                     }
                 )
             )
             .setOnlyAlertOnce(true)
-            .setShowWhen(false)
+            .setSilent(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setColor(0xFFFF7A00.toInt())
             .setSmallIcon(R.drawable.ic_power)
             .setContentIntent(openIntent)
+            .addAction(0, getString(R.string.notif_open), openIntent)
             .addAction(0, getString(R.string.disconnect), stopIntent)
             .setOngoing(true)
-            .build()
+        if (subText != null) builder.setSubText(subText)
+        if (bigText != null) {
+            builder.setStyle(NotificationCompat.BigTextStyle().bigText(bigText))
+        }
+        if (progress || (!connected && info.reconnecting)) {
+            builder.setProgress(0, 0, true)
+        }
+        if (sinceMs > 0) {
+            builder.setWhen(sinceMs).setShowWhen(true).setUsesChronometer(true)
+        } else {
+            builder.setShowWhen(false)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setForegroundServiceBehavior(
+                NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE,
+            )
+        }
+        return builder.build()
     }
 
     companion object {

@@ -225,4 +225,13 @@
     <string name="diag_tor_fail">پل‌های تور روی این شبکه گرفته نشدند. شاید بعداً یا روی شبکه دیگری جواب بدهد.</string>
     <string name="diag_tor_missing">هسته تور روی این گوشی در دسترس نیست (پردازنده ARM شصت‌وچهاربیتی لازم است).</string>
     <string name="probe_fail_not_needed">لازم نشد — مسیر سریع‌تری وصل شد</string>
+    <string name="notif_channel_desc">وضعیت اتصال، سرعت و حجم مصرفی</string>
+    <string name="notif_open">باز کردن</string>
+    <string name="notif_reconnecting">در حال اتصال دوباره…</string>
+    <string name="notif_reconnecting_attempt">در حال اتصال دوباره… تلاش %1$s از %2$s</string>
+    <string name="notif_ping">پینگ %1$s میلی‌ثانیه</string>
+    <string name="notif_total_down">دانلود %1$s</string>
+    <string name="notif_total_up">آپلود %1$s</string>
+    <string name="notif_exit">خروجی %1$s</string>
+    <string name="cancel">لغو</string>
 </resources>

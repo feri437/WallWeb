@@ -253,5 +253,31 @@ feed = (ROOT / "app/src/main/java/app/wallweb/vpn/vpngate/VpnGateFeed.kt").read_
 check("feed throttle persisted", "vpngate_fetch_attempt" in feed)
 
 
+# --- v0.3.8 method-by-method audit mirrors
+check("h3 no fail-closed ech auto", '"--ech", "auto"' not in eng)
+check("h3/wg/gool_classic fragment", eng.count('"--fragment"') >= 5)
+check("foreign budgets raised", "budgetMs = 120_000" in eng and "budgetMs = 150_000" in eng)
+check("byedpi auto-location only", "location.kind == LocationKind.AUTO" in svc)
+check("foreign proof warpOn+exit", "probe.warpOn" in svc and "allowlist" in svc)
+check("failover exit class by flag", "current?.foreignExit != true || it.foreignExit" in svc)
+check("openvpn proof tun counters", "val moved" in svc and "p.exitCountry != null" in svc)
+check("auth failed latch", "authFailed" in ovpn or "authFailed" in (ROOT/"app/src/main/java/app/wallweb/vpn/openvpn/OpenVpnRoute.kt").read_text())
+check("per-location learning", "it.locationId == locationId" in prefs)
+check("notification ping+bigtext+chronometer",
+      "notif_ping" in svc and "BigTextStyle" in svc and "setUsesChronometer" in svc)
+check("reconnect notification", "updateReconnectNotification" in svc)
+check("session totals base", "sessionBaseUp" in svc)
+tor = (ROOT / "app/src/main/java/app/wallweb/vpn/tor/TorEngine.kt").read_text()
+check("tor exit not fabricated", "exitCountryCode.uppercase()" not in tor)
+check("tor exit mismatch fails", "tor exit country mismatch" in tor)
+aether = (ROOT / "app/src/main/java/app/wallweb/vpn/vpn/AetherProcess.kt").read_text()
+check("masque lastconn file", "aether-masque-lastconn.toml" in aether)
+bye = (ROOT / "app/src/main/java/app/wallweb/vpn/byedpi/ByeDpiStrategies.kt").read_text()
+check("byedpi strategy sanitize", "minOf(array.length(), 24)" in bye)
+home = (ROOT / "app/src/main/java/app/wallweb/vpn/ui/HomeFragment.kt").read_text()
+check("notif permission sequenced", "notifPermissionLauncher" in home)
+check("cancel label connecting", "R.string.cancel" in home)
+
+
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)
