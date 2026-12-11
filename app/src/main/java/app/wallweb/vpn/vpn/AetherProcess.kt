@@ -46,7 +46,11 @@ class AetherProcess(private val context: Context) {
      * Start the core with [modeArgs] (e.g. --masque --h3). Returns false if the
      * binary is missing/not executable. Does not wait for tunnel readiness.
      */
-    fun start(modeArgs: List<String>, exitLoc: String? = null): Boolean {
+    fun start(
+        modeArgs: List<String>,
+        exitLoc: String? = null,
+        scanMode: String = "turbo",
+    ): Boolean {
         stop()
         val binary = binaryFile()
         if (!binary.exists()) {
@@ -62,6 +66,15 @@ class AetherProcess(private val context: Context) {
                 "binary=${binary.length()}B exec=${binary.canExecute()}"
         )
         val dir = identityDir()
+        // Endpoint cache: core persists last-good gateway ring in
+        // aether-lastconn.toml and --quick-reconnect verifies+reuses it
+        // (skipping the scan). One file is shared by all carriers and
+        // a carrier mismatch is ignored/overwritten, so masque and
+        // wireguard would clobber each other's cache. Keep a per-carrier
+        // copy and restore it before start; snapshot on stop.
+        val carrier = carrierOf(modeArgs)
+        lastCarrier = carrier
+        restoreLastConn(dir, carrier)
         val args = mutableListOf(
             binary.absolutePath,
         )
@@ -69,7 +82,7 @@ class AetherProcess(private val context: Context) {
         args += listOf(
             "--bind", "127.0.0.1:${Config.AETHER_SOCKS_PORT}",
             "--config", File(dir, "aether.toml").absolutePath,
-            "--scan", "balanced",
+            "--scan", scanMode,
             "--dual",
             "--quick-reconnect",
             "--dns", "1.1.1.1,1.0.0.1",
@@ -99,7 +112,56 @@ class AetherProcess(private val context: Context) {
         }
     }
 
+    @Volatile
+    private var lastCarrier: String? = null
+
+    private fun carrierOf(modeArgs: List<String>): String = when {
+        "--wg" in modeArgs -> "wireguard"
+        "--h2" in modeArgs -> "masque-h2"
+        else -> "masque-h3"
+    }
+
+    private fun lastConnCarrier(file: File): String? = try {
+        if (!file.exists()) null
+        else Regex("carrier\\s*=\\s*\"([^\"]*)\"")
+            .find(file.readText())?.groupValues?.get(1)
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun restoreLastConn(dir: File, carrier: String) {
+        try {
+            val live = File(dir, "aether-lastconn.toml")
+            val cache = File(dir, "lastconn-cache-$carrier.toml")
+            if (lastConnCarrier(live) == carrier) {
+                // Newest copy already in place; refresh the cache copy.
+                live.copyTo(cache, overwrite = true)
+            } else if (cache.exists()) {
+                cache.copyTo(live, overwrite = true)
+                CrashLog.note("restored cached $carrier gateway, quick-reconnect")
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "lastconn restore failed", t)
+        }
+    }
+
+    private fun snapshotLastConn() {
+        val carrier = lastCarrier ?: return
+        try {
+            val dir = identityDir()
+            val live = File(dir, "aether-lastconn.toml")
+            if (lastConnCarrier(live) == carrier) {
+                live.copyTo(
+                    File(dir, "lastconn-cache-$carrier.toml"), overwrite = true
+                )
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "lastconn snapshot failed", t)
+        }
+    }
+
     fun stop() {
+        snapshotLastConn()
         val current = process ?: return
         process = null
         try {

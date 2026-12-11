@@ -838,11 +838,11 @@ class WallWebVpnService : VpnService() {
                     awaitingChoice = false,
                 )
             }
-            val restartBudget = when (choice.candidate.kind) {
-                CandidateKind.OPENVPN_VPNGATE -> choice.candidate.budgetMs
-                CandidateKind.TOR -> choice.candidate.budgetMs
-                else -> RESTART_BUDGET_MS
-            }
+            // Winner restart gets its full method budget (scan included);
+            // quick-reconnect endpoint cache usually makes it fast.
+            val restartBudget = maxOf(
+                RESTART_BUDGET_MS, choice.candidate.budgetMs,
+            )
             val restarted = probeCandidate(
                 choice.candidate, restartBudget, keepConnected = true,
             ).copy(fellBack = choice.fellBack)
@@ -869,7 +869,7 @@ class WallWebVpnService : VpnService() {
         val attemptStartedAt = System.currentTimeMillis()
         DiagLog.log("trying route ${candidate.id}", "budget=${budgetMs}ms")
         Log.i(TAG, "trying candidate ${candidate.id} (budget ${budgetMs}ms)")
-        if (!aether.start(candidate.aetherArgs, candidate.exitLoc)) {
+        if (!aether.start(candidate.aetherArgs, candidate.exitLoc, candidate.scanMode)) {
             return ProbeResult(
                 candidate, success = false,
                 failureReasonRes = R.string.probe_fail_core,

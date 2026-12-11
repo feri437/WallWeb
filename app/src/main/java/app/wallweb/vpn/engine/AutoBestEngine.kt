@@ -45,6 +45,16 @@ data class Candidate(
     val available: Boolean = true,
     /** Hard budget for this route's probe (first connect incl. registration). */
     val budgetMs: Long = AutoBestPolicy.CANDIDATE_BUDGET_MS,
+    /**
+     * Aether endpoint scan mode. Field log 2026-12-11: balanced scan
+     * (2079 candidates, target 6 successes, 120 s core deadline) on a
+     * ~5 s-RTT network never finishes inside app budgets — candidates
+     * were found and then killed by the app. Nearest routes use turbo
+     * (first answering candidate, 45 s core deadline); foreign nested
+     * routes use verified (60 s, hops kept in separate ranges, which is
+     * what moves the exit out of Iran).
+     */
+    val scanMode: String = "turbo",
     /** True for nested foreign-exit routes (must prove a non-IR exit). */
     val foreignExit: Boolean = false,
 )
@@ -52,23 +62,25 @@ data class Candidate(
 object Candidates {
     val masqueH3 = Candidate(
         "masque_h3", CandidateKind.MASQUE_H3, R.string.method_masque,
-        listOf("--masque", "--h3"), budgetMs = 40_000,
+        listOf("--masque", "--h3"), budgetMs = 75_000,
     )
     val masqueH2 = Candidate(
         "masque_h2", CandidateKind.MASQUE_H2, R.string.method_masque,
-        listOf("--masque", "--h2", "--fragment"), budgetMs = 40_000,
+        listOf("--masque", "--h2", "--fragment"), budgetMs = 75_000,
     )
     val wireGuard = Candidate(
         "wg", CandidateKind.WIREGUARD, R.string.method_wg,
-        listOf("--wg"), budgetMs = 40_000,
+        listOf("--wg"), budgetMs = 60_000,
     )
     val goolForeign = Candidate(
         "gool", CandidateKind.GOOL_FOREIGN, R.string.method_foreign,
-        listOf("--gool"), exitLoc = "!IR", budgetMs = 60_000, foreignExit = true,
+        listOf("--gool"), exitLoc = "!IR", budgetMs = 120_000, foreignExit = true,
+        scanMode = "verified",
     )
     val mimForeign = Candidate(
         "mim", CandidateKind.MIM_FOREIGN, R.string.method_foreign,
-        listOf("--mim"), exitLoc = "!IR", budgetMs = 60_000, foreignExit = true,
+        listOf("--mim"), exitLoc = "!IR", budgetMs = 120_000, foreignExit = true,
+        scanMode = "verified",
     )
     // NOTE: no plain-MASQUE + --exit-loc '!IR' candidate. --exit-loc only
     // filters the finished tunnel (checked before SOCKS5 serves, dropped
@@ -189,25 +201,26 @@ object AutoBestPolicy {
 
     /**
      * Overall cap for one auto connect attempt, fallback ladder included.
-     * Sized for the worst ladder at full per-method budgets:
-     * foreign 60+60 + nearest 40+40+40 = 240 s; auto location
-     * 40+40+40 + OpenVPN 45 + Tor ~105 = 270 s. First success wins
+     * Sized for the worst ladder at scan-realistic full budgets
+     * (field log: balanced scan alone has a 120 s core deadline):
+     * foreign 120+120 + nearest 75+75+60 = 450 s; auto location
+     * 75+75+60 + OpenVPN 45 + Tor 150 = 405 s. First success wins
      * immediately in auto mode, so this cap is only reached when
      * everything is failing.
      */
-    const val TOTAL_BUDGET_MS: Long = 330_000
+    const val TOTAL_BUDGET_MS: Long = 450_000
 
     /**
      * Ask-after-test total cap: every method gets its full budget
-     * (Aether 40×3 + OpenVPN 45 + Tor 150 = 315 s) plus winner restart.
-     * Only reached when the user opted into testing everything.
+     * (Aether 75+75+60 + OpenVPN 45 + Tor 150 = 405 s) plus winner
+     * restart. Only reached when the user opted into testing everything.
      */
-    const val ASK_TOTAL_BUDGET_MS: Long = 480_000
+    const val ASK_TOTAL_BUDGET_MS: Long = 600_000
 
     /**
-     * Outside-Iran primary window: nested routes (60 s each) must prove a
-     * foreign exit within this long, then the WARP-nearest fallback takes
-     * over with its own full budgets.
+     * Outside-Iran primary window: nested routes (120 s each, verified
+     * scan) must prove a foreign exit within this long, then the
+     * WARP-nearest fallback takes over with its own full budgets.
      */
-    const val FOREIGN_PRIMARY_BUDGET_MS: Long = 130_000
+    const val FOREIGN_PRIMARY_BUDGET_MS: Long = 250_000
 }

@@ -1,8 +1,11 @@
 # Phase 3 — OpenVPN/VPN Gate + Tor + Psiphon honesty (2026-12-11)
 
-Version 0.3.0 (code 6) → **0.3.1 (code 7) hotfix**, minSdk 29.
-APK: `dist/WallWeb.apk` (= `dist/wallweb-v0.3.1-debug.apk`), debug-signed,
-37,936,097 B, MD5 `7499b5355093f8b7494844b6d9e743d6`.
+Version 0.3.0 (code 6) → 0.3.1 (code 7) → **0.3.2 (code 8)**, minSdk 29.
+APK: `dist/WallWeb.apk` (= `dist/wallweb-v0.3.2-debug.apk`), debug-signed.
+Clean v0.2.4 hotfix (same connect fix, no phase-3 protocols):
+`dist/wallweb-v0.2.4-debug.apk`, 18,855,374 B, MD5
+`b1495bb60453e2e3a44e72e0558d4733`, branch `hotfix-0.2.4` commit
+`64b393e`. Install v0.2.4 before v0.3.2 if testing both (downgrade block).
 
 ## v0.3.1 hotfix — v0.2.3 connect regression (field report 21:09)
 
@@ -16,17 +19,33 @@ registration/scan on Iranian mobile networks. Auto mode also probed
 every method before connecting and restarted the winner (30 s budget),
 so even a working route could be lost.
 
-Fix (also shipped as clean v0.2.4 hotfix APK on branch `hotfix-0.2.4`
-from the v0.2.3 tree, code 6 — install that *before* v0.3.1 if testing
-both, Android blocks downgrades):
+His diagnostic log pinned it exactly: gool budget 49,999 ms, mim
+49,662 ms, fallback masque_h3 16,552 ms, masque_h2 16,385 ms, wg
+16,037 ms — all killed by the app while the core's balanced scan
+(2,079 candidates, target 6 successes, 120 s core deadline, ~5 s RTT)
+was still working; masque_h2 found 3 candidates at 21:09:14-15 and was
+killed at 21:09:15. The core works; app budgets starved it.
+
+Fix (v0.2.4 hotfix + v0.3.2):
 - Auto mode: **first success wins immediately** (v0.2.2 behavior),
   remembered/learned fastest first, connect with that process, no
   probing the rest, no restart. Results card shows tested-up-to-winner.
-- Per-method budgets full, never divided: nearest 40 s, foreign 60 s,
-  remembered ≥45 s, OpenVPN 45 s, Tor 150 s. Totals sized to budget
-  sums (auto 330 s, ask-after-test 480 s), still bounded with stage
-  progress; ask mode keeps per-method results with realistic budgets
-  and a 45 s winner-restart budget.
+- Per-method budgets full, never fair-share divided, aligned with scan
+  reality: MASQUE 75 s, WireGuard 60 s, foreign nested 120 s,
+  OpenVPN 45 s, Tor 150 s. Totals sized to budget sums (auto 450 s,
+  ask-after-test 600 s), bounded with stage progress + cancel; ask
+  mode keeps per-method results; winner restart gets full budget.
+- Scan mode per route instead of balanced everywhere: **turbo** for
+  nearest (first answering candidate, 45 s core deadline) and
+  **verified** for gool/mim (60 s, hops in separate ranges — what
+  moves the exit out of Iran).
+- Endpoint cache shared across routes/connects: core persists a
+  last-good gateway ring (`aether-lastconn.toml`) and
+  `--quick-reconnect` verifies+reuses it, skipping the scan — but one
+  file serves all carriers and mismatches are ignored/overwritten, so
+  MASQUE and WireGuard clobbered each other. App now keeps per-carrier
+  copies (`lastconn-cache-<carrier>.toml`), restores before start,
+  snapshots on stop.
 Farham's order: add the remaining protocols marked coming-soon.
 Kept: free-only, no user configs (VPN Gate exception), FA/EN, connection
 memory/smart/auto-best, bounded probing, plain errors, diagnostics per
