@@ -45,6 +45,10 @@ import app.wallweb.vpn.byedpi.ByeDpiStrategies
 import app.wallweb.vpn.engine.ProbeResult
 import app.wallweb.vpn.tor.TorEngine
 import app.wallweb.vpn.vpngate.VpnGateFeed
+import app.wallweb.vpn.configs.V2RayConfig
+import app.wallweb.vpn.configs.V2RayConfigParser
+import app.wallweb.vpn.configs.XrayConfigBuilder
+import app.wallweb.vpn.configs.XrayProcess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -103,6 +107,9 @@ class WallWebVpnService : VpnService() {
     private lateinit var torEngine: TorEngine
     private lateinit var openVpnRoute: OpenVpnRoute
     private lateinit var sstpRoute: SstpRoute
+    private lateinit var xrayProcess: XrayProcess
+    /** Active public config (config section); reconnect reuses it. */
+    @Volatile private var activeConfig: V2RayConfig? = null
     private var tunFd: ParcelFileDescriptor? = null
     private var tun2Socks: Tun2Socks? = null
     private var dnsForwarder: DnsOnlyForwarder? = null
@@ -147,6 +154,7 @@ class WallWebVpnService : VpnService() {
         sstpRoute = SstpRoute(this) {
             listOf(dnsService().primary, dnsService().secondary)
         }
+        xrayProcess = XrayProcess(this)
         registerNetworkWatcher()
     }
 
@@ -233,6 +241,10 @@ class WallWebVpnService : VpnService() {
 
     private fun reconnectForNetworkChange(snapshot: NetworkIdentity.Snapshot) {
         DiagLog.log("auto-reconnecting on new network", "network=${snapshot.key}")
+        if (activeConfig != null) {
+            scheduleConfigReconnect()
+            return
+        }
         scheduleReconnect(
             noticeRes = R.string.notice_network_reconnecting,
             reconnectedNoticeRes = R.string.notice_network_reconnected,
@@ -325,6 +337,23 @@ class WallWebVpnService : VpnService() {
                     DiagLog.log("user picked tested method", "method=$chosen")
                     choiceDeferred?.complete(chosen)
                     return START_STICKY
+                }
+                ACTION_START_CONFIG -> {
+                    startForegroundSafe(connected = false)
+                    val link = intent.getStringExtra(EXTRA_CONFIG_LINK)
+                    val source = intent.getStringExtra(EXTRA_CONFIG_SOURCE)
+                        ?: "config"
+                    val config = link?.let {
+                        V2RayConfigParser.parse(it, source)
+                    }
+                    if (config == null) {
+                        VpnState.updateInfo {
+                            it.copy(errorRes = R.string.error_config_invalid)
+                        }
+                        stopTunnel(userInitiated = false)
+                    } else {
+                        startConfigTunnel(config)
+                    }
                 }
                 ACTION_START_DNS -> {
                     // Foreground first: startForegroundService gives ~5s to
@@ -854,6 +883,7 @@ class WallWebVpnService : VpnService() {
                     CandidateKind.OPENVPN_VPNGATE,
                     CandidateKind.SSTP_VPNGATE -> 45_000L
                     CandidateKind.TOR -> 120_000L
+                    CandidateKind.XRAY_CONFIG -> 30_000L
                 }
                 val budget = minOf(
                     maxOf(
@@ -1795,6 +1825,7 @@ class WallWebVpnService : VpnService() {
             when (candidate.kind) {
                 CandidateKind.OPENVPN_VPNGATE -> openVpnRoute.stop(waitMs = 3_000)
                 CandidateKind.SSTP_VPNGATE -> sstpRoute.stop()
+                CandidateKind.XRAY_CONFIG -> xrayProcess.stop()
                 CandidateKind.TOR -> {
                     torEngine.stop()
                     torProven = false
@@ -1827,6 +1858,12 @@ class WallWebVpnService : VpnService() {
         try {
             if (winner?.kind != CandidateKind.SSTP_VPNGATE) {
                 sstpRoute.stop()
+            }
+        } catch (_: Throwable) {
+        }
+        try {
+            if (winner?.kind != CandidateKind.XRAY_CONFIG) {
+                xrayProcess.stop()
             }
         } catch (_: Throwable) {
         }
@@ -2000,6 +2037,10 @@ class WallWebVpnService : VpnService() {
                             timeoutMs = 15_000, port = Config.TOR_SOCKS_PORT,
                             latencyAttempts = 4,
                         )
+                        CandidateKind.XRAY_CONFIG -> TunnelProber.probeOnce(
+                            timeoutMs = if (constrained) 6_000 else 10_000,
+                            port = Config.XRAY_SOCKS_PORT,
+                        )
                         CandidateKind.OPENVPN_VPNGATE,
                         CandidateKind.SSTP_VPNGATE -> TunnelProber.probeDirect(
                             timeoutMs = if (constrained) 6_000 else 10_000,
@@ -2060,6 +2101,7 @@ class WallWebVpnService : VpnService() {
                     // OpenVPN core reconnects internally; dead = thread gone.
                     CandidateKind.OPENVPN_VPNGATE -> !openVpnRoute.isRunning
                     CandidateKind.SSTP_VPNGATE -> !sstpRoute.isRunning
+                    CandidateKind.XRAY_CONFIG -> !xrayProcess.isRunning
                     else -> if (activeByeDpi) byeDpi?.isRunning != true
                         else !aether.isRunning
                 }
@@ -2194,6 +2236,18 @@ class WallWebVpnService : VpnService() {
                         continue
                     }
                     if (cancelled.get()) break
+                }
+                if (active != null &&
+                    active.kind == CandidateKind.XRAY_CONFIG
+                ) {
+                    // Public config died/degraded: restart the SAME
+                    // config (user picked it); notice stays plain.
+                    DiagLog.log(
+                        "xray config degraded, reconnecting same config",
+                        "name=${activeConfig?.name}",
+                    )
+                    scheduleConfigReconnect()
+                    break
                 }
                 if (active != null && !active.kind.isAether) {
                     // OpenVPN/Tor own/rebuild their TUN: full reconnect
@@ -2442,9 +2496,11 @@ class WallWebVpnService : VpnService() {
             try { if (::torEngine.isInitialized) torEngine.stop() } catch (_: Throwable) {}
             try { if (::openVpnRoute.isInitialized) openVpnRoute.stop(waitMs = 3_000) } catch (_: Throwable) {}
             try { if (::sstpRoute.isInitialized) sstpRoute.stop() } catch (_: Throwable) {}
+            try { if (::xrayProcess.isInitialized) xrayProcess.stop() } catch (_: Throwable) {}
             try { byeToStop?.stop() } catch (_: Throwable) {}
         }, "wallweb-teardown").apply { isDaemon = true }.start()
         activeCandidate = null
+        if (stopService) activeConfig = null
         activeByeDpi = false
         if (stopService) {
             sessionBaseUp = 0L
@@ -2455,6 +2511,183 @@ class WallWebVpnService : VpnService() {
         if (stopService) {
             try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Throwable) {}
             try { stopSelf() } catch (_: Throwable) {}
+        }
+    }
+
+    // ------------------------------------------------------- config section
+
+    /**
+     * Connect one public V2Ray config via Xray core (config section).
+     * Proof before TUN: real HTTPS through Xray SOCKS5 + exit country.
+     * Public server, unknown operator — UI warns; never fake-connected.
+     */
+    private fun startConfigTunnel(config: V2RayConfig) {
+        if (connectJob?.isActive == true) return
+        if (reconnectJob?.isActive != true) userStopped.set(false)
+        val generation = ++connectGeneration
+        cancelled.set(false)
+        activeConfig = config
+        VpnState.clearError()
+        VpnState.set(ConnectionState.CONNECTING)
+        VpnState.updateInfo {
+            it.copy(
+                stage = ConnectStage.CONNECTING,
+                attemptMethodRes = R.string.method_xray,
+                attemptIndex = 1, attemptTotal = 1,
+                probeResults = emptyList(), awaitingChoice = false,
+            )
+        }
+        DiagLog.log(
+            "config connect tapped",
+            "name=${config.name} protocol=${config.protocol} " +
+                "server=${config.server}:${config.port} source=${config.source}",
+        )
+        val snapshot = NetworkIdentity.snapshot(this)
+        activeNetworkKey = snapshot.key
+        activeNetworkLabel = snapshot.label
+        connectJob = scope.launch {
+            try {
+                val probe = withContext(Dispatchers.IO) {
+                    if (!xrayProcess.binaryPresent()) {
+                        return@withContext null
+                    }
+                    val json = XrayConfigBuilder.build(
+                        config, Config.XRAY_SOCKS_PORT,
+                    )
+                    if (!xrayProcess.start(json)) return@withContext null
+                    // Wait for SOCKS bind + tunnel proof, bounded 25 s.
+                    val deadline = System.currentTimeMillis() + 25_000
+                    var result: TunnelProbe? = null
+                    while (System.currentTimeMillis() < deadline &&
+                        !cancelled.get() && generation == connectGeneration
+                    ) {
+                        val attempt = TunnelProber.probeOnce(
+                            timeoutMs = 10_000,
+                            port = Config.XRAY_SOCKS_PORT,
+                            latencyAttempts = 2,
+                        )
+                        if (attempt.success) {
+                            result = attempt
+                            break
+                        }
+                        if (!xrayProcess.isRunning) break
+                        delay(1_500)
+                    }
+                    result
+                }
+                if (cancelled.get() || generation != connectGeneration) {
+                    return@launch
+                }
+                if (probe == null || !probe.success) {
+                    DiagLog.log(
+                        "config connect failed",
+                        "name=${config.name} tail=${xrayProcess.logTail().takeLast(3)}",
+                    )
+                    withContext(Dispatchers.IO) { xrayProcess.stop() }
+                    VpnState.updateInfo {
+                        it.copy(errorRes = R.string.error_config_failed)
+                    }
+                    activeConfig = null
+                    stopTunnel(userInitiated = false)
+                    return@launch
+                }
+                if (!establishTun(Config.XRAY_SOCKS_PORT)) {
+                    VpnState.updateInfo {
+                        it.copy(errorRes = R.string.error_tun_failed)
+                    }
+                    activeConfig = null
+                    stopTunnel(userInitiated = false)
+                    return@launch
+                }
+                activeCandidate = Candidates.xrayConfig
+                activeFellBack = false
+                Prefs.recordSuccess(
+                    activeNetworkKey, activeNetworkLabel, "xray_config",
+                    "configs", probe.latencyMs, 0,
+                )
+                VpnState.updateInfo {
+                    it.copy(
+                        methodNameRes = R.string.method_xray,
+                        pingMs = probe.latencyMs,
+                        stage = ConnectStage.NONE,
+                        attemptMethodRes = null,
+                        exitCountry = probe.exitCountry,
+                        noticeRes = R.string.notice_config_public,
+                    )
+                }
+                VpnState.set(ConnectionState.CONNECTED)
+                DiagLog.log(
+                    "connected",
+                    "method=xray_config name=${config.name} " +
+                        "ping=${probe.latencyMs}ms exit=${probe.exitCountry}",
+                )
+                startForegroundSafe(connected = true)
+                startMonitor(listOf(Candidates.xrayConfig))
+                startStats()
+                runForwarderSelfTestAsync(Config.XRAY_SOCKS_PORT)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.e(TAG, "config connect failed", t)
+                CrashLog.record("startConfigTunnel", t)
+                VpnState.updateInfo {
+                    it.copy(errorRes = R.string.error_config_failed)
+                }
+                activeConfig = null
+                stopTunnel(userInitiated = false)
+            }
+        }
+    }
+
+    /** Restart the same public config with backoff (never ladder). */
+    private fun scheduleConfigReconnect() {
+        val config = activeConfig ?: return
+        if (reconnectJob?.isActive == true) return
+        reconnectJob = scope.launch {
+            val backoffsMs = longArrayOf(400, 5_000, 15_000, 30_000, 60_000)
+            try {
+                for ((attempt, backoff) in backoffsMs.withIndex()) {
+                    teardownConnection(stopService = false)
+                    activeConfig = config
+                    VpnState.set(ConnectionState.CONNECTING)
+                    VpnState.updateInfo {
+                        it.copy(
+                            noticeRes = R.string.notice_quality_switching,
+                            reconnecting = true,
+                            reconnectAttempt = attempt + 1,
+                            reconnectTotal = backoffsMs.size,
+                        )
+                    }
+                    updateReconnectNotification(attempt + 1, backoffsMs.size)
+                    delay(backoff)
+                    if (userStopped.get()) return@launch
+                    DiagLog.log(
+                        "config auto-reconnect attempt",
+                        "attempt=${attempt + 1}/${backoffsMs.size} name=${config.name}",
+                    )
+                    startConfigTunnel(config)
+                    connectJob?.join()
+                    if (VpnState.state.value == ConnectionState.CONNECTED) {
+                        VpnState.updateInfo { it.copy(reconnecting = false) }
+                        return@launch
+                    }
+                    if (userStopped.get()) return@launch
+                    VpnState.set(ConnectionState.CONNECTING)
+                    VpnState.updateInfo { it.copy(errorRes = null) }
+                }
+                DiagLog.log("config auto-reconnect exhausted")
+                VpnState.updateInfo {
+                    it.copy(errorRes = R.string.error_config_failed)
+                }
+                activeConfig = null
+                stopTunnel(userInitiated = false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                CrashLog.record("scheduleConfigReconnect", t)
+                activeConfig = null
+                stopTunnel(userInitiated = false)
+            }
         }
     }
 
@@ -2806,7 +3039,10 @@ class WallWebVpnService : VpnService() {
         const val ACTION_STOP = "app.wallweb.vpn.STOP"
         const val ACTION_START_DNS = "app.wallweb.vpn.START_DNS"
         const val ACTION_CHOOSE_ROUTE = "app.wallweb.vpn.CHOOSE_ROUTE"
+        const val ACTION_START_CONFIG = "app.wallweb.vpn.START_CONFIG"
         const val EXTRA_CANDIDATE_ID = "candidate_id"
+        const val EXTRA_CONFIG_LINK = "config_link"
+        const val EXTRA_CONFIG_SOURCE = "config_source"
         private const val TAG = "WallWebVpnService"
         private const val CHANNEL_ID = "vpn_status"
         private const val NOTIF_ID = 1

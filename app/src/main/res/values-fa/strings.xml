@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">وال‌وب</string>
-    <string name="tagline">وی‌پی‌ان رایگان — بدون کانفیگ، بدون دردسر</string>
+    <string name="tagline">وی‌پی‌ان رایگان — یک ضربه، بدون دردسر</string>
 
     <string name="nav_home">خانه</string>
     <string name="nav_locations">لوکیشن‌ها</string>
@@ -19,7 +19,7 @@
     <string name="loc_warp">WARP (نزدیک‌ترین)</string>
     <string name="loc_auto_desc">سریع‌ترین مسیر رایگان را انتخاب می‌کند</string>
     <string name="loc_warp_desc">سریع‌ترین خروجی نزدیک — برای بیشتر وقت‌ها همین خوبه</string>
-    <string name="locations_note">همه مسیرها سرویس رایگان‌اند. کانفیگی برای افزودن یا وارد کردن نیست.</string>
+    <string name="locations_note">همه مسیرهای اینجا سرویس رایگان‌اند. کانفیگ‌های عمومی V2Ray در تب «کانفیگ‌ها» هستند.</string>
 
     <string name="settings_language">زبان</string>
     <string name="language_system">پیش‌فرض سیستم</string>
@@ -32,7 +32,7 @@
     <string name="settings_dns">DNS تحریم‌شکن</string>
     <string name="settings_dns_desc">پروفایل DNS برای دور زدن تحریم‌ها (به‌زودی)</string>
     <string name="settings_about">درباره</string>
-    <string name="about_text">وال‌وب %1$s — رایگان و متن‌باز (AGPL-3.0). فقط سرویس‌های رایگان: وارپ، تور، VPN Gate و DNS.</string>
+    <string name="about_text">وال‌وب %1$s — رایگان و متن‌باز (AGPL-3.0). سرویس‌های رایگان: وارپ، تور، VPN Gate و DNS — به‌همراه بخش کانفیگ‌های عمومی V2Ray.</string>
     <string name="vpn_permission_denied">اجازه وی‌پی‌ان داده نشد.</string>
     <string name="notif_channel_name">وضعیت وی‌پی‌ان</string>
     <string name="notif_connected">وال‌وب متصل است</string>
@@ -68,7 +68,7 @@
     <string name="error_tun_failed">تونل وی‌پی‌ان روی این گوشی شروع نشد.</string>
     <string name="notif_connecting">وال‌وب در حال اتصال است…</string>
     <string name="settings_licenses">مجوزهای متن‌باز</string>
-    <string name="licenses_body">وال‌وب رایگان و متن‌باز است (AGPL-3.0).\n\nهسته اتصال: اتر (CluvexStudio) با مجوز AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nحالت سبک: ByeDPI ciadpi (hufrea) با مجوز MIT — https://github.com/hufrea/byedpi\n\nسرورهای داوطلبانه: VPN Gate (دانشگاه تسوکوبا) — https://www.vpngate.net\nهسته OpenVPN3 با مجوز MPL-2.0 و mbedTLS (Apache-2.0)، Asio (Boost-1.0)، fmt (MIT)، lz4 (BSD-2-Clause). کلاینت SSTP اقتباس از Open SSTP Client (KOBAYASHI Ittoku، MIT).\n\nتور (BSD-3-Clause) با tor-android/jtorctl (Guardian Project)؛ انتقال‌های پل با IPtProxy (MIT) — Lyrebird (GPL-3.0)، Snowflake (BSD-3-Clause). پل‌ها هنگام استفاده از سرویس Moat پروژه تور گرفته می‌شوند و داخل برنامه نیستند.\n\nفونت: وزیرمتن، مجوز SIL Open Font 1.1.\n\nمتن کامل مجوزها داخل برنامه (assets/licenses) و ریپوی سورس هست.</string>
+    <string name="licenses_body">وال‌وب رایگان و متن‌باز است (AGPL-3.0).\n\nهسته اتصال: اتر (CluvexStudio) با مجوز AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nحالت سبک: ByeDPI ciadpi (hufrea) با مجوز MIT — https://github.com/hufrea/byedpi\n\nسرورهای داوطلبانه: VPN Gate (دانشگاه تسوکوبا) — https://www.vpngate.net\nهسته OpenVPN3 با مجوز MPL-2.0 و mbedTLS (Apache-2.0)، Asio (Boost-1.0)، fmt (MIT)، lz4 (BSD-2-Clause). کلاینت SSTP اقتباس از Open SSTP Client (KOBAYASHI Ittoku، MIT).\n\nتور (BSD-3-Clause) با tor-android/jtorctl (Guardian Project)؛ انتقال‌های پل با IPtProxy (MIT) — Lyrebird (GPL-3.0)، Snowflake (BSD-3-Clause). پل‌ها هنگام استفاده از سرویس Moat پروژه تور گرفته می‌شوند و داخل برنامه نیستند.\n\nفونت: وزیرمتن، مجوز SIL Open Font 1.1.\n\nمتن کامل مجوزها داخل برنامه (assets/licenses) و ریپوی سورس هست.\n\nبخش کانفیگ‌ها: هسته Xray (XTLS، MPL-2.0) — https://github.com/XTLS/Xray-core. لیست‌های عمومی کانفیگ هنگام استفاده از 0xRadikal و Alirewa و lagzian (گیت‌هاب) گرفته می‌شوند و داخل برنامه نیستند. داده IP: IP2Location.io، RIPE NCC (RIPEstat)، ip-api.com.</string>
 
     <string name="dns_purpose_public">عمومی</string>
     <string name="dns_purpose_gaming">بازی</string>
@@ -244,4 +244,55 @@
     <string name="notif_total_up">آپلود %1$s</string>
     <string name="notif_exit">خروجی %1$s</string>
     <string name="cancel">لغو</string>
+
+    <string name="nav_configs">کانفیگ‌ها</string>
+    <string name="method_xray">کانفیگ V2Ray</string>
+    <string name="configs_title">کانفیگ‌های V2Ray</string>
+    <string name="configs_warning">سرورهای عمومی اینترنت‌اند و صاحبشان معلوم نیست؛ می‌بینند به چه سایت‌هایی می‌روی. برای کار حساس مناسب نیست. همه لینک‌ها داخل برنامه چک می‌شوند: پینگ، تأخیر واقعی و تمیزی IP.</string>
+    <string name="configs_sources">منابع: 0xRadikal، Alirewa، lagzian (گیت‌هاب) • داده IP: IP2Location.io، RIPE NCC، ip-api.com</string>
+    <string name="configs_refresh">به‌روزرسانی</string>
+    <string name="configs_loading">در حال گرفتن کانفیگ‌ها…</string>
+    <string name="configs_checking">در حال چک کردن لینک‌ها… %1$d/%2$d</string>
+    <string name="configs_counts">%1$d زنده • %2$d مرده • %3$d کشور</string>
+    <string name="configs_empty">هنوز کانفیگی نیست. «به‌روزرسانی» را بزن — اگر منابع فیلتر بودند، اول یک بار با خودکار وصل شو بعد به‌روزرسانی کن.</string>
+    <string name="configs_show_dead">نمایش مرده‌ها</string>
+    <string name="configs_all_countries">همه</string>
+    <string name="configs_unknown_country">کشور نامعلوم</string>
+    <string name="config_dead">مرده</string>
+    <string name="config_connect">اتصال</string>
+    <string name="config_detail">جزئیات IP</string>
+    <string name="config_real_delay">تست تأخیر واقعی</string>
+    <string name="config_real_delay_running">در حال تست…</string>
+    <string name="config_real_delay_result">تأخیر واقعی: %1$d میلی‌ثانیه</string>
+    <string name="config_real_delay_failed">تست تأخیر واقعی ناموفق بود — این کانفیگ ترافیک رد نمی‌کند.</string>
+    <string name="ip_type_datacenter">دیتاسنتر</string>
+    <string name="ip_type_residential">خانگی</string>
+    <string name="ip_type_mobile">موبایل</string>
+    <string name="ip_type_unknown">نوع نامعلوم</string>
+    <string name="ip_risk_low">کم‌ریسک (تمیز)</string>
+    <string name="ip_risk_medium">ریسک متوسط</string>
+    <string name="ip_risk_high">پرریسک</string>
+    <string name="ip_risk_score">امتیاز ریسک</string>
+    <string name="ip_location">موقعیت</string>
+    <string name="ip_network_range">بازه شبکه</string>
+    <string name="ip_type_label">نوع IP</string>
+    <string name="ip_native">احتمالاً بومی (Native)</string>
+    <string name="ip_non_native">احتمالاً غیربومی</string>
+    <string name="ip_risk_note">امتیاز ریسک برآورد خود وال‌وب از نشانه‌های عمومی است (پراکسی/VPN بودن، دیتاسنتر بودن، صاحب شبکه) — مثل ipin.io ولی از خود ipin.io نیست. تمیز یعنی کم‌ریسک.</string>
+    <string name="error_config_invalid">این لینک کانفیگ معتبر نیست.</string>
+    <string name="error_config_failed">این کانفیگ وصل نشد. یکی دیگر انتخاب کن — لینک‌های مرده علامت خورده‌اند.</string>
+    <string name="notice_config_public">با سرور عمومی وصل شدی — صاحبش معلوم نیست.</string>
+    <string name="diag_configs">کانفیگ‌های V2Ray (منابع + لینک‌ها)</string>
+    <string name="diag_configs_ok">%1$d کانفیگ از منابع، %2$d زنده بعد از چک لینک‌ها</string>
+    <string name="diag_configs_fail">منابع کانفیگ در دسترس نیستند. اول با خودکار وصل شو، بعد دوباره عیب‌یابی کن.</string>
+    <string name="diag_xray">هسته Xray (بخش کانفیگ‌ها)</string>
+    <string name="diag_xray_ok">هسته موجود است — در تب کانفیگ‌ها روی یک کانفیگ بزن تا وصل شوی</string>
+    <string name="diag_xray_missing">هسته Xray روی این گوشی در دسترس نیست (فقط arm64).</string>
+    <string name="diag_methods">روش‌های اتصال (تک‌به‌تک)</string>
+    <string name="diag_method_ok">%1$s: وصل شد، پینگ %2$d میلی‌ثانیه، خروجی %3$s</string>
+    <string name="diag_method_fail">%1$s: روی این شبکه وصل نشد</string>
+    <string name="diag_method_skip">%1$s: رد شد (از قبل وصل است / در دسترس نیست)</string>
+    <string name="diag_ip_risk">چک تمیزی IP (مثل ipin)</string>
+    <string name="diag_ip_risk_ok">ارائه‌دهنده‌های داده IP در دسترس‌اند</string>
+    <string name="diag_ip_risk_fail">ارائه‌دهنده‌های داده IP در دسترس نیستند — نشان ریسک ممکن است نباشد.</string>
 </resources>

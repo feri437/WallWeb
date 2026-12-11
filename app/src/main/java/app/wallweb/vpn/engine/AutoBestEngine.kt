@@ -28,11 +28,12 @@ import app.wallweb.vpn.WarpMode
  * - Failover: tunnel drop or ping >800 ms for 3 samples -> next candidate.
  * - Manual Settings mode (Auto/WireGuard/MASQUE) always restricts the list.
  */
-enum class CandidateKind { MASQUE_H3, MASQUE_H2, WIREGUARD, GOOL_FOREIGN, MIM_FOREIGN, OPENVPN_VPNGATE, SSTP_VPNGATE, TOR }
+enum class CandidateKind { MASQUE_H3, MASQUE_H2, WIREGUARD, GOOL_FOREIGN, MIM_FOREIGN, OPENVPN_VPNGATE, SSTP_VPNGATE, TOR, XRAY_CONFIG }
 
 val CandidateKind.isAether: Boolean
     get() = this != CandidateKind.OPENVPN_VPNGATE &&
-        this != CandidateKind.SSTP_VPNGATE && this != CandidateKind.TOR
+        this != CandidateKind.SSTP_VPNGATE && this != CandidateKind.TOR &&
+        this != CandidateKind.XRAY_CONFIG
 
 data class Candidate(
     val id: String,
@@ -154,6 +155,16 @@ object Candidates {
         // real patience per transport; stall-abort (45 s flat) keeps
         // dead bridge sets from eating it all.
         emptyList(), budgetMs = 300_000,
+    )
+
+    /**
+     * Public V2Ray config via Xray core (config section, Farham's
+     * order 2026-12-12). Never in auto ladders — only when the user
+     * taps a config in the «کانفیگ‌ها» tab.
+     */
+    val xrayConfig = Candidate(
+        "xray_config", CandidateKind.XRAY_CONFIG, R.string.method_xray,
+        emptyList(), budgetMs = 30_000, foreignExit = true,
     )
 
     val all: List<Candidate> =

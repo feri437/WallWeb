@@ -19,4 +19,10 @@ object Config {
 
     /** Local UDP DNS port Tor listens on (DNSPort in torrc). */
     const val TOR_DNS_PORT = 19053
+
+    /** Local SOCKS5 port the Xray core (config section) listens on. */
+    const val XRAY_SOCKS_PORT = 10808
+
+    /** Temp SOCKS5 port for one-config real-delay tests. */
+    const val XRAY_TEST_PORT = 10809
 }

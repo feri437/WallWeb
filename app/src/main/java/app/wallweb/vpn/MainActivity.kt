@@ -3,6 +3,7 @@ package app.wallweb.vpn
 import android.os.Bundle
 import androidx.appcompat.app.AppCompatActivity
 import androidx.fragment.app.Fragment
+import app.wallweb.vpn.ui.ConfigsFragment
 import app.wallweb.vpn.ui.DiagnosticsFragment
 import app.wallweb.vpn.ui.HomeFragment
 import app.wallweb.vpn.ui.LocationsFragment
@@ -33,6 +34,7 @@ class MainActivity : AppCompatActivity() {
             when (item.itemId) {
                 R.id.nav_home -> show(HomeFragment())
                 R.id.nav_locations -> show(LocationsFragment())
+                R.id.nav_configs -> show(ConfigsFragment())
                 R.id.nav_settings -> show(SettingsFragment())
                 else -> return@setOnItemSelectedListener false
             }

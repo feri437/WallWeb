@@ -664,3 +664,67 @@ code 17, minSdk 29, targetSdk 35, debug-signed (apksigner OK),
 native libs/assets verified; sim_test ALL PASS (extended).
 Phone-only: SSTP reachable-port connect + traffic/exit, OpenVPN
 non-public-vpn server carrying traffic, ask-mode total time.
+
+## v0.5.0 (2026-12-12, Farham's config-section order 00:52 + full diagnostics)
+
+Farham explicitly ordered a V2Ray config section («یه بخش اضافه کن
+واسه کانفیگ v2ray که از سایت‌های مختلف بگیره… بر اساس کشور دسته‌بندی
+کنه پینگ بگیره… تمیز بودنشونو از ipin.io چک کنه») — the ONE
+exception to the earlier no-ready-configs rule, for this section only.
+Plus «عیب یابی کامل بزن برای اتصالات لینکا رو هم چک کن».
+Research: research-v050-configs.md (live-verified sources/APIs).
+
+- **Sources (runtime fetch, never bundled):** 0xRadikal top100
+  (MIT, ~15-min updates), Alirewa sub1 (REALITY/TLS-ranked),
+  lagzian SS-Collector (MIT, TCP-tested). Fetch chain per source:
+  raw.githubusercontent → jsDelivr cdn/fastly/gcore mirrors →
+  tunnel SOCKS → DoH-IP HTTPS with SNI. Merge+dedupe (protocol/
+  server/port/credential/transport), REALITY/TLS ranked first,
+  cap 300, last-good cache on device. Honest source labels +
+  public-server/unknown-operator warning FA/EN.
+- **Link check («لینکا رو هم چک کن»):** every link parsed
+  (vless/vmess legacy+AEAD/trojan/ss SIP002+legacy), resolved via
+  DoH, TCP-pinged in parallel (24 workers, 4 s timeout); dead links
+  marked «مرده»/hidden by default, alive/dead/country counts shown.
+  Real delay on demand: throwaway Xray instance + HTTPS through
+  its SOCKS5. Grouped by country (flag headers, best ping first),
+  country filter chips, show-dead toggle.
+- **ipin.io-style IP card:** ipin.io has NO usable public API
+  (obfuscated HMAC-signed loader, Terms forbid scraping/bypass) —
+  not called. Fields replicated keylessly: ip2location.io
+  (country/region/city/ASN, attribution shown), RIPEstat
+  network-info (network range CIDR — reproduces screenshot
+  13.51.0.0/16), ip-api.com batch+single (hosting/proxy/mobile →
+  Data Center/Residential/Mobile badge; HTTP-only free tier,
+  cleartext exception for ip-api.com only). Risk Score 0-100 =
+  transparent local estimate (proxy +35, hosting +25, open proxy
+  +10, known hosting/VPN org +15, residential clean −20), Low
+  <34 / Medium 34-66 / High >66 with bar; «Likely Native» per
+  ipin.io's published rule. Cached per IP 7 days; batch country
+  lookup for grouping, full card on tap.
+- **Xray core:** Xray-core v26.11.9 (MPL-2.0) cross-compiled
+  android/arm64 as separate exec process `libxray.so` (36.7 MB,
+  tools-build-xray.sh pinned tag+Go 1.27.5) — AAR route rejected:
+  libXray/AndroidLibXrayLite libgojni.so clashes with in-process
+  IPtProxy gomobile runtime. Own share-link parser + JSON builder
+  (socks inbound 127.0.0.1:10808 → Tun2Socks, existing pattern;
+  fp=chrome on empty-fingerprint WS TLS). Linux build validated
+  vless/vmess/trojan/ss JSON via `xray run -test`. Connect proof =
+  HTTPS through SOCKS + exit before TUN; monitor probes Xray
+  port; dead/degraded/network-change reconnects the SAME config
+  with backoff (never ladder); notification/stats/self-test work.
+- **Full diagnostics:** methods one by one (MASQUE h2/WireGuard/
+  MASQUE h3 real bounded connect+proof+exit+ping when
+  disconnected; OpenVPN/SSTP/Tor/ByeDPI own steps), Xray core
+  present, config sources fetched + every link checked with
+  alive/dead counts, IP-risk providers reachable — plain FA
+  verdicts + fix hints, all in shareable report.
+
+APK: `dist/WallWeb.apk` = `dist/wallweb-v0.5.0-debug.apk`, v0.5.0
+code 18, minSdk 29, targetSdk 35, debug-signed (apksigner OK),
+53,187,212 B, MD5 `d20c59910664b8bb814130ebe09d5b6a`. Badging/
+native libs (libxray arm64) + assets/licenses/xray verified;
+sim_test ALL PASS (extended: parser/risk mirrors, wiring).
+Phone-only: source fetch from Iran (raw vs jsDelivr), link-check
+counts, country grouping, IP card fields, config connect +
+traffic + exit, real-delay, diagnostics full run.

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">WallWeb</string>
-    <string name="tagline">Free VPN — no configs, no hassle</string>
+    <string name="tagline">Free VPN — one tap, no hassle</string>
 
     <string name="nav_home">Home</string>
     <string name="nav_locations">Locations</string>
@@ -19,7 +19,7 @@
     <string name="loc_warp">WARP (nearest)</string>
     <string name="loc_auto_desc">Picks the fastest free route</string>
     <string name="loc_warp_desc">Fastest nearest exit — right for most of the time</string>
-    <string name="locations_note">Every route is a free service. No configs to add or import.</string>
+    <string name="locations_note">Every route here is a free service. Public V2Ray configs live in the Configs tab.</string>
 
     <string name="settings_language">Language</string>
     <string name="language_system">System default</string>
@@ -32,7 +32,7 @@
     <string name="settings_dns">Anti-sanction DNS</string>
     <string name="settings_dns_desc">DNS profile that bypasses sanction blocks (coming soon)</string>
     <string name="settings_about">About</string>
-    <string name="about_text">WallWeb %1$s — free and open source (AGPL-3.0). Free services only: WARP, Tor, VPN Gate and DNS.</string>
+    <string name="about_text">WallWeb %1$s — free and open source (AGPL-3.0). Free services: WARP, Tor, VPN Gate, DNS — plus a public V2Ray configs section.</string>
     <string name="vpn_permission_denied">VPN permission was denied.</string>
     <string name="notif_channel_name">VPN status</string>
     <string name="notif_connected">WallWeb is connected</string>
@@ -68,7 +68,7 @@
     <string name="error_tun_failed">Could not start the VPN tunnel on this device.</string>
     <string name="notif_connecting">WallWeb is connecting…</string>
     <string name="settings_licenses">Open-source licenses</string>
-    <string name="licenses_body">WallWeb is free and open source under AGPL-3.0.\n\nConnection core: Aether (CluvexStudio), AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nLight mode: ByeDPI ciadpi (hufrea), MIT — https://github.com/hufrea/byedpi\n\nVolunteer servers: VPN Gate (University of Tsukuba) — https://www.vpngate.net\nOpenVPN3 core (MPL-2.0) with mbedTLS (Apache-2.0), Asio (Boost-1.0), fmt (MIT), lz4 (BSD-2-Clause). SSTP client adapted from Open SSTP Client (KOBAYASHI Ittoku, MIT).\n\nTor (BSD-3-Clause) via tor-android/jtorctl (Guardian Project, BSD-3-Clause); pluggable transports via IPtProxy (MIT) — Lyrebird (GPL-3.0), Snowflake (BSD-3-Clause). Bridges are fetched from the Tor Project Moat service at runtime, never bundled.\n\nFont: Vazirmatn, SIL Open Font License 1.1.\n\nFull license texts are included in the app package (assets/licenses) and in the source repository.</string>
+    <string name="licenses_body">WallWeb is free and open source under AGPL-3.0.\n\nConnection core: Aether (CluvexStudio), AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nLight mode: ByeDPI ciadpi (hufrea), MIT — https://github.com/hufrea/byedpi\n\nVolunteer servers: VPN Gate (University of Tsukuba) — https://www.vpngate.net\nOpenVPN3 core (MPL-2.0) with mbedTLS (Apache-2.0), Asio (Boost-1.0), fmt (MIT), lz4 (BSD-2-Clause). SSTP client adapted from Open SSTP Client (KOBAYASHI Ittoku, MIT).\n\nTor (BSD-3-Clause) via tor-android/jtorctl (Guardian Project, BSD-3-Clause); pluggable transports via IPtProxy (MIT) — Lyrebird (GPL-3.0), Snowflake (BSD-3-Clause). Bridges are fetched from the Tor Project Moat service at runtime, never bundled.\n\nFont: Vazirmatn, SIL Open Font License 1.1.\n\nFull license texts are included in the app package (assets/licenses) and in the source repository.\n\nConfig section: Xray-core (XTLS, MPL-2.0) — https://github.com/XTLS/Xray-core. Public config lists fetched at runtime from 0xRadikal, Alirewa and lagzian (GitHub), never bundled. IP data: IP2Location.io, RIPE NCC (RIPEstat), ip-api.com.</string>
 
     <string name="dns_purpose_public">Public</string>
     <string name="dns_purpose_gaming">Gaming</string>
@@ -244,4 +244,55 @@
     <string name="notif_total_up">uploaded %1$s</string>
     <string name="notif_exit">exit %1$s</string>
     <string name="cancel">Cancel</string>
+
+    <string name="nav_configs">Configs</string>
+    <string name="method_xray">V2Ray config</string>
+    <string name="configs_title">V2Ray configs</string>
+    <string name="configs_warning">Public servers from the internet — operator unknown. They can see which sites you visit. Not for sensitive use. Every link is checked in the app: ping, real delay and IP risk.</string>
+    <string name="configs_sources">Sources: 0xRadikal، Alirewa، lagzian (GitHub) • IP data: IP2Location.io، RIPE NCC، ip-api.com</string>
+    <string name="configs_refresh">Refresh</string>
+    <string name="configs_loading">Fetching configs…</string>
+    <string name="configs_checking">Checking links… %1$d/%2$d</string>
+    <string name="configs_counts">%1$d alive • %2$d dead • %3$d countries</string>
+    <string name="configs_empty">No configs yet. Tap Refresh — if the sources are filtered, connect once with Auto first, then refresh.</string>
+    <string name="configs_show_dead">Show dead</string>
+    <string name="configs_all_countries">All</string>
+    <string name="configs_unknown_country">Unknown country</string>
+    <string name="config_dead">Dead</string>
+    <string name="config_connect">Connect</string>
+    <string name="config_detail">IP details</string>
+    <string name="config_real_delay">Real delay test</string>
+    <string name="config_real_delay_running">Testing…</string>
+    <string name="config_real_delay_result">Real delay: %1$d ms</string>
+    <string name="config_real_delay_failed">Real delay test failed — this config does not carry traffic.</string>
+    <string name="ip_type_datacenter">Data Center</string>
+    <string name="ip_type_residential">Residential</string>
+    <string name="ip_type_mobile">Mobile</string>
+    <string name="ip_type_unknown">Unknown type</string>
+    <string name="ip_risk_low">Low Risk</string>
+    <string name="ip_risk_medium">Medium Risk</string>
+    <string name="ip_risk_high">High Risk</string>
+    <string name="ip_risk_score">Risk Score</string>
+    <string name="ip_location">Location</string>
+    <string name="ip_network_range">Network Range</string>
+    <string name="ip_type_label">IP Type</string>
+    <string name="ip_native">Likely Native</string>
+    <string name="ip_non_native">Likely Non-native</string>
+    <string name="ip_risk_note">Risk score is WallWeb\'s estimate from public signals (proxy/VPN flag, datacenter, network owner) — like ipin.io, not from ipin.io. Clean = low risk.</string>
+    <string name="error_config_invalid">This config link is not valid.</string>
+    <string name="error_config_failed">This config did not connect. Pick another one — dead links are marked.</string>
+    <string name="notice_config_public">Connected via a public server — operator unknown.</string>
+    <string name="diag_configs">V2Ray configs (sources + links)</string>
+    <string name="diag_configs_ok">%1$d configs from sources, %2$d alive after link check</string>
+    <string name="diag_configs_fail">Config sources unreachable. Connect with Auto first, then run diagnostics again.</string>
+    <string name="diag_xray">Xray core (config section)</string>
+    <string name="diag_xray_ok">Core present — tap a config in the Configs tab to connect</string>
+    <string name="diag_xray_missing">Xray core is not available for this phone (arm64 only).</string>
+    <string name="diag_methods">Connection methods (one by one)</string>
+    <string name="diag_method_ok">%1$s: connected, ping %2$d ms, exit %3$s</string>
+    <string name="diag_method_fail">%1$s: did not connect on this network</string>
+    <string name="diag_method_skip">%1$s: skipped (already connected / not available)</string>
+    <string name="diag_ip_risk">IP risk check (ipin-style)</string>
+    <string name="diag_ip_risk_ok">IP data providers reachable</string>
+    <string name="diag_ip_risk_fail">IP data providers unreachable — risk badges may be missing.</string>
 </resources>

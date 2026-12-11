@@ -377,5 +377,79 @@ check("seed tcp servers have sstp alt ports",
       len(tcp_ports) >= 40 and sum(1 for p in tcp_ports if p != 443) >= 20,
       f"tcp={len(tcp_ports)} non443={sum(1 for p in tcp_ports if p != 443)}")
 
+
+# --- v0.5.0 config section (parser mirror + risk + wiring)
+import json as _json
+import urllib.parse as _up
+
+def _parse_vless(link):
+    u = _up.urlparse(link)
+    q = dict(_up.parse_qsl(u.query))
+    return u.hostname, u.port or 443, _up.unquote(u.username or ""), q
+
+_host, _port, _uuid, _q = _parse_vless(
+    "vless://11111111-2222-3333-4444-555555555555@example.com:443"
+    "?security=reality&sni=www.microsoft.com&pbk=KEY&sid=ab&type=tcp&flow=xtls-rprx-vision#DE")
+check("vless reality parse mirror",
+      _host == "example.com" and _port == 443
+      and _q["security"] == "reality" and _q["pbk"] == "KEY")
+_vmess = "vmess://" + base64.b64encode(_json.dumps({
+    "v": "2", "ps": "NL test", "add": "1.2.3.4", "port": "443",
+    "id": "11111111-2222-3333-4444-555555555555", "aid": "0",
+    "net": "ws", "type": "none", "host": "cdn.example.com",
+    "path": "/ws", "tls": "tls", "sni": "cdn.example.com",
+}).encode()).decode()
+_vj = _json.loads(base64.b64decode(_vmess[8:]))
+check("vmess legacy parse mirror",
+      _vj["add"] == "1.2.3.4" and _vj["net"] == "ws" and _vj["tls"] == "tls")
+_ss = "ss://" + base64.urlsafe_b64encode(b"aes-256-gcm:secret").decode().rstrip("=") \
+    + "@5.6.7.8:8388#SS"
+_su = _up.urlparse(_ss)
+_scred = base64.urlsafe_b64decode(
+    _su.username + "=" * (-len(_su.username) % 4)).decode()
+check("ss SIP002 parse mirror",
+      _su.hostname == "5.6.7.8" and _su.port == 8388
+      and _scred == "aes-256-gcm:secret")
+
+def _risk(proxy, hosting, open_proxy, org, residential):
+    score = 5
+    if proxy: score += 35
+    if hosting: score += 25
+    if open_proxy: score += 10
+    brands = ["vpn", "proxy", "hosting", "cloud", "datacenter",
+              "data center", "server", "amazon", "google", "microsoft",
+              "digitalocean", "ovh", "hetzner", "linode", "vultr",
+              "cloudflare", "m247", "datacamp"]
+    if any(b in (org or "").lower() for b in brands): score += 15
+    if residential and not proxy: score -= 20
+    return max(0, min(100, score))
+
+check("risk residential clean = low",
+      _risk(False, False, False, "Deutsche Telekom", True) < 34)
+check("risk datacenter proxy = high",
+      _risk(True, True, False, "Amazon.com", False) > 66)
+check("risk datacenter only = medium",
+      34 <= _risk(False, True, False, "Hetzner Online", False) <= 66)
+
+_cfg_src = (ROOT / "app/src/main/java/app/wallweb/vpn/configs/ConfigSources.kt").read_text()
+check("config sources trio + mirrors",
+      "0xRadikal" in _cfg_src and "Alirewa" in _cfg_src
+      and "lagzian" in _cfg_src and "cdn.jsdelivr.net" in _cfg_src
+      and "fastly.jsdelivr.net" in _cfg_src)
+_ipinfo = (ROOT / "app/src/main/java/app/wallweb/vpn/configs/IpInfo.kt").read_text()
+check("ip info keyless recipe, no ipin call",
+      "api.ip2location.io" in _ipinfo and "stat.ripe.net" in _ipinfo
+      and "ip-api.com" in _ipinfo and "ipin.io/?" not in _ipinfo
+      and "batchLookup" in _ipinfo)
+check("xray config route wiring",
+      "ACTION_START_CONFIG" in svc and "startConfigTunnel" in svc
+      and "scheduleConfigReconnect" in svc
+      and "CandidateKind.XRAY_CONFIG" in svc)
+_diag = (ROOT / "app/src/main/java/app/wallweb/vpn/diag/Diagnostics.kt").read_text()
+check("diagnostics full: methods+configs+xray+risk",
+      "diag_methods" in _diag and "diag_configs" in _diag
+      and "diag_xray" in _diag and "diag_ip_risk" in _diag
+      and "checkAll" in _diag)
+
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

@@ -21,6 +21,10 @@ import app.wallweb.vpn.vpn.AetherProcess
 import app.wallweb.vpn.vpn.ForwarderSelfTest
 import app.wallweb.vpn.vpn.TunnelProber
 import app.wallweb.vpn.vpngate.VpnGateFeed
+import app.wallweb.vpn.configs.ConfigChecker
+import app.wallweb.vpn.configs.ConfigSources
+import app.wallweb.vpn.configs.IpInfoLookup
+import app.wallweb.vpn.configs.XrayProcess
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -450,6 +454,171 @@ object Diagnostics {
                 }
             }
         }
+
+        // 8b) Connection methods one by one (Farham: «عیب یابی کامل
+        //     بزن برای اتصالات»): MASQUE h2 / WireGuard / MASQUE h3
+        //     each get a real bounded connect + HTTPS proof + exit +
+        //     ping when disconnected. OpenVPN/SSTP/Tor/ByeDPI have
+        //     their own steps above (no TUN hijack in diagnostics).
+        onStep(DiagStep(R.string.diag_methods, DiagStep.Status.RUNNING))
+        if (alreadyConnected || connecting || !binaryOk) {
+            onStep(
+                DiagStep(
+                    R.string.diag_methods, DiagStep.Status.SKIP,
+                    detail = app.getString(R.string.diag_skip_connected),
+                    techDetail = "connected=$alreadyConnected connecting=$connecting",
+                )
+            )
+        } else {
+            val methodArgs = listOf(
+                "MASQUE h2" to listOf("--masque", "--h2", "--fragment"),
+                "WireGuard" to listOf("--wg", "--fragment"),
+                "MASQUE h3" to listOf(
+                    "--masque", "--h3", "--fragment", "--enable-ech-grease",
+                ),
+            )
+            val lines = mutableListOf<String>()
+            var okCount = 0
+            for ((label, args) in methodArgs) {
+                val methodAether = AetherProcess(app)
+                var line: String
+                try {
+                    if (!methodAether.start(args)) {
+                        line = app.getString(
+                            R.string.diag_method_fail, label,
+                        )
+                    } else {
+                        val deadline = System.currentTimeMillis() + 45_000
+                        var probe: app.wallweb.vpn.vpn.TunnelProbe? = null
+                        while (System.currentTimeMillis() < deadline) {
+                            val attempt = TunnelProber.probeOnce(
+                                timeoutMs = 10_000,
+                                port = Config.AETHER_SOCKS_PORT,
+                            )
+                            if (attempt.success) {
+                                probe = attempt
+                                break
+                            }
+                            if (!methodAether.isRunning) break
+                            delay(2_000)
+                        }
+                        line = if (probe != null && probe.success) {
+                            okCount++
+                            app.getString(
+                                R.string.diag_method_ok,
+                                label, probe.latencyMs,
+                                probe.exitCountry ?: "?",
+                            )
+                        } else {
+                            app.getString(R.string.diag_method_fail, label)
+                        }
+                    }
+                } catch (t: Throwable) {
+                    line = app.getString(R.string.diag_method_fail, label) +
+                        " ($t)"
+                } finally {
+                    try { methodAether.stop() } catch (_: Throwable) {}
+                }
+                lines += line
+                DiagLog.log("diag method", line)
+            }
+            onStep(
+                DiagStep(
+                    R.string.diag_methods,
+                    if (okCount > 0) {
+                        DiagStep.Status.PASS
+                    } else {
+                        DiagStep.Status.FAIL
+                    },
+                    detail = lines.joinToString("\n"),
+                    techDetail = "ok=$okCount/${methodArgs.size}",
+                )
+            )
+        }
+
+        // 8c) Xray core + config sources + every link checked
+        //     (Farham: «لینکا رو هم چک کن»).
+        onStep(DiagStep(R.string.diag_xray, DiagStep.Status.RUNNING))
+        val xray = XrayProcess(app)
+        onStep(
+            DiagStep(
+                R.string.diag_xray,
+                if (xray.binaryPresent()) {
+                    DiagStep.Status.PASS
+                } else {
+                    DiagStep.Status.FAIL
+                },
+                detail = if (xray.binaryPresent()) {
+                    app.getString(R.string.diag_xray_ok)
+                } else {
+                    app.getString(R.string.diag_xray_missing)
+                },
+                techDetail = "path=${xray.binaryFile().absolutePath} " +
+                    "size=${xray.binaryFile().length()}",
+            )
+        )
+        onStep(DiagStep(R.string.diag_configs, DiagStep.Status.RUNNING))
+        val configResult = try {
+            ConfigSources.fetch(app)
+        } catch (t: Throwable) {
+            DiagLog.log("diag config fetch failed", t.toString())
+            null
+        }
+        if (configResult == null || configResult.configs.isEmpty()) {
+            onStep(
+                DiagStep(
+                    R.string.diag_configs, DiagStep.Status.FAIL,
+                    detail = app.getString(R.string.diag_configs_fail),
+                    techDetail = "perSource=${configResult?.perSource}",
+                )
+            )
+        } else {
+            val checkedLinks = ConfigChecker.checkAll(configResult.configs)
+            val aliveLinks = checkedLinks.count { it.alive }
+            onStep(
+                DiagStep(
+                    R.string.diag_configs,
+                    if (aliveLinks > 0) {
+                        DiagStep.Status.PASS
+                    } else {
+                        DiagStep.Status.FAIL
+                    },
+                    detail = app.getString(
+                        R.string.diag_configs_ok,
+                        configResult.configs.size, aliveLinks,
+                    ),
+                    techDetail = "perSource=${configResult.perSource} " +
+                        "alive=$aliveLinks " +
+                        "dead=${checkedLinks.size - aliveLinks} " +
+                        "fromCache=${configResult.fromCache}",
+                )
+            )
+        }
+
+        // 8d) IP risk providers (ipin-style card data sources).
+        onStep(DiagStep(R.string.diag_ip_risk, DiagStep.Status.RUNNING))
+        val riskInfo = try {
+            IpInfoLookup.lookup(app, "8.8.8.8")
+        } catch (_: Throwable) {
+            null
+        }
+        onStep(
+            DiagStep(
+                R.string.diag_ip_risk,
+                if (riskInfo != null) {
+                    DiagStep.Status.PASS
+                } else {
+                    DiagStep.Status.FAIL
+                },
+                detail = if (riskInfo != null) {
+                    app.getString(R.string.diag_ip_risk_ok)
+                } else {
+                    app.getString(R.string.diag_ip_risk_fail)
+                },
+                techDetail = "sample=8.8.8.8 type=${riskInfo?.typeBadge} " +
+                    "risk=${riskInfo?.riskScore} range=${riskInfo?.networkRange}",
+            )
+        )
 
         // 9) App traffic through the TUN forwarder (DNS + TCP as raw IP
         //    packets, exactly what apps send). Only meaningful while

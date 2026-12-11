@@ -9,5 +9,10 @@
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="true">vpngate.net</domain>
     </domain-config>
+    <!-- ip-api.com free tier is HTTP-only; queried server IPs are
+         public data (config section IP risk/type badge). -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">ip-api.com</domain>
+    </domain-config>
     <base-config cleartextTrafficPermitted="false" />
 </network-security-config>
