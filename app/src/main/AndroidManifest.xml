@@ -29,8 +29,7 @@
             </intent-filter>
         </activity>
 
-        <!-- VPN tunnel service. Phase 1: skeleton (state + foreground notification).
-             Phase 2: TUN + tun2socks -> Xray / Aether SOCKS5. -->
+        <!-- VPN tunnel service: TUN -> Tun2Socks -> Aether core SOCKS5 (WARP). -->
         <service
             android:name=".vpn.WallWebVpnService"
             android:exported="false"

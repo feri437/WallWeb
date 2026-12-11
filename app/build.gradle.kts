@@ -10,10 +10,10 @@ android {
 
     defaultConfig {
         applicationId = "app.wallweb.vpn"
-        minSdk = 26
+        minSdk = 29 // Aether v2.4.0 Android builds require API 29+
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
     }
 
     buildTypes {
@@ -76,5 +76,6 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-    // Phase 2: hev-socks5-tunnel AAR + Aether native binary in jniLibs.
+    // Aether native binary ships in jniLibs/<abi>/libaether.so (see BUILD-AETHER.md).
+    // TUN forwarding is our own Tun2Socks (Kotlin) -> Aether SOCKS5.
 }

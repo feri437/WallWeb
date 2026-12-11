@@ -1,0 +1,218 @@
+package app.wallweb.vpn.vpn
+
+import android.content.Context
+import android.util.Log
+import app.wallweb.vpn.Config
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.URL
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Runs the Aether core (WARP: MASQUE / WireGuard / nested foreign exit) as a
+ * child process, PattNG-style: the binary ships as jniLibs/<abi>/libaether.so
+ * and is exec'd from nativeLibraryDir (the only exec-allowed location).
+ *
+ * Identity files live in filesDir/aether/ and are NEVER wiped (Cloudflare
+ * rate-limits re-registration). Readiness = a real HTTPS request through the
+ * SOCKS5 listener succeeds (v2.4.0 binds the port before the tunnel is up,
+ * so port-open proves nothing).
+ */
+class AetherProcess(private val context: Context) {
+
+    @Volatile
+    private var process: Process? = null
+
+    private val logLock = Any()
+    private val recentLog = ArrayDeque<String>()
+
+    val isRunning: Boolean
+        get() = process?.let { runCatching { it.exitValue() }.isFailure } ?: false
+
+    /** Last log lines from the core, for diagnostics. */
+    fun logTail(): List<String> = synchronized(logLock) { recentLog.toList() }
+
+    fun binaryFile(): File = File(context.applicationInfo.nativeLibraryDir, "libaether.so")
+
+    fun identityDir(): File = File(context.filesDir, "aether").apply { mkdirs() }
+
+    /**
+     * Start the core with [modeArgs] (e.g. --masque --h3). Returns false if the
+     * binary is missing/not executable. Does not wait for tunnel readiness.
+     */
+    fun start(modeArgs: List<String>, exitLoc: String? = null): Boolean {
+        stop()
+        val binary = binaryFile()
+        if (!binary.exists()) {
+            Log.e(TAG, "Aether binary missing at ${binary.absolutePath}")
+            return false
+        }
+        val dir = identityDir()
+        val args = mutableListOf(
+            binary.absolutePath,
+        )
+        args += modeArgs
+        args += listOf(
+            "--bind", "127.0.0.1:${Config.AETHER_SOCKS_PORT}",
+            "--config", File(dir, "aether.toml").absolutePath,
+            "--scan", "balanced",
+            "--dual",
+            "--quick-reconnect",
+            "--dns", "1.1.1.1,1.0.0.1",
+            "--log-level", "info",
+        )
+        if (exitLoc != null) {
+            args += listOf("--exit-loc", exitLoc)
+        }
+        Log.i(TAG, "starting Aether: ${args.drop(1).joinToString(" ")}")
+        return try {
+            val builder = ProcessBuilder(args)
+                .directory(dir)
+                .redirectErrorStream(true)
+            builder.environment()["HOME"] = dir.absolutePath
+            builder.environment()["TMPDIR"] = context.cacheDir.absolutePath
+            val started = builder.start()
+            process = started
+            Thread({ drainLog(started) }, "aether-log").apply { isDaemon = true }.start()
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "failed to exec Aether", e)
+            false
+        }
+    }
+
+    fun stop() {
+        val current = process ?: return
+        process = null
+        try {
+            current.destroy()
+            // Give it a moment to release the SOCKS port, then force.
+            Thread.sleep(300)
+            if (runCatching { current.exitValue() }.isFailure) {
+                current.destroyForcibly()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "error stopping Aether", e)
+        }
+    }
+
+    private fun drainLog(proc: Process) {
+        try {
+            proc.inputStream.bufferedReader().forEachLine { line ->
+                Log.i(TAG, line)
+                synchronized(logLock) {
+                    recentLog.addLast(line)
+                    while (recentLog.size > MAX_LOG_LINES) recentLog.removeFirst()
+                }
+            }
+        } catch (_: Exception) {
+            // stream closed on process exit
+        }
+        val code = runCatching { proc.exitValue() }.getOrNull()
+        Log.i(TAG, "Aether exited (code=$code)")
+    }
+
+    companion object {
+        private const val TAG = "AetherProcess"
+        private const val MAX_LOG_LINES = 200
+    }
+}
+
+/** Result of probing the tunnel through the local SOCKS5. */
+data class TunnelProbe(
+    val success: Boolean,
+    val latencyMs: Long = Long.MAX_VALUE,
+    val throughputKbps: Long = 0,
+    val exitCountry: String? = null,
+    val warpOn: Boolean = false,
+)
+
+/**
+ * Probes the Aether tunnel with real HTTPS requests through its SOCKS5:
+ * cloudflare trace (latency + exit country + warp flag) and optionally a
+ * small download for throughput. Our own process is excluded from the VPN,
+ * so these requests only succeed if the tunnel itself works.
+ */
+object TunnelProber {
+
+    private fun socksProxy(): Proxy =
+        Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", Config.AETHER_SOCKS_PORT))
+
+    /** Single trace probe. Blocking — call on IO dispatcher. */
+    fun probeOnce(timeoutMs: Int = 12_000): TunnelProbe {
+        val started = System.currentTimeMillis()
+        return try {
+            val conn = URL("https://www.cloudflare.com/cdn-cgi/trace")
+                .openConnection(socksProxy()) as HttpURLConnection
+            conn.connectTimeout = timeoutMs
+            conn.readTimeout = timeoutMs
+            conn.setRequestProperty("User-Agent", "WallWeb-Android")
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val latency = System.currentTimeMillis() - started
+            val fields = body.lineSequence()
+                .mapNotNull { line ->
+                    val idx = line.indexOf('=')
+                    if (idx > 0) line.substring(0, idx) to line.substring(idx + 1) else null
+                }
+                .toMap()
+            TunnelProbe(
+                success = conn.responseCode == 200,
+                latencyMs = latency,
+                exitCountry = fields["loc"],
+                warpOn = fields["warp"] == "on" || fields["warp"] == "plus",
+            )
+        } catch (e: Exception) {
+            TunnelProbe(success = false)
+        }
+    }
+
+    /** Quick throughput sample (~256 KB). Blocking — call on IO dispatcher. */
+    fun probeThroughputKbps(timeoutMs: Int = 20_000): Long {
+        val started = System.currentTimeMillis()
+        return try {
+            val conn = URL("https://speed.cloudflare.com/__down?bytes=262144")
+                .openConnection(socksProxy()) as HttpURLConnection
+            conn.connectTimeout = timeoutMs
+            conn.readTimeout = timeoutMs
+            conn.setRequestProperty("User-Agent", "WallWeb-Android")
+            var total = 0L
+            conn.inputStream.use { input ->
+                val buffer = ByteArray(16384)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    total += read
+                }
+            }
+            val elapsedMs = (System.currentTimeMillis() - started).coerceAtLeast(1)
+            if (total == 0L) 0 else (total * 8) / elapsedMs // bits/ms == kbps
+        } catch (e: Exception) {
+            0
+        }
+    }
+
+    /**
+     * Wait until the tunnel answers through SOCKS5 or [budgetMs] runs out.
+     * [stillAlive] lets the caller abort early if the core process died.
+     */
+    suspend fun awaitReady(
+        budgetMs: Long,
+        stillAlive: () -> Boolean,
+        cancelled: AtomicBoolean,
+    ): TunnelProbe = withContext(Dispatchers.IO) {
+        val deadline = System.currentTimeMillis() + budgetMs
+        var last = TunnelProbe(success = false)
+        while (System.currentTimeMillis() < deadline && !cancelled.get()) {
+            if (!stillAlive()) break
+            last = probeOnce(timeoutMs = 10_000)
+            if (last.success) return@withContext last
+            delay(1_500)
+        }
+        last
+    }
+}

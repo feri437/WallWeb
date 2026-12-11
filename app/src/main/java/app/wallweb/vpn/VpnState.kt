@@ -5,11 +5,23 @@ import kotlinx.coroutines.flow.StateFlow
 
 enum class ConnectionState { DISCONNECTED, CONNECTING, CONNECTED }
 
+/** Plain-words stage shown while connecting. */
+enum class ConnectStage { FINDING_BEST, CONNECTING, BYEDPI_PROBING, NONE }
+
 /** Single source of truth for connection state, observed by UI + service. */
 data class ConnectionInfo(
     /** Plain-words method name resource, null when unknown/disconnected. */
     val methodNameRes: Int? = null,
     val pingMs: Long? = null,
+    val stage: ConnectStage = ConnectStage.NONE,
+    /** One-shot error message resource (UI shows + clears). */
+    val errorRes: Int? = null,
+    val bytesUp: Long = 0,
+    val bytesDown: Long = 0,
+    val exitCountry: String? = null,
+    /** True when connected in lightweight DNS-only mode (no full tunnel). */
+    val dnsOnly: Boolean = false,
+    val dnsServiceName: String? = null,
 )
 
 object VpnState {
@@ -21,10 +33,26 @@ object VpnState {
 
     fun set(state: ConnectionState) {
         _state.value = state
-        if (state == ConnectionState.DISCONNECTED) _info.value = ConnectionInfo()
+        if (state == ConnectionState.DISCONNECTED) {
+            _info.value = _info.value.copy(
+                methodNameRes = null, pingMs = null,
+                stage = ConnectStage.NONE, bytesUp = 0, bytesDown = 0,
+                exitCountry = null, dnsOnly = false, dnsServiceName = null,
+            )
+        }
     }
 
     fun setInfo(info: ConnectionInfo) {
         _info.value = info
+    }
+
+    fun updateInfo(transform: (ConnectionInfo) -> ConnectionInfo) {
+        _info.value = transform(_info.value)
+    }
+
+    fun clearError() {
+        if (_info.value.errorRes != null) {
+            _info.value = _info.value.copy(errorRes = null)
+        }
     }
 }

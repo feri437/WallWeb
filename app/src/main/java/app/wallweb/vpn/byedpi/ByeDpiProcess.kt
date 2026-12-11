@@ -1,0 +1,122 @@
+package app.wallweb.vpn.byedpi
+
+import android.content.Context
+import android.util.Log
+import app.wallweb.vpn.Config
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.URL
+
+/**
+ * Runs the ciadpi binary (jniLibs libbyedpi.so, exec from nativeLibraryDir)
+ * as a local SOCKS5 proxy and probes strategies on the user's network:
+ * a strategy passes when real HTTPS requests succeed through it.
+ */
+class ByeDpiProcess(private val context: Context) {
+
+    @Volatile
+    private var process: Process? = null
+
+    val isRunning: Boolean get() = process?.isAlive == true
+
+    fun start(strategy: String, port: Int = Config.BYEDPI_SOCKS_PORT): Boolean {
+        stop()
+        val binary = File(context.applicationInfo.nativeLibraryDir, "libbyedpi.so")
+        if (!binary.exists()) {
+            Log.w(TAG, "libbyedpi.so missing for this ABI")
+            return false
+        }
+        val args = mutableListOf(binary.absolutePath, "-i", "127.0.0.1", "-p", port.toString())
+        args.addAll(ByeDpiStrategies.argv(strategy))
+        return try {
+            process = ProcessBuilder(args)
+                .redirectErrorStream(true)
+                .start()
+            // Drain output so the pipe never blocks the core.
+            Thread {
+                try {
+                    process?.inputStream?.bufferedReader()?.forEachLine {
+                        Log.d(TAG, it)
+                    }
+                } catch (_: Exception) {
+                }
+            }.apply { isDaemon = true }.start()
+            Thread.sleep(400)
+            isRunning
+        } catch (e: Exception) {
+            Log.w(TAG, "ciadpi start failed", e)
+            false
+        }
+    }
+
+    fun stop() {
+        try {
+            process?.destroy()
+        } catch (_: Exception) {
+        }
+        process = null
+    }
+
+    companion object {
+        private const val TAG = "ByeDpiProcess"
+
+        /** Endpoints a working strategy should reach over HTTPS. */
+        private val TEST_URLS = listOf(
+            "https://www.google.com/generate_204",
+            "https://en.wikipedia.org/",
+        )
+
+        /**
+         * Probe strategies in order (cached winner first when given).
+         * Returns the first strategy passing all tests, or null.
+         * Blocking — call on IO dispatcher. Leaves ciadpi running with the
+         * winning strategy on success; stopped on failure.
+         */
+        fun probe(
+            context: Context,
+            strategies: List<String>,
+            cachedWinner: String?,
+            onProgress: (Int, Int) -> Unit = { _, _ -> },
+        ): Pair<ByeDpiProcess, String>? {
+            val ordered = if (cachedWinner != null && cachedWinner in strategies) {
+                listOf(cachedWinner) + (strategies - cachedWinner)
+            } else {
+                strategies
+            }
+            val runner = ByeDpiProcess(context)
+            ordered.forEachIndexed { index, strategy ->
+                onProgress(index + 1, ordered.size)
+                if (!runner.start(strategy)) return@forEachIndexed
+                if (testThroughSocks()) {
+                    Log.i(TAG, "strategy ${index + 1}/${ordered.size} passed")
+                    return runner to strategy
+                }
+                runner.stop()
+            }
+            return null
+        }
+
+        private fun testThroughSocks(): Boolean {
+            val proxy = Proxy(
+                Proxy.Type.SOCKS,
+                InetSocketAddress("127.0.0.1", Config.BYEDPI_SOCKS_PORT)
+            )
+            return TEST_URLS.all { url ->
+                try {
+                    val conn = URL(url).openConnection(proxy) as HttpURLConnection
+                    conn.connectTimeout = 6_000
+                    conn.readTimeout = 6_000
+                    conn.instanceFollowRedirects = false
+                    val code = conn.responseCode
+                    conn.disconnect()
+                    code in 200..399
+                } catch (e: Exception) {
+                    Log.d(TAG, "probe $url failed: ${e.message}")
+                    false
+                }
+            }
+        }
+    }
+}

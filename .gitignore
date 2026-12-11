@@ -10,3 +10,7 @@ captures/
 dist/*.apk
 *.keystore
 *.jks
+
+# Native core checkout + built binaries (rebuild via tools-build-aether.sh)
+third_party/
+app/src/main/jniLibs/

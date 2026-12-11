@@ -13,7 +13,7 @@
     <string name="connect">اتصال</string>
     <string name="disconnect">قطع اتصال</string>
     <string name="selected_location">لوکیشن</string>
-    <string name="phase1_note">اسکلت فاز ۱ — هسته تونل در فاز ۲ می‌آید.</string>
+    <string name="phase1_note">همیشه رایگان — با هسته اتر/WARP.</string>
 
     <string name="loc_auto">خودکار (سریع‌ترین)</string>
     <string name="loc_warp">WARP (نزدیک‌ترین)</string>
@@ -32,7 +32,7 @@
     <string name="settings_dns">DNS تحریم‌شکن</string>
     <string name="settings_dns_desc">پروفایل DNS برای دور زدن تحریم‌ها (به‌زودی)</string>
     <string name="settings_about">درباره</string>
-    <string name="about_text">وال‌وب %1$s — رایگان و متن‌باز (AGPL-3.0). فقط سرویس‌های رایگان: اتر/WARP، ByeDPI و DNS تحریم‌شکن.</string>
+    <string name="about_text">وال‌وب %1$s — رایگان و متن‌باز (AGPL-3.0). فقط سرویس‌های رایگان، با هسته اتر (WARP).</string>
     <string name="vpn_permission_denied">اجازه وی‌پی‌ان داده نشد.</string>
     <string name="notif_channel_name">وضعیت وی‌پی‌ان</string>
     <string name="notif_connected">وال‌وب متصل است</string>
@@ -63,4 +63,40 @@
     <string name="method_foreign">خروجی خارجی</string>
     <string name="method_byedpi">ByeDPI</string>
     <string name="current_method">روش اتصال: %1$s</string>
+
+    <string name="error_connect_failed">اتصال ممکن نشد. اینترنتت را چک کن و دوباره تلاش کن.</string>
+    <string name="error_tun_failed">تونل وی‌پی‌ان روی این گوشی شروع نشد.</string>
+    <string name="notif_connecting">وال‌وب در حال اتصال است…</string>
+    <string name="settings_licenses">مجوزهای متن‌باز</string>
+    <string name="licenses_body">وال‌وب رایگان و متن‌باز است (AGPL-3.0).\n\nهسته اتصال: اتر (CluvexStudio) با مجوز AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nحالت سبک: ByeDPI ciadpi (hufrea) با مجوز MIT — https://github.com/hufrea/byedpi\n\nلیست سرورهای داوطلبانه: VPN Gate (دانشگاه تسوکوبا) — https://www.vpngate.net\n\nفونت: وزیرمتن، مجوز SIL Open Font 1.1.\n\nمتن کامل مجوزها داخل برنامه (assets/licenses) و ریپوی سورس هست.</string>
+
+    <string name="dns_purpose_public">عمومی</string>
+    <string name="dns_purpose_gaming">بازی</string>
+    <string name="dns_purpose_anti_sanction">تحریم‌شکن</string>
+    <string name="dns_purpose_ads">ضد تبلیغات</string>
+    <string name="dns_purpose_security">امنیتی</string>
+    <string name="settings_dns_desc2">سرویس‌های DNS رایگان. داخل تونل وی‌پی‌ان هم استفاده می‌شود.</string>
+    <string name="dns_auto">خودکار (سریع‌ترین)</string>
+    <string name="dns_ping_test">تست پینگ</string>
+    <string name="dns_pinging">در حال تست…</string>
+    <string name="dns_only_enable">فعال‌کردن فقط DNS</string>
+    <string name="dns_only_disable">خاموش‌کردن فقط DNS</string>
+    <string name="dns_only_desc">سبک: فقط DNS عوض می‌شود، تونل کامل نیست. برای بازی خوب است.</string>
+    <string name="method_dns">فقط DNS</string>
+    <string name="notif_dns_connected">DNS وال‌وب روشن است</string>
+
+    <string name="vpngate_title">کشورهای VPN Gate</string>
+    <string name="vpngate_volunteer">سرور داوطلبانه — سرعت متغیر</string>
+    <string name="vpngate_servers_count">%1$d سرور</string>
+    <string name="vpngate_refresh">به‌روزرسانی لیست</string>
+    <string name="vpngate_loading">در حال گرفتن لیست سرورها…</string>
+    <string name="vpngate_failed">لیست سرورها گرفته نشد. آخرین لیست ذخیره‌شده نمایش داده می‌شود.</string>
+    <string name="vpngate_core_soon">هسته OpenVPN در نسخه بعدی می‌آید — لیست آماده است.</string>
+    <string name="method_openvpn">OpenVPN (VPN Gate)</string>
+
+    <string name="settings_smart_routing">مسیریابی هوشمند (سایت‌های ایرانی مستقیم)</string>
+    <string name="settings_smart_routing_desc">ترافیک داخلی مستقیم می‌رود — سریع‌تر است و سایت‌های بانکی و دولتی کار می‌کنند. ترافیک خارجی از تونل می‌رود.</string>
+    <string name="settings_byedpi">حالت سبک ByeDPI</string>
+    <string name="settings_byedpi_desc">حالت سبک و فرصت‌طلبانه: سعی می‌کند بدون تغییر IP از فیلترینگ رد شود. مسیر اصلی نیست — اگر جواب ندهد، Aether وصل می‌شود.</string>
+    <string name="byedpi_probing">در حال تست استراتژی‌های ByeDPI روی شبکه شما…</string>
 </resources>

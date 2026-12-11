@@ -1,0 +1,12 @@
+[
+  "-s0 -o1 -Ar -o5 -At -f-1 -r1+s -As",
+  "-s1 -q1 -Ar -s5 -o5+s -At -f-1 -r1+s -As",
+  "-o1 -Ar -o5 -At -f-1 -r1+s -As",
+  "-s1 -o1 -Ar -o5 -At -d1 -f-1 -r1+s -As",
+  "-s6 -o1 -Ar -o5 -At -f-1 -r1+s -As",
+  "--disorder 1 --auto=torst --tlsrec 1+s",
+  "-s1 -s3+s -s6+s -s9+s -s12+s -s15+s -s18+s -s21+s -As",
+  "-f-1 -t7 -r1+s -As",
+  "-s2 -o2 -Ar -o5 -At -f-1 -r1+s -As",
+  "-d3 -f-1 -r1+s -As"
+]

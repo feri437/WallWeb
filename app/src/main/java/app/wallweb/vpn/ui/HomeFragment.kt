@@ -78,6 +78,9 @@ class HomeFragment : Fragment() {
         }
 
         val methodText = view.findViewById<TextView>(R.id.method_text)
+        val statPing = view.findViewById<TextView>(R.id.stat_ping)
+        val statDown = view.findViewById<TextView>(R.id.stat_down)
+        val statUp = view.findViewById<TextView>(R.id.stat_up)
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
@@ -87,9 +90,28 @@ class HomeFragment : Fragment() {
                             methodText.visibility = View.VISIBLE
                             methodText.text = getString(
                                 R.string.current_method, getString(res)
-                            ) + (info.pingMs?.let { " • ${it}ms" } ?: "")
+                            ) + (info.pingMs?.let { " • ${it}ms" } ?: "") +
+                                (info.exitCountry?.let { " • $it" } ?: "")
                         } else {
                             methodText.visibility = View.GONE
+                        }
+                        statPing.text = info.pingMs?.let { "${it}ms" } ?: "—"
+                        statDown.text = formatBytes(info.bytesDown)
+                        statUp.text = formatBytes(info.bytesUp)
+                        info.errorRes?.let { errorRes ->
+                            Toast.makeText(requireContext(), errorRes, Toast.LENGTH_LONG).show()
+                            VpnState.clearError()
+                        }
+                        if (VpnState.state.value == ConnectionState.CONNECTING) {
+                            statusText.setText(
+                                when (info.stage) {
+                                    app.wallweb.vpn.ConnectStage.FINDING_BEST ->
+                                        R.string.finding_best
+                                    app.wallweb.vpn.ConnectStage.BYEDPI_PROBING ->
+                                        R.string.byedpi_probing
+                                    else -> R.string.status_connecting
+                                }
+                            )
                         }
                     }
                 }
@@ -132,6 +154,14 @@ class HomeFragment : Fragment() {
         ringAnimator?.cancel()
         ringAnimator = null
         super.onDestroyView()
+    }
+
+    private fun formatBytes(bytes: Long): String = when {
+        bytes <= 0 -> "—"
+        bytes < 1024 -> "${bytes}B"
+        bytes < 1024 * 1024 -> "${bytes / 1024}KB"
+        bytes < 1024L * 1024 * 1024 -> String.format("%.1fMB", bytes / 1048576.0)
+        else -> String.format("%.2fGB", bytes / 1073741824.0)
     }
 
     private fun startRing(ring: View) {

@@ -13,7 +13,7 @@
     <string name="connect">Connect</string>
     <string name="disconnect">Disconnect</string>
     <string name="selected_location">Location</string>
-    <string name="phase1_note">Phase 1 skeleton — tunnel core lands in phase 2.</string>
+    <string name="phase1_note">Free forever — powered by the Aether/WARP core.</string>
 
     <string name="loc_auto">Auto (fastest)</string>
     <string name="loc_warp">WARP (nearest)</string>
@@ -32,7 +32,7 @@
     <string name="settings_dns">Anti-sanction DNS</string>
     <string name="settings_dns_desc">DNS profile that bypasses sanction blocks (coming soon)</string>
     <string name="settings_about">About</string>
-    <string name="about_text">WallWeb %1$s — free and open source (AGPL-3.0). Free services only: Aether/WARP, ByeDPI and anti-sanction DNS.</string>
+    <string name="about_text">WallWeb %1$s — free and open source (AGPL-3.0). Free services only, powered by the Aether core (WARP).</string>
     <string name="vpn_permission_denied">VPN permission was denied.</string>
     <string name="notif_channel_name">VPN status</string>
     <string name="notif_connected">WallWeb is connected</string>
@@ -63,4 +63,40 @@
     <string name="method_foreign">Foreign exit</string>
     <string name="method_byedpi">ByeDPI</string>
     <string name="current_method">Method: %1$s</string>
+
+    <string name="error_connect_failed">Could not connect. Check your internet and try again.</string>
+    <string name="error_tun_failed">Could not start the VPN tunnel on this device.</string>
+    <string name="notif_connecting">WallWeb is connecting…</string>
+    <string name="settings_licenses">Open-source licenses</string>
+    <string name="licenses_body">WallWeb is free and open source under AGPL-3.0.\n\nConnection core: Aether (CluvexStudio), AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nLight mode: ByeDPI ciadpi (hufrea), MIT — https://github.com/hufrea/byedpi\n\nVolunteer servers list: VPN Gate (University of Tsukuba) — https://www.vpngate.net\n\nFont: Vazirmatn, SIL Open Font License 1.1.\n\nFull license texts are included in the app package (assets/licenses) and in the source repository.</string>
+
+    <string name="dns_purpose_public">Public</string>
+    <string name="dns_purpose_gaming">Gaming</string>
+    <string name="dns_purpose_anti_sanction">Anti-sanction</string>
+    <string name="dns_purpose_ads">Ad-blocking</string>
+    <string name="dns_purpose_security">Security</string>
+    <string name="settings_dns_desc2">Free DNS services. Used inside the VPN tunnel too.</string>
+    <string name="dns_auto">Auto (fastest)</string>
+    <string name="dns_ping_test">Test ping</string>
+    <string name="dns_pinging">Testing…</string>
+    <string name="dns_only_enable">Enable DNS only</string>
+    <string name="dns_only_disable">Disable DNS only</string>
+    <string name="dns_only_desc">Lightweight: only DNS changes, no full tunnel. Good for gaming.</string>
+    <string name="method_dns">DNS only</string>
+    <string name="notif_dns_connected">WallWeb DNS is on</string>
+
+    <string name="vpngate_title">VPN Gate countries</string>
+    <string name="vpngate_volunteer">Volunteer servers — speed varies</string>
+    <string name="vpngate_servers_count">%1$d servers</string>
+    <string name="vpngate_refresh">Refresh list</string>
+    <string name="vpngate_loading">Loading server list…</string>
+    <string name="vpngate_failed">Could not load the server list. Showing the last saved list.</string>
+    <string name="vpngate_core_soon">OpenVPN core arrives in the next version — list is ready.</string>
+    <string name="method_openvpn">OpenVPN (VPN Gate)</string>
+
+    <string name="settings_smart_routing">Smart routing (Iranian sites direct)</string>
+    <string name="settings_smart_routing_desc">Domestic traffic goes direct — faster, banking and government sites keep working. Foreign traffic uses the tunnel.</string>
+    <string name="settings_byedpi">ByeDPI light mode</string>
+    <string name="settings_byedpi_desc">Light/opportunistic mode: tries to pass DPI without changing your IP. Not the main route — if it fails, Aether takes over.</string>
+    <string name="byedpi_probing">Testing ByeDPI strategies on your network…</string>
 </resources>

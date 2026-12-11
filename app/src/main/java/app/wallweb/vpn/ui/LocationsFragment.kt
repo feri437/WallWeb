@@ -12,6 +12,17 @@ import app.wallweb.vpn.Locations
 import app.wallweb.vpn.Prefs
 import app.wallweb.vpn.R
 import app.wallweb.vpn.VpnLocation
+import app.wallweb.vpn.vpngate.VpnGateCountry
+import app.wallweb.vpn.vpngate.VpnGateFeed
+import android.graphics.Typeface
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.Toast
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Free routes/locations only (flags + ping). No bundled configs, no
@@ -32,6 +43,78 @@ class LocationsFragment : Fragment() {
             Prefs.selectedLocationId = location.id
             list.adapter?.notifyDataSetChanged()
         }
+        setupVpnGate(view)
+    }
+
+    /**
+     * VPN Gate volunteer servers by country (Farham-approved exception).
+     * Feed + cache are real now; the OpenVPN3 core lands in phase 3, so
+     * picking a country stores the choice and says so honestly.
+     */
+    private fun setupVpnGate(view: View) {
+        val container = view.findViewById<LinearLayout>(R.id.vpngate_list)
+        val status = view.findViewById<TextView>(R.id.vpngate_status)
+        val refresh = view.findViewById<Button>(R.id.vpngate_refresh)
+
+        fun render(countries: List<VpnGateCountry>) {
+            container.removeAllViews()
+            countries.take(30).forEach { country ->
+                val selected = Prefs.vpnGateCountry == country.countryShort
+                val ping = if (country.bestPingMs == Long.MAX_VALUE) "—"
+                else "${country.bestPingMs}ms"
+                val row = TextView(requireContext()).apply {
+                    text = (if (selected) "✓ " else "") +
+                        "${country.flag} ${country.countryLong} • " +
+                        getString(R.string.vpngate_servers_count, country.servers.size) +
+                        " • $ping"
+                    textSize = 15f
+                    minHeight = (48 * resources.displayMetrics.density).toInt()
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    setTextColor(
+                        ContextCompat.getColor(
+                            requireContext(),
+                            if (selected) R.color.ww_orange else R.color.ww_text
+                        )
+                    )
+                    if (selected) setTypeface(typeface, Typeface.BOLD)
+                    setOnClickListener {
+                        Prefs.vpnGateCountry = country.countryShort
+                        render(countries)
+                        Toast.makeText(
+                            requireContext(), R.string.vpngate_core_soon, Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+                container.addView(row)
+            }
+        }
+
+        fun load(fetchFresh: Boolean) {
+            status.visibility = View.VISIBLE
+            status.setText(R.string.vpngate_loading)
+            refresh.isEnabled = false
+            viewLifecycleOwner.lifecycleScope.launch {
+                val servers = withContext(Dispatchers.IO) {
+                    if (fetchFresh) {
+                        runCatching { VpnGateFeed.fetch(requireContext()) }
+                            .getOrElse { VpnGateFeed.cached(requireContext()) }
+                    } else {
+                        VpnGateFeed.cached(requireContext())
+                    }
+                }
+                if (servers.isEmpty() && !fetchFresh) {
+                    load(fetchFresh = true)
+                    return@launch
+                }
+                render(VpnGateFeed.countries(servers))
+                status.visibility = if (servers.isEmpty()) View.VISIBLE else View.GONE
+                if (servers.isEmpty()) status.setText(R.string.vpngate_failed)
+                refresh.isEnabled = true
+            }
+        }
+
+        refresh.setOnClickListener { load(fetchFresh = true) }
+        load(fetchFresh = false)
     }
 
     private class LocationAdapter(
@@ -60,7 +143,7 @@ class LocationsFragment : Fragment() {
             holder.flag.text = location.flag
             holder.name.setText(location.nameRes)
             holder.desc.setText(location.descRes)
-            // TODO(phase2): real ping via measureOutboundDelay / Aether probe.
+            // Ping is measured on the active route (Home); list stays clean.
             holder.ping.text = "—"
             holder.check.visibility =
                 if (location.id == Prefs.selectedLocationId) View.VISIBLE else View.GONE
