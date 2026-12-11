@@ -342,5 +342,40 @@ check("feed socks-first + 3 doh ips + attempt log",
       feed.index('attempts += "https-socks') < feed.index('attempts += "https-ip')
       and "ips.take(3)" in feed and "feed attempt failed" in feed)
 
+# --- v0.4.2 field-log fixes (2026-12-12 v0.4.1 log)
+check("sstp reachability pre-check + alt ports",
+      "sstp reachability" in svc and "tcpReachablePorts" in svc
+      and "992" in svc and "sstpPort" in svc)
+check("sstp connect takes port",
+      "port: Int = SSTP_PORT" in sstp)
+check("dead host + subnet memory",
+      "lastDeadMs" in prefs and "deadSubnets" in svc
+      and "rankedVpnGatePool" in svc)
+check("openvpn silent-server fast abort",
+      "pollTimedOut" in route and "silentLimitMs" in route)
+check("ask caps trimmed v0.4.2",
+      "CandidateKind.TOR -> 120_000L" in svc
+      and "CandidateKind.MASQUE_H3 -> 35_000L" in svc)
+check("tor exit ipapi first",
+      tor.index("ipapi.co/country_code") < tor.index("api.country.is"))
+# Seed: public-vpn /24 concentration that diversification must break
+nets = {}
+for row in rows:
+    ip = row.split(",")[1]
+    nets[ip.rsplit(".", 1)[0]] = nets.get(ip.rsplit(".", 1)[0], 0) + 1
+check("seed has concentrated /24 (diversify target)",
+      max(nets.values()) >= 8, f"max={max(nets.values())}")
+# SSTP alt-port mirror: TCP seed servers expose a forwarded port
+tcp_ports = []
+for row in rows:
+    cfg = base64.b64decode(row.split(",")[-1]).decode(errors="replace")
+    if any(l.strip() == "proto tcp" for l in cfg.splitlines()):
+        remote = [l for l in cfg.splitlines() if l.startswith("remote ")]
+        if remote:
+            tcp_ports.append(int(remote[0].split()[2]))
+check("seed tcp servers have sstp alt ports",
+      len(tcp_ports) >= 40 and sum(1 for p in tcp_ports if p != 443) >= 20,
+      f"tcp={len(tcp_ports)} non443={sum(1 for p in tcp_ports if p != 443)}")
+
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

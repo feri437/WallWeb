@@ -97,7 +97,7 @@ class SstpRoute(
      * up, TUN established and pumps running. On false everything is
      * already torn down; caller may try the next server.
      */
-    fun connect(server: VpnGateServer, timeoutMs: Long): Boolean {
+    fun connect(server: VpnGateServer, timeoutMs: Long, port: Int = SSTP_PORT): Boolean {
         stop()
         val gen = ++generation
         this.server = server
@@ -113,7 +113,7 @@ class SstpRoute(
                 else "${server.hostName}.opengw.net"
             DiagLog.log(
                 "sstp connecting",
-                "host=${server.hostName} ip=${server.ip} country=${server.countryShort} port=$SSTP_PORT",
+                "host=${server.hostName} ip=${server.ip} country=${server.countryShort} port=$port",
             )
             // --- TCP + TLS (protected before connect so it never loops) ---
             val raw = Socket()
@@ -121,8 +121,8 @@ class SstpRoute(
             service.protect(raw)
             raw.tcpNoDelay = true
             raw.connect(
-                InetSocketAddress(server.ip, SSTP_PORT),
-                remaining().coerceIn(1_000, 8_000).toInt(),
+                InetSocketAddress(server.ip, port),
+                remaining().coerceIn(1_000, 5_000).toInt(),
             )
             var peerCert: X509Certificate? = null
             val trustManager = object : X509TrustManager {
@@ -134,12 +134,12 @@ class SstpRoute(
             }
             val ctx = SSLContext.getInstance("TLS")
             ctx.init(null, arrayOf<TrustManager>(trustManager), SecureRandom())
-            val tls = ctx.socketFactory.createSocket(raw, hostFqdn, SSTP_PORT, true) as SSLSocket
+            val tls = ctx.socketFactory.createSocket(raw, hostFqdn, port, true) as SSLSocket
             socket = tls
             tls.sslParameters = SSLParameters().apply {
                 serverNames = listOf(SNIHostName(hostFqdn))
             }
-            tls.soTimeout = remaining().coerceIn(1_000, 10_000).toInt()
+            tls.soTimeout = remaining().coerceIn(1_000, 6_000).toInt()
             tls.startHandshake()
             val cert = peerCert
                 ?: (tls.session.peerCertificates.firstOrNull() as? X509Certificate)
@@ -733,7 +733,7 @@ class SstpRoute(
 
     companion object {
         private const val TAG = "SstpRoute"
-        private const val SSTP_PORT = 443
+        const val SSTP_PORT = 443
         private const val TUN_MTU = 1400
 
         private const val MSG_CALL_CONNECT_REQUEST = 1

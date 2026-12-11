@@ -621,3 +621,46 @@ code 16, minSdk 29, targetSdk 35, debug-signed (apksigner OK),
 native libs/assets verified; sim_test ALL PASS (extended).
 Phone-only: OpenVPN server actually carrying traffic post
 cipher pin, Tor exit country display, ask-mode total time.
+
+## v0.4.2 (2026-12-12, from Farham's v0.4.1 log 00:40-00:45)
+
+Wins in log: masque_h3 connected first time (150 ms, 21 s), Tor
+exit NL displayed (308 ms), h2 8 s/143 ms, WG 21 s/516 ms.
+Broken: SSTP 16/16 servers timeout/refused on :443 (60 s x2
+burned); OpenVPN public-vpn-* JP (219.100.37.0/24) accept TCP
+(reachability 8/8) then poll-timeout — payload-filtered range
+ranked first by feed ping; ask-mode total still ~3.5 min.
+
+- **SSTP reachability + alternate ports**: parallel TCP pre-check
+  of top-12 ranked servers before any attempt; candidate ports
+  443 + forwarded OpenVPN TCP port + 992 (SoftEther multiplexes
+  SSTP on every listener — 34/48 seed TCP servers forward a
+  non-443 port). Only reachable host:port attempted; none
+  reachable = fail in ~3 s. `SstpRoute.connect(port=)`, TCP
+  connect cap 8 s -> 5 s, TLS read cap 10 s -> 6 s. Pre-check
+  sockets protect()ed (in-place recovery must not probe via a
+  dying TUN).
+- **Dead-host + dead-/24 memory** (`Prefs.lastDeadMs` + stored
+  IP): unreachable/poll-timeout/TLS-dead hosts sink 24 h;
+  >=2 dead hosts in a /24 sinks the whole range for unproven
+  neighbours. Shared `rankedVpnGatePool` for OpenVPN+SSTP with
+  attempt diversification (max 2 per /24 first pass — seed has
+  12 hosts in 219.100.37.0/24).
+- **OpenVPN silent-server fast abort**: no CONNECTING within
+  6 s (TCP, pre-checked) / 9 s (UDP) aborts the wait instead of
+  core poll-timeout 10 s + full 15 s budget; host recorded dead.
+  Reachability head 8 -> 16, unreachable TCP dropped from the
+  probe when anything else is usable, unreachable recorded dead.
+- **Ask-mode trim**: caps every kind — h3 35 s, h2/WG 50 s,
+  foreign Aether 75 s, OpenVPN/SSTP 45 s, Tor 120 s (was
+  45/uncapped/uncapped/60/180). Auto/explicit keep full budgets.
+- **Tor exit lookup**: ipapi first (country.is answered "T1"
+  after 15 s for a Tor exit; ipapi answered NL), timeouts
+  8 s -> 5 s per provider.
+
+APK: `dist/WallWeb.apk` = `dist/wallweb-v0.4.2-debug.apk`, v0.4.2
+code 17, minSdk 29, targetSdk 35, debug-signed (apksigner OK),
+39,229,082 B, MD5 `12bc8110ebf3911dd369592301f4c5de`. Badging/
+native libs/assets verified; sim_test ALL PASS (extended).
+Phone-only: SSTP reachable-port connect + traffic/exit, OpenVPN
+non-public-vpn server carrying traffic, ask-mode total time.

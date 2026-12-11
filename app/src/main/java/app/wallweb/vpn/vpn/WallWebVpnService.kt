@@ -837,14 +837,23 @@ class WallWebVpnService : VpnService() {
                 // ~4.5 min. Slow/known-flaky methods get a shorter
                 // leash in ask mode only; auto/explicit keep full
                 // budgets (first success wins there anyway).
+                // v0.4.2 trim (ask total was still ~3.5 min in the
+                // field log): every kind capped in ask mode. Proven
+                // connects land well inside these (h2 8 s, h3 21 s,
+                // WG 21 s, Tor 30 s); OpenVPN/SSTP now fail fast via
+                // reachability + silent-server abort. Auto/explicit
+                // keep full budgets.
                 val askCapMs = if (!askMode) Long.MAX_VALUE else when (
                     candidate.kind
                 ) {
-                    CandidateKind.MASQUE_H3 -> 45_000L
+                    CandidateKind.MASQUE_H3 -> 35_000L
+                    CandidateKind.MASQUE_H2,
+                    CandidateKind.WIREGUARD -> 50_000L
+                    CandidateKind.GOOL_FOREIGN,
+                    CandidateKind.MIM_FOREIGN -> 75_000L
                     CandidateKind.OPENVPN_VPNGATE,
-                    CandidateKind.SSTP_VPNGATE -> 60_000L
-                    CandidateKind.TOR -> 180_000L
-                    else -> candidate.budgetMs
+                    CandidateKind.SSTP_VPNGATE -> 45_000L
+                    CandidateKind.TOR -> 120_000L
                 }
                 val budget = minOf(
                     maxOf(
@@ -1142,6 +1151,168 @@ class WallWebVpnService : VpnService() {
         else -> tryCandidate(candidate, budgetMs, generation)
     }
 
+
+    // ------------------------------------------------ VPN Gate ranking
+    // Shared by OpenVPN + SSTP probes (v0.4.2). Field log 2026-12-12:
+    // SSTP burned 60 s on 16 unreachable :443 volunteers; OpenVPN
+    // burned 60 s on public-vpn-* JP servers that accept TCP then
+    // never answer (poll timeout) — that whole 219.100.37.0/24 looks
+    // payload-filtered from Iran, yet feed ping ranks it first.
+    // Fixes: dead-host memory (24 h sink), dead-/24 memory (>=2 dead
+    // hosts in a /24 sinks the range), attempt diversification
+    // (max 2 per /24), parallel reachability pre-checks, and SSTP
+    // alternate ports (SoftEther multiplexes SSTP on every listener,
+    // so the forwarded OpenVPN TCP port is an SSTP port too; 992 is
+    // the other SoftEther default).
+
+    private fun vpnGateSubnet(ip: String): String =
+        ip.substringBeforeLast('.', ip)
+
+    /** /24s with >=2 recently-dead hosts and no recent success. */
+    private fun deadSubnets(
+        memory: Map<String, Prefs.VpnGateServerMemory>,
+    ): Set<String> {
+        val cutoff = System.currentTimeMillis() - 24L * 3600 * 1000
+        return memory.values
+            .filter { it.ip.isNotBlank() && it.lastDeadMs > cutoff &&
+                it.lastDeadMs > it.lastOkMs }
+            .groupBy { vpnGateSubnet(it.ip) }
+            .filterValues { it.size >= 2 }
+            .keys
+    }
+
+    private fun vpnGateRank(
+        srv: app.wallweb.vpn.vpngate.VpnGateServer,
+        memory: Map<String, Prefs.VpnGateServerMemory>,
+        deadNets: Set<String>,
+        preferTcp: Boolean,
+    ): Double {
+        val nowMs = System.currentTimeMillis()
+        val m = memory[srv.hostName]
+        var rank = srv.pingMs.coerceIn(0, 2_000).toDouble()
+        if (m != null) {
+            if (m.lastOkMs > m.lastFailMs) rank -= 3_000.0
+            if (nowMs - m.lastFailMs < 24L * 3600 * 1000 &&
+                m.lastFailMs > m.lastOkMs
+            ) {
+                rank += 1_500.0
+            }
+            // AUTH_FAILED = server rejected vpn/vpn: bad host 7 d.
+            if (nowMs - m.lastAuthFailMs < 7L * 24 * 3600 * 1000 &&
+                m.lastAuthFailMs > m.lastOkMs
+            ) {
+                rank += 20_000.0
+            }
+            // Unreachable / poll-timeout: dead or filtered, sink 24 h
+            // below every untried server (not 7 d — volunteers churn
+            // and a filtered path can heal).
+            if (nowMs - m.lastDeadMs < 24L * 3600 * 1000 &&
+                m.lastDeadMs > m.lastOkMs
+            ) {
+                rank += 6_000.0
+            }
+        }
+        // Whole-range filtering (public-vpn 219.100.37.0/24): sink
+        // unproven neighbours of dead hosts too.
+        if (vpnGateSubnet(srv.ip) in deadNets &&
+            (m == null || m.lastOkMs <= m.lastDeadMs)
+        ) {
+            rank += 6_000.0
+        }
+        if (preferTcp) {
+            if (srv.isTcp443) rank -= 800.0
+            else if (!srv.usesUdp) rank -= 400.0
+            else rank += 800.0
+        }
+        return rank
+    }
+
+    /** Ranked pool, proven host first, diversified max 2 per /24. */
+    private fun rankedVpnGatePool(
+        pool: List<app.wallweb.vpn.vpngate.VpnGateServer>,
+        excludeHost: String?,
+        provenHost: String?,
+        preferTcp: Boolean,
+    ): List<app.wallweb.vpn.vpngate.VpnGateServer> {
+        val memory = Prefs.vpnGateMemory()
+        val deadNets = deadSubnets(memory)
+        if (deadNets.isNotEmpty()) {
+            DiagLog.log("vpngate dead subnets", deadNets.joinToString(","))
+        }
+        val ranked = pool
+            .filter { it.hostName != excludeHost }
+            .sortedWith(
+                compareByDescending<app.wallweb.vpn.vpngate.VpnGateServer> {
+                    it.hostName == provenHost
+                }.thenBy { vpnGateRank(it, memory, deadNets, preferTcp) }
+            )
+        // Diversify: first pass max 2 per /24, then the rest in rank
+        // order — 8 attempts must not be 8 hosts in one filtered range.
+        val perNet = mutableMapOf<String, Int>()
+        val head = mutableListOf<app.wallweb.vpn.vpngate.VpnGateServer>()
+        val tail = mutableListOf<app.wallweb.vpn.vpngate.VpnGateServer>()
+        for (srv in ranked) {
+            val net = vpnGateSubnet(srv.ip)
+            val count = perNet[net] ?: 0
+            if (srv.hostName == provenHost || count < 2) {
+                head += srv
+                perNet[net] = count + 1
+            } else {
+                tail += srv
+            }
+        }
+        return head + tail
+    }
+
+    /**
+     * Parallel TCP reachability: returns host -> best reachable port
+     * (earliest in each server's port list). 2.5 s per socket, all
+     * concurrent, bounded wait. IO dispatcher.
+     */
+    private fun tcpReachablePorts(
+        candidates: List<Pair<app.wallweb.vpn.vpngate.VpnGateServer, List<Int>>>,
+        timeoutMs: Int = 2_500,
+    ): Map<String, Int> {
+        val jobs = candidates.flatMap { (srv, ports) ->
+            ports.distinct().filter { it > 0 }.mapIndexed { index, port ->
+                Triple(srv, port, index)
+            }
+        }
+        if (jobs.isEmpty()) return emptyMap()
+        val reachable = java.util.concurrent.ConcurrentHashMap<String, Int>()
+        val bestIndex = java.util.concurrent.ConcurrentHashMap<String, Int>()
+        val latch = java.util.concurrent.CountDownLatch(jobs.size)
+        jobs.forEach { (srv, port, index) ->
+            Thread({
+                try {
+                    java.net.Socket().use { socket ->
+                        // Never route the probe into a dying TUN
+                        // (in-place recovery) — test the real path.
+                        protect(socket)
+                        socket.connect(
+                            java.net.InetSocketAddress(srv.ip, port),
+                            timeoutMs,
+                        )
+                    }
+                    synchronized(reachable) {
+                        if (index < (bestIndex[srv.hostName] ?: Int.MAX_VALUE)) {
+                            bestIndex[srv.hostName] = index
+                            reachable[srv.hostName] = port
+                        }
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    latch.countDown()
+                }
+            }, "vpngate-reach").apply { isDaemon = true }.start()
+        }
+        try {
+            latch.await(timeoutMs + 500L, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+        }
+        return reachable
+    }
+
     /**
      * OpenVPN (VPN Gate) probe = real connect to the selected country's
      * best servers (failover to the next, max 3, bounded by [budgetMs]),
@@ -1213,85 +1384,51 @@ class WallWebVpnService : VpnService() {
             )
         }
         // Winner restart / in-place recovery: the server that just
-        // proved itself goes first (no re-probing from scratch);
-        // a server that just AUTH_FAILED is excluded entirely.
-        // Then per-server memory: proven first, recently-failed last;
-        // after repeated UDP failures from Iran, TCP (443 first)
-        // outranks UDP. Feed ping breaks remaining ties.
-        val memory = Prefs.vpnGateMemory()
+        // proved itself goes first; then shared ranking (proven >
+        // feed ping, AUTH_FAILED 7 d sink, dead host//24 24 h sink,
+        // TCP preference after UDP failures) + /24 diversification.
         val preferTcp = Prefs.vpnGateUdpFailures() >= 2
         if (preferTcp) {
             DiagLog.log("openvpn preferring TCP servers", "udpFailures>=2")
         }
-        val nowMs = System.currentTimeMillis()
-        fun serverRank(s: app.wallweb.vpn.vpngate.VpnGateServer): Double {
-            val m = memory[s.hostName]
-            var rank = s.pingMs.coerceIn(0, 2_000).toDouble()
-            if (m != null) {
-                if (m.lastOkMs > m.lastFailMs) rank -= 3_000.0
-                if (nowMs - m.lastFailMs < 24L * 3600 * 1000 &&
-                    m.lastFailMs > m.lastOkMs
-                ) {
-                    rank += 1_500.0
-                }
-                // AUTH_FAILED = server rejected vpn/vpn (field log
-                // v0.3.5 TCP opengw/JP): bad host for 7 days, below
-                // every untried server; only tried if nothing else.
-                if (nowMs - m.lastAuthFailMs < 7L * 24 * 3600 * 1000 &&
-                    m.lastAuthFailMs > m.lastOkMs
-                ) {
-                    rank += 20_000.0
-                }
-            }
-            if (preferTcp) {
-                if (s.isTcp443) rank -= 800.0
-                else if (!s.usesUdp) rank -= 400.0
-                else rank += 800.0
-            }
-            return rank
-        }
-        val ranked = pool
-            .filter { it.hostName != excludeHost }
-            .sortedWith(
-                compareByDescending<app.wallweb.vpn.vpngate.VpnGateServer> {
-                    it.hostName == lastOpenVpnHost
-                }.thenBy { serverRank(it) }
-            )
-        // Parallel reachability pre-check for TCP candidates: a
-        // 2.5 s socket connect to each of the top few, concurrently,
-        // so dead volunteer servers don't each burn a full attempt.
-        val head = ranked.take(8)
-        val reachable = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val ranked = rankedVpnGatePool(
+            pool, excludeHost, lastOpenVpnHost, preferTcp,
+        )
+        // Parallel reachability pre-check for TCP candidates (top 16
+        // diversified): dead volunteer servers don't each burn a
+        // full attempt. Unreachable TCP servers are dropped from
+        // this probe entirely when anything else can be tried —
+        // sorted-first alone still wasted attempts on them.
+        val head = ranked.take(16)
         val tcpHead = head.filter { !it.usesUdp && it.remotePort > 0 }
+        val reachable = if (tcpHead.size > 1) {
+            tcpReachablePorts(tcpHead.map { it to listOf(it.remotePort) })
+        } else {
+            emptyMap()
+        }
         if (tcpHead.size > 1) {
-            val latch = java.util.concurrent.CountDownLatch(tcpHead.size)
-            tcpHead.forEach { s ->
-                Thread({
-                    try {
-                        java.net.Socket().use { socket ->
-                            socket.connect(
-                                java.net.InetSocketAddress(s.ip, s.remotePort),
-                                2_500,
-                            )
-                        }
-                        reachable += s.hostName
-                    } catch (_: Throwable) {
-                    } finally {
-                        latch.countDown()
-                    }
-                }, "vpngate-reach").apply { isDaemon = true }.start()
-            }
-            try {
-                latch.await(3, java.util.concurrent.TimeUnit.SECONDS)
-            } catch (_: InterruptedException) {
-            }
             DiagLog.log(
                 "openvpn tcp reachability",
                 "reachable=${reachable.size}/${tcpHead.size}",
             )
+            // Remember unreachable TCP hosts as dead so ranking
+            // sinks them (and their /24) next time.
+            tcpHead.filter { it.hostName !in reachable }.forEach {
+                Prefs.recordVpnGateResult(
+                    it.hostName, udp = false, ok = false,
+                    dead = true, ip = it.ip,
+                )
+            }
         }
-        val orderedPool = if (reachable.isEmpty()) ranked else {
-            ranked.sortedByDescending { it.hostName in reachable }
+        val orderedPool = if (reachable.isEmpty()) {
+            ranked
+        } else {
+            val usable = ranked.filter {
+                it.usesUdp || it.hostName in reachable ||
+                    it.hostName == lastOpenVpnHost
+            }
+            usable.ifEmpty { ranked }
+                .sortedByDescending { it.hostName in reachable }
         }
         val attempts = orderedPool.take(OPENVPN_MAX_SERVERS)
         for ((index, server) in attempts.withIndex()) {
@@ -1369,7 +1506,9 @@ class WallWebVpnService : VpnService() {
                 }
                 if (proofValid(probe)) {
                     lastOpenVpnHost = server.hostName
-                    Prefs.recordVpnGateResult(server.hostName, server.usesUdp, ok = true)
+                    Prefs.recordVpnGateResult(
+                        server.hostName, server.usesUdp, ok = true, ip = server.ip,
+                    )
                     // Exit country from the tunnel trace; fall back to
                     // the server's country, never a stray IR reading.
                     val exit = probe.exitCountry
@@ -1410,6 +1549,9 @@ class WallWebVpnService : VpnService() {
             Prefs.recordVpnGateResult(
                 server.hostName, server.usesUdp, ok = false,
                 authFailed = authFailed,
+                // Silent/poll-timeout server: dead or filtered.
+                dead = openVpnRoute.pollTimedOut,
+                ip = server.ip,
             )
             openVpnRoute.stop(waitMs = 1_500)
         }
@@ -1471,49 +1613,63 @@ class WallWebVpnService : VpnService() {
                 connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
             )
         }
-        // Proven server first, then per-server memory + feed ping.
-        // SSTP is always TCP/443, so no UDP/TCP preference applies;
-        // AUTH_FAILED hosts sink for 7 days like OpenVPN.
-        val memory = Prefs.vpnGateMemory()
-        val nowMs = System.currentTimeMillis()
-        fun serverRank(srv: app.wallweb.vpn.vpngate.VpnGateServer): Double {
-            val m = memory[srv.hostName]
-            var rank = srv.pingMs.coerceIn(0, 2_000).toDouble()
-            if (m != null) {
-                if (m.lastOkMs > m.lastFailMs) rank -= 3_000.0
-                if (nowMs - m.lastFailMs < 24L * 3600 * 1000 &&
-                    m.lastFailMs > m.lastOkMs
-                ) {
-                    rank += 1_500.0
-                }
-                if (nowMs - m.lastAuthFailMs < 7L * 24 * 3600 * 1000 &&
-                    m.lastAuthFailMs > m.lastOkMs
-                ) {
-                    rank += 20_000.0
-                }
-            }
-            return rank
+        // Shared ranking (proven first, dead/auth sinks, /24
+        // diversification). SSTP has no UDP/TCP preference.
+        val ranked = rankedVpnGatePool(
+            pool, excludeHost, lastSstpHost, preferTcp = false,
+        )
+        // Parallel reachability pre-check BEFORE any attempt
+        // (v0.4.2 field log: 16/16 servers timed out/refused on
+        // :443, 60 s burned). SoftEther multiplexes SSTP on every
+        // listener, so candidate ports per server: 443, the
+        // forwarded OpenVPN TCP port (if any), and 992 (SoftEther
+        // default). Only reachable host:port pairs are attempted;
+        // if none answer, fail in ~3 s instead of 60 s.
+        val candidates = ranked.take(12)
+        val portsByHost = candidates.associate { srv ->
+            srv.hostName to listOfNotNull(
+                SstpRoute.SSTP_PORT,
+                srv.remotePort.takeIf { !srv.usesUdp && it > 0 },
+                992,
+            ).distinct()
         }
-        val attempts = pool
-            .filter { it.hostName != excludeHost }
-            .sortedWith(
-                compareByDescending<app.wallweb.vpn.vpngate.VpnGateServer> {
-                    it.hostName == lastSstpHost
-                }.thenBy { serverRank(it) }
+        val reachable = tcpReachablePorts(
+            candidates.map { it to (portsByHost[it.hostName] ?: listOf(443)) },
+        )
+        DiagLog.log(
+            "sstp reachability",
+            "reachable=${reachable.size}/${candidates.size} " +
+                reachable.entries.joinToString(",") { "${it.key}:${it.value}" },
+        )
+        candidates.filter { it.hostName !in reachable }.forEach {
+            Prefs.recordVpnGateResult(
+                it.hostName, udp = false, ok = false,
+                dead = true, ip = it.ip,
             )
+        }
+        if (reachable.isEmpty()) {
+            return ProbeResult(
+                candidate, success = false,
+                failureReasonRes = R.string.probe_fail_timeout,
+                connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
+            )
+        }
+        val attempts = candidates
+            .filter { it.hostName in reachable }
             .take(OPENVPN_MAX_SERVERS)
         for ((index, server) in attempts.withIndex()) {
             if (stale(generation)) break
             val remaining = deadline - System.currentTimeMillis()
             if (remaining < MIN_ROUTE_BUDGET_MS) break
             val perServerMs = remaining.coerceIn(MIN_ROUTE_BUDGET_MS, SSTP_PER_SERVER_MS)
+            val sstpPort = reachable[server.hostName] ?: SstpRoute.SSTP_PORT
             DiagLog.log(
                 "sstp trying server",
                 "host=${server.hostName} country=${server.countryShort} " +
-                    "attempt=${index + 1}/${attempts.size} budget=${perServerMs}ms",
+                    "port=$sstpPort attempt=${index + 1}/${attempts.size} budget=${perServerMs}ms",
             )
             val connected = try {
-                sstpRoute.connect(server, perServerMs)
+                sstpRoute.connect(server, perServerMs, sstpPort)
             } catch (t: Throwable) {
                 Log.e(TAG, "sstp connect threw", t)
                 CrashLog.record("probeSstp", t)
@@ -1541,7 +1697,9 @@ class WallWebVpnService : VpnService() {
                 }
                 if (proofValid(probe)) {
                     lastSstpHost = server.hostName
-                    Prefs.recordVpnGateResult(server.hostName, false, ok = true)
+                    Prefs.recordVpnGateResult(
+                        server.hostName, false, ok = true, ip = server.ip,
+                    )
                     DiagLog.log(
                         "sstp connected",
                         "host=${server.hostName} ping=${probe.latencyMs}ms exit=${probe.exitCountry}",
@@ -1567,6 +1725,10 @@ class WallWebVpnService : VpnService() {
             Prefs.recordVpnGateResult(
                 server.hostName, false, ok = false,
                 authFailed = sstpRoute.authFailed,
+                // Reachable TCP but TLS/PPP never completed
+                // (public-vpn read-timeout): dead/filtered host.
+                dead = !sstpRoute.authFailed,
+                ip = server.ip,
             )
             sstpRoute.stop()
         }

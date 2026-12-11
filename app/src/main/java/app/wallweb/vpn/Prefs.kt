@@ -353,6 +353,10 @@ object Prefs {
         val lastFailMs: Long, val udp: Boolean,
         /** Last AUTH_FAILED (server rejected vpn/vpn): bad host. */
         val lastAuthFailMs: Long = 0,
+        /** Last unreachable/poll-timeout (v0.4.2): dead or filtered. */
+        val lastDeadMs: Long = 0,
+        /** Server IP at last record — dead /24 detection. */
+        val ip: String = "",
     )
 
     fun vpnGateMemory(): Map<String, VpnGateServerMemory> = try {
@@ -364,13 +368,18 @@ object Prefs {
                 o.optInt("ok"), o.optInt("fail"),
                 o.optLong("lastOk"), o.optLong("lastFail"),
                 o.optBoolean("udp", true), o.optLong("lastAuthFail"),
+                o.optLong("lastDead"), o.optString("ip"),
             )
         }
     } catch (_: Throwable) {
         emptyMap()
     }
 
-    fun recordVpnGateResult(host: String, udp: Boolean, ok: Boolean, authFailed: Boolean = false) {
+    fun recordVpnGateResult(
+        host: String, udp: Boolean, ok: Boolean,
+        authFailed: Boolean = false, dead: Boolean = false,
+        ip: String? = null,
+    ) {
         try {
             val now = System.currentTimeMillis()
             val obj = JSONObject(prefs.getString("vpngate_servers", null) ?: "{}")
@@ -380,8 +389,10 @@ object Prefs {
             } else {
                 entry.put("fail", entry.optInt("fail") + 1).put("lastFail", now)
                 if (authFailed) entry.put("lastAuthFail", now)
+                if (dead) entry.put("lastDead", now)
             }
             entry.put("udp", udp)
+            if (!ip.isNullOrBlank()) entry.put("ip", ip)
             obj.put(host, entry)
             // Cap: drop oldest-fail entries beyond 200 hosts.
             if (obj.length() > 200) {

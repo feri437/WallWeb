@@ -63,6 +63,21 @@ class OpenVpnRoute(
     var decryptFailed: Boolean = false
         private set
 
+    /**
+     * Latched when the core never reached CONNECTING (v0.4.2 field
+     * log: public-vpn-* JP accepted TCP, then "Server poll timeout"
+     * after 10 s on every attempt — payload-filtered /24). We abort
+     * the wait early instead of burning the full per-server budget;
+     * the service records the host dead and moves on.
+     */
+    @Volatile
+    var pollTimedOut: Boolean = false
+        private set
+
+    /** True once CONNECTING/GET_CONFIG arrived this session. */
+    @Volatile
+    private var sawConnecting: Boolean = false
+
     /** When CONNECTED last arrived (0 = never this session). */
     @Volatile
     var lastConnectedAtMs: Long = 0
@@ -110,6 +125,8 @@ class OpenVpnRoute(
         lastEvent = ""
         authFailed = false
         decryptFailed = false
+        pollTimedOut = false
+        sawConnecting = false
         val latch = CountDownLatch(1)
         connectedLatch.set(latch)
         val host = VpnServiceOpenVpnHost(
@@ -123,6 +140,11 @@ class OpenVpnRoute(
                 if (gen == generation.get()) {
                 lastEvent = name
                 if (name == "AUTH_FAILED") authFailed = true
+                if (name == "CONNECTING" || name == "GET_CONFIG" ||
+                    name == "ASSIGN_IP" || name == "CONNECTED"
+                ) {
+                    sawConnecting = true
+                }
                 DiagLog.log(
                     "openvpn event $name",
                     "server=${server.hostName} info=$info error=$error fatal=$fatal",
@@ -235,10 +257,37 @@ class OpenVpnRoute(
                 try { created.destroy() } catch (_: Throwable) {}
             }
         }, "wallweb-openvpn").apply { isDaemon = true; start() }
-        val arrived = try {
-            latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+        // Wait in slices so a silent server (TCP accepted, OpenVPN
+        // payload never answered — poll timeout in the core log at
+        // 10 s) is abandoned fast: TCP candidates already passed a
+        // 2.5 s reachability check, so CONNECTING must follow within
+        // ~6 s; UDP gets ~9 s (no pre-check possible).
+        val connectStartedAt = System.currentTimeMillis()
+        val silentLimitMs = if (server.usesUdp) 9_000L else 6_000L
+        var arrived = false
+        try {
+            while (true) {
+                val elapsed = System.currentTimeMillis() - connectStartedAt
+                val slice = minOf(250L, timeoutMs - elapsed)
+                if (slice <= 0) break
+                if (latch.await(slice, TimeUnit.MILLISECONDS)) {
+                    arrived = true
+                    break
+                }
+                if (!sawConnecting && elapsed >= silentLimitMs &&
+                    timeoutMs > silentLimitMs
+                ) {
+                    pollTimedOut = true
+                    DiagLog.log(
+                        "openvpn silent server, aborting",
+                        "server=${server.hostName} udp=${server.usesUdp} " +
+                            "elapsed=${elapsed}ms lastEvent=$lastEvent",
+                    )
+                    break
+                }
+            }
         } catch (_: InterruptedException) {
-            false
+            arrived = false
         }
         return arrived && isConnected
     }

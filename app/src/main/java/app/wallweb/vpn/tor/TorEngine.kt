@@ -380,20 +380,23 @@ class TorEngine(private val context: Context) {
             ),
         )
         // (url, regex extracting the ISO code from the body)
+        // ipapi first: field log 2026-12-12 country.is answered
+        // "T1" for a Tor exit after 15 s, ipwho failed, ipapi
+        // answered NL — order by proven usefulness, 5 s timeouts.
         val providers = listOf(
-            "https://api.country.is/" to
-                Regex(""""country"\s*:\s*"([A-Za-z]{2})""""),
-            "https://ipwho.is/" to
-                Regex(""""country_code"\s*:\s*"([A-Za-z]{2})""""),
             "https://ipapi.co/country_code/" to
                 Regex("""^([A-Za-z]{2})$"""),
+            "https://ipwho.is/" to
+                Regex(""""country_code"\s*:\s*"([A-Za-z]{2})""""),
+            "https://api.country.is/" to
+                Regex(""""country"\s*:\s*"([A-Za-z]{2})""""),
         )
         for ((url, regex) in providers) {
             try {
                 val conn = java.net.URL(url)
                     .openConnection(proxy) as java.net.HttpURLConnection
-                conn.connectTimeout = 8_000
-                conn.readTimeout = 8_000
+                conn.connectTimeout = 5_000
+                conn.readTimeout = 5_000
                 conn.setRequestProperty("User-Agent", "WallWeb-Android")
                 val body = conn.inputStream.bufferedReader()
                     .use { it.readText() }.trim()
