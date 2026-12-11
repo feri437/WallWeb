@@ -110,7 +110,11 @@ object Candidates {
      */
     val tor = Candidate(
         "tor", CandidateKind.TOR, R.string.method_tor,
-        emptyList(), budgetMs = 150_000,
+        // Field log: webtunnel stalled at 50%, obfs4 at 45% inside a
+        // 150 s budget split three ways. Explicit Tor choice deserves
+        // real patience per transport; stall-abort (45 s flat) keeps
+        // dead bridge sets from eating it all.
+        emptyList(), budgetMs = 300_000,
     )
 
     val all: List<Candidate> =
@@ -208,14 +212,14 @@ object AutoBestPolicy {
      * immediately in auto mode, so this cap is only reached when
      * everything is failing.
      */
-    const val TOTAL_BUDGET_MS: Long = 450_000
+    const val TOTAL_BUDGET_MS: Long = 600_000
 
     /**
      * Ask-after-test total cap: every method gets its full budget
      * (Aether 75+75+60 + OpenVPN 45 + Tor 150 = 405 s) plus winner
      * restart. Only reached when the user opted into testing everything.
      */
-    const val ASK_TOTAL_BUDGET_MS: Long = 600_000
+    const val ASK_TOTAL_BUDGET_MS: Long = 750_000
 
     /**
      * Outside-Iran primary window: nested routes (120 s each, verified

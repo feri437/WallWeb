@@ -245,7 +245,12 @@ class LocationsFragment : Fragment() {
                     }
                     cachedServers.isNotEmpty() -> {
                         status.visibility = View.VISIBLE
-                        status.setText(R.string.vpngate_saved_list_failed)
+                        val ageH = VpnGateFeed.cacheAgeMs(appContext) / 3_600_000
+                        status.text = if (ageH >= 1) {
+                            getString(R.string.vpngate_saved_list_age, ageH)
+                        } else {
+                            getString(R.string.vpngate_saved_list_failed)
+                        }
                     }
                     else -> {
                         container.removeAllViews()

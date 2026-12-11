@@ -229,7 +229,12 @@ object TunnelProber {
             conn.readTimeout = timeoutMs
             conn.setRequestProperty("User-Agent", "WallWeb-Android")
             val body = conn.inputStream.bufferedReader().use { it.readText() }
-            val latency = System.currentTimeMillis() - started
+            val httpsMs = System.currentTimeMillis() - started
+            // Real tunnel latency, not probe duration: the trace request
+            // includes DNS + TLS + HTTP through the tunnel and read
+            // 3758 ms in the field while the core reported 497 ms to
+            // Cloudflare. TCP-connect RTT through the SOCKS is honest.
+            val latency = measureLatencyMs(port).takeIf { it > 0 } ?: httpsMs
             val fields = body.lineSequence()
                 .mapNotNull { line ->
                     val idx = line.indexOf('=')
@@ -262,6 +267,8 @@ object TunnelProber {
             conn.readTimeout = timeoutMs
             conn.setRequestProperty("User-Agent", "WallWeb-Android")
             val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val httpsMs = System.currentTimeMillis() - started
+            val latency = measureDirectLatencyMs().takeIf { it > 0 } ?: httpsMs
             val fields = body.lineSequence()
                 .mapNotNull { line ->
                     val idx = line.indexOf('=')
@@ -270,13 +277,49 @@ object TunnelProber {
                 .toMap()
             TunnelProbe(
                 success = conn.responseCode == 200,
-                latencyMs = System.currentTimeMillis() - started,
+                latencyMs = latency,
                 exitCountry = fields["loc"],
                 warpOn = fields["warp"] == "on" || fields["warp"] == "plus",
             )
         } catch (t: Throwable) {
             TunnelProbe(success = false)
         }
+    }
+
+    /**
+     * Tunnel RTT: TCP connect through the SOCKS5 to 1.1.1.1:443,
+     * best of 2. Returns -1 when measurement fails. Blocking — IO.
+     */
+    fun measureLatencyMs(port: Int = Config.AETHER_SOCKS_PORT): Long {
+        var best = Long.MAX_VALUE
+        repeat(2) {
+            val started = System.currentTimeMillis()
+            try {
+                Socks5.connectTcp(
+                    "127.0.0.1", port, "1.1.1.1", 443, timeoutMs = 6_000,
+                ).use { }
+                best = minOf(best, System.currentTimeMillis() - started)
+            } catch (_: Throwable) {
+            }
+        }
+        return if (best == Long.MAX_VALUE) -1 else best
+    }
+
+    /** Direct TCP RTT to 1.1.1.1:443 (OpenVPN route, app in TUN). IO. */
+    fun measureDirectLatencyMs(): Long {
+        var best = Long.MAX_VALUE
+        repeat(2) {
+            val started = System.currentTimeMillis()
+            try {
+                java.net.Socket().use { socket ->
+                    socket.tcpNoDelay = true
+                    socket.connect(InetSocketAddress("1.1.1.1", 443), 6_000)
+                }
+                best = minOf(best, System.currentTimeMillis() - started)
+            } catch (_: Throwable) {
+            }
+        }
+        return if (best == Long.MAX_VALUE) -1 else best
     }
 
     /** Quick throughput sample (~256 KB). Blocking — call on IO dispatcher. */

@@ -59,6 +59,7 @@ class TorEngine(private val context: Context) {
     private var connection: ServiceConnection? = null
     private var control: TorControlConnection? = null
     private var ptTransport: String? = null
+    @Volatile private var geoIpReady: Boolean = false
     private val circuitEstablished = AtomicBoolean(false)
 
     val isBound: Boolean get() = boundService != null
@@ -101,7 +102,7 @@ class TorEngine(private val context: Context) {
                 DiagLog.log("tor PT core unavailable")
                 return TunnelProbe(success = false)
             }
-            ensureGeoIp()
+            geoIpReady = ensureGeoIp()
             progress.onProgress(R.string.stage_tor_bridges, null)
             val initialOptions = bridgeOptions(deadline, cancelled)
             if (initialOptions.isNullOrEmpty() || cancelled.get()) {
@@ -177,7 +178,7 @@ class TorEngine(private val context: Context) {
             if (remaining < MIN_ATTEMPT_MS) break
             // First transport gets the largest share; later ones split rest.
             val share = if (index == 0 && attempts.size > 1) {
-                maxOf(remaining * 3 / 5, MIN_ATTEMPT_MS)
+                maxOf(remaining / 2, MIN_ATTEMPT_MS)
             } else {
                 remaining / (attempts.size - index)
             }
@@ -242,10 +243,15 @@ class TorEngine(private val context: Context) {
         }
         // 5) Exit country via SETCONF (also in torrc), then networking on.
         try {
-            if (exitCountryCode != null) {
+            if (exitCountryCode != null && geoIpReady) {
                 conn.setConf("ExitNodes", "{${exitCountryCode.lowercase()}}")
                 conn.setConf("StrictNodes", "1")
             } else {
+                if (exitCountryCode != null) {
+                    // No GeoIP = country codes match nothing; StrictNodes
+                    // would stall bootstrap. Connect Auto instead.
+                    DiagLog.log("tor exit country dropped (no GeoIP)", "wanted=$exitCountryCode")
+                }
                 conn.resetConf(listOf("ExitNodes", "StrictNodes"))
             }
         } catch (t: Throwable) {
@@ -261,21 +267,42 @@ class TorEngine(private val context: Context) {
         // 6) Bootstrap polling with plain progress.
         progress.onProgress(R.string.stage_tor_bootstrap, 0)
         var lastReported = -1
+        var lastProgressAt = System.currentTimeMillis()
+        var stalled = false
         while (System.currentTimeMillis() < deadlineMs && !cancelled.get()) {
             val pct = pollBootstrapPct(conn)
-            if (pct != null) bootstrapPct = pct
+            if (pct != null && pct > bootstrapPct) {
+                bootstrapPct = pct
+                lastProgressAt = System.currentTimeMillis()
+            }
             if (bootstrapPct != lastReported) {
                 lastReported = bootstrapPct
                 progress.onProgress(R.string.stage_tor_bootstrap, bootstrapPct)
                 DiagLog.log("tor bootstrap", "pct=$bootstrapPct transport=${option.transport}")
             }
             if (bootstrapPct >= 100 || circuitEstablished.get()) break
+            // Field log: webtunnel sat at 50% for 80 s, obfs4 at 45%.
+            // A long flat line means this bridge set is not getting a
+            // circuit — bail early so the next transport / refetched
+            // bridges get their chance inside the budget instead of
+            // burning it all on one stalled attempt.
+            if (bootstrapPct in 1..99 &&
+                System.currentTimeMillis() - lastProgressAt > BOOTSTRAP_STALL_MS
+            ) {
+                stalled = true
+                DiagLog.log(
+                    "tor bootstrap stalled",
+                    "pct=$bootstrapPct transport=${option.transport} " +
+                        "flatForMs=${System.currentTimeMillis() - lastProgressAt}",
+                )
+                break
+            }
             Thread.sleep(1_000)
         }
         if (cancelled.get()) return TunnelProbe(success = false)
         if (bootstrapPct < 100 && !circuitEstablished.get()) {
             DiagLog.log(
-                "tor bootstrap timeout",
+                if (stalled) "tor bootstrap stall-abort" else "tor bootstrap timeout",
                 "pct=$bootstrapPct transport=${option.transport}",
             )
             return TunnelProbe(success = false)
@@ -341,24 +368,31 @@ class TorEngine(private val context: Context) {
     fun corePresent(): Boolean =
         File(context.applicationInfo.nativeLibraryDir, "libtor.so").exists()
 
-    /** Copy bundled GeoIP (res/raw/geoip from tor-android AAR) to files. */
-    private fun ensureGeoIp() {
-        try {
+    /**
+     * Copy bundled GeoIP (assets/geoip from tor-android AAR) to files.
+     * v0.3.2 bug: it lived in res/raw and ensureGeoIp called
+     * openRawResourceFd(), which throws NotFoundException for compressed
+     * resources — the copy never ran, GeoIPFile was never set, and
+     * ExitNodes {se} + StrictNodes 1 then had no country data to match,
+     * stalling bootstrap at ~50% (field log 2026-12-11). Assets stream
+     * copy has no such trap. Returns true when a usable file is present.
+     */
+    private fun ensureGeoIp(): Boolean {
+        return try {
             val dir = File(context.filesDir, "tor")
             dir.mkdirs()
             val dest = File(dir, "geoip")
-            val expected = context.resources.openRawResourceFd(R.raw.geoip)?.use {
-                it.length
-            } ?: -1L
-            if (dest.exists() && expected > 0 && dest.length() == expected) return
-            context.resources.openRawResource(R.raw.geoip).use { input ->
+            if (dest.exists() && dest.length() == GEOIP_SIZE_BYTES) return true
+            context.assets.open("geoip").use { input ->
                 dest.outputStream().use { output -> input.copyTo(output) }
             }
             DiagLog.log("tor geoip copied", "bytes=${dest.length()}")
+            dest.length() > 0
         } catch (t: Throwable) {
             // ExitNodes needs GeoIP; Auto still works without it.
             Log.w(TAG, "geoip copy failed", t)
             DiagLog.log("tor geoip copy failed", t.toString())
+            File(context.filesDir, "tor/geoip").exists()
         }
     }
 
@@ -391,7 +425,7 @@ class TorEngine(private val context: Context) {
             lines += "ClientTransportPlugin ${option.transport} socks5 127.0.0.1:$ptPort"
             option.lines.forEach { lines += "Bridge $it" }
         }
-        if (exitCountryCode != null) {
+        if (exitCountryCode != null && geoip.exists()) {
             lines += "ExitNodes {${exitCountryCode.lowercase()}}"
             lines += "StrictNodes 1"
         }
@@ -466,7 +500,10 @@ class TorEngine(private val context: Context) {
         private const val TAG = "TorEngine"
         private const val MOAT_FETCH_BUDGET_MS = 45_000L
         private const val MAX_TRANSPORT_ATTEMPTS = 3
-        private const val MIN_ATTEMPT_MS = 20_000L
+        private const val MIN_ATTEMPT_MS = 45_000L
+        private const val BOOTSTRAP_STALL_MS = 45_000L
+        // assets/geoip size (tor-android 0.4.9.18.1); update on Tor bump.
+        private const val GEOIP_SIZE_BYTES = 9_955_331L
         private const val REFETCH_MIN_REMAINING_MS = 60_000L
 
         fun parseBootstrapPct(text: String?): Int? {

@@ -3,9 +3,15 @@ package app.wallweb.vpn.vpngate
 import android.content.Context
 import android.util.Base64
 import android.util.Log
+import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.dns.ResolverRacer
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLParameters
+import javax.net.ssl.SSLSocket
 
 /**
  * VPN Gate (University of Tsukuba) free volunteer OpenVPN servers.
@@ -81,28 +87,141 @@ data class VpnGateCountry(
 object VpnGateFeed {
 
     private const val TAG = "VpnGateFeed"
-    private const val FEED_URL = "https://www.vpngate.net/api/iphone/"
+    private const val FEED_HOST = "www.vpngate.net"
+    private const val FEED_PATH = "/api/iphone/"
     private const val CACHE_FILE = "vpngate.csv"
 
     /** UI-level cap so the list never sits on "Loading…" indefinitely. */
-    const val FETCH_TIMEOUT_MS = 15_000L
+    const val FETCH_TIMEOUT_MS = 30_000L
 
-    /** Fetch fresh feed, cache it, return parsed servers. Blocking — IO dispatcher. */
+    /** Cache older than this is refreshed before connecting (SWR). */
+    const val CACHE_STALE_MS = 12L * 60 * 60 * 1000
+
+    /** Age of the cached feed in ms, or -1 when there is no cache. */
+    fun cacheAgeMs(context: Context): Long {
+        val file = File(context.filesDir, CACHE_FILE)
+        if (!file.exists()) return -1L
+        return (System.currentTimeMillis() - file.lastModified()).coerceAtLeast(0)
+    }
+
+    /**
+     * Fetch fresh feed, cache it, return parsed servers. Blocking — IO.
+     *
+     * Field log 2026-12-11: Iran DNS answered www.vpngate.net with a
+     * filtered 10.x address and the plain HTTPS fetch timed out with
+     * zero servers. Strategy ladder, first success wins:
+     * 1) DoH-resolved public IPs, HTTPS by IP with SNI + Host =
+     *    www.vpngate.net (certificate verified against the hostname);
+     * 2) plain HTTPS (system DNS — works where not filtered);
+     * 3) HTTP by DoH IP / plain HTTP (feed is public data; configs are
+     *    still verified by the OpenVPN handshake itself).
+     * Throws only when every strategy fails.
+     */
     fun fetch(context: Context): List<VpnGateServer> {
-        val conn = URL(FEED_URL).openConnection() as HttpURLConnection
-        conn.connectTimeout = 8_000
-        conn.readTimeout = 12_000
-        conn.setRequestProperty("User-Agent", "WallWeb-Android")
-        val text = conn.inputStream.bufferedReader().use { it.readText() }
-        val servers = parse(text)
-        if (servers.isNotEmpty()) {
+        var lastError: Throwable? = null
+        val ips = try {
+            ResolverRacer.resolveA(FEED_HOST)
+        } catch (t: Throwable) {
+            Log.w(TAG, "DoH resolve failed", t)
+            emptyList()
+        }
+        DiagLog.log("vpngate feed fetch", "dohIps=${ips.size}")
+        val attempts = mutableListOf<Pair<String, () -> String>>()
+        for (ip in ips.take(3)) {
+            attempts += "https-ip" to { fetchByIp(ip, https = true) }
+        }
+        attempts += "https" to { fetchPlain("https://$FEED_HOST$FEED_PATH") }
+        for (ip in ips.take(2)) {
+            attempts += "http-ip" to { fetchByIp(ip, https = false) }
+        }
+        attempts += "http" to { fetchPlain("http://$FEED_HOST$FEED_PATH") }
+        for ((name, attempt) in attempts) {
             try {
-                File(context.filesDir, CACHE_FILE).writeText(text)
-            } catch (e: Exception) {
-                Log.w(TAG, "cache write failed", e)
+                val text = attempt()
+                val servers = parse(text)
+                if (servers.isNotEmpty()) {
+                    try {
+                        File(context.filesDir, CACHE_FILE).writeText(text)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "cache write failed", e)
+                    }
+                    DiagLog.log(
+                        "vpngate feed ok",
+                        "via=$name servers=${servers.size}",
+                    )
+                    return servers
+                }
+                DiagLog.log("vpngate feed empty", "via=$name")
+            } catch (t: Throwable) {
+                lastError = t
+                DiagLog.log("vpngate feed attempt failed", "via=$name error=$t")
             }
         }
-        return servers
+        throw lastError ?: IllegalStateException("VPN Gate feed unreachable")
+    }
+
+    private fun fetchPlain(url: String): String {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.connectTimeout = 8_000
+        conn.readTimeout = 15_000
+        conn.setRequestProperty("User-Agent", "WallWeb-Android")
+        try {
+            return conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /** Fetch by resolved IP; SNI/Host/cert all pinned to [FEED_HOST]. */
+    private fun fetchByIp(ip: String, https: Boolean): String {
+        val scheme = if (https) "https" else "http"
+        val conn = URL("$scheme://$ip$FEED_PATH")
+            .openConnection() as HttpURLConnection
+        conn.connectTimeout = 8_000
+        conn.readTimeout = 15_000
+        conn.setRequestProperty("User-Agent", "WallWeb-Android")
+        conn.setRequestProperty("Host", FEED_HOST)
+        if (conn is HttpsURLConnection) {
+            val defaultFactory = javax.net.ssl.SSLSocketFactory.getDefault()
+                as javax.net.ssl.SSLSocketFactory
+            conn.sslSocketFactory = object : javax.net.ssl.SSLSocketFactory() {
+                override fun getDefaultCipherSuites() =
+                    defaultFactory.defaultCipherSuites
+                override fun getSupportedCipherSuites() =
+                    defaultFactory.supportedCipherSuites
+                override fun createSocket(
+                    s: java.net.Socket, host: String, port: Int, autoClose: Boolean,
+                ): java.net.Socket {
+                    val socket = defaultFactory.createSocket(s, host, port, autoClose)
+                        as SSLSocket
+                    socket.sslParameters = SSLParameters().apply {
+                        serverNames = listOf(SNIHostName(FEED_HOST))
+                    }
+                    return socket
+                }
+                override fun createSocket(host: String, port: Int) =
+                    defaultFactory.createSocket(host, port)
+                override fun createSocket(
+                    host: String, port: Int,
+                    localHost: java.net.InetAddress, localPort: Int,
+                ) = defaultFactory.createSocket(host, port, localHost, localPort)
+                override fun createSocket(address: java.net.InetAddress, port: Int) =
+                    defaultFactory.createSocket(address, port)
+                override fun createSocket(
+                    address: java.net.InetAddress, port: Int,
+                    localAddress: java.net.InetAddress, localPort: Int,
+                ) = defaultFactory.createSocket(address, port, localAddress, localPort)
+            }
+            conn.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, session ->
+                HttpsURLConnection.getDefaultHostnameVerifier()
+                    .verify(FEED_HOST, session)
+            }
+        }
+        try {
+            return conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
     }
 
     /** Last cached feed (offline list), empty if none. */

@@ -865,7 +865,34 @@ class WallWebVpnService : VpnService() {
     }
 
     /** Start Aether with [candidate], wait for proof, measure. IO thread. */
+    /**
+     * MASQUE h3 turbo scan is flaky in the field (connected in 25 s in
+     * auto, failed the full 75 s in ask mode minutes later, while h2/wg
+     * connected in seconds). Retry h3 once inside its own budget —
+     * fresh core start reuses the endpoint cache — before declaring
+     * the route failed. Other routes keep single-attempt semantics.
+     */
     private suspend fun tryCandidate(candidate: Candidate, budgetMs: Long): ProbeResult {
+        if (candidate.kind != CandidateKind.MASQUE_H3 || budgetMs < 40_000) {
+            return tryCandidateOnce(candidate, budgetMs)
+        }
+        val startedAt = System.currentTimeMillis()
+        val first = tryCandidateOnce(candidate, budgetMs * 3 / 5)
+        if (first.success || cancelled.get()) return first
+        val remaining = budgetMs - (System.currentTimeMillis() - startedAt)
+        if (remaining < 20_000) return first
+        DiagLog.log(
+            "route ${candidate.id} retrying",
+            "remaining=${remaining}ms (turbo scan flake guard)",
+        )
+        aether.stop()
+        val second = tryCandidateOnce(candidate, remaining)
+        return second.copy(
+            connectDurationMs = System.currentTimeMillis() - startedAt,
+        )
+    }
+
+    private suspend fun tryCandidateOnce(candidate: Candidate, budgetMs: Long): ProbeResult {
         val attemptStartedAt = System.currentTimeMillis()
         DiagLog.log("trying route ${candidate.id}", "budget=${budgetMs}ms")
         Log.i(TAG, "trying candidate ${candidate.id} (budget ${budgetMs}ms)")
@@ -953,12 +980,23 @@ class WallWebVpnService : VpnService() {
             )
         }
         var servers = VpnGateFeed.cached(this)
-        if (servers.isEmpty()) {
-            servers = try {
+        val cacheAge = VpnGateFeed.cacheAgeMs(this)
+        if (servers.isEmpty() || cacheAge > VpnGateFeed.CACHE_STALE_MS) {
+            // Stale-while-revalidate: refresh (DoH path bypasses Iran
+            // DNS filtering) but never lose a usable saved list.
+            val fresh = try {
                 VpnGateFeed.fetch(this)
             } catch (t: Throwable) {
                 DiagLog.log("vpngate feed fetch failed", t.toString())
                 emptyList()
+            }
+            if (fresh.isNotEmpty()) {
+                servers = fresh
+            } else if (servers.isNotEmpty()) {
+                DiagLog.log(
+                    "vpngate using saved list",
+                    "cacheAgeH=${cacheAge / 3_600_000} servers=${servers.size}",
+                )
             }
         }
         val countryCode = Prefs.vpnGateCountry

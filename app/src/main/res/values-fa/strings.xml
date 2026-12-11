@@ -123,6 +123,7 @@
     <string name="diag_tunnel">اتصال تونل (خروجی و پینگ)</string>
     <string name="diag_byedpi">حالت سبک ByeDPI</string>
     <string name="diag_vpngate">دسترسی به لیست سرورهای VPN Gate</string>
+    <string name="diag_vpngate_ok">لیست سرورها بارگذاری شد (%1$d سرور).</string>
     <string name="diag_fix_internet">اینترنت جواب نداد. وای‌فای یا اینترنت سیم‌کارت را چک کن و دوباره تلاش کن.</string>
     <string name="diag_fix_tunnel">تونل بالا نیامد. حالت اتصال دیگری را در تنظیمات امتحان کن یا گزارش را بفرست.</string>
     <string name="diag_fix_vpngate">لیست سرورها گرفته نشد. شاید روی این شبکه فیلتر است؛ لیست ذخیره‌شده هنوز نمایش داده می‌شود.</string>
@@ -143,6 +144,7 @@
     <string name="vpngate_failed_no_cache">لیست سرورها روی این شبکه گرفته نشد. برای تلاش دوباره «به‌روزرسانی لیست» را بزن.</string>
     <string name="vpngate_saved_list">آخرین لیست ذخیره‌شده نمایش داده می‌شود — در حال به‌روزرسانی…</string>
     <string name="vpngate_saved_list_failed">به‌روزرسانی نشد — آخرین لیست ذخیره‌شده نمایش داده می‌شود.</string>
+    <string name="vpngate_saved_list_age">به‌روزرسانی نشد — لیست ذخیره‌شده %1$d ساعت پیش نمایش داده می‌شود.</string>
 
     <string name="suggestion_fastest">سریع‌ترین روش قبلی روی این شبکه: %1$s — پینگ %2$d. بزن تا همونو بذارم</string>
     <string name="suggestion_applied">سریع‌ترین روش انتخاب شد ✓</string>

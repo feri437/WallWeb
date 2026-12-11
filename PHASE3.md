@@ -186,3 +186,41 @@ Nothing in phase 3 has run on a phone yet. First real test is Farham's:
 7. Report: per route connected or not, method + ping + exit shown, any
    error text, phone model/Android version. If Tor/OpenVPN fails,
    share the diagnostics report.
+
+## v0.3.3 — field-log fixes (Farham, 2026-12-11 21:25–21:34)
+
+Log facts: Tor Moat bridges fetched, webtunnel bootstrap stuck 50%,
+obfs4 45%, `tor geoip copy failed — NotFoundException res/raw/geoip`;
+auto masque_h3 connected ~25 s (ping shown 3758 ms, core: 497 ms to
+Cloudflare), ask-mode h3 failed full 75 s while h2/wg connected in
+seconds; VPN Gate feed DNS-filtered to 10.10.34.35, zero servers.
+
+Fixes:
+- **GeoIP**: moved `res/raw/geoip` → `assets/geoip`. Root cause:
+  `openRawResourceFd()` throws NotFoundException on compressed raw
+  resources, so the copy never ran and `ExitNodes {se}`+`StrictNodes 1`
+  had no country data — bootstrap stall at ~50%. Copy now streams from
+  assets (size-checked); if GeoIP is ever missing, exit country is
+  dropped to Auto instead of blocking bootstrap. Verified
+  `assets/geoip` (9,955,331 B) inside the APK.
+- **VPN Gate feed**: DoH-resolved public IPs first (ResolverRacer
+  `resolveA`, private/filter-sink answers dropped), HTTPS by IP with
+  SNI/Host/cert pinned to www.vpngate.net, then plain HTTPS, then HTTP
+  fallbacks. Persistent cache + stale-while-revalidate (Locations shows
+  saved list + age; connect refreshes cache older than 12 h, falls back
+  to saved list). Diagnostics step uses the real fetch path.
+- **Tor bootstrap**: budget 150 s → 300 s (totals 600/750 s), stall
+  abort after 45 s flat progress so the next transport/refetch gets a
+  chance, Moat settings+defaults+builtin merged/deduped (up to 6
+  bridges per transport instead of 2).
+- **Ping**: real tunnel RTT (TCP connect through SOCKS / direct for
+  OpenVPN, best of 2) instead of full HTTPS trace duration; method
+  comparison and failover thresholds now use real latency.
+- **MASQUE h3**: one in-route retry inside its budget (3/5 + rest,
+  fresh core start reuses endpoint cache) before declaring failure.
+
+APK: `dist/WallWeb.apk` = `dist/wallweb-v0.3.3-debug.apk`, v0.3.3
+code 9, minSdk 29, targetSdk 35, debug-signed, 38,433,580 B,
+MD5 `dcd6304083903a29c8f0506b8c5eddcc`. Badging + native libs +
+assets/geoip verified in APK. Not yet device-verified: Tor bootstrap
+with GeoIP + SE exit, DoH feed fetch from Iran, real-ping values.

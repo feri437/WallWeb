@@ -168,6 +168,28 @@ object MoatFetcher {
         return null
     }
 
+    /** Merge same-transport options, dedupe lines, cap per transport. */
+    private fun mergeOptions(options: List<BridgeOption>): List<BridgeOption> {
+        val byTransport = linkedMapOf<String, MutableList<String>>()
+        val sourceByTransport = mutableMapOf<String, String>()
+        for (option in options) {
+            val lines = byTransport.getOrPut(option.transport) { mutableListOf() }
+            for (line in option.lines) if (line !in lines) lines += line
+            // Prefer a bridgedb source label over builtin.
+            if (sourceByTransport[option.transport] == null ||
+                option.source != "builtin"
+            ) {
+                sourceByTransport[option.transport] = option.source
+            }
+        }
+        return byTransport.map { (transport, lines) ->
+            BridgeOption(
+                transport, lines.take(6),
+                sourceByTransport[transport] ?: "bridgedb",
+            )
+        }.filter { it.lines.isNotEmpty() || it.transport == BridgeOption.DIRECT }
+    }
+
     private fun orderOptions(options: List<BridgeOption>): List<BridgeOption> =
         options.sortedWith(
             compareBy<BridgeOption> {
@@ -203,6 +225,12 @@ object MoatFetcher {
                         PasswordAuthentication(config, "\u0000".toCharArray())
                 })
             }
+            // Merge every source instead of returning the first hit:
+            // bridgedb settings gave only 2 lines per transport in the
+            // field and both webtunnel lines stalled at bootstrap 50%.
+            // Settings (ir) + defaults + builtin merged/deduped gives
+            // Tor several bridges per transport to fail over between.
+            val collected = mutableListOf<BridgeOption>()
             // 1) Circumvention settings for Iran (primary, no captcha).
             requestJson(
                 tunnel.baseUrl + "settings", proxy, deadlineMs,
@@ -210,20 +238,23 @@ object MoatFetcher {
                     .put("country", "ir")
                     .put("transports", JSONArray(TRANSPORT_PREFERENCE))
                     .toString(),
-            )?.let { parseSettings(it) }?.takeIf { it.isNotEmpty() }?.let { return it }
-            if (System.currentTimeMillis() >= deadlineMs) return null
-            // 2) Defaults (no country).
-            requestJson(
-                tunnel.baseUrl + "defaults", proxy, deadlineMs,
-                body = JSONObject()
-                    .put("transports", JSONArray(TRANSPORT_PREFERENCE))
-                    .toString(),
-            )?.let { parseSettings(it) }?.takeIf { it.isNotEmpty() }?.let { return it }
-            if (System.currentTimeMillis() >= deadlineMs) return null
-            // 3) Builtin public set (obfs4/snowflake; last resort).
-            requestJson(tunnel.baseUrl + "builtin", proxy, deadlineMs, body = null)
-                ?.let { parseBuiltin(it) }?.takeIf { it.isNotEmpty() }?.let { return it }
-            return null
+            )?.let { collected += parseSettings(it) }
+            // 2) Defaults (no country) — different bridge set.
+            if (System.currentTimeMillis() < deadlineMs) {
+                requestJson(
+                    tunnel.baseUrl + "defaults", proxy, deadlineMs,
+                    body = JSONObject()
+                        .put("transports", JSONArray(TRANSPORT_PREFERENCE))
+                        .toString(),
+                )?.let { collected += parseSettings(it) }
+            }
+            // 3) Builtin public set (obfs4/snowflake).
+            if (System.currentTimeMillis() < deadlineMs) {
+                requestJson(tunnel.baseUrl + "builtin", proxy, deadlineMs, body = null)
+                    ?.let { collected += parseBuiltin(it) }
+            }
+            val merged = mergeOptions(collected)
+            return merged.takeIf { it.isNotEmpty() }
         } finally {
             try {
                 Authenticator.setDefault(previousAuthenticator)
@@ -296,7 +327,7 @@ object MoatFetcher {
             }
             if (lines.isNotEmpty()) {
                 options += BridgeOption(
-                    type, lines.take(4),
+                    type, lines.take(6),
                     bridges.optString("source", "bridgedb"),
                 )
             }
@@ -314,7 +345,7 @@ object MoatFetcher {
                 array.optString(i).takeIf { it.isNotBlank() }?.let { lines += it }
             }
             if (lines.isNotEmpty()) {
-                options += BridgeOption(transport, lines.take(4), "builtin")
+                options += BridgeOption(transport, lines.take(6), "builtin")
             }
         }
         return options

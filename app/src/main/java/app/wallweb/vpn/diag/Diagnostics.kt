@@ -19,6 +19,7 @@ import app.wallweb.vpn.tor.MoatFetcher
 import app.wallweb.vpn.tor.PtController
 import app.wallweb.vpn.vpn.AetherProcess
 import app.wallweb.vpn.vpn.TunnelProber
+import app.wallweb.vpn.vpngate.VpnGateFeed
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -264,30 +265,39 @@ object Diagnostics {
             }
         }
 
-        // 6) VPN Gate feed reachable (first bytes only; feed is large).
+        // 6) VPN Gate feed reachable via the real fetch path (DoH
+        //    resolved IPs bypass Iran DNS filtering of vpngate.net).
+        //    A successful fetch also refreshes the saved list. Saved
+        //    list alone still counts as usable, with a plain note.
         onStep(DiagStep(R.string.diag_vpngate, DiagStep.Status.RUNNING))
-        val feed = try {
-            val conn = URL("https://www.vpngate.net/api/iphone/")
-                .openConnection() as HttpURLConnection
-            conn.connectTimeout = 10_000
-            conn.readTimeout = 10_000
-            conn.setRequestProperty("User-Agent", "WallWeb-Android")
-            val head = conn.inputStream.use { input ->
-                val buf = ByteArray(1024)
-                val read = input.read(buf)
-                if (read > 0) String(buf, 0, read) else ""
-            }
-            conn.disconnect()
-            head.contains("vpn_servers") || head.contains("HostName")
+        val feedServers = try {
+            VpnGateFeed.fetch(app)
         } catch (t: Throwable) {
             DiagLog.log("VPN Gate feed check failed", t.toString())
-            false
+            emptyList()
+        }
+        val cachedServers = if (feedServers.isEmpty()) {
+            VpnGateFeed.cached(app)
+        } else {
+            emptyList()
         }
         onStep(
             DiagStep(
                 R.string.diag_vpngate,
-                if (feed) DiagStep.Status.PASS else DiagStep.Status.FAIL,
-                detail = if (feed) "" else app.getString(R.string.diag_fix_vpngate),
+                when {
+                    feedServers.isNotEmpty() -> DiagStep.Status.PASS
+                    cachedServers.isNotEmpty() -> DiagStep.Status.PASS
+                    else -> DiagStep.Status.FAIL
+                },
+                detail = when {
+                    feedServers.isNotEmpty() ->
+                        app.getString(R.string.diag_vpngate_ok, feedServers.size)
+                    cachedServers.isNotEmpty() ->
+                        app.getString(R.string.diag_fix_vpngate)
+                    else -> app.getString(R.string.diag_fix_vpngate)
+                },
+                techDetail = "fresh=${feedServers.size} cached=${cachedServers.size} " +
+                    "cacheAgeH=${VpnGateFeed.cacheAgeMs(app) / 3_600_000}",
             )
         )
 

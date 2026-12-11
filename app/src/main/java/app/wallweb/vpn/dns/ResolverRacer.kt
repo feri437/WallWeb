@@ -86,6 +86,77 @@ object ResolverRacer {
         }
     }
 
+    /**
+     * Resolve A records via the racer (DoH-no-SNI first), bypassing the
+     * system resolver. Field log 2026-12-11: Iran DNS answered
+     * www.vpngate.net with a filtered 10.x address, killing the VPN
+     * Gate feed. Returns public IPv4 addresses only — private/reserved
+     * answers (the filtering signature) are dropped. Blocking — IO.
+     */
+    fun resolveA(hostname: String, timeoutMs: Long = 6_000): List<String> {
+        val result = resolve(hostname, timeoutMs) ?: return emptyList()
+        return parseARecords(result.response).filter { isPublicIpv4(it) }
+    }
+
+    /** Parse A records out of a raw DNS response. */
+    fun parseARecords(response: ByteArray): List<String> {
+        val out = mutableListOf<String>()
+        try {
+            if (response.size < 12) return out
+            fun u16(off: Int) =
+                ((response[off].toInt() and 0xFF) shl 8) or
+                    (response[off + 1].toInt() and 0xFF)
+            val qd = u16(4)
+            val an = u16(6)
+            var off = 12
+            fun skipName(start: Int): Int {
+                var i = start
+                while (i < response.size) {
+                    val len = response[i].toInt() and 0xFF
+                    if (len == 0) return i + 1
+                    if (len and 0xC0 == 0xC0) return i + 2 // compression pointer
+                    i += len + 1
+                }
+                return i
+            }
+            repeat(qd) {
+                off = skipName(off) + 4 // QTYPE + QCLASS
+            }
+            repeat(an) {
+                if (off >= response.size) return out
+                off = skipName(off)
+                if (off + 10 > response.size) return out
+                val type = u16(off)
+                val rdlen = u16(off + 8)
+                val rdata = off + 10
+                if (type == 1 && rdlen == 4 && rdata + 4 <= response.size) {
+                    out += (0..3).joinToString(".") {
+                        (response[rdata + it].toInt() and 0xFF).toString()
+                    }
+                }
+                off = rdata + rdlen
+            }
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
+    /** True for routable public IPv4 (not private/reserved/filter sink). */
+    fun isPublicIpv4(ip: String): Boolean {
+        val parts = ip.split(".").mapNotNull { it.toIntOrNull() }
+        if (parts.size != 4 || parts.any { it !in 0..255 }) return false
+        val (a, b) = parts[0] to parts[1]
+        return when {
+            a == 0 || a == 10 || a == 127 -> false
+            a == 172 && b in 16..31 -> false
+            a == 192 && b == 168 -> false
+            a == 169 && b == 254 -> false
+            a == 100 && b in 64..127 -> false // CGNAT / filter sink
+            a >= 224 -> false
+            else -> true
+        }
+    }
+
     private fun dohQuery(endpoint: DohEndpoint, query: ByteArray, sendSni: Boolean): Result? {
         val started = System.currentTimeMillis()
         return try {
