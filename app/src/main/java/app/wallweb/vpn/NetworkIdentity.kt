@@ -1,0 +1,141 @@
+package app.wallweb.vpn
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.wifi.WifiInfo
+import android.net.wifi.WifiManager
+import android.os.BatteryManager
+import android.os.Build
+import android.os.PowerManager
+import android.telephony.TelephonyManager
+
+/**
+ * Identity + health of the physical network underneath the VPN.
+ *
+ * SSID is used when Android exposes it (ACCESS_WIFI_STATE; on newer Android
+ * it may still be redacted without location permission, in which case all
+ * Wi-Fi networks share the honest "wifi" key rather than guessing). Mobile
+ * networks are keyed by carrier. This is only for on-device learning memory;
+ * nothing leaves the phone.
+ */
+object NetworkIdentity {
+
+    data class Snapshot(
+        val key: String,
+        val label: String,
+        val transport: String,
+        val hasInternetCapability: Boolean,
+        val validated: Boolean,
+        val captivePortal: Boolean,
+    ) {
+        val usable: Boolean get() = key != "none" && hasInternetCapability && !captivePortal
+    }
+
+    fun snapshot(context: Context): Snapshot {
+        return try {
+            val cm = context.getSystemService(ConnectivityManager::class.java)
+                ?: return Snapshot("none", "—", "none", false, false, false)
+            // Prefer the physical network underneath any VPN: our own app is
+            // excluded from the tunnel, but activeNetwork can still report
+            // the VPN on some devices, which would hide Wi-Fi/mobile switches.
+            val candidates = cm.allNetworks.mapNotNull { network ->
+                cm.getNetworkCapabilities(network)?.let { network to it }
+            }
+            val chosen = candidates
+                .filter { (_, caps) ->
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                        !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                }
+                .maxByOrNull { (_, caps) ->
+                    var score = 0
+                    if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) score += 4
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) score += 2
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) score += 2
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) score += 1
+                    score
+                }
+                ?: cm.activeNetwork?.let { network ->
+                    cm.getNetworkCapabilities(network)?.let { network to it }
+                }
+                ?: return Snapshot("none", "—", "none", false, false, false)
+            val caps = chosen.second
+            val internet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            val captive = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
+            when {
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> {
+                    val ssid = wifiSsid(context, caps)
+                    if (ssid != null) {
+                        Snapshot("wifi:$ssid", "Wi-Fi • $ssid", "wifi", internet, validated, captive)
+                    } else {
+                        Snapshot("wifi", "Wi-Fi", "wifi", internet, validated, captive)
+                    }
+                }
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> {
+                    val tm = context.getSystemService(TelephonyManager::class.java)
+                    val carrier = tm?.networkOperatorName?.takeIf { it.isNotBlank() }
+                        ?: tm?.simOperatorName?.takeIf { it.isNotBlank() }
+                        ?: "?"
+                    Snapshot("cell:$carrier", carrier, "cellular", internet, validated, captive)
+                }
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ->
+                    Snapshot("ethernet", "Ethernet", "ethernet", internet, validated, captive)
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ->
+                    Snapshot("vpn", "VPN", "vpn", internet, validated, captive)
+                else -> Snapshot("other", "—", "other", internet, validated, captive)
+            }
+        } catch (_: Throwable) {
+            Snapshot("unknown", "—", "unknown", true, false, false)
+        }
+    }
+
+    private fun wifiSsid(context: Context, caps: NetworkCapabilities): String? {
+        // API 31+: transport info carries WifiInfo (SSID may be redacted).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val info = caps.transportInfo as? WifiInfo
+            cleanSsid(info?.ssid)?.let { return it }
+        }
+        return try {
+            @Suppress("DEPRECATION")
+            val wifi = context.applicationContext
+                .getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            @Suppress("DEPRECATION")
+            cleanSsid(wifi?.connectionInfo?.ssid)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun cleanSsid(raw: String?): String? {
+        val ssid = raw?.trim()?.removeSurrounding("\"")?.trim().orEmpty()
+        if (ssid.isEmpty() || ssid == "<unknown ssid>" || ssid == "0x") return null
+        return ssid
+    }
+
+    /** True when probing/monitoring should lighten up to save battery. */
+    fun batteryConstrained(context: Context): Boolean {
+        return try {
+            val power = context.getSystemService(PowerManager::class.java)
+            if (power?.isPowerSaveMode == true) return true
+            val battery = context.getSystemService(BatteryManager::class.java)
+            val level = battery?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+            val charging = battery?.isCharging == true
+            level in 0..20 && !charging
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /** 0=night, 1=morning, 2=afternoon, 3=evening — learning time bucket. */
+    fun timeBucket(atMs: Long = System.currentTimeMillis()): Int {
+        val hour = java.util.Calendar.getInstance().apply { timeInMillis = atMs }
+            .get(java.util.Calendar.HOUR_OF_DAY)
+        return when (hour) {
+            in 6..11 -> 1
+            in 12..17 -> 2
+            in 18..23 -> 3
+            else -> 0
+        }
+    }
+}

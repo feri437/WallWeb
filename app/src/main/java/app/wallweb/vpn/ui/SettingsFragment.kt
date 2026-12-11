@@ -22,6 +22,7 @@ import app.wallweb.vpn.UpdateChecker
 import app.wallweb.vpn.VpnState
 import app.wallweb.vpn.dns.DnsPing
 import app.wallweb.vpn.dns.DnsServices
+import app.wallweb.vpn.engine.Candidates
 import app.wallweb.vpn.vpn.WallWebVpnService
 import android.app.Activity
 import android.graphics.Typeface
@@ -84,7 +85,7 @@ class SettingsFragment : Fragment() {
             requireContext().packageManager
                 .getPackageInfo(requireContext().packageName, 0).versionName
         } catch (e: Exception) {
-            "0.2.1"
+            "0.2.3"
         }
         view.findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(
             R.id.smart_routing_switch
@@ -135,6 +136,7 @@ class SettingsFragment : Fragment() {
             }
         }
 
+        setupSmartSection(view)
         setupDnsSection(view)
 
         // Update check against GitHub Releases.
@@ -147,7 +149,7 @@ class SettingsFragment : Fragment() {
             updateStatus.visibility = View.VISIBLE
             updateStatus.setText(R.string.checking_update)
             viewLifecycleOwner.lifecycleScope.launch {
-                when (val result = UpdateChecker.check(version ?: "0.2.1")) {
+                when (val result = UpdateChecker.check(version ?: "0.2.3")) {
                     is UpdateChecker.Result.UpToDate -> {
                         updateStatus.setText(R.string.up_to_date)
                     }
@@ -175,6 +177,66 @@ class SettingsFragment : Fragment() {
                 }
                 checkButton.isEnabled = true
             }
+        }
+    }
+
+    // ------------------------------------------------------------- smart section
+
+    private fun setupSmartSection(view: View) {
+        view.findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(
+            R.id.ask_after_test_switch
+        ).apply {
+            isChecked = Prefs.askAfterTest
+            setOnCheckedChangeListener { _, checked -> Prefs.askAfterTest = checked }
+        }
+        view.findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(
+            R.id.smart_auto_switch_switch
+        ).apply {
+            isChecked = Prefs.smartAutoSwitch
+            setOnCheckedChangeListener { _, checked -> Prefs.smartAutoSwitch = checked }
+        }
+        view.findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(
+            R.id.smart_network_switch
+        ).apply {
+            isChecked = Prefs.smartNetworkReconnect
+            setOnCheckedChangeListener { _, checked -> Prefs.smartNetworkReconnect = checked }
+        }
+        view.findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(
+            R.id.battery_aware_switch
+        ).apply {
+            isChecked = Prefs.batteryAware
+            setOnCheckedChangeListener { _, checked -> Prefs.batteryAware = checked }
+        }
+
+        val memoryText = view.findViewById<TextView>(R.id.memory_list_text)
+        fun renderMemory() {
+            val best = Prefs.bestByNetwork()
+            memoryText.text = if (best.isEmpty()) {
+                getString(R.string.settings_memory_empty)
+            } else {
+                best.joinToString("\n") { entry ->
+                    val methodRes = when (entry.record.candidateId) {
+                        "byedpi" -> R.string.method_byedpi
+                        else -> Candidates.byId(entry.record.candidateId)?.plainNameRes
+                    }
+                    getString(
+                        R.string.settings_memory_line,
+                        entry.record.networkLabel,
+                        methodRes?.let { getString(it) } ?: entry.record.candidateId,
+                        entry.record.pingMs.toInt(),
+                        (entry.record.connectDurationMs / 1000).toInt(),
+                        entry.successes,
+                    )
+                }
+            }
+        }
+        renderMemory()
+        view.findViewById<Button>(R.id.clear_memory_button).setOnClickListener {
+            Prefs.clearConnectionMemory()
+            renderMemory()
+            Toast.makeText(
+                requireContext(), R.string.settings_memory_cleared, Toast.LENGTH_SHORT
+            ).show()
         }
     }
 

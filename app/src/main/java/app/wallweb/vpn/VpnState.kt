@@ -6,7 +6,19 @@ import kotlinx.coroutines.flow.StateFlow
 enum class ConnectionState { DISCONNECTED, CONNECTING, CONNECTED }
 
 /** Plain-words stage shown while connecting. */
-enum class ConnectStage { FINDING_BEST, CONNECTING, BYEDPI_PROBING, TRYING_ROUTE, FALLBACK, NONE }
+enum class ConnectStage { FINDING_BEST, CONNECTING, BYEDPI_PROBING, TRYING_ROUTE, FALLBACK, AWAITING_CHOICE, NONE }
+
+/** One tested method/route shown to the user with its ping. */
+data class RouteProbeUi(
+    val candidateId: String,
+    val methodNameRes: Int,
+    val success: Boolean,
+    val pingMs: Long? = null,
+    val exitCountry: String? = null,
+    val recommended: Boolean = false,
+    val winner: Boolean = false,
+    val failureReasonRes: Int? = null,
+)
 
 /** Single source of truth for connection state, observed by UI + service. */
 data class ConnectionInfo(
@@ -31,6 +43,10 @@ data class ConnectionInfo(
     /** True when connected in lightweight DNS-only mode (no full tunnel). */
     val dnsOnly: Boolean = false,
     val dnsServiceName: String? = null,
+    /** Methods tested during this connect, with pings (winner marked). */
+    val probeResults: List<RouteProbeUi> = emptyList(),
+    /** True while waiting for the user to pick a tested method. */
+    val awaitingChoice: Boolean = false,
 )
 
 object VpnState {
@@ -49,6 +65,7 @@ object VpnState {
                 upBps = 0, downBps = 0,
                 attemptMethodRes = null, attemptIndex = 0, attemptTotal = 0,
                 exitCountry = null, dnsOnly = false, dnsServiceName = null,
+                awaitingChoice = false,
             )
         }
     }

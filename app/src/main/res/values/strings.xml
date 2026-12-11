@@ -143,4 +143,47 @@
     <string name="vpngate_failed_no_cache">Could not load the server list on this network. Tap Refresh list to try again.</string>
     <string name="vpngate_saved_list">Showing the last saved list — refreshing…</string>
     <string name="vpngate_saved_list_failed">Could not refresh — showing the last saved list.</string>
+
+    <string name="suggestion_fastest">Fastest on this network before: %1$s — ping %2$dms. Tap to use it</string>
+    <string name="suggestion_applied">Fastest method selected ✓</string>
+    <string name="last_used">Last used: %1$s — ping %2$dms</string>
+    <string name="quality_excellent">Quality: Excellent</string>
+    <string name="quality_good">Quality: Good</string>
+    <string name="quality_weak">Quality: Weak</string>
+    <string name="settings_smart">Smart connection</string>
+    <string name="settings_smart_desc">The app learns which method connects fastest on each network and tries it first. It also reacts to network changes and weak quality by itself.</string>
+    <string name="settings_smart_auto_switch">Auto-switch when quality gets weak</string>
+    <string name="settings_smart_network">Reconnect automatically when network changes</string>
+    <string name="settings_battery_aware">Save battery (lighter checks on low battery)</string>
+    <string name="settings_memory">Connection memory</string>
+    <string name="settings_memory_empty">Nothing learned yet. Connect once and the fastest method for that network will be remembered here.</string>
+    <string name="settings_memory_line">%1$s: %2$s — ping %3$dms, connected in %4$ds (%5$d times)</string>
+    <string name="settings_clear_memory">Clear connection memory</string>
+    <string name="settings_memory_cleared">Connection memory cleared ✓</string>
+    <string name="error_captive_portal">This Wi-Fi needs a sign-in first (hotel/café page). Open your browser, finish the Wi-Fi sign-in, then connect again.</string>
+    <string name="notice_network_waiting">Network changed and there is no usable internet right now. Waiting for a connection…</string>
+    <string name="notice_network_reconnecting">Network changed — reconnecting with the fastest method for this network…</string>
+    <string name="notice_network_reconnected">Network changed, so you were reconnected automatically.</string>
+    <string name="notice_network_changed_manual">Network changed. If the connection feels weak, disconnect and connect again.</string>
+    <string name="notice_quality_weak">Connection quality is weak right now. Auto-switch is off in Settings.</string>
+    <string name="notice_quality_switching">Connection got weak — switching to a better method…</string>
+    <string name="notice_quality_switched">Switched to a better method automatically.</string>
+
+    <string name="settings_ask_after_test">Ask me to pick the method after testing</string>
+    <string name="settings_ask_after_test_desc">Off: the app tests methods, picks the fastest and connects by itself. On: it shows which methods connected with their pings and you tap the one you want.</string>
+    <string name="probe_results_title">Tested methods</string>
+    <string name="probe_choose_title">Which method should connect?</string>
+    <string name="probe_choose_desc">These methods were tested on your network. Tap one to connect with it.</string>
+    <string name="probe_recommended">Recommended</string>
+    <string name="probe_winner">Selected</string>
+    <string name="probe_ping_exit">Ping %1$dms • Exit %2$s</string>
+    <string name="probe_ping_only">Ping %1$dms</string>
+    <string name="probe_failed">Did not connect</string>
+    <string name="probe_fail_timeout">No answer in time</string>
+    <string name="probe_fail_core">Core could not start</string>
+    <string name="probe_fail_exit_ir">Exit was still Iran</string>
+    <string name="probe_fail_skipped">Not tested (time ran out)</string>
+    <string name="probe_cancel">Cancel</string>
+    <string name="stage_awaiting_choice">Pick a method to connect</string>
+    <string name="notice_choice_timeout">No method was picked, so the fastest one connected automatically.</string>
 </resources>

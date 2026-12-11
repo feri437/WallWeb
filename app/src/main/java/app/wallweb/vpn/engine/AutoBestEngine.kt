@@ -119,6 +119,10 @@ data class ProbeResult(
     val exitCountry: String? = null,
     /** True when this winner came from the fallback ladder. */
     val fellBack: Boolean = false,
+    /** Wall time from route start to proven tunnel (learning memory). */
+    val connectDurationMs: Long = 0,
+    /** Short plain reason when this route failed (results sheet). */
+    @StringRes val failureReasonRes: Int? = null,
 ) {
     /** Lower is better: latency dominates, throughput breaks ties. */
     val score: Double

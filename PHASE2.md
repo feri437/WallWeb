@@ -220,3 +220,76 @@ exit on Farham's network — if not, v0.2.2 must fall back to nearest
 within ~2–3 min and say so. Farham test: Auto, WARP nearest, Outside
 Iran (watch stage text + fallback notice), VPN Gate list, stats while
 connected; if anything fails, Settings → «عیب‌یابی» → run → share report.
+
+## v0.2.3 — connection memory, smarter app, pick-after-test (2026-12-11)
+
+Farham: «یکاری کن برنامه بیاد داشته باشه کدوم روش سریع تر وصل شده همونو
+تست بزنه اول کار یا پیشنهادش بده» + «برنامه رو هوشمند تر کن» + «وقتی چنتا
+شبکه رو تست میکنه بهت چنتا رو نشون بده بگه مثلا اینا وصل شدن اینم
+پینگشونه کدومو میخوای انتخاب کنی وصل شه یا انتخاب خودکار خودش وصل کنه
+در اخر».
+
+Connection memory / learning (`Prefs.kt`, `NetworkIdentity.kt`):
+- Every successful connect recorded on-device: method/route, location
+  choice, ping, connect duration, network identity (Wi-Fi SSID when
+  Android exposes it, else Wi-Fi; mobile carrier), time-of-day bucket.
+  History capped (200 records / 30 days); legacy v0.2.2 winner migrated.
+- Route order learned per network + time of day: weighted ping + connect
+  duration (recent + same-bucket records weigh more); remembered fastest
+  is probed first (30 s budget). Failure memory: recent failures add a
+  decaying penalty, so repeatedly-failing methods are deprioritized
+  temporarily. Manual mode/location always restricts the ladder first.
+- Home: one-tap suggestion chip («سریع‌ترین روش قبلی روی این شبکه: ماسک —
+  پینگ ۸۰») when the remembered fastest would not already be tried first
+  under the current selection; last-used method + ping when disconnected;
+  quality label عالی/خوب/ضعیف + ping while connected.
+- Settings «حافظه اتصال»: learned best per network (method, ping, connect
+  seconds, success count) + clear-memory button.
+
+Pick-after-test (Farham's exact request):
+- Settings toggle «انتخاب روش بعد از تست» (default OFF = auto).
+- Connect probes every candidate method/route in the ladder sequentially
+  (parallel Aether instances would share one identity/config — not safe),
+  publishing results live: connected methods with ping + exit country,
+  failed greyed with a short reason (timeout / core / exit still Iran /
+  skipped). Remembered-fastest probed first and marked «پیشنهادی».
+- Ask mode: bottom sheet «با کدام روش وصل شوم؟» — tap a connected method
+  to connect with it; cancel disconnects; no tap in 90 s connects the
+  fastest automatically and says so.
+- Auto mode: fastest ping connects by itself at the end; tested results
+  stay on Home briefly (~25 s) with the winner marked «انتخاب‌شده».
+- Bounds kept: probing + winner restart fit the v0.2.2 180 s budget
+  (restart reserve 30 s; after first success remaining routes cap 30 s;
+  Outside Iran probes nested routes in 100 s, fallback only if neither
+  proves foreign). Winner restart failure falls to next-fastest tested.
+- ByeDPI (when enabled) is one tested method in ask mode; auto mode keeps
+  light-mode-first. ByeDPI ping is not compared against tunnel ping for
+  auto/timeout picks.
+
+Smarter behaviors (Settings toggles, default ON):
+- Network-change awareness: physical (non-VPN) network watcher with
+  2.5 s debounce; Wi-Fi↔mobile/SSID switch while connected reconnects
+  with the new network's remembered fastest + plain notice; no usable
+  network shows a waiting notice instead of endless probing. Toggle:
+  «اتصال دوباره خودکار وقتی شبکه عوض شد».
+- Quality monitor: hysteresis (ping >1200 counts double, >800 counts,
+  <500 resets), auto-switch to next-best learned method with plain
+  notices, 3-minute anti-flap cooldown for slow-but-alive tunnels (dead
+  tunnel/core still switches immediately). Toggle: «تعویض خودکار وقتی
+  کیفیت ضعیف شد» (off = warn only, except dead tunnel).
+- Captive-portal / no-internet detection before probing (and on network
+  change): plain guidance to finish Wi-Fi sign-in first.
+- Battery-aware: monitor 20 s → 60 s and stats 1 s → 3 s on low battery
+  (≤20%, not charging) or battery saver. Toggle in Settings.
+
+APK: `dist/WallWeb.apk` (= `dist/wallweb-v0.2.3-debug.apk`), 19 MB,
+versionCode 5, versionName 0.2.3, minSdk 29, targetSdk 35, debug-signed,
+MD5 `f87b946f4f655f20ae0ec59a06bb1a6e`. Badging + native libs verified
+(arm64 libaether.so + libbyedpi.so ×3 ABIs).
+NOT verified on device: probe-all timing on Farham's network (auto connect
+now tests all methods before connecting, so it is slower than v0.2.2's
+first-success), choice sheet, network-switch reconnect, SSID visibility.
+Farham test: Auto connect (results card + winner + quality), Settings →
+«انتخاب روش بعد از تست» ON → connect → sheet pings → tap a method;
+switch Wi-Fi/mobile while connected; Settings memory list; suggestion
+chip after changing location/mode away from the learned fastest.

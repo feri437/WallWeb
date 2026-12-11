@@ -13,6 +13,7 @@ import android.view.ViewGroup
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.Button
 import android.widget.TextView
+import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -24,10 +25,14 @@ import app.wallweb.vpn.ConnectionState
 import app.wallweb.vpn.CrashLog
 import app.wallweb.vpn.Locations
 import app.wallweb.vpn.MainActivity
+import app.wallweb.vpn.NetworkIdentity
 import app.wallweb.vpn.Prefs
 import app.wallweb.vpn.R
+import app.wallweb.vpn.RouteProbeUi
 import app.wallweb.vpn.VpnState
+import app.wallweb.vpn.engine.Candidates
 import app.wallweb.vpn.vpn.WallWebVpnService
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import kotlinx.coroutines.launch
 
 /**
@@ -39,6 +44,10 @@ import kotlinx.coroutines.launch
 class HomeFragment : Fragment() {
 
     private var ringAnimator: ObjectAnimator? = null
+    private var choiceSheet: BottomSheetDialog? = null
+    private var choiceSheetKey: String? = null
+    private var resultsShownAtMs: Long = 0
+    private var resultsKey: String? = null
 
     private val vpnPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -72,10 +81,257 @@ class HomeFragment : Fragment() {
         diagButton.setOnClickListener {
             (activity as? MainActivity)?.openDiagnostics()
         }
+        val probeCard = view.findViewById<View>(R.id.probe_results_card)
+        val probeList = view.findViewById<LinearLayout>(R.id.probe_results_list)
 
-        val location = Locations.byId(Prefs.selectedLocationId)
-        locationIcon.setImageResource(location.iconRes)
-        locationValue.setText(location.nameRes)
+        fun probeRow(result: RouteProbeUi, clickable: Boolean): View {
+            val ctx = requireContext()
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                minimumHeight = (52 * resources.displayMetrics.density).toInt()
+                val pad = (8 * resources.displayMetrics.density).toInt()
+                setPadding(pad, pad, pad, pad)
+                if (result.winner) setBackgroundResource(R.drawable.bg_card_selected)
+                alpha = if (result.success) 1f else 0.45f
+            }
+            val texts = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+                )
+            }
+            val badges = buildList {
+                if (result.recommended) add(getString(R.string.probe_recommended))
+                if (result.winner) add(getString(R.string.probe_winner))
+            }
+            texts.addView(TextView(ctx).apply {
+                text = getString(result.methodNameRes) +
+                    if (badges.isEmpty()) "" else "  •  " + badges.joinToString(" • ")
+                textSize = 15f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(
+                    ContextCompat.getColor(
+                        ctx,
+                        when {
+                            result.winner -> R.color.ww_green
+                            result.recommended -> R.color.ww_orange
+                            else -> R.color.ww_text
+                        }
+                    )
+                )
+            })
+            texts.addView(TextView(ctx).apply {
+                text = if (result.success) {
+                    val ping = (result.pingMs ?: 0).toInt()
+                    if (result.exitCountry != null) {
+                        getString(R.string.probe_ping_exit, ping, result.exitCountry)
+                    } else {
+                        getString(R.string.probe_ping_only, ping)
+                    }
+                } else {
+                    getString(R.string.probe_failed) + " — " +
+                        getString(result.failureReasonRes ?: R.string.probe_fail_timeout)
+                }
+                textSize = 13f
+                setTextColor(ContextCompat.getColor(ctx, R.color.ww_text_dim))
+            })
+            row.addView(texts)
+            if (result.success && result.pingMs != null) {
+                row.addView(TextView(ctx).apply {
+                    text = "${result.pingMs}ms"
+                    textSize = 15f
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    setTextColor(
+                        ContextCompat.getColor(
+                            ctx,
+                            when {
+                                result.pingMs < 180 -> R.color.ww_green
+                                result.pingMs < 450 -> R.color.ww_orange
+                                else -> R.color.ww_red
+                            }
+                        )
+                    )
+                })
+            }
+            if (clickable && result.success) {
+                row.isClickable = true
+                row.isFocusable = true
+                row.setOnClickListener {
+                    choiceSheet?.dismiss()
+                    sendChooseRoute(result.candidateId)
+                }
+            }
+            return row
+        }
+
+        fun renderProbeResults() {
+            val info = VpnState.info.value
+            val results = info.probeResults
+            if (results.isEmpty()) {
+                probeCard.visibility = View.GONE
+                resultsKey = null
+                return
+            }
+            val key = results.joinToString("|") {
+                "${it.candidateId}:${it.success}:${it.pingMs}:${it.winner}"
+            }
+            if (key != resultsKey) {
+                resultsKey = key
+                resultsShownAtMs = System.currentTimeMillis()
+            }
+            // Auto mode: show what was tested briefly after connecting.
+            val connected = VpnState.state.value == ConnectionState.CONNECTED
+            val expired = connected &&
+                System.currentTimeMillis() - resultsShownAtMs > 25_000
+            if (expired && !info.awaitingChoice) {
+                probeCard.visibility = View.GONE
+            } else {
+                probeCard.visibility = View.VISIBLE
+                probeList.removeAllViews()
+                results.forEach { probeList.addView(probeRow(it, clickable = false)) }
+            }
+            // Ask-after-test sheet.
+            if (info.awaitingChoice) {
+                if (choiceSheet?.isShowing != true || choiceSheetKey != key) {
+                    choiceSheet?.dismiss()
+                    val ctx = requireContext()
+                    val sheet = BottomSheetDialog(ctx)
+                    val pad = (20 * resources.displayMetrics.density).toInt()
+                    val content = LinearLayout(ctx).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(pad, pad, pad, pad)
+                    }
+                    content.addView(TextView(ctx).apply {
+                        setText(R.string.probe_choose_title)
+                        textSize = 20f
+                        setTypeface(typeface, android.graphics.Typeface.BOLD)
+                        setTextColor(ContextCompat.getColor(ctx, R.color.ww_text))
+                    })
+                    content.addView(TextView(ctx).apply {
+                        setText(R.string.probe_choose_desc)
+                        textSize = 13f
+                        setTextColor(ContextCompat.getColor(ctx, R.color.ww_text_dim))
+                    })
+                    results.forEach { content.addView(probeRow(it, clickable = true)) }
+                    content.addView(Button(ctx).apply {
+                        setText(R.string.probe_cancel)
+                        isAllCaps = false
+                        minimumHeight = (48 * resources.displayMetrics.density).toInt()
+                        setOnClickListener {
+                            sheet.dismiss()
+                            stopVpnService()
+                        }
+                    })
+                    sheet.setContentView(content)
+                    sheet.setOnDismissListener {
+                        if (choiceSheet === sheet) {
+                            choiceSheet = null
+                            choiceSheetKey = null
+                        }
+                    }
+                    choiceSheet = sheet
+                    choiceSheetKey = key
+                    sheet.show()
+                }
+            } else {
+                choiceSheet?.dismiss()
+                choiceSheet = null
+                choiceSheetKey = null
+            }
+        }
+
+        fun refreshLocationRow() {
+            val location = Locations.byId(Prefs.selectedLocationId)
+            locationIcon.setImageResource(location.iconRes)
+            locationValue.setText(location.nameRes)
+        }
+        refreshLocationRow()
+
+        val qualityText = view.findViewById<TextView>(R.id.quality_text)
+        val lastUsedText = view.findViewById<TextView>(R.id.last_used_text)
+        val suggestionButton = view.findViewById<Button>(R.id.suggestion_button)
+
+        fun methodNameRes(candidateId: String): Int? = when (candidateId) {
+            "byedpi" -> R.string.method_byedpi
+            else -> Candidates.byId(candidateId)?.plainNameRes
+        }
+
+        fun refreshMemoryUi() {
+            val ctx = context ?: return
+            val connected = VpnState.state.value == ConnectionState.CONNECTED
+            val ping = VpnState.info.value.pingMs
+            if (connected && ping != null) {
+                qualityText.setText(
+                    when {
+                        ping < 180 -> R.string.quality_excellent
+                        ping < 450 -> R.string.quality_good
+                        else -> R.string.quality_weak
+                    }
+                )
+                qualityText.visibility = View.VISIBLE
+            } else {
+                qualityText.visibility = View.GONE
+            }
+            val last = Prefs.lastUsed()
+            val lastRes = last?.let { methodNameRes(it.candidateId) }
+            if (!connected && last != null && lastRes != null) {
+                lastUsedText.text = getString(
+                    R.string.last_used, getString(lastRes), last.pingMs.toInt()
+                )
+                lastUsedText.visibility = View.VISIBLE
+            } else {
+                lastUsedText.visibility = View.GONE
+            }
+            // Suggestion chip: only when the remembered fastest would NOT
+            // already be tried first under the current selection.
+            suggestionButton.visibility = View.GONE
+            if (VpnState.state.value != ConnectionState.DISCONNECTED) return
+            val snapshot = NetworkIdentity.snapshot(ctx)
+            val best = Prefs.bestForNetwork(snapshot.key) ?: return
+            val bestId = best.record.candidateId
+            val bestRes = methodNameRes(bestId) ?: return
+            val currentLadder = Candidates.forSelection(
+                Locations.byId(Prefs.selectedLocationId).kind, Prefs.warpModeEnum
+            ).map { it.id }
+            val alreadyFirst = if (bestId == "byedpi") Prefs.byeDpiEnabled
+                else bestId in currentLadder
+            if (alreadyFirst) return
+            suggestionButton.text = getString(
+                R.string.suggestion_fastest, getString(bestRes),
+                best.record.pingMs.toInt(),
+            )
+            suggestionButton.visibility = View.VISIBLE
+            suggestionButton.setOnClickListener {
+                when (bestId) {
+                    "byedpi" -> Prefs.byeDpiEnabled = true
+                    "gool" -> {
+                        Prefs.byeDpiEnabled = false
+                        Prefs.selectedLocationId = "foreign"
+                        Prefs.warpMode = "wg"
+                    }
+                    "mim" -> {
+                        Prefs.byeDpiEnabled = false
+                        Prefs.selectedLocationId = "foreign"
+                        Prefs.warpMode = "masque"
+                    }
+                    "wg" -> {
+                        Prefs.byeDpiEnabled = false
+                        Prefs.selectedLocationId = "warp"
+                        Prefs.warpMode = "wg"
+                    }
+                    else -> {
+                        Prefs.byeDpiEnabled = false
+                        Prefs.selectedLocationId = "warp"
+                        Prefs.warpMode = "masque"
+                    }
+                }
+                refreshLocationRow()
+                suggestionButton.visibility = View.GONE
+                Toast.makeText(ctx, R.string.suggestion_applied, Toast.LENGTH_SHORT).show()
+            }
+        }
+        refreshMemoryUi()
 
         view.findViewById<View>(R.id.location_row).setOnClickListener {
             (activity as? MainActivity)?.openLocations()
@@ -121,6 +377,8 @@ class HomeFragment : Fragment() {
                             )
                         }
                         val connected = VpnState.state.value == ConnectionState.CONNECTED
+                        refreshMemoryUi()
+                        renderProbeResults()
                         statDown.text = if (connected) formatSpeed(info.downBps) else "—"
                         statUp.text = if (connected) formatSpeed(info.upBps) else "—"
                         if (info.noticeRes != null) {
@@ -153,6 +411,8 @@ class HomeFragment : Fragment() {
                                 )
                                 info.stage == app.wallweb.vpn.ConnectStage.BYEDPI_PROBING ->
                                     getString(R.string.byedpi_probing)
+                                info.stage == app.wallweb.vpn.ConnectStage.AWAITING_CHOICE ->
+                                    getString(R.string.stage_awaiting_choice)
                                 info.stage == app.wallweb.vpn.ConnectStage.FINDING_BEST ->
                                     getString(R.string.finding_best)
                                 else -> getString(R.string.status_connecting)
@@ -228,6 +488,8 @@ class HomeFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        choiceSheet?.dismiss()
+        choiceSheet = null
         ringAnimator?.cancel()
         ringAnimator = null
         super.onDestroyView()
@@ -292,6 +554,18 @@ class HomeFragment : Fragment() {
             // e.g. ForegroundServiceStartNotAllowedException: in-app error.
             CrashLog.record("startForegroundService START", t)
             Toast.makeText(ctx, R.string.error_connect_failed, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun sendChooseRoute(candidateId: String) {
+        val ctx = context ?: return
+        try {
+            val intent = Intent(ctx, WallWebVpnService::class.java)
+                .setAction(WallWebVpnService.ACTION_CHOOSE_ROUTE)
+                .putExtra(WallWebVpnService.EXTRA_CANDIDATE_ID, candidateId)
+            ctx.startService(intent)
+        } catch (t: Throwable) {
+            CrashLog.record("startService CHOOSE_ROUTE", t)
         }
     }
 

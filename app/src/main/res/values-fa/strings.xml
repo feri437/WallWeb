@@ -143,4 +143,47 @@
     <string name="vpngate_failed_no_cache">لیست سرورها روی این شبکه گرفته نشد. برای تلاش دوباره «به‌روزرسانی لیست» را بزن.</string>
     <string name="vpngate_saved_list">آخرین لیست ذخیره‌شده نمایش داده می‌شود — در حال به‌روزرسانی…</string>
     <string name="vpngate_saved_list_failed">به‌روزرسانی نشد — آخرین لیست ذخیره‌شده نمایش داده می‌شود.</string>
+
+    <string name="suggestion_fastest">سریع‌ترین روش قبلی روی این شبکه: %1$s — پینگ %2$d. بزن تا همونو بذارم</string>
+    <string name="suggestion_applied">سریع‌ترین روش انتخاب شد ✓</string>
+    <string name="last_used">آخرین اتصال: %1$s — پینگ %2$d</string>
+    <string name="quality_excellent">کیفیت اتصال: عالی</string>
+    <string name="quality_good">کیفیت اتصال: خوب</string>
+    <string name="quality_weak">کیفیت اتصال: ضعیف</string>
+    <string name="settings_smart">اتصال هوشمند</string>
+    <string name="settings_smart_desc">برنامه یاد می‌گیرد روی هر شبکه کدام روش سریع‌تر وصل می‌شود و اول همان را امتحان می‌کند. به تغییر شبکه و ضعیف شدن کیفیت هم خودش واکنش نشان می‌دهد.</string>
+    <string name="settings_smart_auto_switch">تعویض خودکار وقتی کیفیت ضعیف شد</string>
+    <string name="settings_smart_network">اتصال دوباره خودکار وقتی شبکه عوض شد</string>
+    <string name="settings_battery_aware">صرفه‌جویی باتری (بررسی سبک‌تر وقتی باتری کم است)</string>
+    <string name="settings_memory">حافظه اتصال</string>
+    <string name="settings_memory_empty">هنوز چیزی یاد نگرفته. یک بار وصل شو تا سریع‌ترین روش آن شبکه اینجا به یاد بماند.</string>
+    <string name="settings_memory_line">%1$s: %2$s — پینگ %3$d، اتصال در %4$d ثانیه (%5$d بار)</string>
+    <string name="settings_clear_memory">پاک کردن حافظه اتصال</string>
+    <string name="settings_memory_cleared">حافظه اتصال پاک شد ✓</string>
+    <string name="error_captive_portal">این وای‌فای اول ورود می‌خواهد (صفحه هتل/کافه). مرورگر را باز کن، ورود وای‌فای را کامل کن و بعد دوباره وصل شو.</string>
+    <string name="notice_network_waiting">شبکه عوض شد و الان اینترنت قابل استفاده نیست. منتظر اتصال می‌مانم…</string>
+    <string name="notice_network_reconnecting">شبکه عوض شد — با سریع‌ترین روش این شبکه دوباره وصل می‌شوم…</string>
+    <string name="notice_network_reconnected">شبکه عوض شد و خودکار دوباره وصل شدی.</string>
+    <string name="notice_network_changed_manual">شبکه عوض شد. اگر اتصال ضعیف حس شد، قطع کن و دوباره وصل شو.</string>
+    <string name="notice_quality_weak">کیفیت اتصال الان ضعیف است. تعویض خودکار در تنظیمات خاموش است.</string>
+    <string name="notice_quality_switching">اتصال ضعیف شد — در حال تعویض به روش بهتر…</string>
+    <string name="notice_quality_switched">خودکار به روش بهتر تعویض شد.</string>
+
+    <string name="settings_ask_after_test">انتخاب روش بعد از تست با خودم باشد</string>
+    <string name="settings_ask_after_test_desc">خاموش: برنامه روش‌ها را تست می‌کند، سریع‌ترین را انتخاب می‌کند و خودش وصل می‌شود. روشن: نشان می‌دهد کدام روش‌ها با چه پینگی وصل شدند و تو روی هر کدام خواستی می‌زنی.</string>
+    <string name="probe_results_title">روش‌های تست‌شده</string>
+    <string name="probe_choose_title">با کدام روش وصل شوم؟</string>
+    <string name="probe_choose_desc">این روش‌ها روی شبکه تو تست شدند. روی هر کدام خواستی بزن تا با همان وصل شوم.</string>
+    <string name="probe_recommended">پیشنهادی</string>
+    <string name="probe_winner">انتخاب‌شده</string>
+    <string name="probe_ping_exit">پینگ %1$d • خروجی %2$s</string>
+    <string name="probe_ping_only">پینگ %1$d</string>
+    <string name="probe_failed">وصل نشد</string>
+    <string name="probe_fail_timeout">در زمان مقرر جواب نداد</string>
+    <string name="probe_fail_core">هسته شروع نشد</string>
+    <string name="probe_fail_exit_ir">خروجی هنوز ایران بود</string>
+    <string name="probe_fail_skipped">تست نشد (وقت تمام شد)</string>
+    <string name="probe_cancel">لغو</string>
+    <string name="stage_awaiting_choice">یک روش برای اتصال انتخاب کن</string>
+    <string name="notice_choice_timeout">روشی انتخاب نشد، سریع‌ترین روش خودکار وصل شد.</string>
 </resources>
