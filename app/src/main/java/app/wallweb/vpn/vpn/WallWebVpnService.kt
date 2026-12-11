@@ -1522,10 +1522,14 @@ class WallWebVpnService : VpnService() {
                 var tries = 0
                 fun proofValid(p: TunnelProbe): Boolean {
                     val after = openVpnRoute.stats()
-                    val moved = ((after?.tunBytesIn ?: 0) -
-                        (statsBefore?.tunBytesIn ?: 0)) > 0 &&
-                        ((after?.tunBytesOut ?: 0) -
-                            (statsBefore?.tunBytesOut ?: 0)) > 0
+                    // Counters reset per session; a stale "before"
+                    // from the previous server made deltas negative
+                    // (field log tunIn=-105591) — clamp at 0.
+                    val moved = (((after?.tunBytesIn ?: 0) -
+                        (statsBefore?.tunBytesIn ?: 0)).coerceAtLeast(0)) > 0 &&
+                        (((after?.tunBytesOut ?: 0) -
+                            (statsBefore?.tunBytesOut ?: 0))
+                            .coerceAtLeast(0)) > 0
                     // Non-null exit required: never claim a foreign
                     // exit from the feed country alone (v0.3.8 audit).
                     return p.success && openVpnRoute.isConnected && moved &&
@@ -1568,8 +1572,8 @@ class WallWebVpnService : VpnService() {
                     "host=${server.hostName} exit=${probe.exitCountry} " +
                         "coreConnected=${openVpnRoute.isConnected} " +
                         "reconnects=${openVpnRoute.reconnectCount} " +
-                        "tunIn=${(statsAfter?.tunBytesIn ?: 0) - (statsBefore?.tunBytesIn ?: 0)} " +
-                        "tunOut=${(statsAfter?.tunBytesOut ?: 0) - (statsBefore?.tunBytesOut ?: 0)}",
+                        "tunIn=${((statsAfter?.tunBytesIn ?: 0) - (statsBefore?.tunBytesIn ?: 0)).coerceAtLeast(0)} " +
+                        "tunOut=${((statsAfter?.tunBytesOut ?: 0) - (statsBefore?.tunBytesOut ?: 0)).coerceAtLeast(0)}",
                 )
             }
             // DECRYPT_ERROR hosts sink like AUTH_FAILED (7 d): the
@@ -1755,8 +1759,8 @@ class WallWebVpnService : VpnService() {
                     "sstp connected but HTTPS proof failed",
                     "host=${server.hostName} exit=${probe.exitCountry} " +
                         "connected=${sstpRoute.isConnected} " +
-                        "tunIn=${statsAfter.tunBytesIn - statsBefore.tunBytesIn} " +
-                        "tunOut=${statsAfter.tunBytesOut - statsBefore.tunBytesOut}",
+                        "tunIn=${(statsAfter.tunBytesIn - statsBefore.tunBytesIn).coerceAtLeast(0)} " +
+                        "tunOut=${(statsAfter.tunBytesOut - statsBefore.tunBytesOut).coerceAtLeast(0)}",
                 )
             }
             Prefs.recordVpnGateResult(
@@ -2591,6 +2595,15 @@ class WallWebVpnService : VpnService() {
                     }
                     val serverIp = app.wallweb.vpn.configs.IpInfoLookup
                         .resolveServerIp(config.server)
+                    DiagLog.log(
+                        "config connect stage",
+                        "stage=resolved name=${config.name} " +
+                            "protocol=${config.protocol} " +
+                            "network=${config.network} " +
+                            "security=${config.security} " +
+                            "server=${config.server}:${config.port} " +
+                            "serverIp=$serverIp chain=$chain",
+                    )
                     val json = XrayConfigBuilder.build(
                         config, Config.XRAY_SOCKS_PORT,
                         serverIpOverride = serverIp,
@@ -2600,7 +2613,18 @@ class WallWebVpnService : VpnService() {
                             null
                         },
                     )
-                    if (!xrayProcess.start(json)) return@withContext null
+                    if (!xrayProcess.start(json)) {
+                        DiagLog.log(
+                            "config connect stage",
+                            "stage=xray-start-failed name=${config.name}",
+                        )
+                        return@withContext null
+                    }
+                    DiagLog.log(
+                        "config connect stage",
+                        "stage=xray-started name=${config.name} " +
+                            "proving through SOCKS",
+                    )
                     // Wait for SOCKS bind + tunnel proof, bounded 25 s.
                     val deadline = System.currentTimeMillis() + 25_000
                     var result: TunnelProbe? = null

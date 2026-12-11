@@ -99,7 +99,11 @@ object IpInfoLookup {
         } catch (_: Throwable) {
         }
         return try {
+            // System DNS last resort; drop Iran-filter sink answers
+            // (10.10.34.x) so a hijacked reply never becomes the
+            // server IP / country.
             InetAddress.getByName(server).hostAddress
+                ?.takeIf { ResolverRacer.isPublicIpv4(it) }
         } catch (_: Throwable) {
             null
         }
@@ -313,6 +317,10 @@ object IpInfoLookup {
                 DiagLog.log("ip batch lookup failed", t.toString())
             }
         }
+        DiagLog.log(
+            "ip batch lookup",
+            "ips=${ips.distinct().size} resolved=${result.size}",
+        )
         return result
     }
 
@@ -346,7 +354,14 @@ object IpInfoLookup {
         } catch (_: Throwable) {
             emptyList()
         }
-        val targets = if (ips.isEmpty()) listOf(host) else ips.take(3)
+        // Known IP fallback for ip-api.com (country grouping died
+        // in v0.6.0 when its hostname would not resolve); Host
+        // header below keeps virtual hosting correct.
+        val fallbackIps = when (host) {
+            "ip-api.com" -> listOf("208.95.112.1")
+            else -> emptyList()
+        }
+        val targets = (ips.take(3) + fallbackIps + host).distinct()
         for (target in targets) {
             try {
                 val targetUrl = URL(

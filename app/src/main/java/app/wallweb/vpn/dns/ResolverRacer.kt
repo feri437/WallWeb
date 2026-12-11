@@ -42,17 +42,11 @@ object ResolverRacer {
     // providers (Mullvad/Quad9/CleanBrowsing/OpenDNS) frequently pass.
     private val dohEndpoints = listOf(
         DohEndpoint("1.1.1.1", "cloudflare-dns.com"),
-        DohEndpoint("1.0.0.1", "cloudflare-dns.com"),
         DohEndpoint("8.8.8.8", "dns.google"),
-        DohEndpoint("8.8.4.4", "dns.google"),
-        DohEndpoint("94.140.14.14", "dns.adguard-dns.com"),
         DohEndpoint("9.9.9.9", "dns.quad9.net"),
-        DohEndpoint("194.242.2.2", "dns.mullvad.net"),
         DohEndpoint("223.5.5.5", "dns.alidns.com"),
-        DohEndpoint("223.6.6.6", "dns.alidns.com"),
         DohEndpoint("1.12.12.12", "doh.pub"),
-        DohEndpoint("208.67.222.222", "doh.opendns.com"),
-        DohEndpoint("185.228.168.9", "security-filter-dns.cleanbrowsing.org"),
+        DohEndpoint("194.242.2.2", "dns.mullvad.net"),
     )
 
     private val plainServers = listOf("1.1.1.1", "8.8.8.8", "9.9.9.9", "223.5.5.5")
@@ -139,9 +133,14 @@ object ResolverRacer {
             // Quiet on success (v0.6.0): 300 config hosts must not
             // flood the diagnostic log; failures keep full detail.
             if (winner == null) {
+                // v0.6.1: one short summary line. Field log had 15
+                // full 28-outcome race lines in 2.5 min (dead config
+                // hosts, NXDOMAIN) drowning the report.
+                val filtered = outcomes.count { "=filtered" in it }
+                val failed = outcomes.count { it.endsWith("=fail") }
                 DiagLog.log(
-                    "resolver race $hostname",
-                    "winner=null ${outcomes.joinToString(" ")}",
+                    "resolver unresolved",
+                    "host=$hostname filtered=$filtered fail=$failed",
                 )
             }
             winner?.also {
@@ -168,21 +167,101 @@ object ResolverRacer {
                 cache[key]?.takeIf {
                     it.expiresAtMs > System.currentTimeMillis()
                 }?.let { return it.ips }
-                val result = resolve(hostname, timeoutMs)
-                val ips = if (result == null) {
-                    emptyList()
+                // v0.6.1: DoH JSON by IP literal first. 1.1.1.1 /
+                // 8.8.8.8 / 9.9.9.9 serve valid certs for their IPs,
+                // so no SNI/hostname is exposed and no wire-format
+                // parsing is involved; field log shows Cloudflare
+                // DoH answering from Iran while most wire endpoints
+                // fail. Wire race remains the fallback.
+                val jsonIps = dohJsonResolve(hostname)
+                val ips = if (jsonIps.isNotEmpty()) {
+                    jsonIps
                 } else {
-                    parseARecords(result.response).filter { isPublicIpv4(it) }
+                    val result = resolve(hostname, timeoutMs)
+                    if (result == null) {
+                        emptyList()
+                    } else {
+                        parseARecords(result.response)
+                            .filter { isPublicIpv4(it) }
+                    }
                 }
                 cache[key] = CacheEntry(
                     ips,
                     System.currentTimeMillis() +
-                        if (ips.isEmpty()) 60_000 else 600_000,
+                        if (ips.isEmpty()) 300_000 else 600_000,
                 )
                 return ips
             } finally {
                 inFlight.remove(key, lock)
             }
+        }
+    }
+
+    /**
+     * DoH JSON (application/dns-json) against IP-literal endpoints
+     * in parallel; first public A answer wins. Empty = all failed
+     * or NXDOMAIN. Blocking — IO.
+     */
+    private fun dohJsonResolve(hostname: String): List<String> {
+        val endpoints = listOf("1.1.1.1", "1.0.0.1", "8.8.8.8", "9.9.9.9")
+        val pool = Executors.newFixedThreadPool(endpoints.size)
+        return try {
+            val futures = endpoints.map { ip ->
+                pool.submit(Callable {
+                    try {
+                        val url = URL(
+                            "https://$ip/dns-query?name=" +
+                                java.net.URLEncoder.encode(hostname, "UTF-8") +
+                                "&type=A",
+                        )
+                        val conn = url.openConnection()
+                            as HttpsURLConnection
+                        conn.connectTimeout = 5_000
+                        conn.readTimeout = 5_000
+                        conn.setRequestProperty(
+                            "Accept", "application/dns-json",
+                        )
+                        conn.setRequestProperty("User-Agent", "WallWeb-Android")
+                        if (conn.responseCode != 200) {
+                            emptyList()
+                        } else {
+                            val text = conn.inputStream.bufferedReader()
+                                .use { it.readText() }
+                            val answers = org.json.JSONObject(text)
+                                .optJSONArray("Answer")
+                            val ips = mutableListOf<String>()
+                            if (answers != null) {
+                                for (i in 0 until answers.length()) {
+                                    val item = answers.optJSONObject(i)
+                                        ?: continue
+                                    if (item.optInt("type") == 1) {
+                                        val data = item.optString("data")
+                                        if (isPublicIpv4(data)) ips += data
+                                    }
+                                }
+                            }
+                            ips
+                        }
+                    } catch (_: Throwable) {
+                        emptyList()
+                    }
+                })
+            }
+            var result = emptyList<String>()
+            for (future in futures) {
+                val ips = try {
+                    future.get(6, TimeUnit.SECONDS)
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+                if (ips.isNotEmpty()) {
+                    result = ips
+                    break
+                }
+            }
+            result
+        } finally {
+            pool.shutdownNow()
         }
     }
 

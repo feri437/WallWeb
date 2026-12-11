@@ -44,6 +44,22 @@
             android:minHeight="48dp"
             android:text="@string/configs_chain" />
 
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/configs_real_ping"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:text="@string/configs_real_ping"
+            android:textAllCaps="false" />
+
         <CheckBox
             android:id="@+id/configs_show_dead"
             android:layout_width="wrap_content"

@@ -79,9 +79,13 @@ class OpenVpnEngine(private val host: Host) {
         username: String = "vpn",
         password: String = "vpn",
         connTimeoutSec: Int = 25,
+        classicProfile: Boolean = false,
     ): String? {
         check(handle != 0L) { "nativeCreate failed" }
-        return nativeConnect(handle, prepareConfig(configText), username, password, connTimeoutSec)
+        return nativeConnect(
+            handle, prepareConfig(configText, classicProfile),
+            username, password, connTimeoutSec,
+        )
     }
 
     fun stop() {
@@ -139,7 +143,7 @@ class OpenVpnEngine(private val host: Host) {
          * verbatim — the native side enables non-preferred data-channel
          * algorithms so CBC is accepted instead of stripped/rewritten.
          */
-        fun prepareConfig(configText: String): String {
+        fun prepareConfig(configText: String, classicProfile: Boolean = false): String {
             // Normalize. Field evidence:
             // - v0.3.5: TCP servers AUTH_FAILED (autologin profile).
             // - v0.3.6: CONNECTED then RECONNECTING 2 s later, HTTPS
@@ -196,14 +200,33 @@ class OpenVpnEngine(private val host: Host) {
             val out = lines.toMutableList()
             out.addAll(
                 insertAt,
-                listOf(
-                    "auth-user-pass",
-                    "cipher CHACHA20-POLY1305",
-                    "data-ciphers CHACHA20-POLY1305:AES-256-GCM:AES-128-GCM:AES-128-CBC",
-                    "redirect-gateway def1",
-                    "ping 10",
-                    "ping-restart 60",
-                ),
+                if (classicProfile) {
+                    // Classic fallback (v0.6.1): SoftEther's
+                    // generated profile verbatim — AES-128-CBC +
+                    // SHA1, NCP effectively off (only CBC
+                    // advertised in IV_CIPHERS). Tried per-server
+                    // when the AEAD profile decrypt-fails (KR field
+                    // log: CHACHA negotiated, peer-id -1, immediate
+                    // DECRYPT_ERROR on every server).
+                    listOf(
+                        "auth-user-pass",
+                        "cipher AES-128-CBC",
+                        "auth SHA1",
+                        "data-ciphers AES-128-CBC",
+                        "redirect-gateway def1",
+                        "ping 10",
+                        "ping-restart 60",
+                    )
+                } else {
+                    listOf(
+                        "auth-user-pass",
+                        "cipher CHACHA20-POLY1305",
+                        "data-ciphers CHACHA20-POLY1305:AES-256-GCM:AES-128-GCM:AES-128-CBC",
+                        "redirect-gateway def1",
+                        "ping 10",
+                        "ping-restart 60",
+                    )
+                },
             )
             return out.joinToString("\n").trimEnd() + "\n"
         }

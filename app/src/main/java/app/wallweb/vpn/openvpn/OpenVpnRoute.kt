@@ -114,6 +114,28 @@ class OpenVpnRoute(
      * should [stop] before trying the next server.
      */
     fun connect(server: VpnGateServer, timeoutMs: Long): Boolean {
+        val startedAt = System.currentTimeMillis()
+        val first = connectOnce(server, timeoutMs, classicProfile = false)
+        if (first || !decryptFailed) return first
+        // AEAD profile decrypt-failed on this server: one classic
+        // (AES-128-CBC/SHA1, no NCP) retry on the SAME host before
+        // the service skips it (v0.6.1). Bounded by remaining
+        // budget, at least 8 s so the retry is meaningful.
+        val remaining = timeoutMs - (System.currentTimeMillis() - startedAt)
+        DiagLog.log(
+            "openvpn classic profile retry",
+            "server=${server.hostName} remaining=${remaining}ms",
+        )
+        return connectOnce(
+            server, remaining.coerceAtLeast(8_000), classicProfile = true,
+        )
+    }
+
+    private fun connectOnce(
+        server: VpnGateServer,
+        timeoutMs: Long,
+        classicProfile: Boolean,
+    ): Boolean {
         stop(waitMs = 3_000)
         val gen = generation.incrementAndGet()
         this.server = server
@@ -241,6 +263,7 @@ class OpenVpnRoute(
                 error = created.connect(
                     server.configText, "vpn", "vpn",
                     connTimeoutSec = connTimeoutSec,
+                    classicProfile = classicProfile,
                 )
             } catch (t: Throwable) {
                 error = "EXCEPTION: $t"

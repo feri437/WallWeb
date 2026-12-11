@@ -40,10 +40,30 @@ object ConfigChecker {
         configs: List<V2RayConfig>,
         onProgress: (Int, Int) -> Unit = { _, _ -> },
     ): List<CheckedConfig> {
-        // Resolve each distinct host once (v0.6.0): 300 links share
-        // far fewer hosts; per-link races flooded log/network.
-        val hostIps = configs.map { it.server }.distinct()
-            .associateWith { IpInfoLookup.resolveServerIp(it) }
+        // Resolve each distinct host once, IN PARALLEL (v0.6.1):
+        // v0.6.0 resolved sequentially, so ~15 dead hosts at 6-9 s
+        // per race took minutes before any card/country appeared.
+        val hosts = configs.map { it.server }.distinct()
+        val resolvePool = Executors.newFixedThreadPool(16)
+        val hostIps = try {
+            hosts.map { host ->
+                host to resolvePool.submit(Callable {
+                    IpInfoLookup.resolveServerIp(host)
+                })
+            }.associate { (host, future) ->
+                host to try {
+                    future.get(20, TimeUnit.SECONDS)
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+        } finally {
+            resolvePool.shutdownNow()
+        }
+        DiagLog.log(
+            "config hosts resolved",
+            "hosts=${hosts.size} resolved=${hostIps.values.count { it != null }}",
+        )
         val pool = Executors.newFixedThreadPool(PARALLEL)
         val done = java.util.concurrent.atomic.AtomicInteger(0)
         try {
@@ -152,5 +172,101 @@ object ConfigChecker {
         } finally {
             xray.stop()
         }
+    }
+
+    /**
+     * Batch real delay, v2rayNG-style (Farham order): ONE Xray
+     * instance with an inbound+outbound per config, HTTPS request
+     * timed through each config in parallel. No TUN / VPN
+     * permission needed. Chunks of 20 to bound ports/sockets.
+     * Returns dedupeKey -> delay ms (null = failed/dead).
+     * Blocking — IO dispatcher.
+     */
+    fun realDelayBatch(
+        context: Context,
+        items: List<CheckedConfig>,
+        onProgress: (Int, Int) -> Unit = { _, _ -> },
+    ): Map<String, Long?> {
+        val result = mutableMapOf<String, Long?>()
+        val xray = XrayProcess(context)
+        if (!xray.binaryPresent()) {
+            DiagLog.log("config real ping batch", "xray binary missing")
+            return items.associate { it.config.dedupeKey to null }
+        }
+        val basePort = 21_000
+        var done = 0
+        for (chunk in items.chunked(20)) {
+            val json = XrayConfigBuilder.buildBatch(
+                chunk.map { it.config },
+                chunk.map { it.serverIp },
+                basePort,
+            )
+            if (!xray.start(json, tag = "test")) {
+                chunk.forEach { result[it.config.dedupeKey] = null }
+                done += chunk.size
+                onProgress(done, items.size)
+                continue
+            }
+            try {
+                // Wait for first SOCKS bind (core start / bad config).
+                val deadline = System.currentTimeMillis() + 5_000
+                var up = false
+                while (System.currentTimeMillis() < deadline) {
+                    try {
+                        Socket().use {
+                            it.connect(
+                                InetSocketAddress("127.0.0.1", basePort), 800,
+                            )
+                        }
+                        up = true
+                        break
+                    } catch (_: Throwable) {
+                        if (!xray.isRunning) break
+                        Thread.sleep(200)
+                    }
+                }
+                if (!up) {
+                    DiagLog.log(
+                        "config real ping batch",
+                        "xray test instance failed to bind " +
+                            "tail=${xray.logTail().takeLast(2)}",
+                    )
+                    chunk.forEach { result[it.config.dedupeKey] = null }
+                    done += chunk.size
+                    onProgress(done, items.size)
+                    continue
+                }
+                val pool = Executors.newFixedThreadPool(chunk.size)
+                try {
+                    val futures = chunk.mapIndexed { index, item ->
+                        item to pool.submit(Callable {
+                            TunnelProber.timedTraceMs(
+                                port = basePort + index,
+                                timeoutMs = 8_000,
+                            )
+                        })
+                    }
+                    for ((item, future) in futures) {
+                        result[item.config.dedupeKey] = try {
+                            future.get(12, TimeUnit.SECONDS)
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        done++
+                        onProgress(done, items.size)
+                    }
+                } finally {
+                    pool.shutdownNow()
+                }
+            } finally {
+                xray.stop()
+            }
+        }
+        val ok = result.values.count { it != null }
+        DiagLog.log(
+            "config real ping batch",
+            "total=${items.size} ok=$ok dead=${items.size - ok}",
+        )
+        return result
     }
 }

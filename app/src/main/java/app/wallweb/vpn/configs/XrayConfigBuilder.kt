@@ -57,7 +57,7 @@ object XrayConfigBuilder {
                 .put("queryStrategy", "UseIPv4"),
         )
         val outbounds = JSONArray()
-            .put(proxyOutbound(config, serverIpOverride, chainSocksPort))
+            .put(proxyOutbound(config, serverIpOverride, chainSocksPort, "proxy"))
         if (chainSocksPort != null) {
             outbounds.put(
                 JSONObject()
@@ -107,21 +107,29 @@ object XrayConfigBuilder {
         return root.toString()
     }
 
-    private fun proxyOutbound(
+    fun proxyOutbound(
         config: V2RayConfig,
         serverIpOverride: String?,
         chainSocksPort: Int?,
+        tag: String = "proxy",
     ): JSONObject {
         val address = serverIpOverride ?: config.server
         val outbound = JSONObject()
-            .put("tag", "proxy")
-            .put("protocol", config.protocol)
-        if (chainSocksPort != null) {
-            outbound.put(
-                "proxySettings",
-                JSONObject().put("tag", "chain"),
+            .put("tag", tag)
+            // Xray protocol id is "shadowsocks", not the link
+            // scheme "ss" (v0.6.1: every ss config failed to load
+            // with 'unknown config id: ss' — verified with the
+            // host xray binary, run -test).
+            .put(
+                "protocol",
+                if (config.protocol == "ss") "shadowsocks" else config.protocol,
             )
-        }
+        // Proxy chain (v0.6.1): Xray v26 removed outbound
+        // "proxySettings" (field log: core exited, chain never
+        // worked); the supported form is
+        // streamSettings.sockopt.dialerProxy = <outbound tag>,
+        // added in streamSettings() below.
+        val dialerProxyTag = if (chainSocksPort != null) "chain" else null
         when (config.protocol) {
             "vless" -> outbound.put(
                 "settings",
@@ -138,7 +146,15 @@ object XrayConfigBuilder {
                                         .put("id", config.uuid)
                                         .put("encryption", "none")
                                         .apply {
-                                            if (config.flow.isNotEmpty()) {
+                                            // flow (vision) is only
+                                            // valid on tcp+tls/reality;
+                                            // public links often carry
+                                            // it on ws where Xray
+                                            // rejects the outbound.
+                                            if (config.flow.isNotEmpty() &&
+                                                config.network in listOf("tcp", "raw", "") &&
+                                                config.security in listOf("tls", "reality")
+                                            ) {
                                                 put("flow", config.flow)
                                             }
                                         },
@@ -163,7 +179,13 @@ object XrayConfigBuilder {
                                         .put("alterId", config.alterId)
                                         .put(
                                             "security",
-                                            config.method.ifEmpty { "auto" },
+                                            config.method.lowercase().takeIf {
+                                                it in listOf(
+                                                    "auto", "aes-128-gcm",
+                                                    "chacha20-poly1305",
+                                                    "none", "zero",
+                                                )
+                                            } ?: "auto",
                                         ),
                                 ),
                             ),
@@ -196,11 +218,11 @@ object XrayConfigBuilder {
                 ),
             )
         }
-        outbound.put("streamSettings", streamSettings(config))
+        outbound.put("streamSettings", streamSettings(config, dialerProxyTag))
         return outbound
     }
 
-    private fun streamSettings(config: V2RayConfig): JSONObject {
+    private fun streamSettings(config: V2RayConfig, dialerProxyTag: String? = null): JSONObject {
         val network = when (config.network) {
             "ws", "websocket" -> "ws"
             "grpc" -> "grpc"
@@ -325,6 +347,74 @@ object XrayConfigBuilder {
                     },
             )
         }
+        if (dialerProxyTag != null) {
+            stream.put(
+                "sockopt",
+                JSONObject().put("dialerProxy", dialerProxyTag),
+            )
+        }
         return stream
+    }
+
+    /**
+     * Batch real-delay config (v2rayNG-style): one Xray instance,
+     * one SOCKS inbound per config on [basePort]+index, routing
+     * each inbound to its own outbound. No TUN / VPN permission
+     * needed for the ping test. Invalid links are the caller's
+     * problem to filter; a bad outbound only fails its own probe.
+     */
+    fun buildBatch(
+        configs: List<V2RayConfig>,
+        serverIps: List<String?>,
+        basePort: Int,
+    ): String {
+        val root = JSONObject()
+        root.put("log", JSONObject().put("loglevel", "warning"))
+        root.put(
+            "dns",
+            JSONObject()
+                .put(
+                    "servers",
+                    JSONArray()
+                        .put("https://1.1.1.1/dns-query")
+                        .put("1.1.1.1"),
+                )
+                .put("queryStrategy", "UseIPv4"),
+        )
+        val inbounds = JSONArray()
+        val outbounds = JSONArray()
+        val rules = JSONArray()
+        configs.forEachIndexed { index, config ->
+            inbounds.put(
+                JSONObject()
+                    .put("tag", "socks-in-$index")
+                    .put("listen", "127.0.0.1")
+                    .put("port", basePort + index)
+                    .put("protocol", "socks")
+                    .put(
+                        "settings",
+                        JSONObject().put("auth", "noauth").put("udp", false),
+                    ),
+            )
+            outbounds.put(
+                proxyOutbound(config, serverIps.getOrNull(index), null, "proxy-$index"),
+            )
+            rules.put(
+                JSONObject()
+                    .put("type", "field")
+                    .put("inboundTag", JSONArray().put("socks-in-$index"))
+                    .put("outboundTag", "proxy-$index"),
+            )
+        }
+        outbounds
+            .put(JSONObject().put("tag", "direct").put("protocol", "freedom"))
+            .put(JSONObject().put("tag", "block").put("protocol", "blackhole"))
+        root.put("inbounds", inbounds)
+        root.put("outbounds", outbounds)
+        root.put(
+            "routing",
+            JSONObject().put("domainStrategy", "AsIs").put("rules", rules),
+        )
+        return root.toString()
     }
 }

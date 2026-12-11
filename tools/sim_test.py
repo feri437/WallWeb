@@ -457,8 +457,9 @@ check("configs manual refresh only after first load",
       "retainedLoaded" in _frag and "EXTRA_CONFIG_CHAIN" in _frag)
 _builder = (ROOT / "app/src/main/java/app/wallweb/vpn/configs/XrayConfigBuilder.kt").read_text()
 check("xray chain + server IP override + dns",
-      "proxySettings" in _builder and "serverIpOverride" in _builder
-      and "chainSocksPort" in _builder and "dns-query" in _builder)
+      "dialerProxy" in _builder and "serverIpOverride" in _builder
+      and "chainSocksPort" in _builder and "dns-query" in _builder
+      and 'put("proxySettings"' not in _builder)
 check("service proxy chain first hop",
       "config chain first hop" in svc and "activeConfigChain" in svc)
 _racer = (ROOT / "app/src/main/java/app/wallweb/vpn/dns/ResolverRacer.kt").read_text()
@@ -469,6 +470,130 @@ check("ip fetch via resolved IP",
 _psiphon = (ROOT / "app/src/main/java/app/wallweb/vpn/psiphon/PsiphonRoute.kt").read_text()
 check("psiphon ready behind flag, no placeholder config",
       "isConfigured" in _psiphon and 'SPONSOR_ID = ""' in _psiphon)
+
+
+# --- v0.6.1: ss protocol id, dialerProxy chain, batch real ping,
+# DoH-JSON resolution, parallel host resolve, OpenVPN classic retry
+check("xray ss protocol id is shadowsocks",
+      '"shadowsocks"' in _builder and "buildBatch" in _builder)
+_checker = (ROOT / "app/src/main/java/app/wallweb/vpn/configs/ConfigChecker.kt").read_text()
+check("batch real ping + parallel host resolve",
+      "realDelayBatch" in _checker and "newFixedThreadPool(16)" in _checker
+      and "timedTraceMs" in _checker)
+check("real ping button wired + sort by real delay",
+      "configs_real_ping" in _frag and "realPingAll" in _frag
+      and "realDelayFailed" in _frag)
+check("doh json ip-literal resolution + quiet summary",
+      "dohJsonResolve" in _racer and "application/dns-json" in _racer
+      and "resolver unresolved" in _racer)
+check("ip-api fallback ip for grouping",
+      "208.95.112.1" in _ipinfo and "ip batch lookup" in _ipinfo)
+_ovpn_engine = (ROOT / "app/src/main/java/app/wallweb/vpn/openvpn/OpenVpnEngine.kt").read_text()
+_ovpn_route = (ROOT / "app/src/main/java/app/wallweb/vpn/openvpn/OpenVpnRoute.kt").read_text()
+check("openvpn classic profile retry on decrypt error",
+      "classicProfile" in _ovpn_engine and "AES-128-CBC" in _ovpn_engine
+      and "classic profile retry" in _ovpn_route)
+check("tun counter deltas clamped",
+      svc.count("coerceAtLeast(0)") >= 4)
+check("config connect stage diagnostics",
+      "config connect stage" in svc)
+
+# Xray JSON shapes validated by the real core when a host binary
+# is available (built from third_party/xray-core): plain + chain
+# for ss/vless/vmess/trojan and the batch shape must all pass
+# `xray run -test`. This is the check that caught protocol "ss"
+# and the removed "proxySettings" in v0.6.1.
+import json as _json
+import os as _os
+import subprocess as _sp
+import tempfile as _tf
+_xray_bin = _os.environ.get("XRAY_HOST_BIN", "/tmp/xray-host")
+if _os.path.exists(_xray_bin):
+    def _stream(net, sec, chain=False):
+        st = {"network": net, "security": sec}
+        if net == "ws":
+            st["wsSettings"] = {"path": "/ws",
+                                "headers": {"Host": "cdn.example.com"}}
+        if sec == "tls":
+            st["tlsSettings"] = {"serverName": "cdn.example.com",
+                                 "fingerprint": "chrome"}
+        if chain:
+            st["sockopt"] = {"dialerProxy": "chain"}
+        return st
+
+    def _outbound(proto, chain=False, tag="proxy"):
+        o = {"tag": tag,
+             "protocol": "shadowsocks" if proto == "ss" else proto}
+        if proto in ("vless", "vmess"):
+            user = {"id": "11111111-2222-3333-4444-555555555555"}
+            user["encryption" if proto == "vless" else "alterId"] = \
+                "none" if proto == "vless" else 0
+            if proto == "vmess":
+                user["security"] = "auto"
+            o["settings"] = {"vnext": [{"address": "203.0.113.7",
+                                        "port": 443, "users": [user]}]}
+            o["streamSettings"] = _stream("ws", "tls", chain)
+        elif proto == "trojan":
+            o["settings"] = {"servers": [{"address": "203.0.113.7",
+                                          "port": 443,
+                                          "password": "secret"}]}
+            o["streamSettings"] = _stream("tcp", "tls", chain)
+        else:
+            o["settings"] = {"servers": [{
+                "address": "149.40.57.138", "port": 19999,
+                "method": "chacha20-ietf-poly1305",
+                "password": "secret"}]}
+            o["streamSettings"] = _stream("tcp", "none", chain)
+        return o
+
+    def _root(outbounds, inbounds=None, rules=None):
+        return {
+            "log": {"loglevel": "warning"},
+            "dns": {"servers": ["https://1.1.1.1/dns-query", "1.1.1.1"],
+                    "queryStrategy": "UseIPv4"},
+            "inbounds": inbounds or [{
+                "tag": "socks-in", "listen": "127.0.0.1", "port": 10808,
+                "protocol": "socks",
+                "settings": {"auth": "noauth", "udp": True}}],
+            "outbounds": outbounds + [
+                {"tag": "direct", "protocol": "freedom"},
+                {"tag": "block", "protocol": "blackhole"}],
+            "routing": {"domainStrategy": "AsIs", "rules": rules or [{
+                "type": "field", "inboundTag": ["socks-in"],
+                "outboundTag": "proxy"}]},
+        }
+
+    _cases = {}
+    for _proto in ("vless", "vmess", "trojan", "ss"):
+        _cases[f"{_proto}-plain"] = _root([_outbound(_proto)])
+        _chain = {"tag": "chain", "protocol": "socks",
+                  "settings": {"servers": [{"address": "127.0.0.1",
+                                            "port": 1819}]}}
+        _cases[f"{_proto}-chain"] = _root(
+            [_outbound(_proto, chain=True), _chain])
+    _inb, _out, _rules = [], [], []
+    for _i, _proto in enumerate(("vless", "ss", "trojan")):
+        _inb.append({"tag": f"socks-in-{_i}", "listen": "127.0.0.1",
+                     "port": 21000 + _i, "protocol": "socks",
+                     "settings": {"auth": "noauth", "udp": False}})
+        _out.append(_outbound(_proto, tag=f"proxy-{_i}"))
+        _rules.append({"type": "field",
+                       "inboundTag": [f"socks-in-{_i}"],
+                       "outboundTag": f"proxy-{_i}"})
+    _cases["batch"] = _root(_out, _inb, _rules)
+    for _name, _cfg in _cases.items():
+        with _tf.NamedTemporaryFile(
+                "w", suffix=".json", delete=False) as _f:
+            _json.dump(_cfg, _f)
+            _path = _f.name
+        _r = _sp.run([_xray_bin, "run", "-test", "-c", _path],
+                     capture_output=True, text=True)
+        check(f"xray -test {_name}", _r.returncode == 0,
+              (_r.stdout + _r.stderr).strip().splitlines()[-1:]
+              and (_r.stdout + _r.stderr).strip().splitlines()[-1])
+else:
+    print("SKIP xray -test shapes (no host binary at "
+          f"{_xray_bin}; build third_party/xray-core ./main)")
 
 
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")

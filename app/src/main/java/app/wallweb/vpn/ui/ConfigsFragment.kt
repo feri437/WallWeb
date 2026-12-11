@@ -77,6 +77,8 @@ class ConfigsFragment : Fragment() {
         list.adapter = ConfigAdapter(emptyList(), ::showDetail)
         view.findViewById<Button>(R.id.configs_refresh)
             .setOnClickListener { load(forceFetch = true) }
+        view.findViewById<Button>(R.id.configs_real_ping)
+            .setOnClickListener { realPingAll(view) }
         view.findViewById<CheckBox>(R.id.configs_show_dead)
             .setOnCheckedChangeListener { _, isChecked ->
                 showDead = isChecked
@@ -151,6 +153,53 @@ class ConfigsFragment : Fragment() {
         }
     }
 
+    /**
+     * v2rayNG-style real ping for every alive config (Farham
+     * order): one Xray batch instance, timed HTTPS through each
+     * config, no TUN needed. Results sort the list; failures are
+     * marked on the card.
+     */
+    private var pinging = false
+    private fun realPingAll(view: View) {
+        if (pinging || loading) return
+        val alive = checked.filter { it.alive }
+        if (alive.isEmpty()) return
+        pinging = true
+        val button = view.findViewById<Button>(R.id.configs_real_ping)
+        val status = view.findViewById<TextView>(R.id.configs_status)
+        button.isEnabled = false
+        lifecycleScope.launch {
+            val app = requireContext().applicationContext
+            val results = withContext(Dispatchers.IO) {
+                ConfigChecker.realDelayBatch(app, alive) { done, total ->
+                    lifecycleScope.launch {
+                        if (isAdded) {
+                            status.text = getString(
+                                R.string.configs_real_ping_running,
+                                done, total,
+                            )
+                        }
+                    }
+                }
+            }
+            pinging = false
+            if (!isAdded) return@launch
+            button.isEnabled = true
+            checked = checked.map { item ->
+                if (item.config.dedupeKey in results) {
+                    val delay = results[item.config.dedupeKey]
+                    item.copy(
+                        realDelayMs = delay,
+                        realDelayFailed = delay == null,
+                    )
+                } else {
+                    item
+                }
+            }
+            render(view)
+        }
+    }
+
     private fun render(view: View) {
         val status = view.findViewById<TextView>(R.id.configs_status)
         val alive = checked.count { it.alive }
@@ -185,8 +234,17 @@ class ConfigsFragment : Fragment() {
                 },
         )
         for (code in orderedCountries) {
-            val items = grouped[code].orEmpty()
-                .sortedBy { it.tcpPingMs ?: Long.MAX_VALUE }
+            val items = grouped[code].orEmpty().sortedWith(
+                compareBy<CheckedConfig> {
+                    when {
+                        it.realDelayMs != null -> 0
+                        it.realDelayFailed -> 2
+                        else -> 1
+                    }
+                }.thenBy {
+                    it.realDelayMs ?: it.tcpPingMs ?: Long.MAX_VALUE
+                },
+            )
             val flag = code?.let { VpnGateCountry.flagEmoji(it) } ?: "🌐"
             val name = items.firstOrNull()?.ipInfo?.countryName
                 ?: code ?: getString(R.string.configs_unknown_country)
@@ -536,6 +594,12 @@ class ConfigsFragment : Fragment() {
                     pingView.text = "${item.realDelayMs} ms"
                     pingView.setTextColor(
                         ContextCompat.getColor(view.context, R.color.ww_green),
+                    )
+                }
+                item.realDelayFailed -> {
+                    pingView.text = getString(R.string.config_ping_failed)
+                    pingView.setTextColor(
+                        ContextCompat.getColor(view.context, R.color.ww_red),
                     )
                 }
                 item.tcpPingMs != null -> {

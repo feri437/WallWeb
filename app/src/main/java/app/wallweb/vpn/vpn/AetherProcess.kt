@@ -311,6 +311,27 @@ object TunnelProber {
     }
 
     /**
+     * Timed single HTTPS trace through SOCKS [port] — the
+     * v2rayNG real-delay measure: elapsed ms of one real request
+     * through the config, null on failure. Blocking — IO.
+     */
+    fun timedTraceMs(port: Int, timeoutMs: Int = 8_000): Long? {
+        val started = System.currentTimeMillis()
+        return try {
+            val conn = URL("https://1.1.1.1/cdn-cgi/trace")
+                .openConnection(socksProxy(port)) as HttpURLConnection
+            conn.connectTimeout = timeoutMs
+            conn.readTimeout = timeoutMs
+            conn.setRequestProperty("User-Agent", "WallWeb-Android")
+            val code = conn.responseCode
+            conn.inputStream.bufferedReader().use { it.readText() }
+            if (code == 200) System.currentTimeMillis() - started else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
      * Direct HTTPS trace probe (no SOCKS). Used on the OpenVPN route,
      * where the app is not excluded from the TUN, so a direct request
      * really travels through the tunnel and proves ping + exit country.
