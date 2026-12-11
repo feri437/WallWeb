@@ -51,8 +51,10 @@ object MoatFetcher {
     private const val CACHE_MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
 
     /** Local preference when the server order is generic. */
+    // Field logs 2026-12-11: webtunnel stalled at bootstrap 50% and
+    // 73%; obfs4 reached 100% both times (~13 s). obfs4 first.
     private val TRANSPORT_PREFERENCE = listOf(
-        IPtProxy.Webtunnel, IPtProxy.Obfs4, IPtProxy.Snowflake, IPtProxy.Dnstt,
+        IPtProxy.Obfs4, IPtProxy.Webtunnel, IPtProxy.Snowflake, IPtProxy.Dnstt,
     )
 
     private enum class Tunnel(

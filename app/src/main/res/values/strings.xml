@@ -175,6 +175,7 @@
     <string name="notice_quality_weak">Connection quality is weak right now. Auto-switch is off in Settings.</string>
     <string name="notice_quality_switching">Connection got weak — switching to a better method…</string>
     <string name="notice_quality_switched">Switched to a better method automatically.</string>
+    <string name="notice_switched_to">Switched method automatically: %1$s</string>
 
     <string name="settings_ask_after_test">Ask me to pick the method after testing</string>
     <string name="settings_ask_after_test_desc">Off: the app connects with the first method that works (remembered fastest first). On: it tests every method, shows which connected with their pings, and you tap the one you want.</string>

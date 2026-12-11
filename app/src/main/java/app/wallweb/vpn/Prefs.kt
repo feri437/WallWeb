@@ -315,6 +315,8 @@ object Prefs {
     data class VpnGateServerMemory(
         val okCount: Int, val failCount: Int, val lastOkMs: Long,
         val lastFailMs: Long, val udp: Boolean,
+        /** Last AUTH_FAILED (server rejected vpn/vpn): bad host. */
+        val lastAuthFailMs: Long = 0,
     )
 
     fun vpnGateMemory(): Map<String, VpnGateServerMemory> = try {
@@ -325,14 +327,14 @@ object Prefs {
             VpnGateServerMemory(
                 o.optInt("ok"), o.optInt("fail"),
                 o.optLong("lastOk"), o.optLong("lastFail"),
-                o.optBoolean("udp", true),
+                o.optBoolean("udp", true), o.optLong("lastAuthFail"),
             )
         }
     } catch (_: Throwable) {
         emptyMap()
     }
 
-    fun recordVpnGateResult(host: String, udp: Boolean, ok: Boolean) {
+    fun recordVpnGateResult(host: String, udp: Boolean, ok: Boolean, authFailed: Boolean = false) {
         try {
             val now = System.currentTimeMillis()
             val obj = JSONObject(prefs.getString("vpngate_servers", null) ?: "{}")
@@ -341,6 +343,7 @@ object Prefs {
                 entry.put("ok", entry.optInt("ok") + 1).put("lastOk", now)
             } else {
                 entry.put("fail", entry.optInt("fail") + 1).put("lastFail", now)
+                if (authFailed) entry.put("lastAuthFail", now)
             }
             entry.put("udp", udp)
             obj.put(host, entry)

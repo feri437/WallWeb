@@ -189,5 +189,32 @@ en_ph, fa_ph = placeholders(ROOT / "app/src/main/res/values/strings.xml"), \
 mismatch = [k for k in en_ph if en_ph[k] != fa_ph.get(k)]
 check("placeholder parity", not mismatch, str(mismatch[:5]))
 
+
+# --- v0.3.6 reliability mirrors: prepareConfig + failover/reconnect policy
+def prepare_config(text):
+    lines = [l for l in text.replace("\r\n", "\n").splitlines()
+             if not l.strip().lstrip("#; ").startswith("auth-user-pass")]
+    at = next((i for i, l in enumerate(lines)
+               if l.strip().startswith(("<ca>", "<cert>"))), len(lines))
+    lines.insert(at, "auth-user-pass")
+    return "\n".join(lines).strip() + "\n"
+
+for row in rows[:20]:
+    cfg = base64.b64decode(row.split(",")[-1]).decode(errors="replace")
+    out = prepare_config(cfg)
+    active = [l for l in out.splitlines() if l.strip() == "auth-user-pass"]
+    assert len(active) == 1 and out.index("auth-user-pass") < out.index("<ca>")
+check("prepareConfig: one active auth-user-pass before <ca>", True)
+
+svc = (ROOT / "app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt").read_text()
+check("reconnect backoff loop present", "backoffsMs" in svc and "auto-reconnect attempt" in svc)
+check("monitor interval <= 10s", "MONITOR_INTERVAL_MS = 10_000L" in svc)
+check("switch notice names method", "notice_switched_to" in svc)
+eng = (ROOT / "app/src/main/java/app/wallweb/vpn/engine/AutoBestEngine.kt").read_text()
+check("auto ladder includes openvpn+tor", eng.count("openVpnGate, tor") >= 1)
+check("gool-classic foreign candidate", "gool_classic" in eng)
+moat = (ROOT / "app/src/main/java/app/wallweb/vpn/tor/MoatFetcher.kt").read_text()
+check("obfs4 transport first", moat.index("IPtProxy.Obfs4") < moat.index("IPtProxy.Webtunnel"))
+
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

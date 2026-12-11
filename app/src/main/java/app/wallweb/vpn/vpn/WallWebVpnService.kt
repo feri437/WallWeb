@@ -129,6 +129,8 @@ class WallWebVpnService : VpnService() {
     private var lastSwitchAtMs = 0L
     private var networkCheckJob: Job? = null
     private var reconnectJob: Job? = null
+    /** True only when the USER tapped Disconnect (stops auto-reconnect). */
+    private val userStopped = java.util.concurrent.atomic.AtomicBoolean(false)
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var choiceDeferred: CompletableDeferred<String?>? = null
 
@@ -242,14 +244,49 @@ class WallWebVpnService : VpnService() {
         if (reconnectJob?.isActive == true) return
         VpnState.updateInfo { it.copy(noticeRes = noticeRes) }
         reconnectJob = scope.launch {
+            // Retry with backoff (Farham: «قطع خودکار و وصل شدن به
+            // پروتکل دیگه نداره»): one failed ladder is not a dead
+            // end. Each attempt re-runs the full memory-ranked ladder
+            // (failed methods demoted, so the next protocol gets its
+            // turn); state stays CONNECTING + notice visible between
+            // attempts; user Disconnect cancels the loop.
+            val backoffsMs = longArrayOf(400, 5_000, 15_000, 30_000, 60_000, 120_000)
             try {
-                teardownConnection(stopService = false)
-                VpnState.set(ConnectionState.CONNECTING)
-                VpnState.updateInfo { it.copy(noticeRes = noticeRes) }
-                delay(400)
-                if (!cancelled.get() || VpnState.state.value == ConnectionState.DISCONNECTED) {
+                for ((attempt, backoff) in backoffsMs.withIndex()) {
+                    teardownConnection(stopService = false)
+                    VpnState.set(ConnectionState.CONNECTING)
+                    VpnState.updateInfo { it.copy(noticeRes = noticeRes) }
+                    delay(backoff)
+                    if (userStopped.get()) return@launch
+                    DiagLog.log(
+                        "auto-reconnect attempt",
+                        "attempt=${attempt + 1}/${backoffsMs.size}",
+                    )
                     startTunnel(noticeRes = reconnectedNoticeRes)
+                    connectJob?.join()
+                    if (VpnState.state.value == ConnectionState.CONNECTED) {
+                        val methodRes = VpnState.info.value.methodNameRes
+                        if (methodRes != null) {
+                            VpnState.updateInfo {
+                                it.copy(
+                                    noticeRes = R.string.notice_switched_to,
+                                    noticeArgRes = methodRes,
+                                )
+                            }
+                        }
+                        return@launch
+                    }
+                    if (userStopped.get()) return@launch
+                    // Ladder failed: loop retries after backoff instead
+                    // of leaving the user disconnected.
+                    VpnState.set(ConnectionState.CONNECTING)
+                    VpnState.updateInfo {
+                        it.copy(errorRes = null, noticeRes = noticeRes)
+                    }
                 }
+                DiagLog.log("auto-reconnect exhausted", "attempts=${backoffsMs.size}")
+                VpnState.updateInfo { it.copy(errorRes = R.string.error_connect_failed) }
+                stopTunnel(userInitiated = false)
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -330,6 +367,7 @@ class WallWebVpnService : VpnService() {
 
     private fun startTunnel(noticeRes: Int? = null) {
         if (connectJob?.isActive == true || VpnState.state.value == ConnectionState.CONNECTED) return
+        if (reconnectJob?.isActive != true) userStopped.set(false)
         val generation = ++connectGeneration
         cancelled.set(false)
         VpnState.clearError()
@@ -1049,23 +1087,26 @@ class WallWebVpnService : VpnService() {
         }
         var servers = VpnGateFeed.cached(this)
         val cacheAge = VpnGateFeed.cacheAgeMs(this)
-        if (servers.isEmpty() || cacheAge > VpnGateFeed.CACHE_STALE_MS) {
-            // Stale-while-revalidate: refresh (DoH path bypasses Iran
-            // DNS filtering) but never lose a usable saved list.
+        if (servers.isEmpty()) {
+            // No seed/cache at all (should not happen): one fetch.
             val fresh = try {
                 VpnGateFeed.fetch(this)
             } catch (t: Throwable) {
                 DiagLog.log("vpngate feed fetch failed", t.toString())
                 emptyList()
             }
-            if (fresh.isNotEmpty()) {
-                servers = fresh
-            } else if (servers.isNotEmpty()) {
-                DiagLog.log(
-                    "vpngate using saved list",
-                    "cacheAgeH=${cacheAge / 3_600_000} servers=${servers.size}",
-                )
-            }
+            if (fresh.isNotEmpty()) servers = fresh
+        } else if (cacheAge > VpnGateFeed.CACHE_STALE_MS) {
+            // Seed/cache is primary (field log v0.3.5: https-ip read
+            // timeouts spammed every connect). Refresh in background;
+            // never burn the connect budget on the feed ladder.
+            DiagLog.log(
+                "vpngate using saved list",
+                "cacheAgeH=${cacheAge / 3_600_000} servers=${servers.size}",
+            )
+            Thread({
+                try { VpnGateFeed.fetch(this) } catch (_: Throwable) {}
+            }, "vpngate-refresh").apply { isDaemon = true }.start()
         }
         val countryCode = Prefs.vpnGateCountry
         val pool = if (countryCode != null) {
@@ -1100,11 +1141,19 @@ class WallWebVpnService : VpnService() {
             val m = memory[s.hostName]
             var rank = s.pingMs.coerceIn(0, 2_000).toDouble()
             if (m != null) {
-                if (m.lastOkMs > m.lastFailMs) rank -= 1_500.0
+                if (m.lastOkMs > m.lastFailMs) rank -= 3_000.0
                 if (nowMs - m.lastFailMs < 24L * 3600 * 1000 &&
                     m.lastFailMs > m.lastOkMs
                 ) {
                     rank += 1_500.0
+                }
+                // AUTH_FAILED = server rejected vpn/vpn (field log
+                // v0.3.5 TCP opengw/JP): bad host for 7 days, below
+                // every untried server; only tried if nothing else.
+                if (nowMs - m.lastAuthFailMs < 7L * 24 * 3600 * 1000 &&
+                    m.lastAuthFailMs > m.lastOkMs
+                ) {
+                    rank += 20_000.0
                 }
             }
             if (preferTcp) {
@@ -1162,8 +1211,12 @@ class WallWebVpnService : VpnService() {
             if (stale(generation)) break
             val remaining = deadline - System.currentTimeMillis()
             if (remaining < MIN_ROUTE_BUDGET_MS) break
-            val perServerMs = (remaining / (attempts.size - index))
-                .coerceIn(MIN_ROUTE_BUDGET_MS, OPENVPN_PER_SERVER_MS)
+            // AUTH_FAILED returns in ~2 s, so fast-skip through many
+            // servers; a silent UDP server is capped at 12 s. Budget
+            // is NOT divided by attempts left (that starved TCP
+            // attempts to ~10 s in the v0.3.5 log).
+            val cap = if (server.usesUdp) 12_000L else OPENVPN_PER_SERVER_MS
+            val perServerMs = remaining.coerceIn(MIN_ROUTE_BUDGET_MS, cap)
             DiagLog.log(
                 "openvpn trying server",
                 "host=${server.hostName} country=${server.countryShort} " +
@@ -1225,8 +1278,18 @@ class WallWebVpnService : VpnService() {
                         "coreConnected=${openVpnRoute.isConnected}",
                 )
             }
-            Prefs.recordVpnGateResult(server.hostName, server.usesUdp, ok = false)
-            openVpnRoute.stop(waitMs = 3_000)
+            val authFailed = openVpnRoute.lastEvent == "AUTH_FAILED"
+            if (authFailed) {
+                DiagLog.log(
+                    "openvpn auth failed, skipping host",
+                    "host=${server.hostName} udp=${server.usesUdp}",
+                )
+            }
+            Prefs.recordVpnGateResult(
+                server.hostName, server.usesUdp, ok = false,
+                authFailed = authFailed,
+            )
+            openVpnRoute.stop(waitMs = 1_500)
         }
         return ProbeResult(
             candidate, success = false,
@@ -1734,7 +1797,8 @@ class WallWebVpnService : VpnService() {
                 stage = ConnectStage.NONE,
                 attemptMethodRes = null,
                 exitCountry = winner.exitCountry ?: it.exitCountry,
-                noticeRes = R.string.notice_quality_switched,
+                noticeRes = R.string.notice_switched_to,
+                noticeArgRes = winner.candidate.plainNameRes,
             )
         }
     }
@@ -1785,6 +1849,7 @@ class WallWebVpnService : VpnService() {
     // ------------------------------------------------------------- stop
 
     private fun stopTunnel(userInitiated: Boolean) {
+        if (userInitiated) userStopped.set(true)
         if (VpnState.state.value != ConnectionState.DISCONNECTED) {
             DiagLog.log(if (userInitiated) "disconnect tapped" else "connection stopped")
         }
@@ -1995,15 +2060,15 @@ class WallWebVpnService : VpnService() {
         private const val TUN_ADDRESS = "10.10.10.2"
         private const val TUN_ADDRESS_V6 = "fd00::2"
         private const val TUN_MTU = 1400
-        private const val MONITOR_INTERVAL_MS = 20_000L
-        private const val MONITOR_INTERVAL_BATTERY_MS = 60_000L
+        private const val MONITOR_INTERVAL_MS = 10_000L
+        private const val MONITOR_INTERVAL_BATTERY_MS = 30_000L
         private const val NETWORK_DEBOUNCE_MS = 2_500L
-        private const val SWITCH_COOLDOWN_MS = 180_000L
+        private const val SWITCH_COOLDOWN_MS = 60_000L
         private const val CHOICE_TIMEOUT_MS = 90_000L
         private const val RESTART_BUDGET_MS = 45_000L
         private const val MIN_ROUTE_BUDGET_MS = 8_000L
         private const val OPENVPN_RECONNECT_GRACE_MS = 90_000L
-        private const val OPENVPN_MAX_SERVERS = 4
+        private const val OPENVPN_MAX_SERVERS = 8
         private const val OPENVPN_PER_SERVER_MS = 15_000L
     }
 }

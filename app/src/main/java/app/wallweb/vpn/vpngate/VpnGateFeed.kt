@@ -177,7 +177,7 @@ object VpnGateFeed {
         }
 
     private fun fetchLocked(context: Context): List<VpnGateServer> {
-        val deadline = System.currentTimeMillis() + 50_000
+        val deadline = System.currentTimeMillis() + 25_000
         var lastError: Throwable? = null
         val ips = try {
             ResolverRacer.resolveA(FEED_HOST)
@@ -187,7 +187,7 @@ object VpnGateFeed {
         }
         DiagLog.log("vpngate feed fetch", "dohIps=${ips.size}")
         val attempts = mutableListOf<Pair<String, () -> String>>()
-        for (ip in ips.take(3)) {
+        for (ip in ips.take(1)) {
             attempts += "https-ip" to { fetchByIp(ip, https = true) }
         }
         // Through an already-running tunnel (Aether/Tor/ByeDPI SOCKS):
@@ -201,7 +201,7 @@ object VpnGateFeed {
         }
         attempts += "https" to { fetchPlain("https://$FEED_HOST$FEED_PATH") }
         attempts += "https-bare" to { fetchPlain("https://vpngate.net$FEED_PATH") }
-        for (ip in ips.take(2)) {
+        for (ip in ips.take(1)) {
             attempts += "http-ip" to { fetchByIp(ip, https = false) }
         }
         attempts += "http" to { fetchPlain("http://$FEED_HOST$FEED_PATH") }

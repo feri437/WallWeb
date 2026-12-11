@@ -62,7 +62,7 @@ data class Candidate(
 object Candidates {
     val masqueH3 = Candidate(
         "masque_h3", CandidateKind.MASQUE_H3, R.string.method_masque,
-        listOf("--masque", "--h3"), budgetMs = 75_000,
+        listOf("--masque", "--h3", "--ech", "auto"), budgetMs = 50_000,
     )
     val masqueH2 = Candidate(
         "masque_h2", CandidateKind.MASQUE_H2, R.string.method_masque,
@@ -82,6 +82,13 @@ object Candidates {
         listOf("--mim"), exitLoc = "!IR", budgetMs = 120_000, foreignExit = true,
         scanMode = "verified",
     )
+    /** WireGuard-in-WireGuard nested route: third foreign-exit chance
+     *  when gool (WG-in-MASQUE) and mim (MASQUE-in-MASQUE) both fail. */
+    val goolClassicForeign = Candidate(
+        "gool_classic", CandidateKind.GOOL_FOREIGN, R.string.method_foreign,
+        listOf("--gool-classic"), exitLoc = "!IR", budgetMs = 120_000,
+        foreignExit = true, scanMode = "verified",
+    )
     // NOTE: no plain-MASQUE + --exit-loc '!IR' candidate. --exit-loc only
     // filters the finished tunnel (checked before SOCKS5 serves, dropped
     // and retried internally); a plain nearest tunnel from Iran exits in
@@ -99,7 +106,7 @@ object Candidates {
      */
     val openVpnGate = Candidate(
         "openvpn_vpngate", CandidateKind.OPENVPN_VPNGATE, R.string.method_openvpn,
-        emptyList(), budgetMs = 45_000,
+        emptyList(), budgetMs = 90_000,
     )
 
     /**
@@ -118,7 +125,7 @@ object Candidates {
     )
 
     val all: List<Candidate> =
-        listOf(masqueH3, masqueH2, wireGuard, goolForeign, mimForeign, openVpnGate, tor)
+        listOf(masqueH3, masqueH2, wireGuard, goolForeign, mimForeign, goolClassicForeign, openVpnGate, tor)
 
     fun byId(id: String?): Candidate? = all.firstOrNull { it.id == id }
 
@@ -128,7 +135,7 @@ object Candidates {
             LocationKind.FOREIGN -> return when (mode) {
                 WarpMode.WIREGUARD -> listOf(goolForeign)
                 WarpMode.MASQUE -> listOf(mimForeign)
-                WarpMode.AUTO -> listOf(goolForeign, mimForeign)
+                WarpMode.AUTO -> listOf(goolForeign, mimForeign, goolClassicForeign)
             }
             // Explicit route locations ignore the WARP mode setting.
             LocationKind.VPNGATE -> return listOf(openVpnGate)
@@ -141,11 +148,10 @@ object Candidates {
             // Auto location + Auto mode: Aether routes, then OpenVPN
             // (VPN Gate), then Tor last. Manual WARP mode restricts the
             // ladder to WARP only, as before.
-            WarpMode.AUTO -> if (location == LocationKind.AUTO) {
-                listOf(masqueH3, masqueH2, wireGuard, openVpnGate, tor)
-            } else {
-                listOf(masqueH3, masqueH2, wireGuard)
-            }
+            // Auto mode never dead-ends at WARP: OpenVPN then Tor are
+            // always in the ladder (gated: only probed when faster
+            // routes fail), whatever location was picked.
+            WarpMode.AUTO -> listOf(masqueH3, masqueH2, wireGuard, openVpnGate, tor)
         }
     }
 
@@ -155,8 +161,11 @@ object Candidates {
      * locations already are the nearest routes, so no second ladder.
      */
     fun fallbackFor(location: LocationKind, mode: WarpMode): List<Candidate> =
-        if (location == LocationKind.FOREIGN) forSelection(LocationKind.WARP, mode)
-        else emptyList()
+        if (location == LocationKind.FOREIGN) {
+            // Foreign exit failed -> WARP nearest, then OpenVPN/Tor in
+            // auto mode: some working route beats a dead end.
+            forSelection(LocationKind.WARP, mode)
+        } else emptyList()
 }
 
 data class ProbeResult(
@@ -212,19 +221,19 @@ object AutoBestPolicy {
      * immediately in auto mode, so this cap is only reached when
      * everything is failing.
      */
-    const val TOTAL_BUDGET_MS: Long = 600_000
+    const val TOTAL_BUDGET_MS: Long = 900_000
 
     /**
      * Ask-after-test total cap: every method gets its full budget
      * (Aether 75+75+60 + OpenVPN 45 + Tor 150 = 405 s) plus winner
      * restart. Only reached when the user opted into testing everything.
      */
-    const val ASK_TOTAL_BUDGET_MS: Long = 750_000
+    const val ASK_TOTAL_BUDGET_MS: Long = 1_050_000
 
     /**
      * Outside-Iran primary window: nested routes (120 s each, verified
      * scan) must prove a foreign exit within this long, then the
      * WARP-nearest fallback takes over with its own full budgets.
      */
-    const val FOREIGN_PRIMARY_BUDGET_MS: Long = 250_000
+    const val FOREIGN_PRIMARY_BUDGET_MS: Long = 380_000
 }

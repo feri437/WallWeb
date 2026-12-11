@@ -42,6 +42,8 @@ data class ConnectionInfo(
     val attemptTotal: Int = 0,
     /** Plain notice that stays visible (e.g. fell back to WARP nearest). */
     val noticeRes: Int? = null,
+    /** Optional string-resource argument for [noticeRes] (method name). */
+    val noticeArgRes: Int? = null,
     val exitCountry: String? = null,
     /** True when connected in lightweight DNS-only mode (no full tunnel). */
     val dnsOnly: Boolean = false,
@@ -71,7 +73,7 @@ object VpnState {
                 attemptMethodRes = null, attemptIndex = 0, attemptTotal = 0,
                 exitCountry = null, dnsOnly = false, dnsServiceName = null,
                 awaitingChoice = false, torBootstrapPct = null,
-                noticeRes = null, probeResults = emptyList(),
+                noticeRes = null, noticeArgRes = null, probeResults = emptyList(),
             )
         }
     }

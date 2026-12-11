@@ -368,3 +368,48 @@ assets/geoip + assets/vpngate-seed.csv verified in APK;
 sim_test ALL PASS. Phone-only: OpenVPN stays connected ≥2 min
 with correct exit country, Tor ping in hundreds of ms, Auto
 connect + Telegram, feed fetch count in log.
+
+## v0.3.6 — connection-reliability release (2026-12-11 late)
+
+Farham: «حس میکنم درست حسابی وصل نمیشه یا قطع خودکار و وصل شدن به
+پروتکل دیگه ای نداره» + «رو همه پروتکلا کار کن». Field evidence:
+v0.3.5 log — OpenVPN TCP servers AUTH_FAILED in ~2 s (opengw RO,
+vpn551324053 JP), UDP US timeouts, only 4 attempts then dead end;
+h3 turbo scan never finds a candidate on SamanTel while h2 connects
+in 6–33 s; webtunnel stalls at bootstrap 50/73%, obfs4 100% twice.
+
+1. **Auto-failover/reconnect that finishes the job**: monitor
+   20 s → 10 s (battery 30 s), switch cooldown 180 s → 60 s;
+   scheduleReconnect now retries the full memory-ranked ladder with
+   backoff 0.4/5/15/30/60/120 s (state stays CONNECTING, notice
+   visible, user Disconnect cancels via userStopped flag) instead of
+   one attempt then disconnected. Switch success notice names the
+   method: «روش رو خودکار عوض کردم: وایرگارد» (notice_switched_to).
+   Auto ladders never dead-end at WARP: WARP/Auto locations include
+   OpenVPN → Tor (gated); Foreign fallback = WARP → OpenVPN → Tor.
+2. **OpenVPN AUTH_FAILED**: prepareConfig normalized — every
+   commented/active auth-user-pass stripped, exactly one active
+   directive inserted before <ca>, CRLF→LF (creds vpn/vpn already
+   passed to core; seed/feed configs structurally identical TCP/UDP,
+   so remaining AUTH_FAILED is server-side rejection). Attempts
+   4 → 8 servers, route budget 45 s → 90 s, per-server budget no
+   longer divided by attempts left, AUTH_FAILED fast-skip (~2 s)
+   and host remembered bad for 7 days (rank +20000), proven servers
+   rank stronger (−3000), UDP cap 12 s. Feed: seed/cache primary —
+   connect never blocks on fetch (background refresh), ladder
+   deadline 50 s → 25 s, https-ip attempts 3 → 1.
+3. **Per-protocol**: MASQUE h3 `--ech auto` + budget 75 s → 50 s
+   (QUIC path weak on his network; learning already demotes it);
+   gool-classic (WG-in-WG) added as third foreign-exit route,
+   foreign primary window 250 s → 380 s; Tor transport order
+   obfs4 first (webtunnel stalls in logs); WireGuard/ByeDPI/DNS
+   unchanged (WG ping 142–284 ms proven; ByeDPI 10 strategies;
+   Iranian DNS services still not hardcoded — unverified addresses).
+4. Sim tests extended (prepareConfig, reconnect loop, ladders,
+   obfs4-first): ALL PASS.
+
+APK: `dist/WallWeb.apk` = `dist/wallweb-v0.3.6-debug.apk`, v0.3.6
+code 12, minSdk 29, targetSdk 35, debug-signed, 38,719,434 B,
+MD5 `c27cb4d87da0e9605b61f0bb6b839b75`. Badging + native libs +
+assets verified. Phone-only: failover/reconnect behavior, OpenVPN
+AUTH_FAILED rate across 8 servers, gool-classic foreign exit.

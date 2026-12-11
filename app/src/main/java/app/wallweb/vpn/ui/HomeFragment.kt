@@ -405,7 +405,11 @@ class HomeFragment : Fragment() {
                         statDown.text = if (connected) formatSpeed(info.downBps) else "—"
                         statUp.text = if (connected) formatSpeed(info.upBps) else "—"
                         if (info.noticeRes != null) {
-                            noticeText.setText(info.noticeRes)
+                            noticeText.text = if (info.noticeArgRes != null) {
+                                getString(info.noticeRes, getString(info.noticeArgRes))
+                            } else {
+                                getString(info.noticeRes)
+                            }
                             noticeText.visibility = View.VISIBLE
                         } else {
                             noticeText.visibility = View.GONE

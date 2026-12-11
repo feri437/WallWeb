@@ -140,13 +140,23 @@ class OpenVpnEngine(private val host: Host) {
          * algorithms so CBC is accepted instead of stripped/rewritten.
          */
         fun prepareConfig(configText: String): String {
-            val hasAuthUserPass = configText.lineSequence().any {
-                val line = it.trim()
-                line.startsWith("auth-user-pass") &&
-                    !line.startsWith("#") && !line.startsWith(";")
-            }
-            return if (hasAuthUserPass) configText
-            else configText.trimEnd() + "\nauth-user-pass\n"
+            // Normalize (field log v0.3.5: TCP servers AUTH_FAILED in
+            // ~2 s): drop every commented/active auth-user-pass line
+            // wherever it sits, then insert exactly one active
+            // directive BEFORE the inline <ca>/<cert>/<key> blocks, so
+            // no parser position quirk can make the profile autologin
+            // and skip sending vpn/vpn. CRLF from the feed -> LF.
+            val lines = configText.replace("\r\n", "\n").lines()
+                .filterNot {
+                    it.trim().trimStart('#', ';', ' ')
+                        .startsWith("auth-user-pass")
+                }
+            val insertAt = lines.indexOfFirst {
+                it.trim().startsWith("<ca>") || it.trim().startsWith("<cert>")
+            }.let { if (it < 0) lines.size else it }
+            val out = lines.toMutableList()
+            out.add(insertAt, "auth-user-pass")
+            return out.joinToString("\n").trimEnd() + "\n"
         }
     }
 }
