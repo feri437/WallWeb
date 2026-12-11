@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">وال‌وب</string>
+    <string name="tagline">وی‌پی‌ان رایگان — بدون کانفیگ، بدون دردسر</string>
+
+    <string name="nav_home">خانه</string>
+    <string name="nav_locations">لوکیشن‌ها</string>
+    <string name="nav_settings">تنظیمات</string>
+
+    <string name="status_disconnected">قطع است</string>
+    <string name="status_connecting">در حال اتصال…</string>
+    <string name="status_connected">متصل است</string>
+    <string name="connect">اتصال</string>
+    <string name="disconnect">قطع اتصال</string>
+    <string name="selected_location">لوکیشن</string>
+    <string name="phase1_note">اسکلت فاز ۱ — هسته تونل در فاز ۲ می‌آید.</string>
+
+    <string name="loc_auto">خودکار (سریع‌ترین)</string>
+    <string name="loc_warp">WARP (نزدیک‌ترین)</string>
+    <string name="loc_auto_desc">سریع‌ترین مسیر رایگان را انتخاب می‌کند</string>
+    <string name="loc_warp_desc">اتر / MASQUE — سریع، خروجی نزدیک</string>
+    <string name="locations_note">همه مسیرها سرویس رایگان‌اند. کانفیگی برای افزودن یا وارد کردن نیست.</string>
+
+    <string name="settings_language">زبان</string>
+    <string name="language_system">پیش‌فرض سیستم</string>
+    <string name="language_fa">فارسی</string>
+    <string name="language_en">English</string>
+    <string name="settings_per_app">پروکسی هر برنامه</string>
+    <string name="settings_per_app_desc">انتخاب برنامه‌هایی که از وی‌پی‌ان رد شوند (به‌زودی)</string>
+    <string name="settings_bye_dpi">حالت ByeDPI</string>
+    <string name="settings_bye_dpi_desc">ترفندهای ضد فیلترینگ برای شبکه‌های سخت‌گیر (به‌زودی)</string>
+    <string name="settings_dns">DNS تحریم‌شکن</string>
+    <string name="settings_dns_desc">پروفایل DNS برای دور زدن تحریم‌ها (به‌زودی)</string>
+    <string name="settings_about">درباره</string>
+    <string name="about_text">وال‌وب %1$s — رایگان و متن‌باز (AGPL-3.0). فقط سرویس‌های رایگان: اتر/WARP، ByeDPI و DNS تحریم‌شکن.</string>
+    <string name="vpn_permission_denied">اجازه وی‌پی‌ان داده نشد.</string>
+    <string name="notif_channel_name">وضعیت وی‌پی‌ان</string>
+    <string name="notif_connected">وال‌وب متصل است</string>
+    <string name="stat_ping">پینگ</string>
+    <string name="stat_download">دانلود</string>
+    <string name="stat_upload">آپلود</string>
+    <string name="settings_update">به‌روزرسانی</string>
+    <string name="current_version">نسخه فعلی: %1$s</string>
+    <string name="check_update">بررسی آپدیت</string>
+    <string name="checking_update">در حال بررسی…</string>
+    <string name="up_to_date">آخرین نسخه را داری ✓</string>
+    <string name="update_available">نسخه جدید %1$s آماده است</string>
+    <string name="update_download">دانلود</string>
+    <string name="update_failed">بررسی آپدیت ممکن نشد. بعداً دوباره تلاش کن.</string>
+    <string name="loc_foreign">خارج از ایران</string>
+    <string name="loc_foreign_desc">خروجی خارجی اتر — آی‌پی غیرایرانی</string>
+    <string name="loc_psiphon">کشورهای سایفون</string>
+    <string name="loc_tor">تور</string>
+    <string name="loc_soon_desc">به‌زودی</string>
+    <string name="settings_mode">حالت اتصال</string>
+    <string name="settings_mode_desc">وارپ چطور وصل شود. خودکار اول ماسک را امتحان می‌کند، بعد وایرگارد.</string>
+    <string name="mode_auto">خودکار</string>
+    <string name="mode_wg">وایرگارد</string>
+    <string name="mode_masque">ماسک</string>
+    <string name="finding_best">در حال پیدا کردن بهترین اتصال…</string>
+    <string name="method_masque">ماسک</string>
+    <string name="method_wg">وایرگارد</string>
+    <string name="method_foreign">خروجی خارجی</string>
+    <string name="method_byedpi">ByeDPI</string>
+    <string name="current_method">روش اتصال: %1$s</string>
+</resources>
