@@ -21,7 +21,9 @@ import app.wallweb.vpn.Prefs
 import app.wallweb.vpn.R
 import app.wallweb.vpn.VpnLocation
 import app.wallweb.vpn.VpnState
+import app.wallweb.vpn.configs.ConfigCatalog
 import app.wallweb.vpn.tor.TorEngine
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import app.wallweb.vpn.vpngate.VpnGateCountry
 import app.wallweb.vpn.vpngate.VpnGateFeed
 import java.util.Locale
@@ -73,9 +75,24 @@ class LocationsFragment : Fragment() {
             statusFor = { candidateIds -> methodStatusText(candidateIds) },
             onSelect = { location ->
                 Prefs.selectedLocationId = location.id
+                // Keep Configs-tab chain toggle synced (v0.6.4).
+                when (location.kind) {
+                    LocationKind.CHAIN ->
+                        Prefs.configChainEnabled = true
+                    LocationKind.CONFIG ->
+                        Prefs.configChainEnabled = false
+                    else -> Unit
+                }
                 list.adapter?.notifyDataSetChanged()
                 updateSections(view)
                 hintAppliesNextConnect()
+                // Farham: tapping chain/config brings the
+                // countries to pick one.
+                if (location.kind == LocationKind.CHAIN ||
+                    location.kind == LocationKind.CONFIG
+                ) {
+                    showCountryPicker(view, list, location.kind)
+                }
             },
             onUnavailable = { location ->
                 if (location.kind == LocationKind.PSIPHON) showPsiphonDialog()
@@ -91,6 +108,7 @@ class LocationsFragment : Fragment() {
         )
         setupVpnGate(view, list)
         setupTorExit(view, list)
+        setupVpnBook(view, list)
         updateSections(view)
     }
 
@@ -116,6 +134,243 @@ class LocationsFragment : Fragment() {
                 view.findViewById<View>(id)?.visibility =
                     if (torVisible) View.VISIBLE else View.GONE
             }
+        val vpnBookVisible = Prefs.selectedLocationId == "vpnbook"
+        listOf(
+            R.id.vpnbook_title, R.id.vpnbook_subtitle,
+            R.id.vpnbook_list,
+        ).forEach { id ->
+            view.findViewById<View>(id)?.visibility =
+                if (vpnBookVisible) View.VISIBLE else View.GONE
+        }
+    }
+
+    /**
+     * Country picker sheet for chain/config (v0.6.4): Auto/
+     * best + grouped countries with flag, config count and
+     * best real ping (— when untested). No configs yet ->
+     * fetch first with progress; empty state is honest.
+     * Picking persists the country and selects the method.
+     */
+    private fun showCountryPicker(
+        view: View,
+        locationsList: RecyclerView,
+        kind: LocationKind,
+    ) {
+        val ctx = context ?: return
+        val chain = kind == LocationKind.CHAIN
+        val sheet = BottomSheetDialog(ctx)
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        val content = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+        }
+        content.addView(TextView(ctx).apply {
+            setText(
+                if (chain) {
+                    R.string.country_picker_chain_title
+                } else {
+                    R.string.country_picker_config_title
+                },
+            )
+            textSize = 20f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(
+                ContextCompat.getColor(ctx, R.color.ww_text),
+            )
+        })
+        val status = TextView(ctx).apply {
+            textSize = 13f
+            setTextColor(
+                ContextCompat.getColor(ctx, R.color.ww_text_dim),
+            )
+        }
+        content.addView(status)
+        val rowsContainer = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val scroll = android.widget.ScrollView(ctx).apply {
+            addView(rowsContainer)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (420 * resources.displayMetrics.density).toInt(),
+            )
+        }
+        content.addView(scroll)
+        val refresh = Button(ctx).apply {
+            setText(R.string.country_picker_refresh)
+            isAllCaps = false
+            minHeight = (48 * resources.displayMetrics.density).toInt()
+            setOnClickListener {
+                ConfigCatalog.load(ctx, forceFetch = true)
+            }
+        }
+        content.addView(refresh)
+        sheet.setContentView(content)
+
+        fun selectedCountry(): String? =
+            if (chain) Prefs.chainCountry else Prefs.configCountry
+
+        fun pick(code: String?, label: String) {
+            if (chain) {
+                Prefs.chainCountry = code
+                Prefs.configChainEnabled = true
+                Prefs.selectedLocationId = "chain"
+            } else {
+                Prefs.configCountry = code
+                Prefs.configChainEnabled = false
+                Prefs.selectedLocationId = "config"
+            }
+            locationsList.adapter?.notifyDataSetChanged()
+            updateSections(view)
+            sheet.dismiss()
+            Toast.makeText(
+                ctx,
+                getString(
+                    R.string.country_picker_selected, label,
+                ) + appliesNextConnectSuffix(),
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+
+        fun render() {
+            if (!isAdded) return
+            rowsContainer.removeAllViews()
+            val groups = ConfigCatalog.countryGroups()
+                .filter { it.code != null }
+            status.text = when {
+                ConfigCatalog.loading &&
+                    ConfigCatalog.checked.isEmpty() ->
+                    getString(R.string.country_picker_loading)
+                groups.isEmpty() ->
+                    getString(R.string.country_picker_empty)
+                else -> getString(
+                    R.string.configs_counts,
+                    ConfigCatalog.counters.alive,
+                    ConfigCatalog.counters.total -
+                        ConfigCatalog.counters.alive,
+                    groups.size,
+                )
+            }
+            refresh.isEnabled = !ConfigCatalog.loading
+            fun row(label: String, code: String?) {
+                val selected = selectedCountry() == code
+                rowsContainer.addView(TextView(ctx).apply {
+                    text = (if (selected) "✓ " else "") + label
+                    textSize = 15f
+                    minHeight =
+                        (52 * resources.displayMetrics.density).toInt()
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    setTextColor(
+                        ContextCompat.getColor(
+                            ctx,
+                            if (selected) {
+                                R.color.ww_orange
+                            } else {
+                                R.color.ww_text
+                            },
+                        ),
+                    )
+                    if (selected) {
+                        setTypeface(typeface, Typeface.BOLD)
+                    }
+                    setOnClickListener { pick(code, label) }
+                })
+            }
+            row(getString(R.string.country_picker_best), null)
+            for (group in groups) {
+                val code = group.code ?: continue
+                val name = group.name ?: Locale("", code)
+                    .getDisplayCountry(Locale.getDefault())
+                    .ifBlank { code }
+                val ping = group.bestRealPingMs?.let { "$it ms" }
+                    ?: getString(R.string.country_picker_untested)
+                row(
+                    getString(
+                        R.string.country_picker_row,
+                        VpnGateCountry.flagEmoji(code),
+                        name,
+                        group.aliveCount,
+                        ping,
+                    ),
+                    code,
+                )
+            }
+        }
+
+        val listener: () -> Unit = {
+            view.post { if (sheet.isShowing) render() }
+        }
+        ConfigCatalog.addListener(listener)
+        sheet.setOnDismissListener {
+            ConfigCatalog.removeListener(listener)
+        }
+        render()
+        sheet.show()
+        // Fetch first when we have nothing to pick from.
+        if (ConfigCatalog.checked.isEmpty() &&
+            !ConfigCatalog.loading
+        ) {
+            ConfigCatalog.load(ctx, forceFetch = false)
+        }
+    }
+
+    /** VPNBook country rows (US/CA/UK/DE/FR + best). */
+    private fun setupVpnBook(view: View, locationsList: RecyclerView) {
+        val container = view.findViewById<LinearLayout>(
+            R.id.vpnbook_list,
+        ) ?: return
+        val countries = listOf("US", "CA", "GB", "DE", "FR")
+        fun render() {
+            container.removeAllViews()
+            fun row(label: String, code: String?) {
+                val selected = Prefs.vpnBookCountry == code &&
+                    Prefs.selectedLocationId == "vpnbook"
+                container.addView(TextView(requireContext()).apply {
+                    text = (if (selected) "✓ " else "") + label
+                    textSize = 15f
+                    minHeight =
+                        (48 * resources.displayMetrics.density).toInt()
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    setTextColor(
+                        ContextCompat.getColor(
+                            requireContext(),
+                            if (selected) {
+                                R.color.ww_orange
+                            } else {
+                                R.color.ww_text
+                            },
+                        ),
+                    )
+                    if (selected) {
+                        setTypeface(typeface, Typeface.BOLD)
+                    }
+                    setOnClickListener {
+                        Prefs.vpnBookCountry = code
+                        Prefs.selectedLocationId = "vpnbook"
+                        locationsList.adapter?.notifyDataSetChanged()
+                        render()
+                        Toast.makeText(
+                            requireContext(),
+                            getString(
+                                R.string.vpnbook_selected, label,
+                            ) + appliesNextConnectSuffix(),
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                })
+            }
+            row(getString(R.string.vpnbook_best_any), null)
+            for (code in countries) {
+                val name = Locale("", code)
+                    .getDisplayCountry(Locale.getDefault())
+                    .ifBlank { code }
+                row(
+                    "${VpnGateCountry.flagEmoji(code)} $name",
+                    code,
+                )
+            }
+        }
+        render()
     }
 
     /**
@@ -408,7 +663,10 @@ class LocationsFragment : Fragment() {
             add(Row.Location(loc("warp")))
             add(Row.Header(R.string.loc_group_foreign))
             add(Row.Location(loc("foreign")))
+            add(Row.Location(loc("chain")))
+            add(Row.Location(loc("config")))
             add(Row.Location(loc("vpngate")))
+            add(Row.Location(loc("vpnbook")))
             add(Row.Location(loc("tor")))
             add(Row.Header(R.string.loc_group_light))
             add(Row.ByeDpi)

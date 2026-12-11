@@ -26,6 +26,10 @@ data class ConfigSource(
     val label: String,
     /** raw.githubusercontent path: owner/repo/branch/path */
     val repoPath: String,
+    /** Cap after REALITY/TLS-first sampling (huge bundles). */
+    val sampleCap: Int = Int.MAX_VALUE,
+    /** Only fetched when primary sources yield too little. */
+    val fallbackOnly: Boolean = false,
 )
 
 object ConfigSources {
@@ -33,11 +37,26 @@ object ConfigSources {
     private const val TAG = "ConfigSources"
     private const val CACHE_FILE = "v2ray-configs-cache.txt"
     private const val CACHE_META = "v2ray-configs-meta.txt"
-    const val MAX_CONFIGS = 300
-    private const val FETCH_TIMEOUT_MS = 7_000
+    /**
+     * Merge cap raised 300 -> 400 (v0.6.4): six sources now share
+     * the round-robin, and checking is parallel (24 TCP workers,
+     * 4 s timeout) so 400 stays bounded (~1-2 min worst case,
+     * progressive UI meanwhile); 300 starved the new sources.
+     */
+    const val MAX_CONFIGS = 400
+    private const val FETCH_TIMEOUT_MS = 5_000
+    /** Per-source attempt-chain deadline (mirrors+SOCKS+DoH-IP). */
+    private const val SOURCE_DEADLINE_MS = 28_000L
+    /** Global fetch deadline: worst case is bounded, not minutes. */
+    private const val GLOBAL_DEADLINE_MS = 45_000L
     /** Hard cap on a source body; aggregator files are ~100 KB. */
     private const val MAX_BODY_BYTES = 2 * 1024 * 1024
 
+    // Attribution (also in UI sources line): 0xRadikal (MIT),
+    // Alirewa, lagzian, morpheusadam (MIT, iran bundle sampled
+    // REALITY-first so its 3000 lines/785 KB never delay the
+    // list), Mahdi0024 (87), 0xRadikal verified pool as fallback
+    // only. Research: research-v050-configs.md (2026-12-11).
     val sources = listOf(
         ConfigSource(
             "0xRadikal",
@@ -48,8 +67,23 @@ object ConfigSources {
             "Alirewa/V2ray-Configs/main/sub1.txt",
         ),
         ConfigSource(
+            "morpheusadam",
+            "morpheusadam/v2ray-config/main/subs/bundles/iran.txt",
+            sampleCap = 300,
+        ),
+        ConfigSource(
+            "Mahdi0024",
+            "Mahdi0024/ProxyCollector/master/sub/proxies.txt",
+        ),
+        ConfigSource(
             "lagzian",
             "lagzian/SS-Collector/main/configs/subscription-all.b64",
+        ),
+        ConfigSource(
+            "0xRadikal-verified",
+            "0xRadikal/Free-v2ray-Configs/main/verified/configs_base64.txt",
+            sampleCap = 300,
+            fallbackOnly = true,
         ),
     )
 
@@ -59,6 +93,12 @@ object ConfigSources {
         val perSource: Map<String, Int>,
         val fromCache: Boolean,
         val fetchedAtMs: Long,
+        /** Lines fetched across sources (pre-parse), counters. */
+        val fetchedLines: Int = 0,
+        /** Configs parsed across sources (pre-merge), counters. */
+        val parsedTotal: Int = 0,
+        /** Per-source failure reason, honest diagnostics. */
+        val failures: Map<String, String> = emptyMap(),
     )
 
     private val fetchLock = Any()
@@ -103,10 +143,24 @@ object ConfigSources {
         }
     }
 
+    /** One source outcome: sampled configs + counters/reason. */
+    private data class SourceOutcome(
+        val source: ConfigSource,
+        val configs: List<V2RayConfig>,
+        val fetchedLines: Int,
+        val parsedTotal: Int,
+        val failure: String?,
+    )
+
     /**
-     * Fetch all sources (each: raw -> jsDelivr mirrors -> tunnel SOCKS
-     * -> DoH-IP HTTPS), merge, dedupe, cap. Blocking — IO dispatcher.
-     * Falls back to cache when every source fails.
+     * Fetch all sources IN PARALLEL (v0.6.4; sequential mirror
+     * chains took minutes worst-case) with a global deadline:
+     * each source walks raw -> jsDelivr mirrors -> tunnel SOCKS
+     * -> DoH-IP HTTPS inside its own deadline, sources race each
+     * other, and whatever arrived by the global deadline is
+     * merged. The verified pool is fallback-only: fetched only
+     * when primaries yield too little. Per-source cache fallback
+     * and the shrink guard stay. Blocking — IO dispatcher.
      */
     fun fetch(context: Context): FetchResult = synchronized(fetchLock) {
         // A fetch is a manual refresh (or stale-cache refresh):
@@ -115,33 +169,106 @@ object ConfigSources {
         val cachedResult = cached(context)
         val cachedBySource = cachedResult?.configs
             ?.groupBy { it.source } ?: emptyMap()
+        val startedAt = System.currentTimeMillis()
+        val deadline = startedAt + GLOBAL_DEADLINE_MS
+
+        fun fetchParallel(
+            wanted: List<ConfigSource>,
+        ): List<SourceOutcome> {
+            if (wanted.isEmpty()) return emptyList()
+            val pool = java.util.concurrent.Executors
+                .newFixedThreadPool(wanted.size)
+            try {
+                val futures = wanted.map { source ->
+                    source to pool.submit(
+                        java.util.concurrent.Callable {
+                            fetchSourceParsed(source, deadline)
+                        },
+                    )
+                }
+                return futures.map { (source, future) ->
+                    val remaining = deadline -
+                        System.currentTimeMillis()
+                    try {
+                        future.get(
+                            remaining.coerceAtLeast(1),
+                            java.util.concurrent.TimeUnit.MILLISECONDS,
+                        )
+                    } catch (_: Throwable) {
+                        SourceOutcome(
+                            source, emptyList(), 0, 0,
+                            "deadline",
+                        )
+                    }
+                }
+            } finally {
+                pool.shutdownNow()
+            }
+        }
+
+        var outcomes = fetchParallel(sources.filter { !it.fallbackOnly })
+        val primaryParsed = outcomes.sumOf { it.configs.size }
+        if (primaryParsed < 120 &&
+            System.currentTimeMillis() < deadline
+        ) {
+            DiagLog.log(
+                "config verified fallback pool",
+                "primaryParsed=$primaryParsed",
+            )
+            outcomes = outcomes + fetchParallel(
+                sources.filter { it.fallbackOnly },
+            )
+        }
         val perSource = linkedMapOf<String, Int>()
+        val failures = linkedMapOf<String, String>()
         val all = mutableListOf<V2RayConfig>()
-        for (source in sources) {
-            val parsed = fetchSourceParsed(source)
-            if (parsed.isNotEmpty()) {
-                perSource[source.label] = parsed.size
-                all += parsed
+        for (outcome in outcomes) {
+            val source = outcome.source
+            if (outcome.configs.isNotEmpty()) {
+                perSource[source.label] = outcome.configs.size
+                all += outcome.configs
                 DiagLog.log(
                     "config source fetched",
-                    "source=${source.label} configs=${parsed.size}",
+                    "source=${source.label} " +
+                        "configs=${outcome.configs.size} " +
+                        "lines=${outcome.fetchedLines} " +
+                        "parsed=${outcome.parsedTotal}",
                 )
             } else {
                 // Per-source fallback: one dead source must not
                 // shrink the whole set — keep its cached configs.
                 val fallback = cachedBySource[source.label].orEmpty()
                 perSource[source.label] = fallback.size
+                failures[source.label] =
+                    outcome.failure ?: "empty"
                 all += fallback
                 DiagLog.log(
                     "config source failed",
-                    "source=${source.label} cachedFallback=${fallback.size}",
+                    "source=${source.label} " +
+                        "reason=${failures[source.label]} " +
+                        "cachedFallback=${fallback.size}",
                 )
             }
         }
+        val fetchedLines = outcomes.sumOf { it.fetchedLines }
+        val parsedTotal = outcomes.sumOf { it.parsedTotal }
+        DiagLog.log(
+            "config fetch counters",
+            "fetchedLines=$fetchedLines parsed=$parsedTotal " +
+                "mergedInput=${all.size} " +
+                "elapsedMs=${System.currentTimeMillis() - startedAt} " +
+                "failures=$failures",
+        )
         if (all.isEmpty()) {
             DiagLog.log("config sources all failed, using cache")
-            return cachedResult ?: FetchResult(
-                emptyList(), perSource, fromCache = true, fetchedAtMs = 0,
+            return cachedResult?.copy(
+                fetchedLines = fetchedLines,
+                parsedTotal = parsedTotal,
+                failures = failures,
+            ) ?: FetchResult(
+                emptyList(), perSource, fromCache = true,
+                fetchedAtMs = 0, fetchedLines = fetchedLines,
+                parsedTotal = parsedTotal, failures = failures,
             )
         }
         val merged = merge(all)
@@ -155,7 +282,11 @@ object ConfigSources {
                 "merged=${merged.size} " +
                     "cached=${cachedResult.configs.size}, keeping cache",
             )
-            return cachedResult
+            return cachedResult.copy(
+                fetchedLines = fetchedLines,
+                parsedTotal = parsedTotal,
+                failures = failures,
+            )
         }
         try {
             File(context.filesDir, CACHE_FILE).writeText(
@@ -174,6 +305,9 @@ object ConfigSources {
             perSource = perSource,
             fromCache = false,
             fetchedAtMs = System.currentTimeMillis(),
+            fetchedLines = fetchedLines,
+            parsedTotal = parsedTotal,
+            failures = failures,
         )
     }
 
@@ -226,16 +360,46 @@ object ConfigSources {
     }
 
     /**
-     * Try every mirror/route for one source; a body that parses to
-     * ZERO configs (HTML error page, truncated mirror, captive
-     * portal) is a fetch failure — keep walking the chain instead
-     * of accepting it and losing the source.
+     * Try every mirror/route for one source inside [deadlineMs]
+     * (and the per-source cap); a body that parses to ZERO
+     * configs (HTML error page, truncated mirror, captive
+     * portal) is a fetch failure — keep walking the chain
+     * instead of accepting it and losing the source. Huge
+     * bundles are sampled REALITY/TLS-first to [sampleCap] so
+     * parsing/merging never delays the list.
      */
-    private fun fetchSourceParsed(source: ConfigSource): List<V2RayConfig> {
-        fun attempt(body: String?): List<V2RayConfig>? {
+    private fun fetchSourceParsed(
+        source: ConfigSource,
+        globalDeadlineMs: Long,
+    ): SourceOutcome {
+        val deadline = minOf(
+            globalDeadlineMs,
+            System.currentTimeMillis() + SOURCE_DEADLINE_MS,
+        )
+        var lastFailure = "unreachable"
+        fun attempt(body: String?): SourceOutcome? {
             if (body == null) return null
+            val lines = body.lineSequence()
+                .count { it.isNotBlank() }
             val parsed = V2RayConfigParser.parseAll(body, source.label)
-            return parsed.takeIf { it.isNotEmpty() }
+            if (parsed.isEmpty()) {
+                lastFailure = "zero-parse lines=$lines"
+                return null
+            }
+            val sampled = if (parsed.size > source.sampleCap) {
+                parsed.sortedBy {
+                    when (it.security) {
+                        "reality" -> 0
+                        "tls" -> 1
+                        else -> 2
+                    }
+                }.take(source.sampleCap)
+            } else {
+                parsed
+            }
+            return SourceOutcome(
+                source, sampled, lines, parsed.size, null,
+            )
         }
         val urls = listOf(
             "https://raw.githubusercontent.com/${source.repoPath}",
@@ -244,6 +408,7 @@ object ConfigSources {
             "https://gcore.jsdelivr.net/gh/${jsDelivrPath(source.repoPath)}",
         )
         for (url in urls) {
+            if (System.currentTimeMillis() >= deadline) break
             attempt(fetchPlain(url))?.let { return it }
         }
         // Through an already-connected tunnel (WARP/Tor/ByeDPI/Xray).
@@ -251,25 +416,28 @@ object ConfigSources {
             Config.AETHER_SOCKS_PORT, Config.TOR_SOCKS_PORT,
             Config.BYEDPI_SOCKS_PORT, Config.XRAY_SOCKS_PORT,
         )) {
+            if (System.currentTimeMillis() >= deadline) break
             attempt(fetchViaSocks(urls.first(), port))?.let { return it }
         }
         // DoH-resolved IP + SNI (Iran DNS filtering bypass, feed pattern).
         for (host in listOf("raw.githubusercontent.com", "cdn.jsdelivr.net")) {
+            if (System.currentTimeMillis() >= deadline) break
             val path = if (host.startsWith("raw")) {
                 "/${source.repoPath}"
             } else {
                 "/gh/${jsDelivrPath(source.repoPath)}"
             }
             val ips = try {
-                ResolverRacer.resolveA(host)
+                ResolverRacer.resolveA(host, timeoutMs = 5_000)
             } catch (_: Throwable) {
                 emptyList()
             }
             for (ip in ips.take(3)) {
+                if (System.currentTimeMillis() >= deadline) break
                 attempt(fetchByIp(ip, host, path))?.let { return it }
             }
         }
-        return emptyList()
+        return SourceOutcome(source, emptyList(), 0, 0, lastFailure)
     }
 
     /** owner/repo/branch/path -> owner/repo@branch/path */

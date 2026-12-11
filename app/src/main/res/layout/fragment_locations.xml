@@ -112,5 +112,32 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
         android:orientation="vertical" />
+    <!-- VPNBook country (free OpenVPN, trust label in subtitle) -->
+    <TextView
+        android:id="@+id/vpnbook_title"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="24dp"
+        android:text="@string/vpnbook_title"
+        android:textColor="@color/ww_text"
+        android:textSize="18sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/vpnbook_subtitle"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:text="@string/vpnbook_desc"
+        android:textColor="@color/ww_text_dim"
+        android:textSize="12sp" />
+
+    <LinearLayout
+        android:id="@+id/vpnbook_list"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:orientation="vertical" />
+
 </LinearLayout>
 </ScrollView>

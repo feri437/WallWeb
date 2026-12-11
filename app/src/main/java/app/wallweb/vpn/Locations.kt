@@ -3,7 +3,7 @@ package app.wallweb.vpn
 import androidx.annotation.StringRes
 
 /** Which free route a location uses under the hood. */
-enum class LocationKind { AUTO, WARP, FOREIGN, VPNGATE, TOR, PSIPHON }
+enum class LocationKind { AUTO, WARP, FOREIGN, VPNGATE, TOR, PSIPHON, CHAIN, CONFIG, VPNBOOK }
 
 /** Manual WARP transport choice from Settings. AUTO = auto-best engine. */
 enum class WarpMode { AUTO, WIREGUARD, MASQUE }
@@ -33,6 +33,13 @@ object Locations {
         VpnLocation("foreign", R.drawable.ic_globe, R.string.loc_foreign, R.string.loc_foreign_desc, LocationKind.FOREIGN),
         VpnLocation("vpngate", R.drawable.ic_globe, R.string.loc_vpngate, R.string.loc_vpngate_desc, LocationKind.VPNGATE),
         VpnLocation("tor", R.drawable.ic_shield, R.string.loc_tor, R.string.loc_tor_desc, LocationKind.TOR),
+        // First-class config methods (Farham v0.6.4): chain and
+        // direct config live in the methods list, not only as a
+        // checkbox in the Configs tab. Tapping either opens the
+        // country picker; Connect then uses that country.
+        VpnLocation("chain", R.drawable.ic_configs, R.string.loc_chain, R.string.loc_chain_desc, LocationKind.CHAIN),
+        VpnLocation("config", R.drawable.ic_configs, R.string.loc_config, R.string.loc_config_desc, LocationKind.CONFIG),
+        VpnLocation("vpnbook", R.drawable.ic_globe, R.string.loc_vpnbook, R.string.loc_vpnbook_desc, LocationKind.VPNBOOK),
         VpnLocation("psiphon", R.drawable.ic_waves, R.string.loc_psiphon, R.string.loc_psiphon_desc, LocationKind.PSIPHON, available = false),
     )
 

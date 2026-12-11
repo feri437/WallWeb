@@ -106,25 +106,98 @@ object IpInfoLookup {
 
     private const val CACHE_DIR = "ipinfo"
     private const val CACHE_TTL_MS = 7L * 24 * 60 * 60 * 1000
-    private const val TIMEOUT_MS = 8_000
+    private const val TIMEOUT_MS = 5_000
     private const val INCOMPLETE_REUSE_MS = 60L * 60 * 1000
 
-    /** Resolve a config server host to an IPv4 (DoH first, Iran-safe). */
-    fun resolveServerIp(server: String): String? {
-        if (server.matches(Regex("""\d{1,3}(\.\d{1,3}){3}"""))) return server
-        if (server.contains(":")) return server // IPv6 literal
+    /**
+     * Resolve a config server host to an IPv4, multi-path
+     * (v0.6.4 country P0): IP literal = zero DNS; persistent
+     * host cache; DoH-IP racer; DNS through an already-up
+     * tunnel SOCKS; system resolver last (filter-sink answers
+     * dropped). Dead configs still resolve/country this way.
+     */
+    fun resolveServerIp(server: String): String? =
+        resolveServerIp(null, server)
+
+    fun resolveServerIp(context: Context?, server: String): String? {
+        val host = server.trim().trim('[', ']')
+        if (host.matches(Regex("""\d{1,3}(\.\d{1,3}){3}"""))) {
+            return host // IP literal: country needs zero DNS
+        }
+        if (host.contains(":")) return host // IPv6 literal
+        context?.let { hostCacheRead(it, host) }?.let { return it.second }
+        var resolved: String? = null
         try {
-            ResolverRacer.resolveA(server).firstOrNull()?.let { return it }
+            resolved = ResolverRacer.resolveA(host, timeoutMs = 6_000)
+                .firstOrNull()
         } catch (_: Throwable) {
         }
+        if (resolved == null) {
+            // Tunnel SOCKS DNS (only ports that answer quickly).
+            for (port in listOf(
+                app.wallweb.vpn.Config.AETHER_SOCKS_PORT,
+                app.wallweb.vpn.Config.TOR_SOCKS_PORT,
+                app.wallweb.vpn.Config.BYEDPI_SOCKS_PORT,
+                app.wallweb.vpn.Config.XRAY_SOCKS_PORT,
+            )) {
+                resolved = ResolverRacer.resolveViaSocks(host, port)
+                    .firstOrNull()
+                if (resolved != null) break
+            }
+        }
+        if (resolved == null) {
+            resolved = try {
+                InetAddress.getByName(host).hostAddress
+                    ?.takeIf { ResolverRacer.isPublicIpv4(it) }
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        context?.let { hostCacheWrite(it, host, resolved) }
+        return resolved
+    }
+
+    private fun hostCacheFile(context: Context, host: String): File =
+        File(
+            File(context.filesDir, "hostip"),
+            host.lowercase().replace(Regex("[^0-9A-Za-z.-]"), "_") +
+                ".txt",
+        )
+
+    /**
+     * Cached host->IP (24 h positive, 10 min negative).
+     * Returns (hit, ip); a negative hit returns ip=null so the
+     * caller stops instead of re-racing dead hosts.
+     */
+    private fun hostCacheRead(
+        context: Context,
+        host: String,
+    ): Pair<Boolean, String?>? {
         return try {
-            // System DNS last resort; drop Iran-filter sink answers
-            // (10.10.34.x) so a hijacked reply never becomes the
-            // server IP / country.
-            InetAddress.getByName(server).hostAddress
-                ?.takeIf { ResolverRacer.isPublicIpv4(it) }
+            val file = hostCacheFile(context, host)
+            if (!file.exists()) return null
+            val parts = file.readText().trim().split("|")
+            if (parts.size != 2) return null
+            val atMs = parts[1].toLongOrNull() ?: return null
+            val age = System.currentTimeMillis() - atMs
+            val ip = parts[0].ifEmpty { null }
+            val ttl = if (ip != null) 24L * 3600 * 1000 else 600_000L
+            if (age > ttl) null else true to ip
         } catch (_: Throwable) {
             null
+        }
+    }
+
+    private fun hostCacheWrite(
+        context: Context,
+        host: String,
+        ip: String?,
+    ) {
+        try {
+            val file = hostCacheFile(context, host)
+            file.parentFile?.mkdirs()
+            file.writeText("${ip ?: ""}|${System.currentTimeMillis()}")
+        } catch (_: Throwable) {
         }
     }
 
@@ -293,13 +366,21 @@ object IpInfoLookup {
      * range; full card via [lookup] on demand). Blocking — IO.
      * Cached entries are reused and not re-queried.
      */
-    fun batchLookup(context: Context, ips: List<String>): Map<String, IpInfo> {
+    fun batchLookup(
+        context: Context,
+        ips: List<String>,
+        onProgress: (Map<String, IpInfo>) -> Unit = {},
+    ): Map<String, IpInfo> {
         val result = mutableMapOf<String, IpInfo>()
         val missing = mutableListOf<String>()
         for (ip in ips.distinct()) {
             val cachedInfo = cached(context, ip)
-            if (cachedInfo != null) result[ip] = cachedInfo else missing += ip
+            if (cachedInfo != null) result[ip] = cachedInfo
+            // A cached entry without a country still needs the
+            // providers — country is the grouping key (v0.6.4).
+            if (cachedInfo?.countryCode == null) missing += ip
         }
+        if (result.isNotEmpty()) onProgress(result.toMap())
         for (chunk in missing.chunked(100)) {
             try {
                 val body = org.json.JSONArray(chunk).toString()
@@ -372,12 +453,141 @@ object IpInfoLookup {
             } catch (t: Throwable) {
                 DiagLog.log("ip batch lookup failed", t.toString())
             }
+            // Progressive grouping: UI renders countries as each
+            // chunk lands instead of all-or-nothing (v0.6.4).
+            onProgress(result.toMap())
         }
+        // Provider fallbacks for IPs ip-api missed (v0.6.4):
+        // ip2location keyless per-IP, then RIPEstat geoloc.
+        // Country-only partials keep risk honestly unknown.
+        var stillMissing = ips.distinct()
+            .filter { result[it]?.countryCode == null }
+        if (stillMissing.isNotEmpty()) {
+            val found = parallelCountryLookup(stillMissing) { ip ->
+                val json = getJson("https://api.ip2location.io/?ip=$ip")
+                val code = json?.optString("country_code")
+                    ?.ifEmpty { null }
+                    ?.takeIf { it.length == 2 && it != "-" }
+                code?.let {
+                    it to json.optString("country_name")
+                        .ifEmpty { null }
+                }
+            }
+            mergeCountryFallback(context, result, found)
+            onProgress(result.toMap())
+            stillMissing = ips.distinct()
+                .filter { result[it]?.countryCode == null }
+        }
+        if (stillMissing.isNotEmpty()) {
+            val found = parallelCountryLookup(stillMissing) { ip ->
+                val json = getJson(
+                    "https://stat.ripe.net/data/geoloc/data.json" +
+                        "?resource=$ip&sourceapp=wallweb",
+                )
+                val locations = json?.optJSONObject("data")
+                    ?.optJSONArray("locations")
+                var pair: Pair<String, String?>? = null
+                if (locations != null) {
+                    for (i in 0 until locations.length()) {
+                        val loc = locations.optJSONObject(i)
+                            ?: continue
+                        val code = loc.optString("country")
+                            .ifEmpty { null }
+                            ?.takeIf { it.length == 2 }
+                        if (code != null) {
+                            pair = code to loc.optString("city")
+                                .ifEmpty { null }
+                            break
+                        }
+                    }
+                }
+                pair
+            }
+            mergeCountryFallback(context, result, found)
+            onProgress(result.toMap())
+        }
+        val withCountry = result.values.count { it.countryCode != null }
         DiagLog.log(
             "ip batch lookup",
-            "ips=${ips.distinct().size} resolved=${result.size}",
+            "ips=${ips.distinct().size} resolved=${result.size} " +
+                "country=$withCountry " +
+                "unknown=${ips.distinct().size - withCountry}",
         )
         return result
+    }
+
+    /** Parallel per-IP country lookup, bounded (16 workers). */
+    private fun parallelCountryLookup(
+        ips: List<String>,
+        lookup: (String) -> Pair<String, String?>?,
+    ): Map<String, Pair<String, String?>> {
+        val pool = java.util.concurrent.Executors
+            .newFixedThreadPool(16)
+        try {
+            val futures = ips.map { ip ->
+                ip to pool.submit(
+                    java.util.concurrent.Callable {
+                        try {
+                            lookup(ip)
+                        } catch (_: Throwable) {
+                            null
+                        }
+                    },
+                )
+            }
+            val out = mutableMapOf<String, Pair<String, String?>>()
+            for ((ip, future) in futures) {
+                val pair = try {
+                    future.get(
+                        12, java.util.concurrent.TimeUnit.SECONDS,
+                    )
+                } catch (_: Throwable) {
+                    null
+                }
+                if (pair != null) out[ip] = pair
+            }
+            return out
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    /** Merge country-only fallback results into [result]+cache. */
+    private fun mergeCountryFallback(
+        context: Context,
+        result: MutableMap<String, IpInfo>,
+        found: Map<String, Pair<String, String?>>,
+    ) {
+        for ((ip, pair) in found) {
+            val existing = result[ip]
+            val info = existing?.copy(
+                countryCode = pair.first,
+                countryName = existing.countryName ?: pair.second,
+            ) ?: IpInfo(
+                ip = ip,
+                countryCode = pair.first,
+                countryName = pair.second,
+                region = null,
+                city = null,
+                asn = null,
+                org = null,
+                typeBadge = "Unknown",
+                networkRange = null,
+                nativeLabel = "Unknown",
+                // No flag source: risk unknown, never fake-low.
+                riskScore = -1,
+                isProxy = false,
+                isHosting = false,
+                fetchedAtMs = System.currentTimeMillis(),
+            )
+            result[ip] = info
+            try {
+                val file = cacheFile(context, ip)
+                file.parentFile?.mkdirs()
+                file.writeText(info.toJson().toString())
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     private fun cacheFile(context: Context, ip: String): File =

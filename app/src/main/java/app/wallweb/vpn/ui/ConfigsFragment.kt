@@ -28,7 +28,8 @@ import app.wallweb.vpn.R
 import app.wallweb.vpn.VpnState
 import app.wallweb.vpn.configs.CheckedConfig
 import app.wallweb.vpn.configs.ConfigChecker
-import app.wallweb.vpn.configs.ConfigSources
+import app.wallweb.vpn.Prefs
+import app.wallweb.vpn.configs.ConfigCatalog
 import app.wallweb.vpn.configs.IpInfo
 import app.wallweb.vpn.configs.IpInfoLookup
 import app.wallweb.vpn.vpn.WallWebVpnService
@@ -55,9 +56,9 @@ import kotlinx.coroutines.withContext
  */
 class ConfigsFragment : Fragment() {
 
-    private var checked: List<CheckedConfig>
-        get() = retainedChecked
-        set(value) { retainedChecked = value }
+    /** Shared catalog (also feeds Methods picker + connect). */
+    private val checked: List<CheckedConfig>
+        get() = ConfigCatalog.checked
     private var selectedCountry: String? // null = all
         get() = retainedSelectedCountry
         set(value) { retainedSelectedCountry = value }
@@ -125,14 +126,21 @@ class ConfigsFragment : Fragment() {
             render(view)
         }
         val chainBox = view.findViewById<CheckBox>(R.id.configs_chain)
-        chainBox.isChecked = retainedChain
+        // Synced with the Methods chain/config entries (Prefs).
+        chainBox.isChecked = Prefs.configChainEnabled
         chainBox.setOnCheckedChangeListener { _, isChecked ->
-            retainedChain = isChecked
+            Prefs.configChainEnabled = isChecked
         }
-        // Retained job callbacks point at the currently visible view.
-        val refresh = { if (isAdded && this.view === view) render(view) }
+        // Catalog callbacks point at the currently visible view;
+        // progressive partials re-render grouping/chips live.
+        val refresh = {
+            view.post {
+                if (isAdded && this.view === view) render(view)
+            }
+            Unit
+        }
         myRefresh = refresh
-        retainedRefresh = refresh
+        ConfigCatalog.addListener(refresh)
         val progress = { done: Int, total: Int, isPing: Boolean ->
             view.post {
                 if (!isAdded || this.view !== view) return@post
@@ -149,22 +157,24 @@ class ConfigsFragment : Fragment() {
             Unit
         }
         myProgress = progress
-        retainedProgress = progress
+        ConfigCatalog.setProgressListener(progress)
         // Farham: auto-load ONLY the first time; afterwards the list
         // refreshes only via the Refresh button (no auto-refresh on
         // every tab entry). A retained job already running (tab
         // switch mid-load) just re-renders with its progress.
         when {
-            retainedLoadJob?.isActive == true ||
-                retainedPingJob?.isActive == true -> render(view)
-            retainedLoaded -> render(view)
+            ConfigCatalog.loading || ConfigCatalog.pinging ->
+                render(view)
+            ConfigCatalog.loaded -> render(view)
             else -> load(forceFetch = false, fromUser = false)
         }
     }
 
     override fun onDestroyView() {
-        if (retainedRefresh === myRefresh) retainedRefresh = null
-        if (retainedProgress === myProgress) retainedProgress = null
+        myRefresh?.let { ConfigCatalog.removeListener(it) }
+        if (myProgress != null) {
+            ConfigCatalog.setProgressListener(null)
+        }
         myRefresh = null
         myProgress = null
         adapter = null
@@ -180,121 +190,26 @@ class ConfigsFragment : Fragment() {
 
     private fun load(forceFetch: Boolean, fromUser: Boolean) {
         val app = context?.applicationContext ?: appContext ?: return
-        if (retainedLoadJob?.isActive == true ||
-            retainedPingJob?.isActive == true
-        ) {
-            // Refresh during a load/real-ping: never run two batches
-            // against the same list at once.
-            if (fromUser) {
-                Toast.makeText(app, R.string.configs_busy, Toast.LENGTH_SHORT)
-                    .show()
-            }
-            view?.let { render(it) }
-            return
-        }
-        view?.findViewById<TextView>(R.id.configs_status)
-            ?.setText(R.string.configs_loading)
-        retainedLoadJob = retainedScope.launch {
-            try {
-                val result = withContext(Dispatchers.IO) {
-                    val cached = if (forceFetch) null else ConfigSources.cached(app)
-                    val fresh = if (cached != null &&
-                        ConfigSources.cacheAgeMs(app) < 3 * 60 * 60 * 1000L
-                    ) {
-                        cached
-                    } else {
-                        ConfigSources.fetch(app)
-                    }
-                    if (fresh.configs.isEmpty()) {
-                        emptyList<CheckedConfig>()
-                    } else {
-                        val checkedList = ConfigChecker.checkAll(fresh.configs) {
-                                done, total ->
-                            retainedProgress?.invoke(done, total, false)
-                        }
-                        // Country/type/risk for every resolved server
-                        // (batch, cached) — dead ones too, so country
-                        // grouping/filter works with show-dead on.
-                        val aliveIps = checkedList.mapNotNull { it.serverIp }
-                        val infos = if (aliveIps.isEmpty()) {
-                            emptyMap()
-                        } else {
-                            IpInfoLookup.batchLookup(app, aliveIps)
-                        }
-                        checkedList.map { item ->
-                            item.copy(
-                                ipInfo = item.serverIp?.let { infos[it] },
-                            )
-                        }
-                    }
-                }
-                if (result.isNotEmpty()) {
-                    checked = result
-                    retainedLoaded = true
-                } else if (checked.isEmpty()) {
-                    // Empty/failed first load must NOT latch: the next
-                    // tab entry auto-retries instead of showing an
-                    // empty list forever.
-                    retainedLoaded = false
-                }
-                // Empty refresh with an existing list keeps the old
-                // list (and the latch) rather than wiping it.
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                CrashLog.record("configs load", t)
-                if (checked.isEmpty()) retainedLoaded = false
-            } finally {
-                retainedLoadJob = null
-                retainedRefresh?.invoke()
-            }
+        val started = ConfigCatalog.load(app, forceFetch)
+        if (!started && fromUser) {
+            Toast.makeText(app, R.string.configs_busy, Toast.LENGTH_SHORT)
+                .show()
         }
         view?.let { render(it) }
     }
 
     /**
      * v2rayNG-style real ping for every alive config (Farham
-     * order): one Xray batch instance, timed HTTPS through each
-     * config, no TUN needed. Results sort the list; failures are
-     * marked on the card.
+     * order) via the shared catalog, so the Methods picker
+     * sees the same best-real-ping order.
      */
     private fun realPingAll(view: View) {
         val app = context?.applicationContext ?: appContext ?: return
-        if (retainedPingJob?.isActive == true ||
-            retainedLoadJob?.isActive == true
-        ) {
+        if (checked.none { it.alive }) return
+        val started = ConfigCatalog.realPingAll(app)
+        if (!started) {
             Toast.makeText(app, R.string.configs_busy, Toast.LENGTH_SHORT)
                 .show()
-            return
-        }
-        val alive = checked.filter { it.alive }
-        if (alive.isEmpty()) return
-        retainedPingJob = retainedScope.launch {
-            try {
-                val results = withContext(Dispatchers.IO) {
-                    ConfigChecker.realDelayBatch(app, alive) { done, total ->
-                        retainedProgress?.invoke(done, total, true)
-                    }
-                }
-                checked = checked.map { item ->
-                    if (item.config.dedupeKey in results) {
-                        val delay = results[item.config.dedupeKey]
-                        item.copy(
-                            realDelayMs = delay,
-                            realDelayFailed = delay == null,
-                        )
-                    } else {
-                        item
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                CrashLog.record("configs real ping", t)
-            } finally {
-                retainedPingJob = null
-                retainedRefresh?.invoke()
-            }
         }
         render(view)
     }
@@ -302,8 +217,8 @@ class ConfigsFragment : Fragment() {
     private fun render(view: View) {
         if (!isAdded) return
         val status = view.findViewById<TextView>(R.id.configs_status)
-        val loading = retainedLoadJob?.isActive == true
-        val pinging = retainedPingJob?.isActive == true
+        val loading = ConfigCatalog.loading
+        val pinging = ConfigCatalog.pinging
         view.findViewById<Button>(R.id.configs_refresh).isEnabled =
             !loading && !pinging
         view.findViewById<Button>(R.id.configs_real_ping).isEnabled =
@@ -321,8 +236,9 @@ class ConfigsFragment : Fragment() {
             loading || pinging -> status.text
             checked.isEmpty() -> getString(R.string.configs_empty)
             else -> getString(
-                R.string.configs_counts,
+                R.string.configs_counter_line,
                 alive, checked.size - alive, countries,
+                checked.count { it.countryCode == null },
             )
         }
         renderChips(view)
@@ -526,17 +442,7 @@ class ConfigsFragment : Fragment() {
                     ).show()
                 } else {
                     currentDelay = delay
-                    checked = checked.map {
-                        if (it.config.dedupeKey == item.config.dedupeKey) {
-                            it.copy(
-                                realDelayMs = delay,
-                                realDelayFailed = false,
-                                ipInfo = currentInfo ?: it.ipInfo,
-                            )
-                        } else {
-                            it
-                        }
-                    }
+                    ConfigCatalog.recordRealDelay(item, delay)
                     renderInfo()
                 }
             }
@@ -551,16 +457,7 @@ class ConfigsFragment : Fragment() {
                 }
                 if (!isAdded || full == null) return@launch
                 currentInfo = full
-                checked = checked.map {
-                    if (it.config.dedupeKey == item.config.dedupeKey) {
-                        it.copy(
-                            ipInfo = full,
-                            realDelayMs = currentDelay ?: it.realDelayMs,
-                        )
-                    } else {
-                        it
-                    }
-                }
+                ConfigCatalog.recordIpInfo(item, full)
                 renderInfo()
             }
         }
@@ -637,7 +534,8 @@ class ConfigsFragment : Fragment() {
                     WallWebVpnService.EXTRA_CONFIG_SOURCE, item.config.source,
                 )
                 .putExtra(
-                    WallWebVpnService.EXTRA_CONFIG_CHAIN, retainedChain,
+                    WallWebVpnService.EXTRA_CONFIG_CHAIN,
+                    Prefs.configChainEnabled,
                 )
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 ctx.startForegroundService(intent)
@@ -658,22 +556,11 @@ class ConfigsFragment : Fragment() {
     companion object {
         private const val KEY_PENDING = "pending_config_key"
 
-        // Retained across tab switches (fragment recreated per tab):
-        // first entry auto-loads, later entries render as-is; jobs
-        // keep running in a retained scope so a tab switch neither
-        // kills nor duplicates them.
-        private val retainedScope =
-            CoroutineScope(SupervisorJob() + Dispatchers.Main)
-        private var retainedChecked: List<CheckedConfig> = emptyList()
-        private var retainedLoaded = false
-        private var retainedChain = false
+        // Filter/pending state retained across tab switches;
+        // the config list itself lives in ConfigCatalog.
         private var retainedSelectedCountry: String? = null
         private var retainedShowDead = false
         private var retainedPendingConfig: CheckedConfig? = null
-        private var retainedLoadJob: Job? = null
-        private var retainedPingJob: Job? = null
-        private var retainedRefresh: (() -> Unit)? = null
-        private var retainedProgress: ((Int, Int, Boolean) -> Unit)? = null
     }
 
     private sealed class ConfigRow {
@@ -775,11 +662,22 @@ class ConfigsFragment : Fragment() {
                 )
             }
             val pingView = view.findViewById<TextView>(R.id.config_ping)
+            pingView.setBackgroundResource(R.drawable.bg_badge)
+            riskView.setBackgroundResource(R.drawable.bg_badge)
             when {
                 item.realDelayMs != null -> {
                     pingView.text = "${item.realDelayMs} ms"
                     pingView.setTextColor(
-                        ContextCompat.getColor(ctx, R.color.ww_green),
+                        ContextCompat.getColor(
+                            ctx,
+                            when {
+                                item.realDelayMs < 300 ->
+                                    R.color.ww_green
+                                item.realDelayMs < 800 ->
+                                    R.color.ww_orange
+                                else -> R.color.ww_red
+                            },
+                        ),
                     )
                 }
                 item.realDelayFailed -> {
@@ -791,7 +689,16 @@ class ConfigsFragment : Fragment() {
                 item.tcpPingMs != null -> {
                     pingView.text = "${item.tcpPingMs} ms"
                     pingView.setTextColor(
-                        ContextCompat.getColor(ctx, R.color.ww_green),
+                        ContextCompat.getColor(
+                            ctx,
+                            when {
+                                item.tcpPingMs < 300 ->
+                                    R.color.ww_green
+                                item.tcpPingMs < 800 ->
+                                    R.color.ww_orange
+                                else -> R.color.ww_red
+                            },
+                        ),
                     )
                 }
                 item.config.network == "kcp" && item.pingable -> {

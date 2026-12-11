@@ -623,6 +623,32 @@ object Prefs {
         get() = prefs.getString("tor_exit_country", null)
         set(value) = prefs.edit().putString("tor_exit_country", value).apply()
 
+    /** Proxy-chain country (ISO), null = best overall (v0.6.4). */
+    var chainCountry: String?
+        get() = prefs.getString("chain_country", null)
+        set(value) = prefs.edit().putString("chain_country", value).apply()
+
+    /** Direct config-connection country (ISO), null = best. */
+    var configCountry: String?
+        get() = prefs.getString("config_country", null)
+        set(value) = prefs.edit().putString("config_country", value).apply()
+
+    /** VPNBook country (ISO), null = best overall. */
+    var vpnBookCountry: String?
+        get() = prefs.getString("vpnbook_country", null)
+        set(value) = prefs.edit().putString("vpnbook_country", value).apply()
+
+    /**
+     * Configs-tab chain toggle, persisted and synced with the
+     * methods-list chain entry: selecting «پروکسی زنجیره‌ای»
+     * turns it on, selecting «اتصال کانفیگ» turns it off, and
+     * flipping the toggle updates the same flag (v0.6.4).
+     */
+    var configChainEnabled: Boolean
+        get() = prefs.getBoolean("config_chain_enabled", false)
+        set(value) = prefs.edit()
+            .putBoolean("config_chain_enabled", value).apply()
+
     fun forgetBest(networkKey: String) {
         prefs.edit().remove("best:$networkKey").apply()
     }

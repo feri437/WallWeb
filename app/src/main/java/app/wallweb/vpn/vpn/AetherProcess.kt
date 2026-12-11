@@ -280,6 +280,8 @@ data class TunnelProbe(
     val throughputKbps: Long = 0,
     val exitCountry: String? = null,
     val warpOn: Boolean = false,
+    /** Exit IP from the trace (diagnostics/proof), if present. */
+    val exitIp: String? = null,
 )
 
 /**
@@ -331,6 +333,7 @@ object TunnelProber {
                 latencyMs = latency,
                 exitCountry = fields["loc"],
                 warpOn = fields["warp"] == "on" || fields["warp"] == "plus",
+                exitIp = fields["ip"],
             )
         } catch (t: Throwable) {
             TunnelProbe(success = false)

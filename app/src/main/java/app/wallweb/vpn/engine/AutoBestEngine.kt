@@ -28,12 +28,24 @@ import app.wallweb.vpn.WarpMode
  * - Failover: tunnel drop or ping >800 ms for 3 samples -> next candidate.
  * - Manual Settings mode (Auto/WireGuard/MASQUE) always restricts the list.
  */
-enum class CandidateKind { MASQUE_H3, MASQUE_H2, WIREGUARD, GOOL_FOREIGN, MIM_FOREIGN, OPENVPN_VPNGATE, SSTP_VPNGATE, TOR, XRAY_CONFIG }
+enum class CandidateKind { MASQUE_H3, MASQUE_H2, WIREGUARD, GOOL_FOREIGN, MIM_FOREIGN, OPENVPN_VPNGATE, SSTP_VPNGATE, TOR, XRAY_CONFIG, XRAY_CHAIN, OPENVPN_VPNBOOK }
 
 val CandidateKind.isAether: Boolean
-    get() = this != CandidateKind.OPENVPN_VPNGATE &&
-        this != CandidateKind.SSTP_VPNGATE && this != CandidateKind.TOR &&
-        this != CandidateKind.XRAY_CONFIG
+    get() = this == CandidateKind.MASQUE_H3 ||
+        this == CandidateKind.MASQUE_H2 ||
+        this == CandidateKind.WIREGUARD ||
+        this == CandidateKind.GOOL_FOREIGN ||
+        this == CandidateKind.MIM_FOREIGN
+
+/** Xray config routes (direct + proxy chain), v0.6.4. */
+val CandidateKind.isXrayConfig: Boolean
+    get() = this == CandidateKind.XRAY_CONFIG ||
+        this == CandidateKind.XRAY_CHAIN
+
+/** OpenVPN routes that own their TUN (VPN Gate + VPNBook). */
+val CandidateKind.isOpenVpn: Boolean
+    get() = this == CandidateKind.OPENVPN_VPNGATE ||
+        this == CandidateKind.OPENVPN_VPNBOOK
 
 data class Candidate(
     val id: String,
@@ -167,8 +179,45 @@ object Candidates {
         emptyList(), budgetMs = 30_000, foreignExit = true,
     )
 
+    /**
+     * «اتصال کانفیگ» first-class method (v0.6.4): best real-ping
+     * public config of the picked country (or best overall),
+     * direct. Budget covers fetch/check/real-ping selection plus
+     * bounded connect tries; cached catalog makes it fast.
+     */
+    val configDirect = Candidate(
+        "config_direct", CandidateKind.XRAY_CONFIG, R.string.method_config_direct,
+        emptyList(), budgetMs = 240_000, foreignExit = true,
+    )
+
+    /**
+     * «پروکسی زنجیره‌ای» first-class method (v0.6.4): Aether
+     * MASQUE first hop (h2 -> h3 -> WireGuard fallback), then
+     * the picked country's best config through it via Xray
+     * dialerProxy. Exit must prove the config's country.
+     */
+    val configChain = Candidate(
+        "config_chain", CandidateKind.XRAY_CHAIN, R.string.method_config_chain,
+        emptyList(), budgetMs = 360_000, foreignExit = true,
+    )
+
+    /**
+     * VPNBook free OpenVPN servers (v0.6.4): servers + shared
+     * password + profile fetched at runtime from vpnbook.com,
+     * never bundled. Anonymous operator — UI carries the trust
+     * warning. TCP443 -> TCP80 -> UDP53 per server.
+     */
+    val vpnBook = Candidate(
+        "vpnbook", CandidateKind.OPENVPN_VPNBOOK, R.string.method_vpnbook,
+        emptyList(), budgetMs = 120_000, foreignExit = true,
+    )
+
     val all: List<Candidate> =
-        listOf(masqueH2, wireGuard, masqueH3, masqueForeign, mimForeign, goolForeign, goolClassicForeign, openVpnGate, sstpGate, tor)
+        listOf(
+            masqueH2, wireGuard, masqueH3, masqueForeign, mimForeign,
+            goolForeign, goolClassicForeign, openVpnGate, sstpGate,
+            vpnBook, tor, configDirect, configChain,
+        )
 
     fun byId(id: String?): Candidate? = all.firstOrNull { it.id == id }
 
@@ -192,15 +241,18 @@ object Candidates {
         return when (location) {
             LocationKind.FOREIGN -> when (mode) {
                 WarpMode.WIREGUARD -> listOf(
-                    goolClassicForeign, foreignOpenVpn, foreignSstp, foreignTor,
+                    goolClassicForeign, foreignOpenVpn, foreignSstp,
+                    vpnBook.copy(budgetMs = 90_000), foreignTor,
                 )
                 WarpMode.MASQUE -> listOf(
                     masqueForeign, mimForeign, goolForeign,
-                    foreignOpenVpn, foreignSstp, foreignTor,
+                    foreignOpenVpn, foreignSstp,
+                    vpnBook.copy(budgetMs = 90_000), foreignTor,
                 )
                 WarpMode.AUTO -> listOf(
                     masqueForeign, mimForeign, goolForeign,
-                    goolClassicForeign, foreignOpenVpn, foreignSstp, foreignTor,
+                    goolClassicForeign, foreignOpenVpn, foreignSstp,
+                    vpnBook.copy(budgetMs = 90_000), foreignTor,
                 )
             }
             // Explicit route locations ignore the WARP mode setting.
@@ -219,17 +271,25 @@ object Candidates {
             }
             LocationKind.AUTO -> when (mode) {
                 WarpMode.WIREGUARD -> listOf(
-                    wireGuard, openVpnGate, sstpGate, tor,
+                    wireGuard, openVpnGate, sstpGate, vpnBook, tor,
                 )
                 WarpMode.MASQUE -> listOf(
                     masqueH2, masqueH3, masqueForeign,
-                    openVpnGate, sstpGate, tor,
+                    openVpnGate, sstpGate, vpnBook, tor,
                 )
                 WarpMode.AUTO -> listOf(
                     masqueH2, wireGuard, masqueH3, masqueForeign,
-                    openVpnGate, sstpGate, tor,
+                    openVpnGate, sstpGate, vpnBook, tor,
                 )
             }
+            // Explicit config/chain/VPNBook methods: single route,
+            // country comes from the picker (Prefs), exit proof is
+            // enforced in the probe itself.
+            LocationKind.CHAIN -> listOf(configChain)
+            LocationKind.CONFIG -> listOf(configDirect)
+            LocationKind.VPNBOOK -> listOf(
+                vpnBook.copy(foreignExit = false),
+            )
             LocationKind.PSIPHON -> emptyList()
         }
     }

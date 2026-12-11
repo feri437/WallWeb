@@ -22,9 +22,12 @@ import app.wallweb.vpn.vpn.ForwarderSelfTest
 import app.wallweb.vpn.vpn.TunnelProber
 import app.wallweb.vpn.vpngate.VpnGateFeed
 import app.wallweb.vpn.configs.ConfigChecker
+import app.wallweb.vpn.configs.ConfigCatalog
 import app.wallweb.vpn.configs.ConfigSources
 import app.wallweb.vpn.configs.IpInfoLookup
 import app.wallweb.vpn.configs.XrayProcess
+import app.wallweb.vpn.dns.ResolverRacer
+import app.wallweb.vpn.vpnbook.VpnBookFeed
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -668,41 +671,37 @@ object Diagnostics {
         )
         onStep(DiagStep(R.string.diag_configs, DiagStep.Status.RUNNING))
         currentCoroutineContext().ensureActive()
-        val configResult = try {
-            ConfigSources.fetch(app)
+        val checkedLinks = try {
+            ConfigCatalog.loadBlocking(app, forceFetch = true)
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
-            DiagLog.log("diag config fetch failed", t.toString())
-            null
+            DiagLog.log("diag config load failed", t.toString())
+            emptyList()
         }
-        if (configResult == null || configResult.configs.isEmpty()) {
+        val counters = ConfigCatalog.counters
+        if (checkedLinks.isEmpty()) {
             onStep(
                 DiagStep(
                     R.string.diag_configs, DiagStep.Status.FAIL,
                     detail = app.getString(R.string.diag_configs_fail),
-                    techDetail = "perSource=${configResult?.perSource}",
+                    techDetail = counters.logLine(),
                 )
             )
         } else {
-            val checkedLinks = ConfigChecker.checkAll(configResult.configs)
-            val aliveLinks = checkedLinks.count { it.alive }
             onStep(
                 DiagStep(
                     R.string.diag_configs,
-                    if (aliveLinks > 0) {
+                    if (counters.alive > 0) {
                         DiagStep.Status.PASS
                     } else {
                         DiagStep.Status.FAIL
                     },
                     detail = app.getString(
                         R.string.diag_configs_ok,
-                        configResult.configs.size, aliveLinks,
-                    ),
-                    techDetail = "perSource=${configResult.perSource} " +
-                        "alive=$aliveLinks " +
-                        "dead=${checkedLinks.size - aliveLinks} " +
-                        "fromCache=${configResult.fromCache}",
+                        counters.total, counters.alive,
+                    ) + "\n" + counters.logLine(),
+                    techDetail = counters.logLine(),
                 )
             )
         }
@@ -732,6 +731,161 @@ object Diagnostics {
                 techDetail = "sample=8.8.8.8 type=${riskInfo?.typeBadge} " +
                     "risk=${riskInfo?.riskScore} range=${riskInfo?.networkRange}",
             )
+        )
+
+        // 8e) Endpoints stage-by-stage: DNS (DoH-IP) / TCP /
+        //     TLS handshake for the hosts the app depends on.
+        //     No false PASS: a stage that did not run is SKIP.
+        onStep(DiagStep(R.string.diag_endpoints, DiagStep.Status.RUNNING))
+        currentCoroutineContext().ensureActive()
+        val endpointHosts = listOf(
+            "raw.githubusercontent.com",
+            "www.vpnbook.com",
+            "ip-api.com",
+            "api.ip2location.io",
+            "stat.ripe.net",
+        )
+        val endpointLines = mutableListOf<String>()
+        var endpointsOk = 0
+        for (host in endpointHosts) {
+            currentCoroutineContext().ensureActive()
+            val stages = endpointStages(host)
+            val allOk = stages.all { it.second != null }
+            if (allOk) endpointsOk++
+            endpointLines += stages.joinToString(" • ") {
+                (stage, ms) ->
+                if (ms != null) {
+                    app.getString(
+                        R.string.diag_stage_ok,
+                        "$host $stage", ms.toInt(),
+                    )
+                } else {
+                    app.getString(
+                        R.string.diag_stage_fail, "$host $stage",
+                    )
+                }
+            }
+        }
+        onStep(
+            DiagStep(
+                R.string.diag_endpoints,
+                when {
+                    endpointsOk == endpointHosts.size ->
+                        DiagStep.Status.PASS
+                    endpointsOk > 0 -> DiagStep.Status.PASS
+                    else -> DiagStep.Status.FAIL
+                },
+                detail = endpointLines.joinToString("\n"),
+                techDetail = "ok=$endpointsOk/${endpointHosts.size}",
+            ),
+        )
+
+        // 8f) Chain + config method stages (v0.6.4): catalog
+        //     counters, picked country candidates, cores. A
+        //     live chain connect is not hijacked into
+        //     diagnostics; when already connected via the
+        //     method, its real exit/ping is the proof.
+        for ((titleRes, chain) in listOf(
+            R.string.diag_chain to true,
+            R.string.diag_config_method to false,
+        )) {
+            onStep(DiagStep(titleRes, DiagStep.Status.RUNNING))
+            currentCoroutineContext().ensureActive()
+            val country = if (chain) {
+                Prefs.chainCountry
+            } else {
+                Prefs.configCountry
+            }
+            val candidates = ConfigCatalog.candidatesFor(country)
+            val connectedHere = connectedNow() &&
+                VpnState.info.value.methodNameRes == if (chain) {
+                    R.string.method_config_chain
+                } else {
+                    R.string.method_config_direct
+                }
+            val counters = ConfigCatalog.counters
+            val detail = buildString {
+                appendLine(
+                    "country=${country ?: "best"} " +
+                        "candidates=${candidates.size} " +
+                        "bestRealPing=" +
+                        "${candidates.firstOrNull()?.realDelayMs ?: "—"}",
+                )
+                append(counters.logLine())
+                if (connectedHere) {
+                    append(
+                        "\nexit=${VpnState.info.value.exitCountry} " +
+                            "ping=${VpnState.info.value.pingMs}ms",
+                    )
+                }
+            }
+            onStep(
+                DiagStep(
+                    titleRes,
+                    when {
+                        connectedHere -> DiagStep.Status.PASS
+                        candidates.isNotEmpty() &&
+                            xray.binaryPresent() ->
+                            DiagStep.Status.PASS
+                        ConfigCatalog.checked.isEmpty() ->
+                            DiagStep.Status.SKIP
+                        else -> DiagStep.Status.FAIL
+                    },
+                    detail = detail,
+                    techDetail = "chain=$chain country=$country " +
+                        "xray=${xray.binaryPresent()} " +
+                        "connectedHere=$connectedHere",
+                ),
+            )
+        }
+
+        // 8g) VPNBook: page parse + profile fetch (no TUN
+        //     hijack; live connect proof happens on Connect).
+        onStep(DiagStep(R.string.diag_vpnbook, DiagStep.Status.RUNNING))
+        currentCoroutineContext().ensureActive()
+        val vpnBookData = try {
+            VpnBookFeed.fetch(app)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+        val vpnBookProfile = vpnBookData?.servers?.firstOrNull()
+            ?.let { server ->
+                try {
+                    VpnBookFeed.profile(
+                        app, server, "tcp443",
+                    )
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+        onStep(
+            DiagStep(
+                R.string.diag_vpnbook,
+                when {
+                    vpnBookData != null &&
+                        !vpnBookData.fromCache &&
+                        vpnBookProfile != null ->
+                        DiagStep.Status.PASS
+                    vpnBookData != null -> DiagStep.Status.SKIP
+                    else -> DiagStep.Status.FAIL
+                },
+                detail = if (vpnBookData != null) {
+                    app.getString(
+                        R.string.diag_vpnbook_ok,
+                        vpnBookData.servers.size,
+                        vpnBookData.servers
+                            .map { it.countryCode }
+                            .distinct().joinToString(","),
+                    )
+                } else {
+                    app.getString(R.string.diag_vpnbook_fail)
+                },
+                techDetail = "fromCache=${vpnBookData?.fromCache} " +
+                    "profile=${vpnBookProfile != null} " +
+                    "servers=${vpnBookData?.servers?.map { it.hostName }}",
+            ),
         )
 
         // 9) App traffic through the TUN forwarder (DNS + TCP as raw IP
@@ -792,6 +946,66 @@ object Diagnostics {
         }
 
         DiagLog.log("diagnostics finished")
+    }
+
+    /**
+     * DNS/TCP/TLS stage timings for one host (v0.6.4):
+     * DoH-IP resolution, TCP connect to the resolved IP,
+     * TLS handshake with real SNI. Null stage = failed;
+     * later stages are not attempted after a failure.
+     */
+    private fun endpointStages(
+        host: String,
+    ): List<Pair<String, Long?>> {
+        var started = System.currentTimeMillis()
+        val ip = try {
+            ResolverRacer
+                .resolveA(host, timeoutMs = 5_000)
+                .firstOrNull()
+        } catch (_: Throwable) {
+            null
+        }
+        val dnsMs = if (ip != null) {
+            System.currentTimeMillis() - started
+        } else {
+            null
+        }
+        if (ip == null) {
+            return listOf("DNS" to null, "TCP" to null, "TLS" to null)
+        }
+        started = System.currentTimeMillis()
+        val tcpMs = try {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress(ip, 443), 5_000)
+                System.currentTimeMillis() - started
+            }
+        } catch (_: Throwable) {
+            null
+        }
+        if (tcpMs == null) {
+            return listOf("DNS" to dnsMs, "TCP" to null, "TLS" to null)
+        }
+        started = System.currentTimeMillis()
+        val tlsMs = try {
+            val factory = javax.net.ssl.SSLSocketFactory
+                .getDefault() as javax.net.ssl.SSLSocketFactory
+            (factory.createSocket() as javax.net.ssl.SSLSocket)
+                .use { socket ->
+                    socket.connect(InetSocketAddress(ip, 443), 5_000)
+                    socket.soTimeout = 5_000
+                    socket.sslParameters =
+                        javax.net.ssl.SSLParameters().apply {
+                            serverNames = listOf(
+                                javax.net.ssl.SNIHostName(host),
+                            )
+                        }
+                    socket.startHandshake()
+                    System.currentTimeMillis() - started
+                }
+        } catch (_: Throwable) {
+            null
+        }
+        return listOf("DNS" to dnsMs, "TCP" to tcpMs, "TLS" to tlsMs)
     }
 
     private suspend fun waitForSocks(

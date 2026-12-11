@@ -289,7 +289,16 @@ class HomeFragment : Fragment() {
         fun refreshLocationRow() {
             val location = Locations.byId(Prefs.selectedLocationId)
             locationIcon.setImageResource(location.iconRes)
-            locationValue.setText(location.nameRes)
+            // Chain/config/VPNBook show the picked country so
+            // one-tap Connect is unambiguous (v0.6.4).
+            val country = when (location.id) {
+                "chain" -> Prefs.chainCountry
+                "config" -> Prefs.configCountry
+                "vpnbook" -> Prefs.vpnBookCountry
+                else -> null
+            }
+            locationValue.text = getString(location.nameRes) +
+                (exitLabel(country)?.let { " • $it" } ?: "")
         }
         refreshLocationRow()
 
@@ -302,6 +311,9 @@ class HomeFragment : Fragment() {
             // Not in Candidates.all (never in auto ladders), but a
             // remembered config win still deserves its real name.
             "xray_config" -> R.string.method_xray
+            "config_chain" -> R.string.method_config_chain
+            "config_direct" -> R.string.method_config_direct
+            "vpnbook" -> R.string.method_vpnbook
             else -> Candidates.byId(candidateId)?.plainNameRes
         }
 
@@ -361,6 +373,18 @@ class HomeFragment : Fragment() {
                 "tor" -> {
                     targetByeDpi = false
                     targetLocation = "tor"
+                }
+                "config_chain" -> {
+                    targetByeDpi = false
+                    targetLocation = "chain"
+                }
+                "config_direct" -> {
+                    targetByeDpi = false
+                    targetLocation = "config"
+                }
+                "vpnbook" -> {
+                    targetByeDpi = false
+                    targetLocation = "vpnbook"
                 }
                 "openvpn_vpngate", "sstp_vpngate" -> {
                     targetByeDpi = false

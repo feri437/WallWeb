@@ -36,6 +36,8 @@ import app.wallweb.vpn.engine.Candidate
 import app.wallweb.vpn.engine.CandidateKind
 import app.wallweb.vpn.engine.Candidates
 import app.wallweb.vpn.engine.isAether
+import app.wallweb.vpn.engine.isOpenVpn
+import app.wallweb.vpn.engine.isXrayConfig
 import app.wallweb.vpn.dns.DnsServices
 import app.wallweb.vpn.openvpn.OpenVpnRoute
 import app.wallweb.vpn.sstp.SstpRoute
@@ -45,7 +47,10 @@ import app.wallweb.vpn.byedpi.ByeDpiStrategies
 import app.wallweb.vpn.engine.ProbeResult
 import app.wallweb.vpn.tor.TorEngine
 import app.wallweb.vpn.vpngate.VpnGateFeed
+import app.wallweb.vpn.configs.CheckedConfig
+import app.wallweb.vpn.configs.ConfigCatalog
 import app.wallweb.vpn.configs.V2RayConfig
+import app.wallweb.vpn.vpnbook.VpnBookFeed
 import app.wallweb.vpn.configs.V2RayConfigParser
 import app.wallweb.vpn.configs.XrayConfigBuilder
 import app.wallweb.vpn.configs.XrayProcess
@@ -117,6 +122,12 @@ class WallWebVpnService : VpnService() {
     @Volatile private var activeConfig: V2RayConfig? = null
     /** Proxy-chain: Aether MASQUE first hop, config second (v0.6.0). */
     @Volatile private var activeConfigChain: Boolean = false
+    /** Picked country for chain/config method (null = best). */
+    @Volatile private var activeConfigCountry: String? = null
+    /** Method candidate id when config came from Methods list,
+     *  null when the user tapped one config in the tab. */
+    @Volatile private var activeConfigMethodId: String? = null
+    @Volatile private var lastVpnBookHost: String? = null
     private var tunFd: ParcelFileDescriptor? = null
     private var tun2Socks: Tun2Socks? = null
     private var dnsForwarder: DnsOnlyForwarder? = null
@@ -258,7 +269,7 @@ class WallWebVpnService : VpnService() {
 
     private fun reconnectForNetworkChange(snapshot: NetworkIdentity.Snapshot) {
         DiagLog.log("auto-reconnecting on new network", "network=${snapshot.key}")
-        if (activeConfig != null) {
+        if (activeConfig != null && activeConfigMethodId == null) {
             scheduleConfigReconnect()
             return
         }
@@ -734,6 +745,9 @@ class WallWebVpnService : VpnService() {
                         errorRes = when (location.kind) {
                             LocationKind.TOR -> R.string.error_tor_failed
                             LocationKind.VPNGATE -> R.string.error_openvpn_failed
+                            LocationKind.CHAIN -> R.string.error_chain_failed
+                            LocationKind.CONFIG -> R.string.error_config_method_failed
+                            LocationKind.VPNBOOK -> R.string.error_vpnbook_failed
                             else -> R.string.error_all_routes_failed
                         }
                     )
@@ -746,10 +760,15 @@ class WallWebVpnService : VpnService() {
             // TUN per route: OpenVPN core already established its own TUN
             // during the winner connect; Tor gets our TUN -> Tun2Socks in
             // Tor mode; Aether the usual TUN -> SOCKS5.
-            val tunOk = when (winner.candidate.kind) {
-                CandidateKind.OPENVPN_VPNGATE -> openVpnRoute.isConnected
-                CandidateKind.SSTP_VPNGATE -> sstpRoute.isConnected
-                CandidateKind.TOR -> establishTunTor()
+            val tunOk = when {
+                winner.candidate.kind.isOpenVpn ->
+                    openVpnRoute.isConnected
+                winner.candidate.kind == CandidateKind.SSTP_VPNGATE ->
+                    sstpRoute.isConnected
+                winner.candidate.kind == CandidateKind.TOR ->
+                    establishTunTor()
+                winner.candidate.kind.isXrayConfig ->
+                    establishTun(Config.XRAY_SOCKS_PORT)
                 else -> establishTun()
             }
             if (!tunOk) {
@@ -777,6 +796,11 @@ class WallWebVpnService : VpnService() {
                     noticeRes = when {
                         winner.fellBack -> R.string.notice_fell_back_nearest
                         outcome.choiceTimedOut -> R.string.notice_choice_timeout
+                        winner.candidate.kind.isXrayConfig ->
+                            R.string.notice_config_public
+                        winner.candidate.kind ==
+                            CandidateKind.OPENVPN_VPNBOOK ->
+                            R.string.notice_vpnbook_trust
                         else -> noticeRes
                     },
                     awaitingChoice = false,
@@ -791,13 +815,15 @@ class WallWebVpnService : VpnService() {
             startForegroundSafe(connected = true)
             startMonitor(candidates + fallbackCandidates)
             startStats()
-            if (winner.candidate.kind != CandidateKind.OPENVPN_VPNGATE &&
+            if (!winner.candidate.kind.isOpenVpn &&
                 winner.candidate.kind != CandidateKind.SSTP_VPNGATE) {
                 runForwarderSelfTestAsync(
-                    proxyPort = if (winner.candidate.kind == CandidateKind.TOR) {
-                        Config.TOR_SOCKS_PORT
-                    } else {
-                        Config.AETHER_SOCKS_PORT
+                    proxyPort = when {
+                        winner.candidate.kind == CandidateKind.TOR ->
+                            Config.TOR_SOCKS_PORT
+                        winner.candidate.kind.isXrayConfig ->
+                            Config.XRAY_SOCKS_PORT
+                        else -> Config.AETHER_SOCKS_PORT
                     },
                     torMode = winner.candidate.kind == CandidateKind.TOR,
                 )
@@ -1019,11 +1045,12 @@ class WallWebVpnService : VpnService() {
                         "masque_foreign", "mim", "gool", "gool_classic",
                     ) -> 45_000L
                     candidate.kind == CandidateKind.OPENVPN_VPNGATE ||
-                        candidate.kind == CandidateKind.SSTP_VPNGATE ->
+                        candidate.kind == CandidateKind.SSTP_VPNGATE ||
+                        candidate.kind == CandidateKind.OPENVPN_VPNBOOK ->
                         40_000L
                     candidate.kind == CandidateKind.TOR -> 90_000L
                     candidate.kind == CandidateKind.MASQUE_H3 -> 35_000L
-                    candidate.kind == CandidateKind.XRAY_CONFIG -> 30_000L
+                    candidate.kind.isXrayConfig -> 120_000L
                     else -> 50_000L
                 }
                 val budget = minOf(
@@ -1162,12 +1189,22 @@ class WallWebVpnService : VpnService() {
             // Still up from its probe? Aether (last probed) and Tor are
             // kept running; OpenVPN probes always disconnect, so its
             // winner reconnects here (bounded, server failover).
-            val stillUp = when (choice.candidate.kind) {
-                CandidateKind.TOR -> torProven && torEngine.isAlive
+            val stillUp = when {
+                choice.candidate.kind == CandidateKind.TOR ->
+                    torProven && torEngine.isAlive
                 // Auto probe kept it connected; ask probe disconnected.
-                CandidateKind.OPENVPN_VPNGATE -> openVpnRoute.isConnected
-                CandidateKind.SSTP_VPNGATE -> sstpRoute.isConnected
-                else -> choice.candidate.id == lastProbedId && aether.isRunning
+                choice.candidate.kind.isOpenVpn ->
+                    openVpnRoute.isConnected
+                choice.candidate.kind == CandidateKind.SSTP_VPNGATE ->
+                    sstpRoute.isConnected
+                choice.candidate.kind.isXrayConfig ->
+                    choice.candidate.id == lastProbedId &&
+                        xrayProcess.isRunning &&
+                        (choice.candidate.kind !=
+                            CandidateKind.XRAY_CHAIN ||
+                            aether.isRunning)
+                else -> choice.candidate.id == lastProbedId &&
+                    aether.isRunning
             }
             if (stillUp) {
                 stopRoutesExcept(choice.candidate)
@@ -1351,9 +1388,13 @@ class WallWebVpnService : VpnService() {
     ): ProbeResult = when (candidate.kind) {
         CandidateKind.OPENVPN_VPNGATE ->
             probeOpenVpn(candidate, budgetMs, keepConnected, generation)
+        CandidateKind.OPENVPN_VPNBOOK ->
+            probeVpnBook(candidate, budgetMs, keepConnected, generation)
         CandidateKind.SSTP_VPNGATE ->
             probeSstp(candidate, budgetMs, keepConnected, generation)
         CandidateKind.TOR -> probeTor(candidate, budgetMs, generation)
+        CandidateKind.XRAY_CONFIG, CandidateKind.XRAY_CHAIN ->
+            probeConfigMethod(candidate, budgetMs, generation)
         else -> tryCandidate(candidate, budgetMs, generation)
     }
 
@@ -2096,9 +2137,15 @@ class WallWebVpnService : VpnService() {
     private fun stopRoute(candidate: Candidate) {
         try {
             when (candidate.kind) {
-                CandidateKind.OPENVPN_VPNGATE -> openVpnRoute.stop(waitMs = 3_000)
+                CandidateKind.OPENVPN_VPNGATE,
+                CandidateKind.OPENVPN_VPNBOOK ->
+                    openVpnRoute.stop(waitMs = 3_000)
                 CandidateKind.SSTP_VPNGATE -> sstpRoute.stop()
                 CandidateKind.XRAY_CONFIG -> xrayProcess.stop()
+                CandidateKind.XRAY_CHAIN -> {
+                    xrayProcess.stop()
+                    aether.stop()
+                }
                 CandidateKind.TOR -> {
                     torEngine.stop()
                     torProven = false
@@ -2112,7 +2159,11 @@ class WallWebVpnService : VpnService() {
     /** Stop every route except [winner] (null = stop all). IO dispatcher. */
     private fun stopRoutesExcept(winner: Candidate?) {
         try {
-            if (winner?.kind?.isAether != true) aether.stop()
+            if (winner?.kind?.isAether != true &&
+                winner?.kind != CandidateKind.XRAY_CHAIN
+            ) {
+                aether.stop()
+            }
         } catch (_: Throwable) {
         }
         try {
@@ -2123,7 +2174,7 @@ class WallWebVpnService : VpnService() {
         } catch (_: Throwable) {
         }
         try {
-            if (winner?.kind != CandidateKind.OPENVPN_VPNGATE) {
+            if (winner?.kind?.isOpenVpn != true) {
                 openVpnRoute.stop(waitMs = 3_000)
             }
         } catch (_: Throwable) {
@@ -2135,7 +2186,7 @@ class WallWebVpnService : VpnService() {
         } catch (_: Throwable) {
         }
         try {
-            if (winner?.kind != CandidateKind.XRAY_CONFIG) {
+            if (winner?.kind?.isXrayConfig != true) {
                 xrayProcess.stop()
             }
         } catch (_: Throwable) {
@@ -2326,11 +2377,13 @@ class WallWebVpnService : VpnService() {
                             timeoutMs = 15_000, port = Config.TOR_SOCKS_PORT,
                             latencyAttempts = 4,
                         )
-                        CandidateKind.XRAY_CONFIG -> TunnelProber.probeOnce(
+                        CandidateKind.XRAY_CONFIG,
+                        CandidateKind.XRAY_CHAIN -> TunnelProber.probeOnce(
                             timeoutMs = if (constrained) 6_000 else 10_000,
                             port = Config.XRAY_SOCKS_PORT,
                         )
                         CandidateKind.OPENVPN_VPNGATE,
+                        CandidateKind.OPENVPN_VPNBOOK,
                         CandidateKind.SSTP_VPNGATE -> TunnelProber.probeDirect(
                             timeoutMs = if (constrained) 6_000 else 10_000,
                         )
@@ -2346,10 +2399,10 @@ class WallWebVpnService : VpnService() {
                 // OpenVPN proof must stay foreign: exit=IR means
                 // traffic escaped the tunnel (v0.3.6 routing bug) —
                 // count it as failure so failover kicks in.
-                val openVpnEscaped = activeKind ==
-                    CandidateKind.OPENVPN_VPNGATE && probe.success &&
+                val openVpnEscaped = activeKind?.isOpenVpn == true &&
+                    probe.success &&
                     probe.exitCountry.equals("IR", ignoreCase = true) &&
-                    openVpnRoute.server?.countryShort != "IR"
+                    openVpnRoute.countryShort != "IR"
                 val foreignEscaped = activeCandidate?.foreignExit == true &&
                     probe.success &&
                     probe.exitCountry.equals("IR", ignoreCase = true)
@@ -2390,10 +2443,14 @@ class WallWebVpnService : VpnService() {
                     // OpenVPN core reconnects internally; dead =
                     // thread gone, or auth/decrypt latched failed
                     // (renegotiation will not heal those).
-                    CandidateKind.OPENVPN_VPNGATE -> !openVpnRoute.isRunning ||
-                        openVpnRoute.authFailed || openVpnRoute.decryptFailed
+                    CandidateKind.OPENVPN_VPNGATE,
+                    CandidateKind.OPENVPN_VPNBOOK ->
+                        !openVpnRoute.isRunning ||
+                            openVpnRoute.authFailed ||
+                            openVpnRoute.decryptFailed
                     CandidateKind.SSTP_VPNGATE -> !sstpRoute.isRunning
-                    CandidateKind.XRAY_CONFIG -> !xrayProcess.isRunning ||
+                    CandidateKind.XRAY_CONFIG,
+                    CandidateKind.XRAY_CHAIN -> !xrayProcess.isRunning ||
                         (activeConfigChain && !aether.isRunning)
                     else -> if (activeByeDpi) byeDpi?.isRunning != true
                         else !aether.isRunning
@@ -2405,7 +2462,7 @@ class WallWebVpnService : VpnService() {
                 // switch tore everything down. Give the core up to
                 // 90 s to come back before counting it dead; probe
                 // failures during that window don't accumulate.
-                if (activeKind == CandidateKind.OPENVPN_VPNGATE &&
+                if (activeKind?.isOpenVpn == true &&
                     openVpnRoute.isReconnecting &&
                     !openVpnRoute.authFailed && !openVpnRoute.decryptFailed
                 ) {
@@ -2541,15 +2598,73 @@ class WallWebVpnService : VpnService() {
                     if (cancelled.get() || generation != connectGeneration) break
                 }
                 if (active != null &&
-                    active.kind == CandidateKind.XRAY_CONFIG
+                    active.kind == CandidateKind.OPENVPN_VPNBOOK &&
+                    tunnelDead
                 ) {
-                    // Public config died/degraded: restart the SAME
-                    // config (user picked it); notice stays plain.
                     DiagLog.log(
-                        "xray config degraded, reconnecting same config",
-                        "name=${activeConfig?.name}",
+                        "vpnbook session died, trying next servers in place",
+                        "deadHost=$lastVpnBookHost " +
+                            "lastEvent=${openVpnRoute.lastEvent}",
                     )
-                    scheduleConfigReconnect()
+                    val recovered = withContext(Dispatchers.IO) {
+                        probeVpnBook(
+                            active, active.budgetMs,
+                            keepConnected = true,
+                            generation = generation,
+                            excludeHost = lastVpnBookHost,
+                        )
+                    }
+                    if (generation != connectGeneration) break
+                    if (recovered.success && !cancelled.get()) {
+                        lastSwitchAtMs = System.currentTimeMillis()
+                        failures = 0
+                        badSamples = 0
+                        VpnState.updateInfo {
+                            it.copy(
+                                pingMs = recovered.latencyMs,
+                                exitCountry = recovered.exitCountry
+                                    ?: it.exitCountry,
+                                noticeRes = R.string.notice_quality_switched,
+                                reconnecting = false,
+                                connectedSinceMs = System.currentTimeMillis(),
+                            )
+                        }
+                        continue
+                    }
+                    if (cancelled.get() ||
+                        generation != connectGeneration
+                    ) {
+                        break
+                    }
+                }
+                if (active != null && active.kind.isXrayConfig) {
+                    if (activeConfigMethodId != null) {
+                        // Methods-list chain/config: reconnect
+                        // through the method (next best config of
+                        // the same country), not the dead one.
+                        DiagLog.log(
+                            "config method degraded, reconnecting method",
+                            "method=$activeConfigMethodId " +
+                                "country=${activeConfigCountry ?: "best"} " +
+                                "name=${activeConfig?.name}",
+                        )
+                        Prefs.recordFailure(
+                            activeNetworkKey, active.id,
+                            Prefs.selectedLocationId,
+                        )
+                        scheduleReconnect(
+                            noticeRes = R.string.notice_quality_switching,
+                            reconnectedNoticeRes = R.string.notice_quality_switched,
+                        )
+                    } else {
+                        // Tab-picked config died/degraded: restart
+                        // the SAME config (user picked it).
+                        DiagLog.log(
+                            "xray config degraded, reconnecting same config",
+                            "name=${activeConfig?.name}",
+                        )
+                        scheduleConfigReconnect()
+                    }
                     break
                 }
                 if (active != null && !active.kind.isAether) {
@@ -2872,6 +2987,558 @@ class WallWebVpnService : VpnService() {
 
     // ------------------------------------------------------- config section
 
+    // ------------------------------------------- config/chain methods
+
+    private data class ConfigTryResult(
+        val probe: TunnelProbe?,
+        val failureReasonRes: Int? = null,
+        val hopUp: Boolean = false,
+    )
+
+    private fun normalizeCountry(code: String?): String? =
+        code?.uppercase()?.let { if (it == "UK") "GB" else it }
+
+    /**
+     * Chain first hop: MASQUE h2 -> h3 -> WireGuard (v0.6.4;
+     * h2 proven on Iranian mobile, h3 sometimes, WG last).
+     * Leaves Aether running on success. IO dispatcher.
+     */
+    private suspend fun startChainFirstHop(
+        generation: Int,
+    ): ProbeResult? {
+        val hops = listOf(
+            Candidates.masqueH2 to 60_000L,
+            Candidates.masqueH3 to 45_000L,
+            Candidates.wireGuard to 60_000L,
+        )
+        for ((hopCandidate, budget) in hops) {
+            if (stale(generation)) return null
+            DiagLog.log(
+                "chain stage first-hop trying",
+                "hop=${hopCandidate.id} budget=${budget}ms",
+            )
+            val hop = tryCandidate(hopCandidate, budget, generation)
+            if (hop.success && aether.isRunning) {
+                DiagLog.log(
+                    "chain stage first-hop ok",
+                    "hop=${hopCandidate.id} ping=${hop.latencyMs}ms " +
+                        "exit=${hop.exitCountry}",
+                )
+                return hop
+            }
+            DiagLog.log(
+                "chain stage first-hop failed",
+                "hop=${hopCandidate.id} reason=${hop.failureReasonRes}",
+            )
+            aether.stop()
+        }
+        return null
+    }
+
+    /**
+     * One config connect attempt (direct or chain), proof
+     * before TUN: HTTPS through Xray SOCKS + exit country must
+     * match the expected/config country (mismatch = reject,
+     * never fake). DNS inside Xray routes via the proxy
+     * outbound (builder dns tag), so chain DNS exits at the
+     * config country too. Leaves cores running on success.
+     * IO dispatcher.
+     */
+    private suspend fun tryConfigOnce(
+        item: CheckedConfig?,
+        config: V2RayConfig,
+        chain: Boolean,
+        generation: Int,
+        expectedCountry: String?,
+        hopAlreadyUp: Boolean,
+    ): ConfigTryResult {
+        if (!xrayProcess.binaryPresent()) {
+            DiagLog.log("config stage failed", "xray binary missing")
+            return ConfigTryResult(null, R.string.probe_fail_core)
+        }
+        var hopUp = hopAlreadyUp && aether.isRunning
+        if (chain && !hopUp) {
+            val hop = startChainFirstHop(generation)
+            if (hop == null) {
+                return ConfigTryResult(
+                    null, R.string.probe_fail_chain_hop,
+                )
+            }
+            hopUp = true
+        }
+        val serverIp = item?.serverIp
+            ?: app.wallweb.vpn.configs.IpInfoLookup
+                .resolveServerIp(this, config.server)
+        DiagLog.log(
+            "config stage resolved",
+            "name=${config.name} protocol=${config.protocol} " +
+                "network=${config.network} " +
+                "security=${config.security} " +
+                "server=${config.server}:${config.port} " +
+                "serverIp=$serverIp chain=$chain " +
+                "expectedCountry=${expectedCountry ?: item?.countryCode}",
+        )
+        val json = XrayConfigBuilder.build(
+            config, Config.XRAY_SOCKS_PORT,
+            serverIpOverride = serverIp,
+            chainSocksPort = if (chain) {
+                Config.AETHER_SOCKS_PORT
+            } else {
+                null
+            },
+        )
+        if (!xrayProcess.start(json)) {
+            DiagLog.log(
+                "config stage xray-start-failed",
+                "name=${config.name} tail=${xrayProcess.logTail().takeLast(3)}",
+            )
+            return ConfigTryResult(
+                null, R.string.probe_fail_core, hopUp,
+            )
+        }
+        DiagLog.log(
+            "config stage xray-started",
+            "name=${config.name} proving through SOCKS chain=$chain",
+        )
+        val deadline = System.currentTimeMillis() + 25_000
+        var result: TunnelProbe? = null
+        while (System.currentTimeMillis() < deadline &&
+            !stale(generation)
+        ) {
+            val attempt = TunnelProber.probeOnce(
+                timeoutMs = 10_000,
+                port = Config.XRAY_SOCKS_PORT,
+                latencyAttempts = 2,
+            )
+            if (attempt.success) {
+                result = attempt
+                break
+            }
+            if (!xrayProcess.isRunning) break
+            delay(1_500)
+        }
+        if (result == null || !result.success) {
+            DiagLog.log(
+                "config stage proof failed",
+                "name=${config.name} chain=$chain " +
+                    "tail=${xrayProcess.logTail().takeLast(3)}",
+            )
+            xrayProcess.stop()
+            return ConfigTryResult(
+                null, R.string.probe_fail_timeout, hopUp,
+            )
+        }
+        if (!xrayProcess.isRunning || (chain && !aether.isRunning)) {
+            DiagLog.log(
+                "config stage proof rejected",
+                "xrayRunning=${xrayProcess.isRunning} chain=$chain",
+            )
+            xrayProcess.stop()
+            return ConfigTryResult(
+                null, R.string.probe_fail_core, hopUp,
+            )
+        }
+        // Exit proof: picked/config country must match the real
+        // exit; IR exit is never a foreign config success.
+        val expected = normalizeCountry(
+            expectedCountry ?: item?.countryCode,
+        )
+        val exit = normalizeCountry(result.exitCountry)
+        if (exit == null || exit == "IR" ||
+            (expected != null && exit != expected)
+        ) {
+            DiagLog.log(
+                "config stage exit mismatch",
+                "name=${config.name} expected=$expected " +
+                    "exit=$exit exitIp=${result.exitIp} chain=$chain",
+            )
+            xrayProcess.stop()
+            return ConfigTryResult(
+                null,
+                if (exit == "IR") {
+                    R.string.probe_fail_exit_ir
+                } else {
+                    R.string.probe_fail_exit_mismatch
+                },
+                hopUp,
+            )
+        }
+        DiagLog.log(
+            "config stage final exit ok",
+            "name=${config.name} ping=${result.latencyMs}ms " +
+                "exit=$exit exitIp=${result.exitIp} chain=$chain",
+        )
+        return ConfigTryResult(result, null, hopUp)
+    }
+
+    /**
+     * «اتصال کانفیگ» / «پروکسی زنجیره‌ای» method probe
+     * (v0.6.4): shared catalog -> picked country (or best
+     * overall) -> real-ping the untested head -> connect best
+     * first, next config of the same country on failure
+     * (bounded 5 tries / budget). Leaves the winner running.
+     * IO dispatcher.
+     */
+    private suspend fun probeConfigMethod(
+        candidate: Candidate,
+        budgetMs: Long,
+        generation: Int,
+    ): ProbeResult {
+        val startedAt = System.currentTimeMillis()
+        val deadline = startedAt + budgetMs
+        val chain = candidate.kind == CandidateKind.XRAY_CHAIN
+        val country = if (chain) {
+            Prefs.chainCountry
+        } else {
+            Prefs.configCountry
+        }
+        DiagLog.log(
+            "config method start",
+            "method=${candidate.id} chain=$chain " +
+                "country=${country ?: "best"} budget=${budgetMs}ms",
+        )
+        // Wait briefly for a UI load already in flight instead
+        // of starting a second fetch/check pipeline.
+        val waitDeadline = minOf(deadline, startedAt + 60_000)
+        while (ConfigCatalog.loading &&
+            ConfigCatalog.checked.isEmpty() &&
+            System.currentTimeMillis() < waitDeadline &&
+            !stale(generation)
+        ) {
+            delay(500)
+        }
+        if (ConfigCatalog.checked.isEmpty() && !stale(generation)) {
+            ConfigCatalog.ensureLoadedBlocking(this)
+        }
+        DiagLog.log(
+            "config method catalog",
+            ConfigCatalog.counters.logLine(),
+        )
+        var candidates = ConfigCatalog.candidatesFor(country)
+        if (candidates.isEmpty()) {
+            return ProbeResult(
+                candidate, success = false,
+                failureReasonRes = if (country != null) {
+                    R.string.probe_fail_no_country_configs
+                } else {
+                    R.string.probe_fail_no_configs
+                },
+                connectDurationMs =
+                    System.currentTimeMillis() - startedAt,
+            )
+        }
+        // Best = best REAL ping: test the untested head (top 12)
+        // when none of the head has a real result yet.
+        val head = candidates.take(12)
+        if (head.none { it.realDelayMs != null } &&
+            System.currentTimeMillis() < deadline - 30_000 &&
+            !stale(generation)
+        ) {
+            DiagLog.log(
+                "config method real-ping head",
+                "country=${country ?: "best"} testing=${head.size}",
+            )
+            ConfigCatalog.realPingBlocking(this, head)
+            candidates = ConfigCatalog.candidatesFor(country)
+        }
+        var hopUp = false
+        var lastFailure: Int? = null
+        val tries = candidates.take(5)
+        for ((index, item) in tries.withIndex()) {
+            if (stale(generation)) break
+            if (System.currentTimeMillis() >= deadline) break
+            DiagLog.log(
+                "config method trying",
+                "method=${candidate.id} attempt=${index + 1}/${tries.size} " +
+                    "name=${item.config.name} country=${item.countryCode} " +
+                    "realPing=${item.realDelayMs} tcpPing=${item.tcpPingMs}",
+            )
+            val outcome = tryConfigOnce(
+                item = item,
+                config = item.config,
+                chain = chain,
+                generation = generation,
+                expectedCountry = country,
+                hopAlreadyUp = hopUp,
+            )
+            hopUp = outcome.hopUp
+            val probe = outcome.probe
+            if (probe != null && probe.success &&
+                !stale(generation)
+            ) {
+                activeConfig = item.config
+                activeConfigChain = chain
+                activeConfigCountry = country
+                activeConfigMethodId = candidate.id
+                DiagLog.log(
+                    "config method connected",
+                    "method=${candidate.id} name=${item.config.name} " +
+                        "ping=${probe.latencyMs}ms exit=${probe.exitCountry}",
+                )
+                return ProbeResult(
+                    candidate = candidate,
+                    success = true,
+                    latencyMs = probe.latencyMs,
+                    exitCountry = probe.exitCountry,
+                    connectDurationMs =
+                        System.currentTimeMillis() - startedAt,
+                )
+            }
+            lastFailure = outcome.failureReasonRes ?: lastFailure
+            // Hop died with the config: next try rebuilds it.
+            if (chain && !aether.isRunning) hopUp = false
+        }
+        xrayProcess.stop()
+        if (chain) aether.stop()
+        DiagLog.log(
+            "config method failed",
+            "method=${candidate.id} country=${country ?: "best"} " +
+                "tries=${tries.size} reason=$lastFailure",
+        )
+        return ProbeResult(
+            candidate, success = false,
+            failureReasonRes = lastFailure
+                ?: R.string.probe_fail_timeout,
+            connectDurationMs = System.currentTimeMillis() - startedAt,
+        )
+    }
+
+    /**
+     * VPNBook probe (v0.6.4): runtime page parse (servers +
+     * shared password, never bundled), profile per
+     * server/protocol from the site endpoint, TCP443 ->
+     * TCP80 -> UDP53, foreign-exit proof with TUN counters
+     * moving and exit country matching the server country.
+     * IO dispatcher.
+     */
+    private fun probeVpnBook(
+        candidate: Candidate,
+        budgetMs: Long,
+        keepConnected: Boolean,
+        generation: Int = connectGeneration,
+        excludeHost: String? = null,
+    ): ProbeResult {
+        val startedAt = System.currentTimeMillis()
+        val deadline = startedAt + budgetMs
+        DiagLog.log(
+            "trying route ${candidate.id}",
+            "budget=${budgetMs}ms keep=$keepConnected",
+        )
+        if (!OpenVpnRoute.coreAvailable()) {
+            return ProbeResult(
+                candidate, success = false,
+                failureReasonRes = R.string.probe_fail_core,
+                connectDurationMs =
+                    System.currentTimeMillis() - startedAt,
+            )
+        }
+        val data = VpnBookFeed.fetch(this)
+        if (data == null || data.servers.isEmpty()) {
+            DiagLog.log("vpnbook no data", "page+cache empty")
+            return ProbeResult(
+                candidate, success = false,
+                failureReasonRes = R.string.probe_fail_vpnbook_page,
+                connectDurationMs =
+                    System.currentTimeMillis() - startedAt,
+            )
+        }
+        // Country pin only for the explicit VPNBook method; in
+        // Auto/Foreign ladders any foreign server may win.
+        val country = if (Prefs.selectedLocationId == "vpnbook") {
+            Prefs.vpnBookCountry
+        } else {
+            null
+        }
+        var pool = data.servers.filter {
+            it.hostName != excludeHost &&
+                (country == null ||
+                    normalizeCountry(it.countryCode) ==
+                    normalizeCountry(country))
+        }
+        if (candidate.foreignExit) {
+            pool = pool.filterNot {
+                it.countryCode.equals("IR", ignoreCase = true)
+            }
+        }
+        // Proven host first, then page order.
+        pool = pool.sortedByDescending {
+            it.hostName == lastVpnBookHost
+        }
+        DiagLog.log(
+            "vpnbook pool",
+            "servers=${pool.size} country=${country ?: "any"} " +
+                "fromCache=${data.fromCache}",
+        )
+        if (pool.isEmpty()) {
+            return ProbeResult(
+                candidate, success = false,
+                failureReasonRes = R.string.probe_fail_no_country_configs,
+                connectDurationMs =
+                    System.currentTimeMillis() - startedAt,
+            )
+        }
+        var lastFailure: Int? = null
+        for (server in pool.take(4)) {
+            for (protocol in VpnBookFeed.PROTOCOLS) {
+                if (stale(generation)) break
+                val remaining = deadline - System.currentTimeMillis()
+                if (remaining < MIN_ROUTE_BUDGET_MS) break
+                val profile = VpnBookFeed.profile(
+                    this, server, protocol,
+                )
+                if (profile == null) {
+                    lastFailure = R.string.probe_fail_vpnbook_page
+                    DiagLog.log(
+                        "vpnbook profile missing",
+                        "server=${server.hostName} protocol=$protocol",
+                    )
+                    continue
+                }
+                val perAttemptMs = remaining.coerceIn(
+                    MIN_ROUTE_BUDGET_MS, 25_000L,
+                )
+                DiagLog.log(
+                    "vpnbook trying",
+                    "server=${server.hostName} " +
+                        "country=${server.countryCode} " +
+                        "protocol=$protocol budget=${perAttemptMs}ms",
+                )
+                val connected = try {
+                    openVpnRoute.connectProfile(
+                        configText = profile,
+                        username = data.username,
+                        password = data.password,
+                        hostLabel = server.hostName,
+                        countryShort = server.countryCode,
+                        usesUdp = protocol.startsWith("udp"),
+                        timeoutMs = perAttemptMs,
+                    )
+                } catch (t: Throwable) {
+                    Log.e(TAG, "vpnbook connect threw", t)
+                    CrashLog.record("probeVpnBook", t)
+                    false
+                }
+                if (connected && !stale(generation)) {
+                    // Stability + proof, same bar as VPN Gate.
+                    val stableDeadline = minOf(
+                        deadline, System.currentTimeMillis() + 20_000,
+                    )
+                    while (!stale(generation) &&
+                        System.currentTimeMillis() < stableDeadline
+                    ) {
+                        if (openVpnRoute.authFailed ||
+                            openVpnRoute.decryptFailed ||
+                            !openVpnRoute.isRunning
+                        ) {
+                            break
+                        }
+                        if (openVpnRoute.isConnected &&
+                            System.currentTimeMillis() -
+                            openVpnRoute.lastConnectedAtMs >= 3_000
+                        ) {
+                            break
+                        }
+                        Thread.sleep(250)
+                    }
+                    val statsBefore = openVpnRoute.stats()
+                    var probe = TunnelProber.probeDirect(
+                        timeoutMs = 8_000,
+                    )
+                    fun proofValid(p: TunnelProbe): Boolean {
+                        val after = openVpnRoute.stats()
+                        val moved = (((after?.tunBytesIn ?: 0) -
+                            (statsBefore?.tunBytesIn ?: 0))
+                            .coerceAtLeast(0)) > 0 &&
+                            (((after?.tunBytesOut ?: 0) -
+                                (statsBefore?.tunBytesOut ?: 0))
+                                .coerceAtLeast(0)) > 0
+                        val exit = normalizeCountry(p.exitCountry)
+                        return p.success &&
+                            openVpnRoute.isConnected && moved &&
+                            exit != null && exit != "IR" &&
+                            exit == normalizeCountry(
+                                server.countryCode,
+                            )
+                    }
+                    var tries = 0
+                    while (!proofValid(probe) && tries < 3 &&
+                        !stale(generation) &&
+                        !openVpnRoute.authFailed &&
+                        System.currentTimeMillis() < deadline
+                    ) {
+                        Thread.sleep(1_000)
+                        probe = TunnelProber.probeDirect(
+                            timeoutMs = 8_000,
+                        )
+                        tries++
+                    }
+                    if (proofValid(probe)) {
+                        lastVpnBookHost = server.hostName
+                        DiagLog.log(
+                            "vpnbook connected",
+                            "server=${server.hostName} " +
+                                "protocol=$protocol " +
+                                "ping=${probe.latencyMs}ms " +
+                                "exit=${probe.exitCountry} " +
+                                "exitIp=${probe.exitIp}",
+                        )
+                        if (!keepConnected) {
+                            openVpnRoute.stop(waitMs = 3_000)
+                        }
+                        return ProbeResult(
+                            candidate = candidate,
+                            success = true,
+                            latencyMs = probe.latencyMs,
+                            exitCountry = probe.exitCountry,
+                            connectDurationMs =
+                                System.currentTimeMillis() - startedAt,
+                        )
+                    }
+                    lastFailure = when {
+                        probe.success && probe.exitCountry
+                            .equals("IR", ignoreCase = true) ->
+                            R.string.probe_fail_exit_ir
+                        probe.success && probe.exitCountry != null ->
+                            R.string.probe_fail_exit_mismatch
+                        openVpnRoute.authFailed ->
+                            R.string.probe_fail_vpnbook_auth
+                        else -> R.string.probe_fail_timeout
+                    }
+                    DiagLog.log(
+                        "vpnbook proof failed",
+                        "server=${server.hostName} " +
+                            "protocol=$protocol " +
+                            "exit=${probe.exitCountry} " +
+                            "auth=${openVpnRoute.authFailed}",
+                    )
+                } else if (openVpnRoute.authFailed) {
+                    // Shared password rotated: one page refetch
+                    // already happened at probe start; sinking
+                    // every server would waste the budget.
+                    lastFailure = R.string.probe_fail_vpnbook_auth
+                    DiagLog.log(
+                        "vpnbook auth failed",
+                        "server=${server.hostName} protocol=$protocol",
+                    )
+                    openVpnRoute.stop(waitMs = 1_500)
+                    return ProbeResult(
+                        candidate, success = false,
+                        failureReasonRes = lastFailure,
+                        connectDurationMs =
+                            System.currentTimeMillis() - startedAt,
+                    )
+                }
+                openVpnRoute.stop(waitMs = 1_500)
+            }
+        }
+        return ProbeResult(
+            candidate, success = false,
+            failureReasonRes = lastFailure
+                ?: R.string.probe_fail_timeout,
+            connectDurationMs = System.currentTimeMillis() - startedAt,
+        )
+    }
+
     /**
      * Connect one public V2Ray config via Xray core (config section).
      * Proof before TUN: real HTTPS through Xray SOCKS5 + exit country.
@@ -2891,12 +3558,18 @@ class WallWebVpnService : VpnService() {
         cancelled.set(false)
         activeConfig = config
         activeConfigChain = chain
+        activeConfigCountry = null
+        activeConfigMethodId = null
         VpnState.clearError()
         VpnState.set(ConnectionState.CONNECTING)
         VpnState.updateInfo {
             it.copy(
                 stage = ConnectStage.CONNECTING,
-                attemptMethodRes = R.string.method_xray,
+                attemptMethodRes = if (chain) {
+                    R.string.method_config_chain
+                } else {
+                    R.string.method_xray
+                },
                 attemptIndex = 1, attemptTotal = 1,
                 probeResults = emptyList(), awaitingChoice = false,
             )
@@ -2912,90 +3585,22 @@ class WallWebVpnService : VpnService() {
         activeNetworkLabel = snapshot.label
         connectJob = scope.launch {
             try {
-                val probe = withContext(Dispatchers.IO) {
-                    if (!xrayProcess.binaryPresent()) {
-                        return@withContext null
+                val outcome = withContext(Dispatchers.IO) {
+                    // Tab-picked config: expected country from the
+                    // catalog entry when known (exit must match).
+                    val item = ConfigCatalog.checked.firstOrNull {
+                        it.config.dedupeKey == config.dedupeKey
                     }
-                    // Proxy chain (Farham): Aether MASQUE first, then
-                    // the config dials through it — exit is the
-                    // config's location even when the config server
-                    // is unreachable/filtered directly from Iran.
-                    if (chain) {
-                        var hop = tryCandidate(
-                            Candidates.masqueH2, 75_000, generation,
-                        )
-                        if (!hop.success &&
-                            generation == connectGeneration
-                        ) {
-                            aether.stop()
-                            hop = tryCandidate(
-                                Candidates.wireGuard, 75_000, generation,
-                            )
-                        }
-                        if (!hop.success) {
-                            DiagLog.log(
-                                "config chain first hop failed",
-                                "name=${config.name}",
-                            )
-                            return@withContext null
-                        }
-                        DiagLog.log(
-                            "config chain first hop ok",
-                            "exit=${hop.exitCountry} ping=${hop.latencyMs}ms",
-                        )
-                    }
-                    val serverIp = app.wallweb.vpn.configs.IpInfoLookup
-                        .resolveServerIp(config.server)
-                    DiagLog.log(
-                        "config connect stage",
-                        "stage=resolved name=${config.name} " +
-                            "protocol=${config.protocol} " +
-                            "network=${config.network} " +
-                            "security=${config.security} " +
-                            "server=${config.server}:${config.port} " +
-                            "serverIp=$serverIp chain=$chain",
+                    tryConfigOnce(
+                        item = item,
+                        config = config,
+                        chain = chain,
+                        generation = generation,
+                        expectedCountry = null,
+                        hopAlreadyUp = false,
                     )
-                    val json = XrayConfigBuilder.build(
-                        config, Config.XRAY_SOCKS_PORT,
-                        serverIpOverride = serverIp,
-                        chainSocksPort = if (chain) {
-                            Config.AETHER_SOCKS_PORT
-                        } else {
-                            null
-                        },
-                    )
-                    if (!xrayProcess.start(json)) {
-                        DiagLog.log(
-                            "config connect stage",
-                            "stage=xray-start-failed name=${config.name}",
-                        )
-                        return@withContext null
-                    }
-                    DiagLog.log(
-                        "config connect stage",
-                        "stage=xray-started name=${config.name} " +
-                            "proving through SOCKS",
-                    )
-                    // Wait for SOCKS bind + tunnel proof, bounded 25 s.
-                    val deadline = System.currentTimeMillis() + 25_000
-                    var result: TunnelProbe? = null
-                    while (System.currentTimeMillis() < deadline &&
-                        !cancelled.get() && generation == connectGeneration
-                    ) {
-                        val attempt = TunnelProber.probeOnce(
-                            timeoutMs = 10_000,
-                            port = Config.XRAY_SOCKS_PORT,
-                            latencyAttempts = 2,
-                        )
-                        if (attempt.success) {
-                            result = attempt
-                            break
-                        }
-                        if (!xrayProcess.isRunning) break
-                        delay(1_500)
-                    }
-                    result
                 }
+                val probe = outcome.probe
                 if (cancelled.get() || generation != connectGeneration) {
                     return@launch
                 }
@@ -3038,15 +3643,24 @@ class WallWebVpnService : VpnService() {
                     stopTunnel(userInitiated = false)
                     return@launch
                 }
-                activeCandidate = Candidates.xrayConfig
+                activeCandidate = if (chain) {
+                    Candidates.configChain
+                } else {
+                    Candidates.xrayConfig
+                }
                 activeFellBack = false
                 Prefs.recordSuccess(
-                    activeNetworkKey, activeNetworkLabel, "xray_config",
+                    activeNetworkKey, activeNetworkLabel,
+                    if (chain) "config_chain" else "xray_config",
                     "configs", probe.latencyMs, 0, probe.exitCountry,
                 )
                 VpnState.updateInfo {
                     it.copy(
-                        methodNameRes = R.string.method_xray,
+                        methodNameRes = if (chain) {
+                            R.string.method_config_chain
+                        } else {
+                            R.string.method_xray
+                        },
                         pingMs = probe.latencyMs,
                         stage = ConnectStage.NONE,
                         attemptMethodRes = null,
@@ -3061,7 +3675,7 @@ class WallWebVpnService : VpnService() {
                         "ping=${probe.latencyMs}ms exit=${probe.exitCountry}",
                 )
                 startForegroundSafe(connected = true)
-                startMonitor(listOf(Candidates.xrayConfig))
+                startMonitor(listOf(activeCandidate!!))
                 startStats()
                 runForwarderSelfTestAsync(Config.XRAY_SOCKS_PORT)
             } catch (e: CancellationException) {

@@ -44,6 +44,19 @@ data class CheckedConfig(
         get() = pingable &&
             !(config.network == "kcp" && realDelayFailed)
     val countryCode: String? get() = ipInfo?.countryCode
+
+    /** Honest dead/alive reason for diagnostics (v0.6.4). */
+    val deadReason: String
+        get() = when {
+            alive && realDelayMs != null -> "alive-real-ping"
+            alive -> "alive-tcp"
+            unsupportedReason != null ->
+                "unsupported:$unsupportedReason"
+            serverIp == null -> "dns-failed"
+            realDelayFailed -> "real-ping-failed"
+            config.network == "kcp" -> "udp-untested"
+            else -> "tcp-unreachable"
+        }
 }
 
 object ConfigChecker {
@@ -61,7 +74,9 @@ object ConfigChecker {
      */
     fun checkAll(
         configs: List<V2RayConfig>,
+        context: Context? = null,
         onProgress: (Int, Int) -> Unit = { _, _ -> },
+        onPartial: (List<CheckedConfig>) -> Unit = {},
     ): List<CheckedConfig> {
         // Resolve each distinct host once, IN PARALLEL (v0.6.1):
         // v0.6.0 resolved sequentially, so ~15 dead hosts at 6-9 s
@@ -71,7 +86,7 @@ object ConfigChecker {
         val hostIps = try {
             hosts.map { host ->
                 host to resolvePool.submit(Callable {
-                    IpInfoLookup.resolveServerIp(host)
+                    IpInfoLookup.resolveServerIp(context, host)
                 })
             }.associate { (host, future) ->
                 host to try {
@@ -90,10 +105,23 @@ object ConfigChecker {
         val pool = Executors.newFixedThreadPool(PARALLEL)
         val done = AtomicInteger(0)
         try {
+            val partial = java.util.Collections
+                .synchronizedList(mutableListOf<CheckedConfig>())
             val futures = configs.map { config ->
                 pool.submit(Callable {
                     val checked = checkOne(config, hostIps[config.server])
-                    onProgress(done.incrementAndGet(), configs.size)
+                    partial += checked
+                    val doneNow = done.incrementAndGet()
+                    onProgress(doneNow, configs.size)
+                    // Progressive render: first cards/countries
+                    // appear while the rest still check.
+                    if (doneNow % 25 == 0 ||
+                        doneNow == configs.size
+                    ) {
+                        onPartial(synchronized(partial) {
+                            partial.toList()
+                        })
+                    }
                     checked
                 })
             }

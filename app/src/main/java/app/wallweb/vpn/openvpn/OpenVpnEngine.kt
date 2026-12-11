@@ -87,11 +87,13 @@ class OpenVpnEngine(private val host: Host) {
         password: String = "vpn",
         connTimeoutSec: Int = 25,
         classicProfile: Boolean = false,
+        genericProfile: Boolean = false,
     ): String? {
         val handle = handleRef.get()
         check(handle != 0L) { "nativeCreate failed" }
         return nativeConnect(
-            handle, prepareConfig(configText, classicProfile),
+            handle,
+            prepareConfig(configText, classicProfile, genericProfile),
             username, password, connTimeoutSec,
         )
     }
@@ -154,7 +156,11 @@ class OpenVpnEngine(private val host: Host) {
          * verbatim — the native side enables non-preferred data-channel
          * algorithms so CBC is accepted instead of stripped/rewritten.
          */
-        fun prepareConfig(configText: String, classicProfile: Boolean = false): String {
+        fun prepareConfig(
+            configText: String,
+            classicProfile: Boolean = false,
+            genericProfile: Boolean = false,
+        ): String {
             // Normalize. Field evidence:
             // - v0.3.5: TCP servers AUTH_FAILED (autologin profile).
             // - v0.3.6: CONNECTED then RECONNECTING 2 s later, HTTPS
@@ -193,13 +199,28 @@ class OpenVpnEngine(private val host: Host) {
                 .map { it.trim() }
                 .firstOrNull { it.startsWith("$name ") }
                 ?.substringAfter(' ')?.trim()?.takeIf { it.isNotEmpty() }
-            val strip = listOf(
-                "auth-user-pass", "persist-tun", "persist-key",
-                "resolv-retry", "redirect-gateway", "ping ",
-                "ping-restart", "keepalive", "tun-mtu", "mssfix",
-                "cipher ", "data-ciphers", "auth ", "comp-lzo",
-                "compress", "allow-compression",
-            )
+            // Generic profile (VPNBook, v0.6.4): the server's own
+            // cipher/auth/data-ciphers are correct (AES-256-GCM/
+            // SHA256) — keep them; only strip what fights the
+            // Android TUN builder. SoftEther (VPN Gate) keeps
+            // the cipher-rewriting behaviour below.
+            val strip = if (genericProfile) {
+                listOf(
+                    "auth-user-pass", "persist-tun", "persist-key",
+                    "resolv-retry", "redirect-gateway", "ping ",
+                    "ping-restart", "keepalive", "tun-mtu", "mssfix",
+                    "comp-lzo", "compress", "allow-compression",
+                    "dev ", "fast-io", "route-delay",
+                )
+            } else {
+                listOf(
+                    "auth-user-pass", "persist-tun", "persist-key",
+                    "resolv-retry", "redirect-gateway", "ping ",
+                    "ping-restart", "keepalive", "tun-mtu", "mssfix",
+                    "cipher ", "data-ciphers", "auth ", "comp-lzo",
+                    "compress", "allow-compression",
+                )
+            }
             val lines = rawLines
                 .filterNot { line ->
                     val t = line.trim().trimStart('#', ';', ' ')
@@ -211,7 +232,14 @@ class OpenVpnEngine(private val host: Host) {
             val out = lines.toMutableList()
             out.addAll(
                 insertAt,
-                if (classicProfile) {
+                if (genericProfile) {
+                    listOf(
+                        "auth-user-pass",
+                        "redirect-gateway def1",
+                        "ping 10",
+                        "ping-restart 60",
+                    )
+                } else if (classicProfile) {
                     // Classic fallback (v0.6.1): SoftEther's
                     // generated profile verbatim — AES-128-CBC +
                     // SHA1, NCP effectively off (only CBC

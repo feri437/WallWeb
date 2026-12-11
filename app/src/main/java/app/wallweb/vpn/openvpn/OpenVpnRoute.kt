@@ -105,6 +105,16 @@ class OpenVpnRoute(
     var server: VpnGateServer? = null
         private set
 
+    /** Host label of the current session (VPN Gate or VPNBook). */
+    @Volatile
+    var hostLabel: String? = null
+        private set
+
+    /** Country of the current session, when known. */
+    @Volatile
+    var countryShort: String? = null
+        private set
+
     /**
      * Start connecting to [server] on a dedicated thread and wait up to
      * [timeoutMs] for the CONNECTED event. Blocking — IO dispatcher.
@@ -118,7 +128,10 @@ class OpenVpnRoute(
     ): Boolean {
         val startedAt = System.currentTimeMillis()
         val first = connectOnce(
-            server, timeoutMs, classicProfile = forceClassic,
+            server.configText, "vpn", "vpn", server.hostName,
+            server.countryShort, server.usesUdp, timeoutMs,
+            classicProfile = forceClassic, genericProfile = false,
+            vpnGateServer = server,
         )
         if (forceClassic) return first
         if (first || !decryptFailed) return first
@@ -129,17 +142,48 @@ class OpenVpnRoute(
         val remaining = timeoutMs - (System.currentTimeMillis() - startedAt)
         DiagLog.log(
             "openvpn classic profile retry",
-            "server=${server.hostName} remaining=${remaining}ms",
+            "server=$hostLabel remaining=${remaining}ms",
         )
         return connectOnce(
-            server, remaining.coerceAtLeast(8_000), classicProfile = true,
+            server.configText, "vpn", "vpn", server.hostName,
+            server.countryShort, server.usesUdp,
+            remaining.coerceAtLeast(8_000),
+            classicProfile = true, genericProfile = false,
+            vpnGateServer = server,
         )
     }
 
+    /**
+     * Generic-profile connect (VPNBook, v0.6.4): caller supplies
+     * the .ovpn text + credentials fetched at runtime. Same
+     * latch/silent-server semantics as the VPN Gate path.
+     * Blocking — IO dispatcher.
+     */
+    fun connectProfile(
+        configText: String,
+        username: String,
+        password: String,
+        hostLabel: String,
+        countryShort: String?,
+        usesUdp: Boolean,
+        timeoutMs: Long,
+    ): Boolean = connectOnce(
+        configText, username, password, hostLabel, countryShort,
+        usesUdp, timeoutMs, classicProfile = false,
+        genericProfile = true, vpnGateServer = null,
+    )
+
     private fun connectOnce(
-        server: VpnGateServer,
+        configText: String,
+        username: String,
+        password: String,
+        hostLabel: String,
+        countryShort: String?,
+        usesUdp: Boolean,
         timeoutMs: Long,
         classicProfile: Boolean,
+        genericProfile: Boolean,
+        vpnGateServer: VpnGateServer?,
     ): Boolean {
         stop(waitMs = 3_000)
         if (thread?.isAlive == true) {
@@ -150,12 +194,14 @@ class OpenVpnRoute(
             // join the old thread once it finally exits (audit).
             DiagLog.log(
                 "openvpn start aborted",
-                "previous core thread still alive server=${server.hostName}",
+                "previous core thread still alive server=$hostLabel",
             )
             return false
         }
         val gen = generation.incrementAndGet()
-        this.server = server
+        this.server = vpnGateServer
+        this.hostLabel = hostLabel
+        this.countryShort = countryShort
         isConnected = false
         lastConnectedAtMs = 0
         disconnectedSinceMs = 0
@@ -185,7 +231,7 @@ class OpenVpnRoute(
                 }
                 DiagLog.log(
                     "openvpn event $name",
-                    "server=${server.hostName} info=$info error=$error fatal=$fatal",
+                    "server=$hostLabel info=$info error=$error fatal=$fatal",
                 )
                 Log.i(TAG, "event $name $info (error=$error fatal=$fatal)")
                 when (name) {
@@ -230,7 +276,7 @@ class OpenVpnRoute(
                             isConnected = false
                             DiagLog.log(
                                 "openvpn decrypt error",
-                                "server=${server.hostName} (data-channel cipher mismatch; skipping host)",
+                                "server=$hostLabel (data-channel cipher mismatch; skipping host)",
                             )
                         }
                         // Captured latch, inside the generation
@@ -280,9 +326,10 @@ class OpenVpnRoute(
             var error: String? = null
             try {
                 error = created.connect(
-                    server.configText, "vpn", "vpn",
+                    configText, username, password,
                     connTimeoutSec = connTimeoutSec,
                     classicProfile = classicProfile,
+                    genericProfile = genericProfile,
                 )
             } catch (t: Throwable) {
                 error = "EXCEPTION: $t"
@@ -294,7 +341,7 @@ class OpenVpnRoute(
                 }
                 DiagLog.log(
                     "openvpn connect returned",
-                    "server=${server.hostName} error=${error ?: "clean"}",
+                    "server=$hostLabel error=${error ?: "clean"}",
                 )
                 try { created.destroy() } catch (_: Throwable) {}
             }
@@ -305,7 +352,7 @@ class OpenVpnRoute(
         // 2.5 s reachability check, so CONNECTING must follow within
         // ~6 s; UDP gets ~9 s (no pre-check possible).
         val connectStartedAt = System.currentTimeMillis()
-        val silentLimitMs = if (server.usesUdp) 9_000L else 6_000L
+        val silentLimitMs = if (usesUdp) 9_000L else 6_000L
         var arrived = false
         try {
             while (true) {
@@ -322,7 +369,7 @@ class OpenVpnRoute(
                     pollTimedOut = true
                     DiagLog.log(
                         "openvpn silent server, aborting",
-                        "server=${server.hostName} udp=${server.usesUdp} " +
+                        "server=$hostLabel udp=$usesUdp " +
                             "elapsed=${elapsed}ms lastEvent=$lastEvent",
                     )
                     break

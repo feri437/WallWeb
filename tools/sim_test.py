@@ -211,7 +211,7 @@ check("reconnect backoff loop present", "backoffsMs" in svc and "auto-reconnect 
 check("monitor interval <= 10s", "MONITOR_INTERVAL_MS = 10_000L" in svc)
 check("switch notice names method", "notice_switched_to" in svc)
 eng = (ROOT / "app/src/main/java/app/wallweb/vpn/engine/AutoBestEngine.kt").read_text()
-check("auto ladder includes openvpn+sstp+tor", eng.count("openVpnGate, sstpGate, tor") >= 1)
+check("auto ladder includes openvpn+sstp+vpnbook+tor", eng.count("openVpnGate, sstpGate, vpnBook, tor") >= 1)
 check("gool-classic foreign candidate", "gool_classic" in eng)
 moat = (ROOT / "app/src/main/java/app/wallweb/vpn/tor/MoatFetcher.kt").read_text()
 check("obfs4 transport first", moat.index("IPtProxy.Obfs4") < moat.index("IPtProxy.Webtunnel"))
@@ -239,7 +239,7 @@ check("prepareConfig37: redirect-gateway, no persist-tun", True)
 check("foreign ladder h2 carriers", '"--mim", "--h2"' in eng and '"--gool", "--h2"' in eng)
 check("masque foreign allowlist candidate", "masque_foreign" in eng)
 check("foreign ladder includes openvpn+tor",
-      "goolClassicForeign, foreignOpenVpn, foreignSstp, foreignTor" in eng)
+      "goolClassicForeign," in eng and "foreignOpenVpn, foreignSstp," in eng and "vpnBook.copy(budgetMs = 90_000), foreignTor" in eng)
 check("h2 before h3 in auto ladder",
       "listOf(masqueH2, wireGuard, masqueH3" in eng)
 net = (ROOT / "app/src/main/java/app/wallweb/vpn/NetworkIdentity.kt").read_text()
@@ -449,19 +449,19 @@ _diag = (ROOT / "app/src/main/java/app/wallweb/vpn/diag/Diagnostics.kt").read_te
 check("diagnostics full: methods+configs+xray+risk",
       "diag_methods" in _diag and "diag_configs" in _diag
       and "diag_xray" in _diag and "diag_ip_risk" in _diag
-      and "checkAll" in _diag)
+      and "loadBlocking" in _diag)
 
 # --- v0.6.0 wiring (chain, manual refresh, DNS cache, ip fetch)
 _frag = (ROOT / "app/src/main/java/app/wallweb/vpn/ui/ConfigsFragment.kt").read_text()
 check("configs manual refresh only after first load",
-      "retainedLoaded" in _frag and "EXTRA_CONFIG_CHAIN" in _frag)
+      "ConfigCatalog.loaded" in _frag and "EXTRA_CONFIG_CHAIN" in _frag)
 _builder = (ROOT / "app/src/main/java/app/wallweb/vpn/configs/XrayConfigBuilder.kt").read_text()
 check("xray chain + server IP override + dns",
       "dialerProxy" in _builder and "serverIpOverride" in _builder
-      and "chainSocksPort" in _builder and "dns-query" in _builder
+      and "chainSocksPort" in _builder and "dns-out" in _builder
       and 'put("proxySettings"' not in _builder)
 check("service proxy chain first hop",
-      "config chain first hop" in svc and "activeConfigChain" in svc)
+      "chain stage first-hop" in svc and "activeConfigChain" in svc)
 _racer = (ROOT / "app/src/main/java/app/wallweb/vpn/dns/ResolverRacer.kt").read_text()
 check("resolver cache + quiet success",
       "ConcurrentHashMap" in _racer and "winner == null" in _racer)
@@ -496,7 +496,7 @@ check("openvpn classic profile retry on decrypt error",
 check("tun counter deltas clamped",
       svc.count("coerceAtLeast(0)") >= 4)
 check("config connect stage diagnostics",
-      "config connect stage" in svc)
+      "config stage" in svc)
 
 
 # --- v0.6.2 full-audit fix round
@@ -836,13 +836,13 @@ check("23 warp nearest only",
       "LocationKind.WARP" in _eng63
       and "WarpMode.AUTO -> listOf(masqueH2, wireGuard, masqueH3)" in _eng63)
 check("23 auto ladder order",
-      "masqueH2, wireGuard, masqueH3, masqueForeign,\n                    openVpnGate, sstpGate, tor" in _eng63)
+      "masqueH2, wireGuard, masqueH3, masqueForeign,\n                    openVpnGate, sstpGate, vpnBook, tor" in _eng63)
 check("23 foreign ladder order+budgets",
       "masqueForeign, mimForeign, goolForeign," in _eng63
       and "foreignOpenVpn = openVpnGate.copy(budgetMs = 60_000)" in _eng63
       and "foreignTor = tor.copy(budgetMs = 180_000)" in _eng63)
 check("23 mode filters aether only",
-      "wireGuard, openVpnGate, sstpGate, tor" in _eng63
+      "wireGuard, openVpnGate, sstpGate, vpnBook, tor" in _eng63
       and "masqueH2, masqueH3, masqueForeign," in _eng63)
 check("23 ask caps foreign",
       '"masque_foreign", "mim", "gool", "gool_classic"' in _svc63
@@ -896,9 +896,181 @@ check("26 dead strings gone",
 
 # version bump
 _gradle63 = _read("app/build.gradle.kts")
-check("version 0.6.3 code 22",
-      'versionName = "0.6.3"' in _gradle63
-      and "versionCode = 22" in _gradle63)
+check("version 0.6.4 code 23",
+      'versionName = "0.6.4"' in _gradle63
+      and "versionCode = 23" in _gradle63)
+
+
+# --- v0.6.4 chain/config first-class + country P0 + VPNBook
+_svc64 = _read("app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt")
+_eng64 = _read("app/src/main/java/app/wallweb/vpn/engine/AutoBestEngine.kt")
+_loc64 = _read("app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt")
+_cfg64 = _read("app/src/main/java/app/wallweb/vpn/ui/ConfigsFragment.kt")
+_src64 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigSources.kt")
+_ip64 = _read("app/src/main/java/app/wallweb/vpn/configs/IpInfo.kt")
+_cat64 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigCatalog.kt")
+_chk64 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigChecker.kt")
+_bld64 = _read("app/src/main/java/app/wallweb/vpn/configs/XrayConfigBuilder.kt")
+_racer64 = _read("app/src/main/java/app/wallweb/vpn/dns/ResolverRacer.kt")
+_vb64 = _read("app/src/main/java/app/wallweb/vpn/vpnbook/VpnBookFeed.kt")
+_diag64 = _read("app/src/main/java/app/wallweb/vpn/diag/Diagnostics.kt")
+_prefs64 = _read("app/src/main/java/app/wallweb/vpn/Prefs.kt")
+_home64 = _read("app/src/main/java/app/wallweb/vpn/ui/HomeFragment.kt")
+_en64 = _read("app/src/main/res/values/strings.xml")
+_fa64 = _read("app/src/main/res/values-fa/strings.xml")
+_ovpn_r64 = _read("app/src/main/java/app/wallweb/vpn/openvpn/OpenVpnRoute.kt")
+_ovpn_e64 = _read("app/src/main/java/app/wallweb/vpn/openvpn/OpenVpnEngine.kt")
+
+# A1/A2 methods + picker
+check("64 chain+config+vpnbook locations in foreign group",
+      'loc("chain")' in _loc64 and 'loc("config")' in _loc64
+      and 'loc("vpnbook")' in _loc64
+      and _loc64.index('loc("foreign")') < _loc64.index('loc("chain")')
+      < _loc64.index('loc("tor")'))
+check("64 country picker sheet + persist + best row",
+      "showCountryPicker" in _loc64
+      and "country_picker_best" in _loc64
+      and "bestRealPingMs" in _cat64
+      and "Prefs.chainCountry = code" in _loc64
+      and "Prefs.configCountry = code" in _loc64
+      and "chainCountry" in _prefs64 and "configCountry" in _prefs64)
+check("64 picker fetch-first + empty state",
+      "ConfigCatalog.load(ctx, forceFetch = false)" in _loc64
+      and "country_picker_empty" in _loc64
+      and "country_picker_loading" in _loc64)
+check("64 candidates chain/config/vpnbook + ladders",
+      '"config_chain"' in _eng64 and '"config_direct"' in _eng64
+      and '"vpnbook"' in _eng64
+      and "LocationKind.CHAIN -> listOf(configChain)" in _eng64
+      and "LocationKind.CONFIG -> listOf(configDirect)" in _eng64
+      and _eng64.count("vpnBook") >= 8)
+check("64 fa method names",
+      "پروکسی زنجیره‌ای" in _fa64 and "اتصال کانفیگ" in _fa64
+      and "VPNBook — سرور رایگان" in _fa64
+      and "Proxy chain" in _en64 and "Config connection" in _en64)
+
+# A3 chain audit
+check("64 chain first hop h2-h3-wg + stage logs",
+      "startChainFirstHop" in _svc64
+      and _svc64.index("Candidates.masqueH2 to 60_000L")
+      < _svc64.index("Candidates.masqueH3 to 45_000L")
+      < _svc64.index("Candidates.wireGuard to 60_000L")
+      and "chain stage first-hop ok" in _svc64
+      and "config stage final exit ok" in _svc64)
+check("64 exit country proof mismatch rejected",
+      "config stage exit mismatch" in _svc64
+      and "probe_fail_exit_mismatch" in _svc64
+      and 'exit == "IR"' in _svc64)
+check("64 dialerProxy + dns through proxy",
+      '"dialerProxy"' in _bld64 and '"dns-out"' in _bld64
+      and _bld64.count('"outboundTag", "proxy"') >= 2)
+check("64 bounded same-country fallback tries",
+      "candidates.take(5)" in _svc64
+      and "candidatesFor(country)" in _svc64
+      and "realPingBlocking(this, head)" in _svc64)
+# A4 toggle sync
+check("64 chain toggle synced via prefs",
+      "configChainEnabled" in _prefs64
+      and "Prefs.configChainEnabled = isChecked" in _cfg64
+      and "Prefs.configChainEnabled = true" in _loc64
+      and "Prefs.configChainEnabled = false" in _loc64)
+
+# B country pipeline
+check("64 ip literal zero dns + host cache + socks dns",
+      "IP literal: country needs zero DNS" in _ip64
+      and "hostCacheRead" in _ip64 and "hostCacheWrite" in _ip64
+      and "resolveViaSocks" in _ip64
+      and "fun resolveViaSocks" in _racer64)
+check("64 country providers ip-api+ip2location+ripe geoloc",
+      "ip-api.com/batch" in _ip64
+      and "api.ip2location.io" in _ip64
+      and "data/geoloc/data.json" in _ip64
+      and "parallelCountryLookup" in _ip64)
+check("64 progressive grouping partials",
+      "onPartial" in _chk64 and "onProgress(result.toMap())" in _ip64
+      and "updateChecked(current)" in _cat64)
+check("64 counters line fetched/parsed/resolved/country/unknown",
+      "fetched=$fetchedLines parsed=$parsed" in _cat64
+      and "resolved=$resolved country=$country" in _cat64
+      and "unknown=$unknown" in _cat64
+      and "config counters" in _cat64)
+check("64 parallel source fetch + deadlines",
+      "fetchParallel" in _src64 and "GLOBAL_DEADLINE_MS" in _src64
+      and "SOURCE_DEADLINE_MS" in _src64
+      and "FETCH_TIMEOUT_MS = 5_000" in _src64)
+
+# C sources + vpnbook
+check("64 new aggregators sampled + verified fallback",
+      "morpheusadam/v2ray-config/main/subs/bundles/iran.txt" in _src64
+      and "sampleCap = 300" in _src64
+      and "Mahdi0024/ProxyCollector/master/sub/proxies.txt" in _src64
+      and "verified/configs_base64.txt" in _src64
+      and "fallbackOnly = true" in _src64
+      and "MAX_CONFIGS = 400" in _src64)
+check("64 vpnbook runtime fetch, no bundled password",
+      "https://www.vpnbook.com/freevpn/openvpn" in _vb64
+      and "/api/openvpn?" in _vb64
+      and 'listOf("tcp443", "tcp80", "udp53")' in _vb64
+      and "NEVER" in _vb64 and "bundled" in _vb64)
+check("64 vpnbook trust label fa+en",
+      "اپراتور ناشناس، آی‌پی و زمان اتصال را ثبت می‌کند؛ برای کار حساس نه" in _fa64
+      and "Anonymous operator, logs IP and connection time; not for sensitive use" in _en64)
+check("64 vpnbook generic profile keeps cipher/auth",
+      "genericProfile" in _ovpn_e64 and "connectProfile" in _ovpn_r64
+      and "probeVpnBook" in _svc64
+      and "normalizeCountry(\n                                server.countryCode," in _svc64
+      or "server.countryCode" in _svc64)
+
+# D diagnostics precise
+check("64 diag endpoints dns/tcp/tls stages",
+      "endpointStages" in _diag64 and "diag_endpoints" in _diag64
+      and '"DNS" to' in _diag64 and '"TLS" to' in _diag64)
+check("64 diag chain/config/vpnbook + counters",
+      "diag_chain" in _diag64 and "diag_config_method" in _diag64
+      and "diag_vpnbook" in _diag64
+      and "counters.logLine()" in _diag64
+      and "Status.SKIP" in _diag64)
+
+# E ui polish
+check("64 ping/risk badges + home country",
+      "bg_badge" in _cfg64 and "item.realDelayMs < 300" in _cfg64
+      and "Prefs.chainCountry" in _home64
+      and "exitLabel(country)" in _home64)
+
+# country grouping mirror: best real ping first, unknown last
+def _groups(items):
+    from collections import defaultdict
+    g = defaultdict(list)
+    for it in items:
+        if it[2]:
+            g[it[0]].append(it)
+    out = []
+    for code, group in g.items():
+        group = sorted(group, key=lambda x: (
+            0 if x[1] is not None else 1, x[1] or 10**9))
+        out.append((code, group))
+    return sorted(out, key=lambda kv: (
+        1 if kv[0] is None else 0,
+        min([x[1] for x in kv[1] if x[1] is not None], default=10**9)))
+
+_g = _groups([("DE", 500, True), ("DE", 200, True),
+              ("NL", None, True), (None, 50, True),
+              ("FR", 100, False)])
+check("64 grouping mirror best-ping + unknown last",
+      [c for c, _ in _g] == ["DE", "NL", None]
+      and _g[0][1][0][1] == 200)
+
+# vpnbook page parse mirror (synthetic fixture, no real password)
+_fixture = (
+    '"hostname":"de20.vpnbook.com","ipAddress":"203.0.113.9",'
+    '"countryCode":"DE" "hostname":"us16.vpnbook.com" '
+    'Password: abc123. Username: vpnbook'
+)
+_hosts = re.findall(r'hostname\\?"\s*:\s*\\?"([a-z]{2}\d+)\.vpnbook\.com',
+                    _fixture)
+_pw = re.search(r'Password:\s*([A-Za-z0-9]{4,32})[.\s<]', _fixture)
+check("64 vpnbook parse mirror",
+      _hosts == ["de20", "us16"] and _pw.group(1) == "abc123")
 
 # Xray JSON shapes validated by the real core when a host binary
 # is available (built from third_party/xray-core): plain + chain
@@ -951,7 +1123,8 @@ if _os.path.exists(_xray_bin):
     def _root(outbounds, inbounds=None, rules=None):
         return {
             "log": {"loglevel": "warning"},
-            "dns": {"servers": ["https://1.1.1.1/dns-query", "1.1.1.1"],
+            "dns": {"tag": "dns-out",
+                    "servers": ["1.1.1.1", "8.8.8.8"],
                     "queryStrategy": "UseIPv4"},
             "inbounds": inbounds or [{
                 "tag": "socks-in", "listen": "127.0.0.1", "port": 10808,
@@ -960,9 +1133,11 @@ if _os.path.exists(_xray_bin):
             "outbounds": outbounds + [
                 {"tag": "direct", "protocol": "freedom"},
                 {"tag": "block", "protocol": "blackhole"}],
-            "routing": {"domainStrategy": "AsIs", "rules": rules or [{
-                "type": "field", "inboundTag": ["socks-in"],
-                "outboundTag": "proxy"}]},
+            "routing": {"domainStrategy": "AsIs", "rules": rules or [
+                {"type": "field", "inboundTag": ["dns-out"],
+                 "outboundTag": "proxy"},
+                {"type": "field", "inboundTag": ["socks-in"],
+                 "outboundTag": "proxy"}]},
         }
 
     _cases = {}

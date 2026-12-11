@@ -54,7 +54,12 @@ object XrayConfigBuilder {
                         .put("https://1.1.1.1/dns-query")
                         .put("1.1.1.1"),
                 )
-                .put("queryStrategy", "UseIPv4"),
+                .put("queryStrategy", "UseIPv4")
+                // DNS through the config/chain outbound, never
+                // direct (v0.6.4 chain audit): the dns tag routes
+                // resolver traffic via "proxy" below, so in chain
+                // mode DNS exits at the config's country too.
+                .put("tag", "dns-out"),
         )
         val outbounds = JSONArray()
             .put(proxyOutbound(config, serverIpOverride, chainSocksPort, "proxy"))
@@ -96,12 +101,25 @@ object XrayConfigBuilder {
                 .put("domainStrategy", "AsIs")
                 .put(
                     "rules",
-                    JSONArray().put(
-                        JSONObject()
-                            .put("type", "field")
-                            .put("inboundTag", JSONArray().put("socks-in"))
-                            .put("outboundTag", "proxy"),
-                    ),
+                    JSONArray()
+                        .put(
+                            JSONObject()
+                                .put("type", "field")
+                                .put(
+                                    "inboundTag",
+                                    JSONArray().put("socks-in"),
+                                )
+                                .put("outboundTag", "proxy"),
+                        )
+                        .put(
+                            JSONObject()
+                                .put("type", "field")
+                                .put(
+                                    "inboundTag",
+                                    JSONArray().put("dns-out"),
+                                )
+                                .put("outboundTag", "proxy"),
+                        ),
                 ),
         )
         return root.toString()

@@ -297,6 +297,99 @@ object ResolverRacer {
         }
     }
 
+    /**
+     * Resolve via DNS-over-TCP through a local SOCKS5 tunnel
+     * (v0.6.4 country pipeline): when a tunnel is already up,
+     * its exit resolves config hosts the filtered local path
+     * cannot. Short timeout; empty when no tunnel answers.
+     * Blocking — IO dispatcher.
+     */
+    fun resolveViaSocks(
+        hostname: String,
+        socksPort: Int,
+        timeoutMs: Int = 4_000,
+    ): List<String> {
+        return try {
+            java.net.Socket().use { socket ->
+                socket.connect(
+                    java.net.InetSocketAddress("127.0.0.1", socksPort),
+                    timeoutMs,
+                )
+                socket.soTimeout = timeoutMs
+                val out = socket.getOutputStream()
+                val input = socket.getInputStream()
+                // SOCKS5 greeting: no-auth.
+                out.write(byteArrayOf(5, 1, 0))
+                out.flush()
+                val greeting = ByteArray(2)
+                if (!readFully(input, greeting) ||
+                    greeting[0].toInt() != 5 ||
+                    greeting[1].toInt() != 0
+                ) {
+                    return emptyList()
+                }
+                // CONNECT 1.1.1.1:53 (DNS over TCP).
+                out.write(
+                    byteArrayOf(
+                        5, 1, 0, 1, 1, 1, 1, 1, 0, 53,
+                    ),
+                )
+                out.flush()
+                val head = ByteArray(4)
+                if (!readFully(input, head) ||
+                    head[1].toInt() != 0
+                ) {
+                    return emptyList()
+                }
+                val addrLen = when (head[3].toInt()) {
+                    1 -> 4
+                    3 -> {
+                        val lenByte = input.read()
+                        if (lenByte < 0) return emptyList()
+                        lenByte
+                    }
+                    4 -> 16
+                    else -> return emptyList()
+                }
+                if (!readFully(input, ByteArray(addrLen + 2))) {
+                    return emptyList()
+                }
+                val query = buildQuery(hostname)
+                out.write(
+                    byteArrayOf(
+                        (query.size shr 8).toByte(),
+                        query.size.toByte(),
+                    ),
+                )
+                out.write(query)
+                out.flush()
+                val lenBytes = ByteArray(2)
+                if (!readFully(input, lenBytes)) return emptyList()
+                val respLen = ((lenBytes[0].toInt() and 0xFF) shl 8) or
+                    (lenBytes[1].toInt() and 0xFF)
+                if (respLen <= 0 || respLen > 8192) return emptyList()
+                val response = ByteArray(respLen)
+                if (!readFully(input, response)) return emptyList()
+                parseARecords(response).filter { isPublicIpv4(it) }
+            }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    private fun readFully(
+        input: java.io.InputStream,
+        buffer: ByteArray,
+    ): Boolean {
+        var offset = 0
+        while (offset < buffer.size) {
+            val read = input.read(buffer, offset, buffer.size - offset)
+            if (read < 0) return false
+            offset += read
+        }
+        return true
+    }
+
     /** Parse A records out of a raw DNS response. */
     fun parseARecords(response: ByteArray): List<String> {
         val out = mutableListOf<String>()
