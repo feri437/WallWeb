@@ -8,7 +8,9 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.Socket
-import java.util.concurrent.Executors
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
@@ -32,13 +34,15 @@ class DnsOnlyForwarder(
     private val tunOut = FileOutputStream(tunFd.fileDescriptor)
     private val tunWriteLock = Any()
     private val ipId = AtomicInteger(Random.nextInt(0x10000))
-    private val executor = Executors.newCachedThreadPool { r ->
-        Thread(r, "dns-only-worker").apply { isDaemon = true }
-    }
+    private val executor = ThreadPoolExecutor(
+        4, 32, 30, TimeUnit.SECONDS, ArrayBlockingQueue(128),
+    ) { r -> Thread(r, "dns-only-worker").apply { isDaemon = true } }
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
-        Thread({ readerLoop() }, "dns-only-tun").apply { isDaemon = true }.start()
+        Thread({
+            try { readerLoop() } catch (t: Throwable) { Log.w(TAG, "DNS reader died", t) }
+        }, "dns-only-tun").apply { isDaemon = true }.start()
     }
 
     fun stop() {
@@ -61,8 +65,8 @@ class DnsOnlyForwarder(
             }
             try {
                 handle(buffer, length)
-            } catch (e: Exception) {
-                Log.w(TAG, "DNS packet handling failed", e)
+            } catch (t: Throwable) {
+                Log.w(TAG, "DNS packet handling failed", t)
             }
         }
     }
@@ -85,7 +89,17 @@ class DnsOnlyForwarder(
                 val payloadLength = totalLength - payloadStart
                 if (payloadLength <= 0) return
                 val query = packet.copyOfRange(payloadStart, payloadStart + payloadLength)
-                executor.execute { forwardUdp(srcIp, srcPort, dstIp, query) }
+                try {
+                    executor.execute {
+                        try {
+                            forwardUdp(srcIp, srcPort, dstIp, query)
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "DNS forward failed", t)
+                        }
+                    }
+                } catch (t: Throwable) {
+                    Log.w(TAG, "DNS pool rejected task", t)
+                }
             }
             6 -> {
                 // TCP DNS is rare in DNS-only mode; drop (clients retry UDP).

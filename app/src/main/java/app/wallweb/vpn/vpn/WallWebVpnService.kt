@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.VpnService
@@ -16,6 +17,8 @@ import android.telephony.TelephonyManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import app.wallweb.vpn.Config
+import app.wallweb.vpn.CrashLog
+import app.wallweb.vpn.DiagLog
 import app.wallweb.vpn.ConnectStage
 import app.wallweb.vpn.ConnectionInfo
 import app.wallweb.vpn.ConnectionState
@@ -33,6 +36,8 @@ import app.wallweb.vpn.routing.IranRoutes
 import app.wallweb.vpn.byedpi.ByeDpiProcess
 import app.wallweb.vpn.byedpi.ByeDpiStrategies
 import app.wallweb.vpn.engine.ProbeResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -59,7 +64,18 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class WallWebVpnService : VpnService() {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main + CoroutineExceptionHandler { _, error ->
+            if (error is CancellationException) return@CoroutineExceptionHandler
+            Log.e(TAG, "connect path failed", error)
+            CrashLog.record("WallWebVpnService coroutine", error)
+            try {
+                VpnState.updateInfo { it.copy(errorRes = R.string.error_connect_failed) }
+                stopTunnel(userInitiated = false)
+            } catch (_: Throwable) {
+            }
+        }
+    )
     private var connectJob: Job? = null
     private var monitorJob: Job? = null
     private var statsJob: Job? = null
@@ -79,15 +95,62 @@ class WallWebVpnService : VpnService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_STOP -> {
-                stopTunnel(userInitiated = true)
-                return START_NOT_STICKY
+        try {
+            when (intent?.action) {
+                ACTION_STOP -> {
+                    stopTunnel(userInitiated = true)
+                    return START_NOT_STICKY
+                }
+                ACTION_START_DNS -> {
+                    // Foreground first: startForegroundService gives ~5s to
+                    // call startForeground or Android kills the app.
+                    startForegroundSafe(connected = false, dnsOnly = true)
+                    startDnsOnly()
+                }
+                else -> {
+                    startForegroundSafe(connected = false)
+                    startTunnel()
+                }
             }
-            ACTION_START_DNS -> startDnsOnly()
-            else -> startTunnel()
+        } catch (t: Throwable) {
+            Log.e(TAG, "onStartCommand failed", t)
+            CrashLog.record("onStartCommand action=${intent?.action}", t)
+            try {
+                VpnState.updateInfo { it.copy(errorRes = R.string.error_connect_failed) }
+                stopTunnel(userInitiated = false)
+            } catch (_: Throwable) {
+            }
+            return START_NOT_STICKY
         }
         return START_STICKY
+    }
+
+    /**
+     * startForeground with the runtime type Android 14+ (targetSdk 34+)
+     * requires: declaring foregroundServiceType in the manifest alone
+     * throws MissingForegroundServiceTypeException on API 34+ — the
+     * v0.2.0 crash a few seconds after tapping Connect. Never throws.
+     */
+    private fun startForegroundSafe(connected: Boolean, dnsOnly: Boolean = false) {
+        try {
+            val notification = buildNotification(connected = connected, dnsOnly = dnsOnly)
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(
+                    NOTIF_ID, notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                )
+            } else {
+                startForeground(NOTIF_ID, notification)
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "startForeground failed", t)
+            CrashLog.record("startForeground connected=$connected dnsOnly=$dnsOnly", t)
+            // Last resort: plain 2-arg call so the FGS deadline is met.
+            try {
+                startForeground(NOTIF_ID, buildNotification(connected = connected, dnsOnly = dnsOnly))
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     // ------------------------------------------------------------- connect
@@ -97,7 +160,27 @@ class WallWebVpnService : VpnService() {
         cancelled.set(false)
         VpnState.clearError()
         VpnState.set(ConnectionState.CONNECTING)
-        startForeground(NOTIF_ID, buildNotification(connected = false))
+        DiagLog.log(
+            "connect tapped",
+            "location=${Prefs.selectedLocationId} mode=${Prefs.warpMode} byedpi=${Prefs.byeDpiEnabled}"
+        )
+        if (networkKey() == "none") {
+            DiagLog.log("no active network")
+            VpnState.updateInfo { it.copy(errorRes = R.string.error_no_internet) }
+            stopTunnel(userInitiated = false)
+            return
+        }
+        if (!Prefs.byeDpiEnabled && !aether.binaryFile().exists()) {
+            // No arm64 Aether binary on this device (armv7/x86): say so
+            // honestly instead of probing candidates that cannot start.
+            CrashLog.note(
+                "libaether.so missing: nativeLibraryDir=" +
+                    "${applicationInfo.nativeLibraryDir} abis=${Build.SUPPORTED_ABIS.joinToString(",")}"
+            )
+            VpnState.updateInfo { it.copy(errorRes = R.string.error_core_missing) }
+            stopTunnel(userInitiated = false)
+            return
+        }
 
         val location = Locations.byId(Prefs.selectedLocationId)
         val mode = Prefs.warpModeEnum
@@ -109,9 +192,11 @@ class WallWebVpnService : VpnService() {
         }
 
         connectJob = scope.launch {
+          try {
             // ByeDPI light mode first (if enabled): probe strategies on this
             // network; fail through to Aether when none passes.
             if (Prefs.byeDpiEnabled) {
+                DiagLog.log("ByeDPI probing strategies")
                 VpnState.updateInfo { it.copy(stage = ConnectStage.BYEDPI_PROBING) }
                 val probed = withContext(Dispatchers.IO) {
                     val strategies = ByeDpiStrategies.refresh(this@WallWebVpnService)
@@ -139,10 +224,11 @@ class WallWebVpnService : VpnService() {
                         )
                     )
                     VpnState.set(ConnectionState.CONNECTED)
-                    startForeground(NOTIF_ID, buildNotification(connected = true))
+                    startForegroundSafe(connected = true)
                     startStats()
                     return@launch
                 }
+                DiagLog.log("ByeDPI: no strategy passed, trying Aether")
                 Log.i(TAG, "ByeDPI: no strategy passed, falling through to Aether")
                 VpnState.updateInfo {
                     it.copy(stage = if (autoBest) ConnectStage.FINDING_BEST else ConnectStage.CONNECTING)
@@ -152,7 +238,8 @@ class WallWebVpnService : VpnService() {
             if (cancelled.get()) return@launch
             if (winner == null) {
                 Log.w(TAG, "no candidate connected")
-                VpnState.updateInfo { it.copy(errorRes = R.string.error_connect_failed) }
+                DiagLog.log("all routes failed", "core tail=${aether.logTail().takeLast(3)}")
+                VpnState.updateInfo { it.copy(errorRes = R.string.error_all_routes_failed) }
                 stopTunnel(userInitiated = false)
                 return@launch
             }
@@ -172,9 +259,18 @@ class WallWebVpnService : VpnService() {
                 )
             )
             VpnState.set(ConnectionState.CONNECTED)
-            startForeground(NOTIF_ID, buildNotification(connected = true))
+            DiagLog.log("connected", "method=${winner.candidate.id} ping=${winner.latencyMs}ms")
+            startForegroundSafe(connected = true)
             startMonitor(candidates)
             startStats()
+          } catch (e: CancellationException) {
+            throw e
+          } catch (t: Throwable) {
+            Log.e(TAG, "connect failed", t)
+            CrashLog.record("connectJob", t)
+            VpnState.updateInfo { it.copy(errorRes = R.string.error_connect_failed) }
+            stopTunnel(userInitiated = false)
+          }
         }
     }
 
@@ -238,6 +334,7 @@ class WallWebVpnService : VpnService() {
 
     /** Start Aether with [candidate], wait for proof, measure. IO thread. */
     private suspend fun tryCandidate(candidate: Candidate, budgetMs: Long): ProbeResult {
+        DiagLog.log("trying route ${candidate.id}", "budget=${budgetMs}ms")
         Log.i(TAG, "trying candidate ${candidate.id} (budget ${budgetMs}ms)")
         if (!aether.start(candidate.aetherArgs, candidate.exitLoc)) {
             return ProbeResult(candidate, success = false)
@@ -252,6 +349,10 @@ class WallWebVpnService : VpnService() {
         val latency = listOf(probe.latencyMs, second.latencyMs)
             .filter { it != Long.MAX_VALUE }.minOrNull() ?: probe.latencyMs
         val throughput = withContext(Dispatchers.IO) { TunnelProber.probeThroughputKbps() }
+        DiagLog.log(
+            "route ${candidate.id} connected",
+            "ping=${latency}ms down=${throughput}kbps exit=${probe.exitCountry}"
+        )
         Log.i(TAG, "candidate ${candidate.id} OK ping=${latency}ms down=${throughput}kbps loc=${probe.exitCountry}")
         return ProbeResult(
             candidate = candidate,
@@ -263,6 +364,7 @@ class WallWebVpnService : VpnService() {
     }
 
     private fun establishTun(proxyPort: Int = Config.AETHER_SOCKS_PORT): Boolean {
+      return try {
         val builder = Builder()
             .setSession(getString(R.string.app_name))
             .setMtu(TUN_MTU)
@@ -286,7 +388,13 @@ class WallWebVpnService : VpnService() {
         tun2Socks = Tun2Socks(fd, "127.0.0.1", proxyPort) { address ->
             Prefs.smartRouting && IranRoutes.isIranian(address)
         }.also { it.start() }
-        return true
+        DiagLog.log("TUN established", "proxyPort=$proxyPort")
+        true
+      } catch (t: Throwable) {
+        Log.e(TAG, "establishTun failed", t)
+        CrashLog.record("establishTun proxyPort=$proxyPort", t)
+        false
+      }
     }
 
     // ------------------------------------------------------------- monitor
@@ -297,6 +405,7 @@ class WallWebVpnService : VpnService() {
             var badSamples = 0
             var failures = 0
             while (isActive && !cancelled.get()) {
+              try {
                 delay(MONITOR_INTERVAL_MS)
                 if (VpnState.state.value != ConnectionState.CONNECTED) continue
                 val probe = withContext(Dispatchers.IO) { TunnelProber.probeOnce(timeoutMs = 10_000) }
@@ -313,11 +422,21 @@ class WallWebVpnService : VpnService() {
                 }
                 val coreDied = !aether.isRunning
                 if (coreDied || failures >= 2 || badSamples >= AutoBestPolicy.FAILOVER_SAMPLES) {
+                    DiagLog.log(
+                        "connection degraded, switching route",
+                        "coreDied=$coreDied failures=$failures badSamples=$badSamples"
+                    )
                     Log.w(TAG, "failover: coreDied=$coreDied failures=$failures bad=$badSamples")
                     failover(candidates)
                     badSamples = 0
                     failures = 0
                 }
+              } catch (e: CancellationException) {
+                throw e
+              } catch (t: Throwable) {
+                Log.e(TAG, "monitor iteration failed", t)
+                CrashLog.record("monitor", t)
+              }
             }
         }
     }
@@ -346,7 +465,8 @@ class WallWebVpnService : VpnService() {
         }
         if (cancelled.get()) return
         if (winner == null) {
-            VpnState.updateInfo { it.copy(errorRes = R.string.error_connect_failed) }
+            DiagLog.log("failover: no route reconnected")
+            VpnState.updateInfo { it.copy(errorRes = R.string.error_all_routes_failed) }
             stopTunnel(userInitiated = false)
             return
         }
@@ -367,9 +487,14 @@ class WallWebVpnService : VpnService() {
         statsJob = scope.launch {
             while (isActive && !cancelled.get()) {
                 delay(1_000)
-                val forwarder = tun2Socks ?: continue
-                VpnState.updateInfo {
-                    it.copy(bytesUp = forwarder.bytesUp.get(), bytesDown = forwarder.bytesDown.get())
+                try {
+                    val forwarder = tun2Socks ?: continue
+                    VpnState.updateInfo {
+                        it.copy(bytesUp = forwarder.bytesUp.get(), bytesDown = forwarder.bytesDown.get())
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
                 }
             }
         }
@@ -378,23 +503,26 @@ class WallWebVpnService : VpnService() {
     // ------------------------------------------------------------- stop
 
     private fun stopTunnel(userInitiated: Boolean) {
+        if (VpnState.state.value != ConnectionState.DISCONNECTED) {
+            DiagLog.log(if (userInitiated) "disconnect tapped" else "connection stopped")
+        }
         cancelled.set(true)
-        connectJob?.cancel()
-        monitorJob?.cancel()
-        statsJob?.cancel()
-        tun2Socks?.stop()
+        try { connectJob?.cancel() } catch (_: Throwable) {}
+        try { monitorJob?.cancel() } catch (_: Throwable) {}
+        try { statsJob?.cancel() } catch (_: Throwable) {}
+        try { tun2Socks?.stop() } catch (_: Throwable) {}
         tun2Socks = null
-        dnsForwarder?.stop()
+        try { dnsForwarder?.stop() } catch (_: Throwable) {}
         dnsForwarder = null
-        try { tunFd?.close() } catch (_: Exception) {}
+        try { tunFd?.close() } catch (_: Throwable) {}
         tunFd = null
-        if (::aether.isInitialized) aether.stop()
-        byeDpi?.stop()
+        try { if (::aether.isInitialized) aether.stop() } catch (_: Throwable) {}
+        try { byeDpi?.stop() } catch (_: Throwable) {}
         byeDpi = null
         activeCandidate = null
         VpnState.set(ConnectionState.DISCONNECTED)
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Throwable) {}
+        try { stopSelf() } catch (_: Throwable) {}
     }
 
     // ------------------------------------------------------------- DNS only
@@ -407,7 +535,10 @@ class WallWebVpnService : VpnService() {
      * sanction-blocked services that only need a different resolver.
      */
     private fun startDnsOnly() {
-        if (VpnState.state.value != ConnectionState.DISCONNECTED) return
+        if (VpnState.state.value != ConnectionState.DISCONNECTED) {
+            // Already running: foreground was (re)asserted in onStartCommand.
+            return
+        }
         cancelled.set(false)
         VpnState.clearError()
         VpnState.set(ConnectionState.CONNECTING)
@@ -426,7 +557,13 @@ class WallWebVpnService : VpnService() {
         } catch (e: PackageManager.NameNotFoundException) {
             Log.w(TAG, "addDisallowedApplication failed", e)
         }
-        val fd = builder.establish()
+        val fd = try {
+            builder.establish()
+        } catch (t: Throwable) {
+            Log.e(TAG, "DNS-only establish failed", t)
+            CrashLog.record("startDnsOnly establish", t)
+            null
+        }
         if (fd == null) {
             VpnState.updateInfo { it.copy(errorRes = R.string.error_tun_failed) }
             VpnState.set(ConnectionState.DISCONNECTED)
@@ -434,7 +571,15 @@ class WallWebVpnService : VpnService() {
             return
         }
         tunFd = fd
-        dnsForwarder = DnsOnlyForwarder(fd, service.primary, service.secondary).also { it.start() }
+        try {
+            dnsForwarder = DnsOnlyForwarder(fd, service.primary, service.secondary).also { it.start() }
+        } catch (t: Throwable) {
+            Log.e(TAG, "DNS-only forwarder failed", t)
+            CrashLog.record("startDnsOnly forwarder", t)
+            VpnState.updateInfo { it.copy(errorRes = R.string.error_tun_failed) }
+            stopTunnel(userInitiated = false)
+            return
+        }
         VpnState.setInfo(
             ConnectionInfo(
                 methodNameRes = R.string.method_dns,
@@ -443,7 +588,8 @@ class WallWebVpnService : VpnService() {
             )
         )
         VpnState.set(ConnectionState.CONNECTED)
-        startForeground(NOTIF_ID, buildNotification(connected = true, dnsOnly = true))
+        DiagLog.log("DNS-only on", "service=${service.name}")
+        startForegroundSafe(connected = true, dnsOnly = true)
     }
 
     override fun onRevoke() {
@@ -453,11 +599,11 @@ class WallWebVpnService : VpnService() {
 
     override fun onDestroy() {
         cancelled.set(true)
-        tun2Socks?.stop()
-        dnsForwarder?.stop()
-        try { tunFd?.close() } catch (_: Exception) {}
-        if (::aether.isInitialized) aether.stop()
-        byeDpi?.stop()
+        try { tun2Socks?.stop() } catch (_: Throwable) {}
+        try { dnsForwarder?.stop() } catch (_: Throwable) {}
+        try { tunFd?.close() } catch (_: Throwable) {}
+        try { if (::aether.isInitialized) aether.stop() } catch (_: Throwable) {}
+        try { byeDpi?.stop() } catch (_: Throwable) {}
         byeDpi = null
         if (VpnState.state.value != ConnectionState.DISCONNECTED) {
             VpnState.set(ConnectionState.DISCONNECTED)
@@ -489,13 +635,13 @@ class WallWebVpnService : VpnService() {
 
     private fun buildNotification(connected: Boolean, dnsOnly: Boolean = false): Notification {
         val manager = getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (manager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 getString(R.string.notif_channel_name),
                 NotificationManager.IMPORTANCE_LOW,
             )
-            manager.createNotificationChannel(channel)
+            try { manager.createNotificationChannel(channel) } catch (_: Throwable) {}
         }
         val openIntent = PendingIntent.getActivity(
             this, 0,

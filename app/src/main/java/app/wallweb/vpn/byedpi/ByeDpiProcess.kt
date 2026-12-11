@@ -3,6 +3,7 @@ package app.wallweb.vpn.byedpi
 import android.content.Context
 import android.util.Log
 import app.wallweb.vpn.Config
+import app.wallweb.vpn.CrashLog
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
@@ -35,18 +36,20 @@ class ByeDpiProcess(private val context: Context) {
                 .redirectErrorStream(true)
                 .start()
             // Drain output so the pipe never blocks the core.
+            val started = process
             Thread {
                 try {
-                    process?.inputStream?.bufferedReader()?.forEachLine {
+                    started?.inputStream?.bufferedReader()?.forEachLine {
                         Log.d(TAG, it)
                     }
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                 }
             }.apply { isDaemon = true }.start()
             Thread.sleep(400)
             isRunning
-        } catch (e: Exception) {
-            Log.w(TAG, "ciadpi start failed", e)
+        } catch (t: Throwable) {
+            Log.w(TAG, "ciadpi start failed", t)
+            CrashLog.record("ByeDPI exec", t)
             false
         }
     }
@@ -54,7 +57,7 @@ class ByeDpiProcess(private val context: Context) {
     fun stop() {
         try {
             process?.destroy()
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
         process = null
     }
@@ -112,7 +115,7 @@ class ByeDpiProcess(private val context: Context) {
                     val code = conn.responseCode
                     conn.disconnect()
                     code in 200..399
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     Log.d(TAG, "probe $url failed: ${e.message}")
                     false
                 }

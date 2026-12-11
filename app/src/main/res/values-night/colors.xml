@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- WallWeb dark: orange on near-black (approved identity). -->
+    <color name="ww_bg">#0B0B0F</color>
+    <color name="ww_surface">#16161D</color>
+    <color name="ww_surface_variant">#1F1F28</color>
+    <color name="ww_orange">#FF7A00</color>
+    <color name="ww_orange_dark">#CC5F00</color>
+    <color name="ww_text">#F5F2EC</color>
+    <color name="ww_text_dim">#A79E92</color>
+    <color name="ww_green">#35D07F</color>
+    <color name="ww_red">#FF5252</color>
+    <color name="ww_outline">#2C2C38</color>
+    <color name="ww_on_orange">#1A0E00</color>
+</resources>

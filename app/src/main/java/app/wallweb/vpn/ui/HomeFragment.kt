@@ -21,6 +21,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import app.wallweb.vpn.ConnectionState
+import app.wallweb.vpn.CrashLog
 import app.wallweb.vpn.Locations
 import app.wallweb.vpn.MainActivity
 import app.wallweb.vpn.Prefs
@@ -45,7 +46,9 @@ class HomeFragment : Fragment() {
         if (result.resultCode == Activity.RESULT_OK) {
             startVpnService()
         } else {
-            Toast.makeText(requireContext(), R.string.vpn_permission_denied, Toast.LENGTH_LONG).show()
+            context?.let {
+                Toast.makeText(it, R.string.vpn_permission_denied, Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -59,11 +62,18 @@ class HomeFragment : Fragment() {
         val statusText = view.findViewById<TextView>(R.id.status_text)
         val connectButton = view.findViewById<Button>(R.id.connect_button)
         val ring = view.findViewById<View>(R.id.connect_ring)
-        val locationFlag = view.findViewById<TextView>(R.id.location_flag)
+        val locationIcon = view.findViewById<android.widget.ImageView>(R.id.location_icon)
         val locationValue = view.findViewById<TextView>(R.id.location_value)
+        val statusDot = view.findViewById<View>(R.id.status_dot)
+        val progress = view.findViewById<View>(R.id.connect_progress)
+        val errorText = view.findViewById<TextView>(R.id.error_text)
+        val diagButton = view.findViewById<Button>(R.id.home_diag_button)
+        diagButton.setOnClickListener {
+            (activity as? MainActivity)?.openDiagnostics()
+        }
 
         val location = Locations.byId(Prefs.selectedLocationId)
-        locationFlag.text = location.flag
+        locationIcon.setImageResource(location.iconRes)
         locationValue.setText(location.nameRes)
 
         view.findViewById<View>(R.id.location_row).setOnClickListener {
@@ -96,10 +106,28 @@ class HomeFragment : Fragment() {
                             methodText.visibility = View.GONE
                         }
                         statPing.text = info.pingMs?.let { "${it}ms" } ?: "—"
+                        context?.let { ctx ->
+                            statPing.setTextColor(
+                                ContextCompat.getColor(
+                                    ctx,
+                                    when {
+                                        info.pingMs == null -> R.color.ww_text
+                                        info.pingMs < 150 -> R.color.ww_green
+                                        info.pingMs < 400 -> R.color.ww_orange
+                                        else -> R.color.ww_red
+                                    }
+                                )
+                            )
+                        }
                         statDown.text = formatBytes(info.bytesDown)
                         statUp.text = formatBytes(info.bytesUp)
                         info.errorRes?.let { errorRes ->
-                            Toast.makeText(requireContext(), errorRes, Toast.LENGTH_LONG).show()
+                            errorText.setText(errorRes)
+                            errorText.visibility = View.VISIBLE
+                            diagButton.visibility = View.VISIBLE
+                            context?.let {
+                                Toast.makeText(it, errorRes, Toast.LENGTH_LONG).show()
+                            }
                             VpnState.clearError()
                         }
                         if (VpnState.state.value == ConnectionState.CONNECTING) {
@@ -118,29 +146,61 @@ class HomeFragment : Fragment() {
                 VpnState.state.collect { state ->
                     when (state) {
                         ConnectionState.DISCONNECTED -> {
-                            statusText.setText(R.string.status_disconnected)
-                            statusText.setTextColor(
-                                ContextCompat.getColor(requireContext(), R.color.ww_text)
+                            progress.visibility = View.INVISIBLE
+                            statusDot.background?.setTint(
+                                ContextCompat.getColor(requireContext(), R.color.ww_text_dim)
                             )
+                            connectButton.setBackgroundResource(R.drawable.bg_connect_button)
+                            connectButton.setTextColor(
+                                ContextCompat.getColor(requireContext(), R.color.ww_orange)
+                            )
+                            statusText.setText(R.string.status_disconnected)
+                            context?.let {
+                                statusText.setTextColor(
+                                    ContextCompat.getColor(it, R.color.ww_text)
+                                )
+                            }
                             connectButton.setText(R.string.connect)
                             stopRing(ring)
                         }
                         ConnectionState.CONNECTING -> {
+                            errorText.visibility = View.GONE
+                            diagButton.visibility = View.GONE
+                            progress.visibility = View.VISIBLE
+                            statusDot.background?.setTint(
+                                ContextCompat.getColor(requireContext(), R.color.ww_orange)
+                            )
+                            connectButton.setBackgroundResource(R.drawable.bg_connect_connecting)
+                            connectButton.setTextColor(
+                                ContextCompat.getColor(requireContext(), R.color.ww_on_orange)
+                            )
                             statusText.setText(
                                 if (Prefs.warpMode == "auto") R.string.finding_best
                                 else R.string.status_connecting
                             )
-                            statusText.setTextColor(
-                                ContextCompat.getColor(requireContext(), R.color.ww_orange)
-                            )
+                            context?.let {
+                                statusText.setTextColor(
+                                    ContextCompat.getColor(it, R.color.ww_orange)
+                                )
+                            }
                             connectButton.setText(R.string.disconnect)
                             startRing(ring)
                         }
                         ConnectionState.CONNECTED -> {
-                            statusText.setText(R.string.status_connected)
-                            statusText.setTextColor(
+                            progress.visibility = View.INVISIBLE
+                            statusDot.background?.setTint(
                                 ContextCompat.getColor(requireContext(), R.color.ww_green)
                             )
+                            connectButton.setBackgroundResource(R.drawable.bg_connect_connected)
+                            connectButton.setTextColor(
+                                ContextCompat.getColor(requireContext(), R.color.ww_green)
+                            )
+                            statusText.setText(R.string.status_connected)
+                            context?.let {
+                                statusText.setTextColor(
+                                    ContextCompat.getColor(it, R.color.ww_green)
+                                )
+                            }
                             connectButton.setText(R.string.disconnect)
                             stopRing(ring)
                         }
@@ -188,27 +248,45 @@ class HomeFragment : Fragment() {
     }
 
     private fun requestVpnAndStart() {
-        val prepareIntent = VpnService.prepare(requireContext())
-        if (prepareIntent != null) {
-            vpnPermissionLauncher.launch(prepareIntent)
-        } else {
-            startVpnService()
+        val ctx = context ?: return
+        try {
+            val prepareIntent = VpnService.prepare(ctx)
+            if (prepareIntent != null) {
+                vpnPermissionLauncher.launch(prepareIntent)
+            } else {
+                startVpnService()
+            }
+        } catch (t: Throwable) {
+            CrashLog.record("VpnService.prepare", t)
+            Toast.makeText(ctx, R.string.error_connect_failed, Toast.LENGTH_LONG).show()
         }
     }
 
     private fun startVpnService() {
-        val intent = Intent(requireContext(), WallWebVpnService::class.java)
-            .setAction(WallWebVpnService.ACTION_START)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            requireContext().startForegroundService(intent)
-        } else {
-            requireContext().startService(intent)
+        val ctx = context ?: return
+        try {
+            val intent = Intent(ctx, WallWebVpnService::class.java)
+                .setAction(WallWebVpnService.ACTION_START)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ctx.startForegroundService(intent)
+            } else {
+                ctx.startService(intent)
+            }
+        } catch (t: Throwable) {
+            // e.g. ForegroundServiceStartNotAllowedException: in-app error.
+            CrashLog.record("startForegroundService START", t)
+            Toast.makeText(ctx, R.string.error_connect_failed, Toast.LENGTH_LONG).show()
         }
     }
 
     private fun stopVpnService() {
-        val intent = Intent(requireContext(), WallWebVpnService::class.java)
-            .setAction(WallWebVpnService.ACTION_STOP)
-        requireContext().startService(intent)
+        val ctx = context ?: return
+        try {
+            val intent = Intent(ctx, WallWebVpnService::class.java)
+                .setAction(WallWebVpnService.ACTION_STOP)
+            ctx.startService(intent)
+        } catch (t: Throwable) {
+            CrashLog.record("startService STOP", t)
+        }
     }
 }

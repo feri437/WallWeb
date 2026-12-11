@@ -1,14 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- WallWeb brand: orange on near-black (matches panel). -->
-    <color name="ww_bg">#0B0B0F</color>
-    <color name="ww_surface">#16161D</color>
-    <color name="ww_surface_variant">#1F1F28</color>
-    <color name="ww_orange">#FF7A00</color>
-    <color name="ww_orange_dark">#CC5F00</color>
-    <color name="ww_text">#F5F2EC</color>
-    <color name="ww_text_dim">#A79E92</color>
-    <color name="ww_green">#35D07F</color>
-    <color name="ww_red">#FF5252</color>
-    <color name="ww_outline">#2C2C38</color>
+    <!-- WallWeb light: warm paper, deep orange for contrast. -->
+    <color name="ww_bg">#FAF6F0</color>
+    <color name="ww_surface">#FFFFFF</color>
+    <color name="ww_surface_variant">#F3EADF</color>
+    <color name="ww_orange">#E65100</color>
+    <color name="ww_orange_dark">#BF4300</color>
+    <color name="ww_text">#1C1917</color>
+    <color name="ww_text_dim">#6B6259</color>
+    <color name="ww_green">#178A50</color>
+    <color name="ww_red">#C62828</color>
+    <color name="ww_outline">#E7DFD3</color>
+    <color name="ww_on_orange">#FFFFFF</color>
 </resources>

@@ -3,6 +3,7 @@ package app.wallweb.vpn
 import android.os.Bundle
 import androidx.appcompat.app.AppCompatActivity
 import androidx.fragment.app.Fragment
+import app.wallweb.vpn.ui.DiagnosticsFragment
 import app.wallweb.vpn.ui.HomeFragment
 import app.wallweb.vpn.ui.LocationsFragment
 import app.wallweb.vpn.ui.SettingsFragment
@@ -32,6 +33,16 @@ class MainActivity : AppCompatActivity() {
     /** Switch to the Locations tab (used by the home location row). */
     fun openLocations() {
         findViewById<BottomNavigationView>(R.id.bottom_nav).selectedItemId = R.id.nav_locations
+    }
+
+    /** Open troubleshooting («عیب‌یابی») from Settings or Home error state. */
+    fun openDiagnostics() {
+        show(DiagnosticsFragment())
+    }
+
+    /** Back from troubleshooting to Settings. */
+    fun openSettings() {
+        findViewById<BottomNavigationView>(R.id.bottom_nav).selectedItemId = R.id.nav_settings
     }
 
     private fun show(fragment: Fragment) {

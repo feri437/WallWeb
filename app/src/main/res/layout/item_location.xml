@@ -3,17 +3,18 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:layout_marginBottom="10dp"
-    android:background="@drawable/bg_card"
+    android:background="@drawable/bg_card_clickable"
+    android:elevation="2dp"
     android:gravity="center_vertical"
     android:minHeight="68dp"
     android:orientation="horizontal"
     android:padding="16dp">
 
-    <TextView
-        android:id="@+id/loc_flag"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:textSize="28sp" />
+    <ImageView
+        android:id="@+id/loc_icon"
+        android:layout_width="30dp"
+        android:layout_height="30dp"
+        android:contentDescription="@null" />
 
     <LinearLayout
         android:layout_width="0dp"
@@ -46,14 +47,12 @@
         android:textColor="@color/ww_text_dim"
         android:textSize="13sp" />
 
-    <TextView
+    <ImageView
         android:id="@+id/loc_check"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
+        android:layout_width="24dp"
+        android:layout_height="24dp"
         android:layout_marginStart="10dp"
-        android:text="✓"
-        android:textColor="@color/ww_green"
-        android:textSize="20sp"
-        android:textStyle="bold"
+        android:contentDescription="@null"
+        android:src="@drawable/ic_check"
         android:visibility="gone" />
 </LinearLayout>

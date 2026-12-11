@@ -1,0 +1,304 @@
+package app.wallweb.vpn.diag
+
+import android.content.Context
+import android.os.Build
+import androidx.annotation.StringRes
+import app.wallweb.vpn.Config
+import app.wallweb.vpn.ConnectionState
+import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.Prefs
+import app.wallweb.vpn.R
+import app.wallweb.vpn.VpnState
+import app.wallweb.vpn.byedpi.ByeDpiProcess
+import app.wallweb.vpn.byedpi.ByeDpiStrategies
+import app.wallweb.vpn.dns.DnsPing
+import app.wallweb.vpn.dns.DnsServices
+import app.wallweb.vpn.vpn.AetherProcess
+import app.wallweb.vpn.vpn.TunnelProber
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.URL
+
+/** One diagnostics step result. Plain title + plain result; tech detail behind a tap. */
+data class DiagStep(
+    @StringRes val titleRes: Int,
+    val status: Status,
+    /** Plain-language result (already localized by caller via format args). */
+    val detail: String = "",
+    /** Technical detail, expandable in UI. */
+    val techDetail: String = "",
+) {
+    enum class Status { RUNNING, PASS, FAIL, SKIP }
+}
+
+/**
+ * Step-by-step live diagnostics («عیب‌یابی»): internet, DNS per resolver,
+ * Aether binary/process/SOCKS5/HTTPS-through-tunnel/exit/ping, ByeDPI
+ * binary + quick strategy probe, VPN Gate feed. Every step reports
+ * PASS/FAIL/SKIP with a plain reason; nothing here can crash the app.
+ */
+object Diagnostics {
+
+    suspend fun run(
+        context: Context,
+        onStep: (DiagStep) -> Unit,
+    ) = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        DiagLog.log("diagnostics started")
+
+        // 1) Internet reachable (direct; our app is excluded from the VPN).
+        onStep(DiagStep(R.string.diag_internet, DiagStep.Status.RUNNING))
+        val internet = try {
+            val started = System.currentTimeMillis()
+            val conn = URL("https://www.cloudflare.com/cdn-cgi/trace")
+                .openConnection() as HttpURLConnection
+            conn.connectTimeout = 8_000
+            conn.readTimeout = 8_000
+            conn.setRequestProperty("User-Agent", "WallWeb-Android")
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val fields = parseTrace(body)
+            Triple(
+                conn.responseCode == 200,
+                System.currentTimeMillis() - started,
+                fields,
+            )
+        } catch (t: Throwable) {
+            DiagLog.log("internet check failed", t.toString())
+            Triple(false, -1L, emptyMap())
+        }
+        onStep(
+            DiagStep(
+                R.string.diag_internet,
+                if (internet.first) DiagStep.Status.PASS else DiagStep.Status.FAIL,
+                detail = if (internet.first) "${internet.second}ms"
+                else app.getString(R.string.diag_fix_internet),
+                techDetail = "ip=${internet.third["ip"] ?: "?"} loc=${internet.third["loc"] ?: "?"}",
+            )
+        )
+
+        // 2) DNS resolution per resolver.
+        onStep(DiagStep(R.string.diag_dns, DiagStep.Status.RUNNING))
+        val dnsResults = DnsServices.all.map { service ->
+            service.name to DnsPing.measureMs(service.primary, samples = 2, timeoutMs = 2_500)
+        }
+        val dnsOk = dnsResults.count { it.second != null }
+        onStep(
+            DiagStep(
+                R.string.diag_dns,
+                when {
+                    dnsOk == dnsResults.size -> DiagStep.Status.PASS
+                    dnsOk > 0 -> DiagStep.Status.PASS
+                    else -> DiagStep.Status.FAIL
+                },
+                detail = "$dnsOk/${dnsResults.size}",
+                techDetail = dnsResults.joinToString("\n") {
+                    "${it.first}: ${it.second?.let { ms -> "${ms}ms" } ?: "no answer"}"
+                },
+            )
+        )
+
+        // 3) Aether binary present/executable.
+        onStep(DiagStep(R.string.diag_core_binary, DiagStep.Status.RUNNING))
+        val aether = AetherProcess(app)
+        val binary = aether.binaryFile()
+        val binaryOk = binary.exists() && binary.length() > 0
+        onStep(
+            DiagStep(
+                R.string.diag_core_binary,
+                if (binaryOk) DiagStep.Status.PASS else DiagStep.Status.FAIL,
+                detail = if (binaryOk) "${binary.length() / 1024}KB"
+                else app.getString(R.string.error_core_missing),
+                techDetail = "path=${binary.absolutePath} exec=${binary.canExecute()} " +
+                    "abis=${Build.SUPPORTED_ABIS.joinToString(",")}",
+            )
+        )
+
+        // 4) Aether process + SOCKS5 + HTTPS through tunnel + exit + ping.
+        //    If the VPN is already connected, probe the running core and
+        //    never stop it; otherwise start a throwaway core and stop it.
+        onStep(DiagStep(R.string.diag_tunnel, DiagStep.Status.RUNNING))
+        val alreadyConnected = VpnState.state.value == ConnectionState.CONNECTED &&
+            !VpnState.info.value.dnsOnly
+        var startedHere = false
+        var tunnelStep: DiagStep
+        try {
+            if (!binaryOk && !alreadyConnected) {
+                tunnelStep = DiagStep(
+                    R.string.diag_tunnel, DiagStep.Status.SKIP,
+                    detail = app.getString(R.string.error_core_missing),
+                )
+            } else {
+                if (!alreadyConnected) {
+                    val args = when (Prefs.warpMode) {
+                        "wg" -> listOf("--wg")
+                        else -> listOf("--masque", "--h3")
+                    }
+                    startedHere = aether.start(args)
+                    if (!startedHere) {
+                        throw IllegalStateException(
+                            "Aether exec failed; tail=${aether.logTail().takeLast(3)}"
+                        )
+                    }
+                }
+                val socksUp = waitForSocks(Config.AETHER_SOCKS_PORT, 25_000) {
+                    alreadyConnected || aether.isRunning
+                }
+                if (!socksUp) {
+                    tunnelStep = DiagStep(
+                        R.string.diag_tunnel, DiagStep.Status.FAIL,
+                        detail = app.getString(R.string.diag_fix_tunnel),
+                        techDetail = "SOCKS5 127.0.0.1:${Config.AETHER_SOCKS_PORT} not up; " +
+                            "core tail=${aether.logTail().takeLast(5)}",
+                    )
+                } else {
+                    // Tunnel proof may lag SOCKS bind; probe a few times.
+                    var probe = TunnelProber.probeOnce(timeoutMs = 12_000)
+                    var tries = 0
+                    while (!probe.success && tries < 4 &&
+                        (alreadyConnected || aether.isRunning)
+                    ) {
+                        delay(3_000)
+                        probe = TunnelProber.probeOnce(timeoutMs = 12_000)
+                        tries++
+                    }
+                    tunnelStep = if (probe.success) {
+                        DiagStep(
+                            R.string.diag_tunnel, DiagStep.Status.PASS,
+                            detail = "${probe.latencyMs}ms • ${probe.exitCountry ?: "?"}",
+                            techDetail = "exit=${probe.exitCountry ?: "?"} warp=${probe.warpOn} " +
+                                "ping=${probe.latencyMs}ms",
+                        )
+                    } else {
+                        DiagStep(
+                            R.string.diag_tunnel, DiagStep.Status.FAIL,
+                            detail = app.getString(R.string.diag_fix_tunnel),
+                            techDetail = "HTTPS through SOCKS5 failed; " +
+                                "core tail=${aether.logTail().takeLast(5)}",
+                        )
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            DiagLog.log("tunnel diagnostics failed", t.toString())
+            tunnelStep = DiagStep(
+                R.string.diag_tunnel, DiagStep.Status.FAIL,
+                detail = app.getString(R.string.diag_fix_tunnel),
+                techDetail = t.toString(),
+            )
+        } finally {
+            if (startedHere) {
+                try { aether.stop() } catch (_: Throwable) {}
+            }
+        }
+        onStep(tunnelStep)
+
+        // 5) ByeDPI binary + quick strategy probe (cached + first presets).
+        onStep(DiagStep(R.string.diag_byedpi, DiagStep.Status.RUNNING))
+        val byeBinary = File(app.applicationInfo.nativeLibraryDir, "libbyedpi.so")
+        if (!byeBinary.exists()) {
+            onStep(
+                DiagStep(
+                    R.string.diag_byedpi, DiagStep.Status.FAIL,
+                    detail = app.getString(R.string.error_core_missing),
+                    techDetail = "path=${byeBinary.absolutePath}",
+                )
+            )
+        } else if (alreadyConnected) {
+            onStep(
+                DiagStep(
+                    R.string.diag_byedpi, DiagStep.Status.SKIP,
+                    detail = app.getString(R.string.diag_skip_connected),
+                    techDetail = "binary=${byeBinary.length()}B",
+                )
+            )
+        } else {
+            val strategies = ByeDpiStrategies.cached(app).take(4)
+            val probed = try {
+                ByeDpiProcess.probe(app, strategies, cachedWinner = null)
+            } catch (t: Throwable) {
+                DiagLog.log("ByeDPI probe failed", t.toString())
+                null
+            }
+            if (probed != null) {
+                try { probed.first.stop() } catch (_: Throwable) {}
+                onStep(
+                    DiagStep(
+                        R.string.diag_byedpi, DiagStep.Status.PASS,
+                        detail = app.getString(R.string.diag_byedpi_ok),
+                        techDetail = "strategy=${probed.second}",
+                    )
+                )
+            } else {
+                onStep(
+                    DiagStep(
+                        R.string.diag_byedpi, DiagStep.Status.FAIL,
+                        detail = app.getString(R.string.diag_byedpi_none),
+                        techDetail = "tried ${strategies.size} strategies",
+                    )
+                )
+            }
+        }
+
+        // 6) VPN Gate feed reachable (first bytes only; feed is large).
+        onStep(DiagStep(R.string.diag_vpngate, DiagStep.Status.RUNNING))
+        val feed = try {
+            val conn = URL("https://www.vpngate.net/api/iphone/")
+                .openConnection() as HttpURLConnection
+            conn.connectTimeout = 10_000
+            conn.readTimeout = 10_000
+            conn.setRequestProperty("User-Agent", "WallWeb-Android")
+            val head = conn.inputStream.use { input ->
+                val buf = ByteArray(1024)
+                val read = input.read(buf)
+                if (read > 0) String(buf, 0, read) else ""
+            }
+            conn.disconnect()
+            head.contains("vpn_servers") || head.contains("HostName")
+        } catch (t: Throwable) {
+            DiagLog.log("VPN Gate feed check failed", t.toString())
+            false
+        }
+        onStep(
+            DiagStep(
+                R.string.diag_vpngate,
+                if (feed) DiagStep.Status.PASS else DiagStep.Status.FAIL,
+                detail = if (feed) "" else app.getString(R.string.diag_fix_vpngate),
+            )
+        )
+
+        DiagLog.log("diagnostics finished")
+    }
+
+    private suspend fun waitForSocks(
+        port: Int,
+        timeoutMs: Long,
+        stillAlive: () -> Boolean,
+    ): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (!stillAlive()) return false
+            try {
+                Socket().use { socket ->
+                    socket.connect(InetSocketAddress("127.0.0.1", port), 1_500)
+                    return true
+                }
+            } catch (_: Throwable) {
+                delay(1_000)
+            }
+        }
+        return false
+    }
+
+    private fun parseTrace(body: String): Map<String, String> =
+        body.lineSequence()
+            .mapNotNull { line ->
+                val idx = line.indexOf('=')
+                if (idx > 0) line.substring(0, idx) to line.substring(idx + 1) else null
+            }
+            .toMap()
+}

@@ -15,7 +15,8 @@ enum class WarpMode { AUTO, WIREGUARD, MASQUE }
  */
 data class VpnLocation(
     val id: String,
-    val flag: String,
+    /** Vector icon for the route (no emoji icons). */
+    @androidx.annotation.DrawableRes val iconRes: Int,
     @StringRes val nameRes: Int,
     @StringRes val descRes: Int,
     val kind: LocationKind,
@@ -24,11 +25,11 @@ data class VpnLocation(
 
 object Locations {
     val all: List<VpnLocation> = listOf(
-        VpnLocation("auto", "⚡", R.string.loc_auto, R.string.loc_auto_desc, LocationKind.AUTO),
-        VpnLocation("warp", "☁️", R.string.loc_warp, R.string.loc_warp_desc, LocationKind.WARP),
-        VpnLocation("foreign", "🌍", R.string.loc_foreign, R.string.loc_foreign_desc, LocationKind.FOREIGN),
-        VpnLocation("psiphon", "🌀", R.string.loc_psiphon, R.string.loc_soon_desc, LocationKind.PSIPHON, available = false),
-        VpnLocation("tor", "🧅", R.string.loc_tor, R.string.loc_soon_desc, LocationKind.TOR, available = false),
+        VpnLocation("auto", R.drawable.ic_bolt, R.string.loc_auto, R.string.loc_auto_desc, LocationKind.AUTO),
+        VpnLocation("warp", R.drawable.ic_cloud, R.string.loc_warp, R.string.loc_warp_desc, LocationKind.WARP),
+        VpnLocation("foreign", R.drawable.ic_globe, R.string.loc_foreign, R.string.loc_foreign_desc, LocationKind.FOREIGN),
+        VpnLocation("psiphon", R.drawable.ic_waves, R.string.loc_psiphon, R.string.loc_soon_desc, LocationKind.PSIPHON, available = false),
+        VpnLocation("tor", R.drawable.ic_shield, R.string.loc_tor, R.string.loc_soon_desc, LocationKind.TOR, available = false),
     )
 
     fun byId(id: String?): VpnLocation =

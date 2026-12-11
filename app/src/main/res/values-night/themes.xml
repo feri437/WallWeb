@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.WallWeb" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/ww_orange</item>
+        <item name="colorOnPrimary">@color/ww_on_orange</item>
+        <item name="colorSecondary">@color/ww_orange</item>
+        <item name="android:colorBackground">@color/ww_bg</item>
+        <item name="colorSurface">@color/ww_surface</item>
+        <item name="colorSurfaceVariant">@color/ww_surface_variant</item>
+        <item name="colorOnSurface">@color/ww_text</item>
+        <item name="colorOnSurfaceVariant">@color/ww_text_dim</item>
+        <item name="colorOutline">@color/ww_outline</item>
+        <item name="android:statusBarColor">@color/ww_bg</item>
+        <item name="android:navigationBarColor">@color/ww_surface</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:fontFamily">@font/vazirmatn</item>
+    </style>
+</resources>

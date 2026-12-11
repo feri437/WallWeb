@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:fillViewport="true">
@@ -29,15 +30,33 @@
             android:textColor="@color/ww_text_dim"
             android:textSize="14sp" />
 
-        <TextView
-            android:id="@+id/status_text"
+        <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="36dp"
-            android:text="@string/status_disconnected"
-            android:textColor="@color/ww_text"
-            android:textSize="19sp"
-            android:textStyle="bold" />
+            android:layout_marginTop="32dp"
+            android:background="@drawable/bg_status_pill"
+            android:elevation="2dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="16dp"
+            android:paddingVertical="8dp">
+
+            <View
+                android:id="@+id/status_dot"
+                android:layout_width="10dp"
+                android:layout_height="10dp"
+                android:background="@drawable/bg_dot" />
+
+            <TextView
+                android:id="@+id/status_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:text="@string/status_disconnected"
+                android:textColor="@color/ww_text"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/method_text"
@@ -61,6 +80,18 @@
                 android:background="@drawable/bg_connect_ring"
                 android:visibility="invisible" />
 
+            <com.google.android.material.progressindicator.CircularProgressIndicator
+                android:id="@+id/connect_progress"
+                android:layout_width="212dp"
+                android:layout_height="212dp"
+                android:layout_gravity="center"
+                android:indeterminate="true"
+                android:visibility="invisible"
+                app:indicatorColor="@color/ww_orange"
+                app:indicatorSize="212dp"
+                app:trackColor="@color/ww_outline"
+                app:trackThickness="4dp" />
+
             <Button
                 android:id="@+id/connect_button"
                 android:layout_width="192dp"
@@ -80,17 +111,18 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="32dp"
-            android:background="@drawable/bg_card"
+            android:background="@drawable/bg_card_clickable"
+            android:elevation="2dp"
             android:gravity="center_vertical"
-            android:minHeight="64dp"
+            android:minHeight="68dp"
             android:orientation="horizontal"
             android:padding="16dp">
 
-            <TextView
-                android:id="@+id/location_flag"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:textSize="26sp" />
+            <ImageView
+                android:id="@+id/location_icon"
+                android:layout_width="30dp"
+                android:layout_height="30dp"
+                android:contentDescription="@string/selected_location" />
 
             <LinearLayout
                 android:layout_width="0dp"
@@ -115,12 +147,11 @@
                     android:textStyle="bold" />
             </LinearLayout>
 
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="›"
-                android:textColor="@color/ww_orange"
-                android:textSize="26sp" />
+            <ImageView
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:contentDescription="@null"
+                android:src="@drawable/ic_chevron" />
         </LinearLayout>
 
         <!-- Live stats placeholders (wired to core stats in phase 2). -->
@@ -129,6 +160,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="14dp"
             android:background="@drawable/bg_card"
+            android:elevation="2dp"
             android:orientation="horizontal"
             android:padding="16dp">
 
@@ -198,6 +230,27 @@
                     android:textSize="11sp" />
             </LinearLayout>
         </LinearLayout>
+
+        <!-- Plain-language failure reason + troubleshooting entry -->
+        <TextView
+            android:id="@+id/error_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="18dp"
+            android:gravity="center"
+            android:textColor="@color/ww_red"
+            android:textSize="14sp"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/home_diag_button"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:minHeight="48dp"
+            android:text="@string/home_open_diag"
+            android:textAllCaps="false"
+            android:visibility="gone" />
 
         <TextView
             android:layout_width="wrap_content"

@@ -101,3 +101,69 @@ sections (DNS card, VPN Gate countries, smart-routing/ByeDPI switches).
 5. Settings → ByeDPI light mode ON, reconnect: note if it connects or falls through to Aether.
 6. Locations → VPN Gate list loads with countries/pings (connect arrives next version).
 7. Report: connected or not, method shown, ping, any error text, phone model/Android version.
+
+## v0.2.1 — crash fix + diagnostics + visual polish (2026-12-11)
+
+Farham's phone: app launched fine, crashed a few seconds after tapping
+Connect («چن ثانیه بعد اینکه دکمه رو زدم کرش کرد»).
+
+**Most likely cause:** Android 14+ (targetSdk 34+) requires the
+foreground-service type to be passed at runtime in
+`startForeground(id, notification, type)`; v0.2.0 declared
+`foregroundServiceType="specialUse"` only in the manifest and called the
+2-arg overload, which throws `MissingForegroundServiceTypeException`
+right at connect. Timing (seconds after tap, during probing start)
+also fits the ~5s `ForegroundServiceDidNotStartInTimeException` window,
+so every `startForegroundService` path now goes foreground first.
+
+Hardening shipped:
+- `startForegroundSafe()`: 3-arg with
+  `FOREGROUND_SERVICE_TYPE_SPECIAL_USE` on API 34+, 2-arg below, never
+  throws; called first in `onStartCommand` for START and START_DNS
+  (DNS-only previously went foreground only after TUN establish, and
+  early-return guards could skip it entirely).
+- Service coroutine scope has a `CoroutineExceptionHandler`; connect /
+  monitor / stats / failover bodies are guarded — failures set a
+  plain-language in-app error, never crash. `establishTun` and DNS-only
+  establish/forwarder wrapped; `stopTunnel`/`onDestroy` step-guarded.
+- Aether/ByeDPI exec catches `Throwable` (SELinux/noexec IOException or
+  Error), logs binary size/exec/ABI + core log tail; missing arm64 core
+  shows an honest error instead of probing dead candidates; no-network
+  and all-routes-failed have their own plain FA/EN messages.
+- Tun2Socks/DnsOnlyForwarder: bounded thread pools (unbounded cached
+  pool + packet flood could exhaust native threads after TUN-up),
+  every thread/task body catches `Throwable`, pool rejection drops the
+  packet. Fragment collectors/service starts use safe context + guards.
+- **Crash log** (`CrashLog.kt`): global uncaught-exception handler
+  writes stack trace + device/app/ABI info to `filesDir/crash.log`
+  (capped), then delegates. Settings → «گزارش خطا» viewer with
+  copy/share/clear.
+- **Diagnostics «عیب‌یابی»** (`diag/Diagnostics.kt` +
+  `ui/DiagnosticsFragment.kt`, from Settings and from Home error state):
+  live PASS/FAIL steps — internet reachable, DNS per resolver, Aether
+  binary present/executable, Aether process + SOCKS5 up + HTTPS through
+  tunnel + exit country + ping (probes running core when connected,
+  throwaway core otherwise), ByeDPI binary + quick strategy probe,
+  VPN Gate feed reachable. Plain result per step, technical detail
+  behind one tap. Connection log (`DiagLog.kt`, timestamped stages
+  during connect) with copy/share full report (device + connection log
+  + error log).
+- **Visual polish** (identity kept: orange/black dark, Vazirmatn,
+  FA RTL + EN; original layout): light theme added (warm paper, deep
+  orange, DayNight), status pill with state dot, connect button states
+  (idle orange ring / connecting orange fill + progress ring + pulse /
+  connected green ring), ping quality color, cards radius 20 + elevation
+  + ripple, selected location card orange stroke, vector route icons
+  (bolt/cloud/globe/waves/shield — no emoji icons; country flags stay),
+  chevron/check/back vector icons, bottom-nav checked/unchecked tints,
+  settings spacing rhythm. Layouts use wrap/minHeight for large font
+  scales; no screenshots possible from VM — needs Farham's eyes.
+
+APK: `dist/WallWeb.apk` (= `dist/wallweb-v0.2.1-debug.apk`), 18.7 MB,
+versionCode 3, minSdk 29, targetSdk 35, debug-signed, MD5
+`0c4fbfda73aad21211a0d38200d374ab`. Badging + native libs verified
+(arm64 libaether.so + libbyedpi.so ×3 ABIs, extractNativeLibs=true).
+NOT verified on device: connect path, diagnostics run, light theme —
+Farham phone test is the proof. If it still fails: Settings →
+«عیب‌یابی» → run tests → «اشتراک گزارش» and send the report; or
+Settings → «گزارش خطا» → copy and send.

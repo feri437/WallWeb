@@ -99,4 +99,41 @@
     <string name="settings_byedpi">حالت سبک ByeDPI</string>
     <string name="settings_byedpi_desc">حالت سبک و فرصت‌طلبانه: سعی می‌کند بدون تغییر IP از فیلترینگ رد شود. مسیر اصلی نیست — اگر جواب ندهد، Aether وصل می‌شود.</string>
     <string name="byedpi_probing">در حال تست استراتژی‌های ByeDPI روی شبکه شما…</string>
+
+    <string name="settings_error_log">گزارش خطا</string>
+    <string name="settings_error_log_desc">اگر برنامه کرش کرد یا وصل نشد، این گزارش را باز کن و برای ما بفرست تا علت دقیقش معلوم شود.</string>
+    <string name="error_log_empty">خطایی ثبت نشده است. ✓</string>
+    <string name="error_log_copy">کپی</string>
+    <string name="error_log_share">اشتراک‌گذاری</string>
+    <string name="error_log_clear">پاک کردن</string>
+    <string name="error_log_copied">گزارش خطا کپی شد ✓</string>
+    <string name="error_core_missing">هسته اتصال روی این گوشی در دسترس نیست (پردازنده ARM شصت‌وچهاربیتی لازم است).</string>
+
+    <string name="settings_diagnostics">عیب‌یابی</string>
+    <string name="settings_diagnostics_desc">تست زنده قدم‌به‌قدم: اینترنت، DNS، هسته اتصال، تونل و سرورها — با نتیجه روشن برای هر قدم.</string>
+    <string name="diag_intro">دکمه شروع را بزن و کمی صبر کن. نتیجه هر قدم مشخص می‌شود؛ برای جزئیات فنی روی همان قدم بزن. اگر چیزی خراب بود، گزارش را برای ما بفرست.</string>
+    <string name="diag_run">شروع تست‌ها</string>
+    <string name="diag_run_again">تست دوباره</string>
+    <string name="diag_running">در حال تست…</string>
+    <string name="diag_testing">در حال تست…</string>
+    <string name="diag_back">بازگشت</string>
+    <string name="diag_internet">دسترسی به اینترنت</string>
+    <string name="diag_dns">پاسخ DNSها</string>
+    <string name="diag_core_binary">هسته اتصال موجود است</string>
+    <string name="diag_tunnel">اتصال تونل (خروجی و پینگ)</string>
+    <string name="diag_byedpi">حالت سبک ByeDPI</string>
+    <string name="diag_vpngate">دسترسی به لیست سرورهای VPN Gate</string>
+    <string name="diag_fix_internet">اینترنت جواب نداد. وای‌فای یا اینترنت سیم‌کارت را چک کن و دوباره تلاش کن.</string>
+    <string name="diag_fix_tunnel">تونل بالا نیامد. حالت اتصال دیگری را در تنظیمات امتحان کن یا گزارش را بفرست.</string>
+    <string name="diag_fix_vpngate">لیست سرورها گرفته نشد. شاید روی این شبکه فیلتر است؛ لیست ذخیره‌شده هنوز نمایش داده می‌شود.</string>
+    <string name="diag_byedpi_ok">یک روش روی این شبکه جواب می‌دهد</string>
+    <string name="diag_byedpi_none">هیچ روشی روی این شبکه جواب نداد (روی شبکه‌های سخت‌گیر طبیعی است)</string>
+    <string name="diag_skip_connected">هنگام اتصال رد شد</string>
+    <string name="diag_log_title">گزارش اتصال</string>
+    <string name="diag_log_empty">هنوز چیزی ثبت نشده. یک بار وصل شو و بعد برگرد اینجا.</string>
+    <string name="diag_share_report">اشتراک گزارش</string>
+    <string name="home_open_diag">عیب‌یابی</string>
+    <string name="error_no_internet">اتصال اینترنت نیست. وای‌فای یا اینترنت سیم‌کارت را چک کن و دوباره تلاش کن.</string>
+    <string name="error_core_failed">هسته اتصال روی این گوشی شروع نشد. عیب‌یابی را باز کن و گزارش را بفرست.</string>
+    <string name="error_all_routes_failed">هیچ مسیری روی این شبکه وصل نشد. دوباره تلاش کن، حالت اتصال را در تنظیمات عوض کن یا عیب‌یابی را باز کن.</string>
 </resources>

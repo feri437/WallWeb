@@ -9,7 +9,9 @@ import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -44,8 +46,25 @@ class Tun2Socks(
     private val tunOut = FileOutputStream(tunFd.fileDescriptor)
     private val tunWriteLock = Any()
     private val ipId = AtomicInteger(Random.nextInt(0x10000))
-    private val executor = Executors.newCachedThreadPool { r ->
-        Thread(r, "tun2socks-worker").apply { isDaemon = true }
+    // Bounded: an unbounded cached pool + DNS/TCP flood after TUN-up can
+    // spawn threads until pthread_create fails and the process dies.
+    private val executor = ThreadPoolExecutor(
+        8, 64, 30, TimeUnit.SECONDS, ArrayBlockingQueue(256),
+    ) { r -> Thread(r, "tun2socks-worker").apply { isDaemon = true } }
+
+    /** Run [task] on the pool; rejection/failure drops the packet, never crashes. */
+    private fun safeExecute(task: () -> Unit) {
+        try {
+            executor.execute {
+                try {
+                    task()
+                } catch (t: Throwable) {
+                    Log.w(TAG, "worker task failed", t)
+                }
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "worker pool rejected task", t)
+        }
     }
 
     private data class FlowKey(val clientIp: Int, val clientPort: Int, val dstIp: Int, val dstPort: Int)
@@ -55,8 +74,12 @@ class Tun2Socks(
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
-        Thread({ tunReaderLoop() }, "tun2socks-tun").apply { isDaemon = true }.start()
-        Thread({ sweepLoop() }, "tun2socks-sweep").apply { isDaemon = true }.start()
+        Thread({
+            try { tunReaderLoop() } catch (t: Throwable) { Log.w(TAG, "TUN reader died", t) }
+        }, "tun2socks-tun").apply { isDaemon = true }.start()
+        Thread({
+            try { sweepLoop() } catch (t: Throwable) { Log.w(TAG, "sweep died", t) }
+        }, "tun2socks-sweep").apply { isDaemon = true }.start()
     }
 
     fun stop() {
@@ -86,8 +109,8 @@ class Tun2Socks(
             }
             try {
                 handlePacket(buffer, length)
-            } catch (e: Exception) {
-                Log.w(TAG, "packet handling failed", e)
+            } catch (t: Throwable) {
+                Log.w(TAG, "packet handling failed", t)
             }
         }
     }
@@ -180,7 +203,7 @@ class Tun2Socks(
             flow.serverSeqNext = Random.nextInt()
             tcpFlows[key] = flow
             val newFlow = flow
-            executor.execute { connectTcpFlow(newFlow) }
+            safeExecute { connectTcpFlow(newFlow) }
             return
         }
 
@@ -285,8 +308,12 @@ class Tun2Socks(
         if (flow.finFromClient) {
             try { socket.shutdownOutput() } catch (_: Exception) {}
         }
-        Thread({ tcpWriterLoop(flow, socket) }, "tun2socks-tcp-w").apply { isDaemon = true }.start()
-        Thread({ tcpReaderLoop(flow, socket) }, "tun2socks-tcp-r").apply { isDaemon = true }.start()
+        Thread({
+            try { tcpWriterLoop(flow, socket) } catch (t: Throwable) { Log.w(TAG, "TCP writer died", t) }
+        }, "tun2socks-tcp-w").apply { isDaemon = true }.start()
+        Thread({
+            try { tcpReaderLoop(flow, socket) } catch (t: Throwable) { Log.w(TAG, "TCP reader died", t) }
+        }, "tun2socks-tcp-r").apply { isDaemon = true }.start()
     }
 
     private fun tcpWriterLoop(flow: TcpFlow, socket: Socket) {
@@ -421,7 +448,7 @@ class Tun2Socks(
 
         if (dstPort == 53) {
             // DNS over TCP through SOCKS5: reliable even if UDP relay is weak.
-            executor.execute { dnsOverTcp(key, payload) }
+            safeExecute { dnsOverTcp(key, payload) }
             return
         }
 
@@ -431,7 +458,7 @@ class Tun2Socks(
             flow = UdpFlow(key)
             udpFlows[key] = flow
             val newFlow = flow
-            executor.execute { openUdpFlow(newFlow, payload) }
+            safeExecute { openUdpFlow(newFlow, payload) }
             return
         }
         flow.lastActivityMs = System.currentTimeMillis()
@@ -452,7 +479,9 @@ class Tun2Socks(
                     return
                 }
                 sendUdp(flow, firstPayload)
-                Thread({ udpReaderLoop(flow, datagram) }, "tun2socks-udp-r").apply { isDaemon = true }.start()
+                Thread({
+                    try { udpReaderLoop(flow, datagram) } catch (t: Throwable) { Log.w(TAG, "UDP reader died", t) }
+                }, "tun2socks-udp-r").apply { isDaemon = true }.start()
                 return
             }
             val association = Socks5.associateUdp(proxyHost, proxyPort)
@@ -466,7 +495,9 @@ class Tun2Socks(
                 return
             }
             sendUdp(flow, firstPayload)
-            Thread({ udpReaderLoop(flow, datagram) }, "tun2socks-udp-r").apply { isDaemon = true }.start()
+            Thread({
+                try { udpReaderLoop(flow, datagram) } catch (t: Throwable) { Log.w(TAG, "UDP reader died", t) }
+            }, "tun2socks-udp-r").apply { isDaemon = true }.start()
         } catch (e: Exception) {
             Log.d(TAG, "UDP associate failed: ${e.message}")
             flow.close()

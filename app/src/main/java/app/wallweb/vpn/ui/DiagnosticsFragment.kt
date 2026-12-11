@@ -1,0 +1,225 @@
+package app.wallweb.vpn.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.view.Gravity
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import android.widget.Toast
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.Fragment
+import androidx.lifecycle.lifecycleScope
+import app.wallweb.vpn.CrashLog
+import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.MainActivity
+import app.wallweb.vpn.R
+import app.wallweb.vpn.diag.DiagStep
+import app.wallweb.vpn.diag.Diagnostics
+import kotlinx.coroutines.launch
+
+/**
+ * «عیب‌یابی» — step-by-step live tests with PASS/FAIL in plain words,
+ * technical detail behind one tap, connection log, and copy/share of the
+ * full report so Farham can send the exact cause.
+ */
+class DiagnosticsFragment : Fragment() {
+
+    override fun onCreateView(
+        inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?,
+    ): View = inflater.inflate(R.layout.fragment_diagnostics, container, false)
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        val stepsContainer = view.findViewById<LinearLayout>(R.id.diag_steps)
+        val runButton = view.findViewById<Button>(R.id.diag_run_button)
+        val logText = view.findViewById<TextView>(R.id.diag_log_text)
+
+        fun refreshLog() {
+            val log = DiagLog.read(requireContext())
+            logText.text = log.ifBlank { getString(R.string.diag_log_empty) }
+        }
+        refreshLog()
+
+        view.findViewById<ImageView>(R.id.diag_back).setOnClickListener {
+            (activity as? MainActivity)?.openSettings()
+        }
+
+        runButton.setOnClickListener {
+            runButton.isEnabled = false
+            runButton.setText(R.string.diag_running)
+            stepsContainer.removeAllViews()
+            val rows = mutableMapOf<Int, LinearLayout>()
+            viewLifecycleOwner.lifecycleScope.launch {
+                try {
+                    Diagnostics.run(requireContext()) { step ->
+                        // Steps arrive from IO; hop to main for UI.
+                        activity?.runOnUiThread {
+                            val row = rows.getOrPut(step.titleRes) {
+                                buildStepRow(stepsContainer, step).also {
+                                    stepsContainer.addView(it)
+                                }
+                            }
+                            renderStep(row, step)
+                        }
+                    }
+                } catch (t: Throwable) {
+                    CrashLog.record("diagnostics run", t)
+                } finally {
+                    activity?.runOnUiThread {
+                        runButton.isEnabled = true
+                        runButton.setText(R.string.diag_run_again)
+                        refreshLog()
+                    }
+                }
+            }
+        }
+
+        view.findViewById<Button>(R.id.diag_copy_button).setOnClickListener {
+            val ctx = context ?: return@setOnClickListener
+            try {
+                val clipboard = ctx.getSystemService(Context.CLIPBOARD_SERVICE)
+                    as? ClipboardManager
+                clipboard?.setPrimaryClip(
+                    ClipData.newPlainText("WallWeb report", DiagLog.fullReport(ctx))
+                )
+                Toast.makeText(ctx, R.string.error_log_copied, Toast.LENGTH_SHORT).show()
+            } catch (t: Throwable) {
+                CrashLog.record("diag copy", t)
+            }
+        }
+        view.findViewById<Button>(R.id.diag_share_button).setOnClickListener {
+            val ctx = context ?: return@setOnClickListener
+            try {
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, "WallWeb diagnostic report")
+                    putExtra(Intent.EXTRA_TEXT, DiagLog.fullReport(ctx))
+                }
+                startActivity(Intent.createChooser(send, getString(R.string.diag_share_report)))
+            } catch (t: Throwable) {
+                CrashLog.record("diag share", t)
+            }
+        }
+        view.findViewById<Button>(R.id.diag_clear_button).setOnClickListener {
+            val ctx = context ?: return@setOnClickListener
+            DiagLog.clear(ctx)
+            CrashLog.clear(ctx)
+            refreshLog()
+        }
+    }
+
+    private fun buildStepRow(parent: LinearLayout, step: DiagStep): LinearLayout {
+        val ctx = parent.context
+        val density = resources.displayMetrics.density
+        val row = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_card)
+            elevation = 2f * density
+            val pad = (14 * density).toInt()
+            setPadding(pad, pad, pad, pad)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = (10 * density).toInt() }
+        }
+        val header = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val icon = ImageView(ctx).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                (24 * density).toInt(), (24 * density).toInt()
+            )
+            tag = "icon"
+        }
+        val spinner = ProgressBar(ctx).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                (24 * density).toInt(), (24 * density).toInt()
+            )
+            tag = "spinner"
+        }
+        val title = TextView(ctx).apply {
+            text = getString(step.titleRes)
+            textSize = 15f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(ContextCompat.getColor(ctx, R.color.ww_text))
+            layoutParams = LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+            ).apply { marginStart = (10 * density).toInt() }
+        }
+        val detail = TextView(ctx).apply {
+            textSize = 13f
+            setTextColor(ContextCompat.getColor(ctx, R.color.ww_text_dim))
+            tag = "detail"
+        }
+        header.addView(icon)
+        header.addView(spinner)
+        header.addView(title)
+        header.addView(detail)
+        row.addView(header)
+
+        val tech = TextView(ctx).apply {
+            textSize = 11f
+            setTextIsSelectable(true)
+            setTextColor(ContextCompat.getColor(ctx, R.color.ww_text_dim))
+            visibility = View.GONE
+            tag = "tech"
+            val top = (8 * density).toInt()
+            setPadding(0, top, 0, 0)
+        }
+        row.addView(tech)
+        row.setOnClickListener {
+            if (tech.text.isNotBlank()) {
+                tech.visibility = if (tech.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            }
+        }
+        return row
+    }
+
+    private fun renderStep(row: LinearLayout, step: DiagStep) {
+        val ctx = row.context
+        val icon = row.findViewWithTag<ImageView>("icon")
+        val spinner = row.findViewWithTag<ProgressBar>("spinner")
+        val detail = row.findViewWithTag<TextView>("detail")
+        val tech = row.findViewWithTag<TextView>("tech")
+        when (step.status) {
+            DiagStep.Status.RUNNING -> {
+                spinner.visibility = View.VISIBLE
+                icon.visibility = View.GONE
+                detail.text = getString(R.string.diag_testing)
+            }
+            DiagStep.Status.PASS -> {
+                spinner.visibility = View.GONE
+                icon.visibility = View.VISIBLE
+                icon.setImageResource(R.drawable.ic_check_circle)
+                icon.setColorFilter(ContextCompat.getColor(ctx, R.color.ww_green))
+                detail.text = step.detail
+            }
+            DiagStep.Status.FAIL -> {
+                spinner.visibility = View.GONE
+                icon.visibility = View.VISIBLE
+                icon.setImageResource(R.drawable.ic_error_circle)
+                icon.setColorFilter(ContextCompat.getColor(ctx, R.color.ww_red))
+                detail.text = step.detail
+                detail.setTextColor(ContextCompat.getColor(ctx, R.color.ww_red))
+            }
+            DiagStep.Status.SKIP -> {
+                spinner.visibility = View.GONE
+                icon.visibility = View.VISIBLE
+                icon.setImageResource(R.drawable.ic_skip_circle)
+                icon.setColorFilter(ContextCompat.getColor(ctx, R.color.ww_text_dim))
+                detail.text = step.detail
+            }
+        }
+        tech.text = step.techDetail
+    }
+}

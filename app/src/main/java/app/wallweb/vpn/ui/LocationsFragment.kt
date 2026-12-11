@@ -93,13 +93,18 @@ class LocationsFragment : Fragment() {
             status.visibility = View.VISIBLE
             status.setText(R.string.vpngate_loading)
             refresh.isEnabled = false
+            val appContext = requireContext().applicationContext
             viewLifecycleOwner.lifecycleScope.launch {
                 val servers = withContext(Dispatchers.IO) {
                     if (fetchFresh) {
-                        runCatching { VpnGateFeed.fetch(requireContext()) }
-                            .getOrElse { VpnGateFeed.cached(requireContext()) }
+                        runCatching { VpnGateFeed.fetch(appContext) }
+                            .getOrElse {
+                                runCatching { VpnGateFeed.cached(appContext) }
+                                    .getOrDefault(emptyList())
+                            }
                     } else {
-                        VpnGateFeed.cached(requireContext())
+                        runCatching { VpnGateFeed.cached(appContext) }
+                            .getOrDefault(emptyList())
                     }
                 }
                 if (servers.isEmpty() && !fetchFresh) {
@@ -123,11 +128,11 @@ class LocationsFragment : Fragment() {
     ) : RecyclerView.Adapter<LocationAdapter.Holder>() {
 
         class Holder(view: View) : RecyclerView.ViewHolder(view) {
-            val flag: TextView = view.findViewById(R.id.loc_flag)
+            val icon: android.widget.ImageView = view.findViewById(R.id.loc_icon)
             val name: TextView = view.findViewById(R.id.loc_name)
             val desc: TextView = view.findViewById(R.id.loc_desc)
             val ping: TextView = view.findViewById(R.id.loc_ping)
-            val check: TextView = view.findViewById(R.id.loc_check)
+            val check: android.widget.ImageView = view.findViewById(R.id.loc_check)
         }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
@@ -140,13 +145,17 @@ class LocationsFragment : Fragment() {
 
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val location = items[position]
-            holder.flag.text = location.flag
+            holder.icon.setImageResource(location.iconRes)
+            val selected = location.id == Prefs.selectedLocationId
+            holder.itemView.setBackgroundResource(
+                if (selected) R.drawable.bg_card_selected else R.drawable.bg_card_clickable
+            )
             holder.name.setText(location.nameRes)
             holder.desc.setText(location.descRes)
             // Ping is measured on the active route (Home); list stays clean.
             holder.ping.text = "—"
             holder.check.visibility =
-                if (location.id == Prefs.selectedLocationId) View.VISIBLE else View.GONE
+                if (selected) View.VISIBLE else View.GONE
             holder.itemView.alpha = if (location.available) 1f else 0.45f
             holder.itemView.setOnClickListener {
                 if (location.available) onSelect(location)

@@ -3,6 +3,7 @@ package app.wallweb.vpn.vpn
 import android.content.Context
 import android.util.Log
 import app.wallweb.vpn.Config
+import app.wallweb.vpn.CrashLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -50,8 +51,16 @@ class AetherProcess(private val context: Context) {
         val binary = binaryFile()
         if (!binary.exists()) {
             Log.e(TAG, "Aether binary missing at ${binary.absolutePath}")
+            CrashLog.note(
+                "libaether.so missing at ${binary.absolutePath} " +
+                    "abis=${android.os.Build.SUPPORTED_ABIS.joinToString(",")}"
+            )
             return false
         }
+        CrashLog.note(
+            "starting Aether ${modeArgs.joinToString(" ")} exitLoc=$exitLoc " +
+                "binary=${binary.length()}B exec=${binary.canExecute()}"
+        )
         val dir = identityDir()
         val args = mutableListOf(
             binary.absolutePath,
@@ -78,10 +87,14 @@ class AetherProcess(private val context: Context) {
             builder.environment()["TMPDIR"] = context.cacheDir.absolutePath
             val started = builder.start()
             process = started
-            Thread({ drainLog(started) }, "aether-log").apply { isDaemon = true }.start()
+            Thread({
+                try { drainLog(started) } catch (_: Throwable) {}
+            }, "aether-log").apply { isDaemon = true }.start()
             true
-        } catch (e: Exception) {
-            Log.e(TAG, "failed to exec Aether", e)
+        } catch (t: Throwable) {
+            // IOException (SELinux/noexec) or Error: show in-app error, no crash.
+            Log.e(TAG, "failed to exec Aether", t)
+            CrashLog.record("Aether exec ${modeArgs.joinToString(" ")}", t)
             false
         }
     }
@@ -96,8 +109,8 @@ class AetherProcess(private val context: Context) {
             if (runCatching { current.exitValue() }.isFailure) {
                 current.destroyForcibly()
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "error stopping Aether", e)
+        } catch (t: Throwable) {
+            Log.w(TAG, "error stopping Aether", t)
         }
     }
 
@@ -110,11 +123,12 @@ class AetherProcess(private val context: Context) {
                     while (recentLog.size > MAX_LOG_LINES) recentLog.removeFirst()
                 }
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             // stream closed on process exit
         }
         val code = runCatching { proc.exitValue() }.getOrNull()
         Log.i(TAG, "Aether exited (code=$code)")
+        CrashLog.note("Aether exited code=$code tail=${logTail().takeLast(3)}")
     }
 
     companion object {
@@ -166,7 +180,7 @@ object TunnelProber {
                 exitCountry = fields["loc"],
                 warpOn = fields["warp"] == "on" || fields["warp"] == "plus",
             )
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
             TunnelProbe(success = false)
         }
     }
@@ -191,7 +205,7 @@ object TunnelProber {
             }
             val elapsedMs = (System.currentTimeMillis() - started).coerceAtLeast(1)
             if (total == 0L) 0 else (total * 8) / elapsedMs // bits/ms == kbps
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
             0
         }
     }

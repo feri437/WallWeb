@@ -14,6 +14,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.lifecycleScope
+import app.wallweb.vpn.CrashLog
 import app.wallweb.vpn.Prefs
 import app.wallweb.vpn.R
 import app.wallweb.vpn.ConnectionState
@@ -83,7 +84,7 @@ class SettingsFragment : Fragment() {
             requireContext().packageManager
                 .getPackageInfo(requireContext().packageName, 0).versionName
         } catch (e: Exception) {
-            "0.2.0"
+            "0.2.1"
         }
         view.findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(
             R.id.smart_routing_switch
@@ -107,6 +108,14 @@ class SettingsFragment : Fragment() {
                 .setMessage(R.string.licenses_body)
                 .setPositiveButton(android.R.string.ok, null)
                 .show()
+        }
+
+        view.findViewById<Button>(R.id.error_log_button).setOnClickListener {
+            showErrorLog()
+        }
+
+        view.findViewById<Button>(R.id.diagnostics_button).setOnClickListener {
+            (activity as? app.wallweb.vpn.MainActivity)?.openDiagnostics()
         }
 
         // Connection mode: Auto / WireGuard / MASQUE (Aether --wg / --masque).
@@ -138,7 +147,7 @@ class SettingsFragment : Fragment() {
             updateStatus.visibility = View.VISIBLE
             updateStatus.setText(R.string.checking_update)
             viewLifecycleOwner.lifecycleScope.launch {
-                when (val result = UpdateChecker.check(version ?: "0.2.0")) {
+                when (val result = UpdateChecker.check(version ?: "0.2.1")) {
                     is UpdateChecker.Result.UpToDate -> {
                         updateStatus.setText(R.string.up_to_date)
                     }
@@ -272,12 +281,76 @@ class SettingsFragment : Fragment() {
     }
 
     private fun startDnsOnlyService() {
-        val intent = Intent(requireContext(), WallWebVpnService::class.java)
-            .setAction(WallWebVpnService.ACTION_START_DNS)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            requireContext().startForegroundService(intent)
-        } else {
-            requireContext().startService(intent)
+        val ctx = context ?: return
+        try {
+            val intent = Intent(ctx, WallWebVpnService::class.java)
+                .setAction(WallWebVpnService.ACTION_START_DNS)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ctx.startForegroundService(intent)
+            } else {
+                ctx.startService(intent)
+            }
+        } catch (t: Throwable) {
+            CrashLog.record("startForegroundService START_DNS", t)
+            Toast.makeText(ctx, R.string.error_connect_failed, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /** «گزارش خطا» viewer: read crash.log, copy/share/clear. Never crashes. */
+    private fun showErrorLog() {
+        val ctx = context ?: return
+        try {
+            val log = CrashLog.read(ctx)
+            if (log.isBlank()) {
+                AlertDialog.Builder(ctx)
+                    .setTitle(R.string.settings_error_log)
+                    .setMessage(R.string.error_log_empty)
+                    .setPositiveButton(android.R.string.ok, null)
+                    .show()
+                return
+            }
+            val textView = TextView(ctx).apply {
+                text = log
+                textSize = 11f
+                setTextIsSelectable(true)
+                val pad = (16 * resources.displayMetrics.density).toInt()
+                setPadding(pad, pad, pad, pad)
+            }
+            val scroll = android.widget.ScrollView(ctx).apply { addView(textView) }
+            AlertDialog.Builder(ctx)
+                .setTitle(R.string.settings_error_log)
+                .setView(scroll)
+                .setPositiveButton(R.string.error_log_copy) { _, _ ->
+                    try {
+                        val clipboard = ctx.getSystemService(
+                            android.content.Context.CLIPBOARD_SERVICE
+                        ) as? android.content.ClipboardManager
+                        clipboard?.setPrimaryClip(
+                            android.content.ClipData.newPlainText("WallWeb error log", log)
+                        )
+                        Toast.makeText(ctx, R.string.error_log_copied, Toast.LENGTH_SHORT).show()
+                    } catch (t: Throwable) {
+                        CrashLog.record("error log copy", t)
+                    }
+                }
+                .setNeutralButton(R.string.error_log_share) { _, _ ->
+                    try {
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "WallWeb error log")
+                            putExtra(Intent.EXTRA_TEXT, log)
+                        }
+                        startActivity(Intent.createChooser(send, getString(R.string.error_log_share)))
+                    } catch (t: Throwable) {
+                        CrashLog.record("error log share", t)
+                    }
+                }
+                .setNegativeButton(R.string.error_log_clear) { _, _ ->
+                    CrashLog.clear(ctx)
+                }
+                .show()
+        } catch (t: Throwable) {
+            CrashLog.record("showErrorLog", t)
         }
     }
 }

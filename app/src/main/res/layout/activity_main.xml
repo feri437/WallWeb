@@ -17,7 +17,9 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="@color/ww_surface"
-        app:itemIconTint="@color/ww_orange"
-        app:itemTextColor="@color/ww_text"
+        android:elevation="8dp"
+        app:itemIconTint="@color/nav_icon_tint"
+        app:itemTextColor="@color/nav_text_color"
+        app:labelVisibilityMode="labeled"
         app:menu="@menu/bottom_nav" />
 </LinearLayout>

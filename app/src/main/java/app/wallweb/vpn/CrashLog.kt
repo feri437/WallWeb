@@ -1,0 +1,121 @@
+package app.wallweb.vpn
+
+import android.content.Context
+import android.os.Build
+import android.util.Log
+import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Crash + error log kept on-device (filesDir/crash.log) so Farham can send
+ * the exact stack trace from Settings → «گزارش خطا» (copy/share) instead of
+ * guessing. Installed as the global uncaught-exception handler in
+ * [WallWebApp]; also used to record non-fatal connect-path failures
+ * (Aether exec, TUN establish, foreground-service start) so even a
+ * "connect failed" toast leaves a diagnosable trace.
+ *
+ * Never throws: every operation is guarded, logging must not crash the app.
+ */
+object CrashLog {
+
+    private const val TAG = "CrashLog"
+    private const val FILE_NAME = "crash.log"
+    private const val MAX_BYTES = 256 * 1024
+
+    @Volatile
+    private var appContext: Context? = null
+
+    fun install(context: Context) {
+        try {
+            appContext = context.applicationContext
+            val previous = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+                try {
+                    record("CRASH on thread ${thread.name}", error)
+                } catch (_: Throwable) {
+                    // Logging must never mask the original crash.
+                }
+                // Delegate so Android still shows its dialog / kills the process.
+                if (previous != null) {
+                    previous.uncaughtException(thread, error)
+                } else {
+                    android.os.Process.killProcess(android.os.Process.myPid())
+                }
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "install failed", t)
+        }
+    }
+
+    /** Record a non-fatal error with its stack trace. Safe from any thread. */
+    fun record(where: String, error: Throwable? = null) {
+        try {
+            val ctx = appContext ?: return
+            val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+            val sb = StringBuilder()
+            sb.append("\n==== ").append(stamp).append("  ").append(where).append(" ====\n")
+            sb.append(deviceInfo(ctx)).append('\n')
+            if (error != null) {
+                val sw = StringWriter()
+                error.printStackTrace(PrintWriter(sw))
+                sb.append(sw.toString())
+            }
+            append(ctx, sb.toString())
+        } catch (_: Throwable) {
+            // Never throw from logging.
+        }
+    }
+
+    /** Record a plain diagnostic line (no stack trace). */
+    fun note(message: String) {
+        try {
+            val ctx = appContext ?: return
+            val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+            append(ctx, "\n[$stamp] $message\n")
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun read(context: Context): String = try {
+        val file = File(context.filesDir, FILE_NAME)
+        if (file.exists()) file.readText() else ""
+    } catch (_: Throwable) {
+        ""
+    }
+
+    fun clear(context: Context) {
+        try {
+            File(context.filesDir, FILE_NAME).delete()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun append(context: Context, text: String) {
+        synchronized(this) {
+            try {
+                val file = File(context.filesDir, FILE_NAME)
+                // Cap size: keep the newest half when over the limit.
+                if (file.exists() && file.length() > MAX_BYTES) {
+                    val old = file.readText()
+                    file.writeText(old.substring(old.length / 2))
+                }
+                file.appendText(text)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun deviceInfo(context: Context): String {
+        val version = try {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        } catch (_: Throwable) {
+            "?"
+        }
+        return "WallWeb $version | Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})" +
+            " | ${Build.MANUFACTURER} ${Build.MODEL} | ABI ${Build.SUPPORTED_ABIS.joinToString(",")}"
+    }
+}
