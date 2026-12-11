@@ -42,6 +42,16 @@ import kotlinx.coroutines.withContext
 
 class SettingsFragment : Fragment() {
 
+    /** Mode/DNS changes only take effect on the next connect; say so
+     *  instead of letting the tap look like a live switch. */
+    private fun hintAppliesNextConnect() {
+        if (VpnState.state.value == ConnectionState.DISCONNECTED) return
+        context?.let {
+            Toast.makeText(it, R.string.applies_next_connect, Toast.LENGTH_LONG)
+                .show()
+        }
+    }
+
     private val dnsPingResults = mutableMapOf<String, Long?>()
 
     private val dnsPermissionLauncher = registerForActivityResult(
@@ -81,12 +91,16 @@ class SettingsFragment : Fragment() {
         }
 
 
-        val version = try {
+        // Real installed version; never a stale hardcoded fallback
+        // and never the literal "null" in the UI. (BuildConfig
+        // generation is off in this project, so package info it is.)
+        val version: String = try {
             requireContext().packageManager
-                .getPackageInfo(requireContext().packageName, 0).versionName
+                .getPackageInfo(requireContext().packageName, 0)
+                .versionName?.takeIf { it.isNotBlank() }
         } catch (e: Exception) {
-            "0.2.3"
-        }
+            null
+        } ?: getString(R.string.version_unknown)
         view.findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(
             R.id.smart_routing_switch
         ).apply {
@@ -145,6 +159,7 @@ class SettingsFragment : Fragment() {
                 R.id.mode_masque -> "masque"
                 else -> "auto"
             }
+            hintAppliesNextConnect()
         }
 
         setupSmartSection(view)
@@ -160,7 +175,7 @@ class SettingsFragment : Fragment() {
             updateStatus.visibility = View.VISIBLE
             updateStatus.setText(R.string.checking_update)
             viewLifecycleOwner.lifecycleScope.launch {
-                when (val result = UpdateChecker.check(version ?: "0.2.3")) {
+                when (val result = UpdateChecker.check(version)) {
                     is UpdateChecker.Result.UpToDate -> {
                         updateStatus.setText(R.string.up_to_date)
                     }
@@ -174,9 +189,21 @@ class SettingsFragment : Fragment() {
                                     getString(R.string.update_available, result.latestVersion)
                                 )
                                 .setPositiveButton(R.string.update_download) { _, _ ->
-                                    startActivity(
-                                        Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                    )
+                                    try {
+                                        startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                        )
+                                    } catch (t: Throwable) {
+                                        // No browser / blocked intent:
+                                        // say so instead of crashing.
+                                        CrashLog.record("update ACTION_VIEW", t)
+                                        context?.let { ctx ->
+                                            Toast.makeText(
+                                                ctx, R.string.update_failed,
+                                                Toast.LENGTH_LONG,
+                                            ).show()
+                                        }
+                                    }
                                 }
                                 .setNegativeButton(android.R.string.cancel, null)
                                 .show()
@@ -284,6 +311,7 @@ class SettingsFragment : Fragment() {
                     setOnClickListener {
                         Prefs.dnsServiceId = id
                         renderDnsList()
+                        hintAppliesNextConnect()
                     }
                 }
                 list.addView(row)

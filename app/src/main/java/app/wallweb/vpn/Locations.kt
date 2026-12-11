@@ -12,8 +12,9 @@ enum class WarpMode { AUTO, WIREGUARD, MASQUE }
  * A free route/location. No bundled configs and no user import by design:
  * routes are the free services themselves (Aether/WARP, VPN Gate volunteer
  * servers via OpenVPN — Farham's one approved exception — and Tor).
- * Psiphon stays unavailable until Psiphon Inc. grants sponsor permission;
- * its card explains that honestly instead of faking a route.
+ * Psiphon stays unavailable until Psiphon Inc. grants sponsor permission
+ * (requested by email 2026-12-12, waiting for their reply); its card
+ * explains that honestly instead of faking a route.
  */
 data class VpnLocation(
     val id: String,

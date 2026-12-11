@@ -199,7 +199,7 @@
     <string name="loc_vpngate">کشورهای VPN Gate</string>
     <string name="loc_vpngate_desc">سرورهای داوطلبانه (OpenVPN و SSTP) — پایین یک کشور انتخاب کن</string>
     <string name="loc_tor_desc">کند و خصوصی — پل‌ها خودکار گرفته می‌شوند</string>
-    <string name="loc_psiphon_desc">هنوز فعال نیست — اجازه لازم است</string>
+    <string name="loc_psiphon_desc">هنوز فعال نیست — از شرکت سایفون اجازه خواستیم و منتظر جوابشان هستیم</string>
     <string name="tile_connected">متصل</string>
     <string name="tile_connecting">در حال اتصال…</string>
     <string name="tile_disconnected">برای اتصال بزن</string>
@@ -221,13 +221,13 @@
     <string name="error_tor_failed">تور روی این شبکه وصل نشد. بعداً دوباره تلاش کن یا عیب‌یابی را باز کن.</string>
     <string name="error_openvpn_failed">سرورهای VPN Gate وصل نشدند. کشور دیگری انتخاب کن یا بعداً دوباره تلاش کن.</string>
     <string name="psiphon_title">سایفون — هنوز فعال نیست</string>
-    <string name="psiphon_body">سایفون فقط با اجازهٔ شرکت سایفون قابل اضافه‌کردن است. این اجازه رو هنوز نگرفتیم، برای همین این مسیر غیرفعاله. تا اون موقع می‌تونی از برنامهٔ رسمی سایفون استفاده کنی.</string>
+    <string name="psiphon_body">سایفون فقط با اجازهٔ شرکت سایفون قابل اضافه‌کردن است. این اجازه را 2026-12-12 با ایمیل ازشان خواستیم و منتظر جوابشان هستیم، برای همین این مسیر فعلاً غیرفعال است. تا آن موقع می‌توانی از برنامهٔ رسمی سایفون استفاده کنی.</string>
     <string name="psiphon_get_official">دریافت برنامهٔ رسمی سایفون</string>
     <string name="diag_openvpn">هسته OpenVPN (VPN Gate)</string>
     <string name="diag_tor">تور (هسته، پل‌ها، اتصال)</string>
     <string name="diag_openvpn_ok">هسته موجود است — یک کشور VPN Gate انتخاب کن و وصل شو تا سرور تست شود</string>
     <string name="diag_sstp">SSTP (VPN Gate، TLS/443)</string>
-    <string name="diag_sstp_ok">داخل برنامه است — یک کشور VPN Gate انتخاب کن و وصل شو تا سرور تست شود</string>
+    <string name="diag_sstp_ok">داخل برنامه است ولی اینجا تست نشده — یک کشور VPN Gate انتخاب کن و وصل شو تا سرور تست شود</string>
     <string name="diag_openvpn_missing">هسته OpenVPN روی این گوشی در دسترس نیست.</string>
     <string name="diag_tor_ok">پل‌ها گرفته شدند (%1$s) — تور را انتخاب کن و وصل شو تا اتصال تست شود</string>
     <string name="diag_tor_cached">پل‌های ذخیره‌شده آماده‌اند (%1$s)</string>
@@ -298,6 +298,14 @@
     <string name="configs_real_ping">پینگ واقعی همه</string>
     <string name="configs_real_ping_running">پینگ واقعی… %1$d/%2$d</string>
     <string name="config_ping_failed">ناموفق</string>
-    <string name="configs_chain">چین با اتر</string>
-    <string name="configs_chain_desc">پروکسی چین: اول اتر ماسک، بعد این کانفیگ — خروجی لوکیشن کانفیگ است.</string>
+    <string name="configs_chain">زنجیره‌ای با اتر</string>
+    <string name="configs_chain_desc">پروکسی زنجیره‌ای: اول اتر ماسک، بعد این کانفیگ — خروجی لوکیشن کانفیگ است.</string>
+    <string name="applies_next_connect">ذخیره شد — از اتصال بعدی اعمال می‌شود</string>
+    <string name="diag_already_running">عیب‌یابی از قبل در حال اجراست — صبر کن تمام شود</string>
+    <string name="diag_sstp_connected">الان با SSTP وصل هستی — چک تونل بالا پوششش می‌دهد</string>
+    <string name="ip_native_unknown">بومی بودن: نامعلوم</string>
+    <string name="ip_risk_unknown">ریسک: نامعلوم</string>
+    <string name="config_already_busy">یک اتصال از قبل فعال است یا در حال وصل‌شدن است — اول قطع کن، بعد روی این کانفیگ بزن</string>
+    <string name="configs_busy">صبر کن — یک چک در حال اجراست</string>
+    <string name="version_unknown">نامعلوم</string>
 </resources>

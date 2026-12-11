@@ -25,8 +25,11 @@ import app.wallweb.vpn.configs.ConfigChecker
 import app.wallweb.vpn.configs.ConfigSources
 import app.wallweb.vpn.configs.IpInfoLookup
 import app.wallweb.vpn.configs.XrayProcess
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.HttpURLConnection
@@ -62,6 +65,14 @@ object Diagnostics {
     ) = withContext(Dispatchers.IO) {
         if (!running.compareAndSet(false, true)) {
             DiagLog.log("diagnostics already running, skipped")
+            // Surface it instead of silently doing nothing: the UI
+            // would otherwise look like the tap was ignored.
+            onStep(
+                DiagStep(
+                    R.string.diag_already_running, DiagStep.Status.SKIP,
+                    techDetail = "a diagnostics run is already in progress",
+                ),
+            )
             return@withContext
         }
         try {
@@ -88,7 +99,17 @@ object Diagnostics {
             onStepRaw(step)
         }
 
+        // Fresh-state helpers: a live connect can start/finish while
+        // diagnostics runs, so core-starting steps re-check VpnState
+        // right before starting anything instead of trusting the
+        // snapshot from an earlier step (port 1819 fights).
+        fun stateNow() = VpnState.state.value
+        fun connectedNow() = stateNow() == ConnectionState.CONNECTED &&
+            !VpnState.info.value.dnsOnly
+        fun busyNow() = stateNow() != ConnectionState.DISCONNECTED
+
         // 1) Internet reachable (direct; our app is excluded from the VPN).
+        currentCoroutineContext().ensureActive()
         onStep(DiagStep(R.string.diag_internet, DiagStep.Status.RUNNING))
         val internet = try {
             val started = System.currentTimeMillis()
@@ -99,11 +120,11 @@ object Diagnostics {
             conn.setRequestProperty("User-Agent", "WallWeb-Android")
             val body = conn.inputStream.bufferedReader().use { it.readText() }
             val fields = parseTrace(body)
-            Triple(
-                conn.responseCode == 200,
-                System.currentTimeMillis() - started,
-                fields,
-            )
+            val ok = conn.responseCode == 200
+            conn.disconnect()
+            Triple(ok, System.currentTimeMillis() - started, fields)
+        } catch (e: CancellationException) {
+            throw e
         } catch (t: Throwable) {
             DiagLog.log("internet check failed", t.toString())
             Triple(false, -1L, emptyMap())
@@ -119,6 +140,7 @@ object Diagnostics {
         )
 
         // 2) DNS resolution per resolver.
+        currentCoroutineContext().ensureActive()
         onStep(DiagStep(R.string.diag_dns, DiagStep.Status.RUNNING))
         val dnsResults = DnsServices.all.map { service ->
             service.name to DnsPing.measureMs(service.primary, samples = 2, timeoutMs = 2_500)
@@ -140,6 +162,7 @@ object Diagnostics {
         )
 
         // 3) Aether binary present/executable.
+        currentCoroutineContext().ensureActive()
         onStep(DiagStep(R.string.diag_core_binary, DiagStep.Status.RUNNING))
         val aether = AetherProcess(app)
         val binary = aether.binaryFile()
@@ -159,11 +182,12 @@ object Diagnostics {
         //    If the VPN is already connected, probe the running core and
         //    never stop it; otherwise start a throwaway core and stop it.
         onStep(DiagStep(R.string.diag_tunnel, DiagStep.Status.RUNNING))
-        val alreadyConnected = VpnState.state.value == ConnectionState.CONNECTED &&
-            !VpnState.info.value.dnsOnly
-        // Never start a second core on the same ports while the service
-        // is mid-connect (audit: diagnostics fighting a live connect).
-        val connecting = VpnState.state.value == ConnectionState.CONNECTING
+        currentCoroutineContext().ensureActive()
+        // Re-read state here, not from an earlier step. Never start a
+        // second core on the same ports while the service is
+        // mid-connect (audit: diagnostics fighting a live connect).
+        var alreadyConnected = connectedNow()
+        var connecting = stateNow() == ConnectionState.CONNECTING
         var startedHere = false
         var tunnelStep: DiagStep
         try {
@@ -180,6 +204,14 @@ object Diagnostics {
                 )
             } else {
                 if (!alreadyConnected) {
+                    // Last-moment re-check: a connect may have started
+                    // since the snapshot above; starting our throwaway
+                    // core now would fight it for port 1819.
+                    if (busyNow()) {
+                        throw IllegalStateException(
+                            "VPN state changed to ${stateNow()} before core start",
+                        )
+                    }
                     val args = when (Prefs.warpMode) {
                         "wg" -> listOf("--wg")
                         else -> listOf("--masque", "--h3")
@@ -198,10 +230,14 @@ object Diagnostics {
                     !alreadyConnected -> Config.AETHER_SOCKS_PORT
                     connectedMethodRes == R.string.method_tor -> Config.TOR_SOCKS_PORT
                     connectedMethodRes == R.string.method_byedpi -> Config.BYEDPI_SOCKS_PORT
+                    connectedMethodRes == R.string.method_xray -> Config.XRAY_SOCKS_PORT
                     else -> Config.AETHER_SOCKS_PORT
                 }
+                // OpenVPN and SSTP own the TUN themselves (no SOCKS
+                // port to probe): the app rides the TUN, probe direct.
                 val probeDirect = alreadyConnected &&
-                    connectedMethodRes == R.string.method_openvpn
+                    (connectedMethodRes == R.string.method_openvpn ||
+                        connectedMethodRes == R.string.method_sstp)
                 val socksUp = probeDirect || waitForSocks(probePort, 25_000) {
                     alreadyConnected || aether.isRunning
                 }
@@ -245,13 +281,25 @@ object Diagnostics {
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (t: Throwable) {
             DiagLog.log("tunnel diagnostics failed", t.toString())
-            tunnelStep = DiagStep(
-                R.string.diag_tunnel, DiagStep.Status.FAIL,
-                detail = app.getString(R.string.diag_fix_tunnel),
-                techDetail = t.toString(),
-            )
+            tunnelStep = if (!startedHere && busyNow()) {
+                // State changed under us; skipping is honest, a FAIL
+                // would blame the tunnel for our own restraint.
+                DiagStep(
+                    R.string.diag_tunnel, DiagStep.Status.SKIP,
+                    detail = app.getString(R.string.diag_skip_connected),
+                    techDetail = t.toString(),
+                )
+            } else {
+                DiagStep(
+                    R.string.diag_tunnel, DiagStep.Status.FAIL,
+                    detail = app.getString(R.string.diag_fix_tunnel),
+                    techDetail = t.toString(),
+                )
+            }
         } finally {
             if (startedHere) {
                 try { aether.stop() } catch (_: Throwable) {}
@@ -261,6 +309,7 @@ object Diagnostics {
 
         // 5) ByeDPI binary + quick strategy probe (cached + first presets).
         onStep(DiagStep(R.string.diag_byedpi, DiagStep.Status.RUNNING))
+        currentCoroutineContext().ensureActive()
         val byeBinary = File(app.applicationInfo.nativeLibraryDir, "libbyedpi.so")
         if (!byeBinary.exists()) {
             onStep(
@@ -270,7 +319,7 @@ object Diagnostics {
                     techDetail = "path=${byeBinary.absolutePath}",
                 )
             )
-        } else if (alreadyConnected || connecting) {
+        } else if (busyNow()) { // fresh re-check before starting ByeDPI
             onStep(
                 DiagStep(
                     R.string.diag_byedpi, DiagStep.Status.SKIP,
@@ -282,6 +331,8 @@ object Diagnostics {
             val strategies = ByeDpiStrategies.cached(app).take(4)
             val probed = try {
                 ByeDpiProcess.probe(app, strategies, cachedWinner = null)
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 DiagLog.log("ByeDPI probe failed", t.toString())
                 null
@@ -311,8 +362,11 @@ object Diagnostics {
         //    A successful fetch also refreshes the saved list. Saved
         //    list alone still counts as usable, with a plain note.
         onStep(DiagStep(R.string.diag_vpngate, DiagStep.Status.RUNNING))
+        currentCoroutineContext().ensureActive()
         val feedServers = try {
             VpnGateFeed.fetch(app, force = true)
+        } catch (e: CancellationException) {
+            throw e
         } catch (t: Throwable) {
             DiagLog.log("VPN Gate feed check failed", t.toString())
             emptyList()
@@ -359,20 +413,35 @@ object Diagnostics {
             )
         )
 
-        // 7b) SSTP route (pure Kotlin, always present). Live test =
-        //     actually connecting to a VPN Gate country.
+        // 7b) SSTP route (pure Kotlin, always present). Diagnostics
+        //     cannot live-test it without hijacking the TUN, so this
+        //     is an honest SKIP — not an unconditional PASS — unless
+        //     SSTP is the route connected right now.
+        onStep(DiagStep(R.string.diag_sstp, DiagStep.Status.RUNNING))
+        val sstpConnected = connectedNow() &&
+            VpnState.info.value.methodNameRes == R.string.method_sstp
         onStep(
-            DiagStep(
-                R.string.diag_sstp, DiagStep.Status.PASS,
-                detail = app.getString(R.string.diag_sstp_ok),
-                techDetail = "country=${Prefs.vpnGateCountry ?: "any"} port=443",
-            )
+            if (sstpConnected) {
+                DiagStep(
+                    R.string.diag_sstp, DiagStep.Status.PASS,
+                    detail = app.getString(R.string.diag_sstp_connected),
+                    techDetail = "country=${Prefs.vpnGateCountry ?: "any"} port=443",
+                )
+            } else {
+                DiagStep(
+                    R.string.diag_sstp, DiagStep.Status.SKIP,
+                    detail = app.getString(R.string.diag_sstp_ok),
+                    techDetail = "country=${Prefs.vpnGateCountry ?: "any"} port=443 " +
+                        "not live-tested by diagnostics",
+                )
+            },
         )
 
         // 8) Tor: core present, PT start, bridge fetch, bootstrap/exit.
         onStep(DiagStep(R.string.diag_tor, DiagStep.Status.RUNNING))
+        currentCoroutineContext().ensureActive()
         val torLib = File(app.applicationInfo.nativeLibraryDir, "libtor.so")
-        val torConnected = alreadyConnected &&
+        val torConnected = connectedNow() &&
             VpnState.info.value.methodNameRes == R.string.method_tor
         when {
             !torLib.exists() -> onStep(
@@ -382,6 +451,15 @@ object Diagnostics {
                     techDetail = "path=${torLib.absolutePath} " +
                         "abis=${Build.SUPPORTED_ABIS.joinToString(",")}",
                 )
+            )
+            stateNow() == ConnectionState.CONNECTING -> onStep(
+                // Re-check before starting the PT core: never fight a
+                // live connect (it may be starting Tor itself).
+                DiagStep(
+                    R.string.diag_tor, DiagStep.Status.SKIP,
+                    detail = app.getString(R.string.diag_skip_connected),
+                    techDetail = "connect in progress",
+                ),
             )
             torConnected -> {
                 val probe = TunnelProber.probeOnce(
@@ -405,6 +483,8 @@ object Diagnostics {
                 // bounded Moat bridge fetch. Bridge lines never shown.
                 val ptPort = try {
                     PtController.start(app, IPtProxy.MeekLite)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Throwable) {
                     0
                 }
@@ -415,6 +495,8 @@ object Diagnostics {
                 val fetched = if (ptPort > 0) {
                     try {
                         MoatFetcher.fetch(app, budgetMs = 40_000)
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (t: Throwable) {
                         DiagLog.log("diag moat fetch failed", t.toString())
                         null
@@ -461,6 +543,10 @@ object Diagnostics {
         //     ping when disconnected. OpenVPN/SSTP/Tor/ByeDPI have
         //     their own steps above (no TUN hijack in diagnostics).
         onStep(DiagStep(R.string.diag_methods, DiagStep.Status.RUNNING))
+        currentCoroutineContext().ensureActive()
+        // Fresh snapshot: state may have changed during earlier steps.
+        alreadyConnected = connectedNow()
+        connecting = stateNow() == ConnectionState.CONNECTING
         if (alreadyConnected || connecting || !binaryOk) {
             onStep(
                 DiagStep(
@@ -480,6 +566,13 @@ object Diagnostics {
             val lines = mutableListOf<String>()
             var okCount = 0
             for ((label, args) in methodArgs) {
+                currentCoroutineContext().ensureActive()
+                if (busyNow()) {
+                    // A live connect started mid-diagnostics: do not
+                    // start another core on port 1819 against it.
+                    lines += app.getString(R.string.diag_method_skip, label)
+                    continue
+                }
                 val methodAether = AetherProcess(app)
                 var line: String
                 try {
@@ -513,6 +606,8 @@ object Diagnostics {
                             app.getString(R.string.diag_method_fail, label)
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (t: Throwable) {
                     line = app.getString(R.string.diag_method_fail, label) +
                         " ($t)"
@@ -558,8 +653,11 @@ object Diagnostics {
             )
         )
         onStep(DiagStep(R.string.diag_configs, DiagStep.Status.RUNNING))
+        currentCoroutineContext().ensureActive()
         val configResult = try {
             ConfigSources.fetch(app)
+        } catch (e: CancellationException) {
+            throw e
         } catch (t: Throwable) {
             DiagLog.log("diag config fetch failed", t.toString())
             null
@@ -599,6 +697,8 @@ object Diagnostics {
         onStep(DiagStep(R.string.diag_ip_risk, DiagStep.Status.RUNNING))
         val riskInfo = try {
             IpInfoLookup.lookup(app, "8.8.8.8")
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Throwable) {
             null
         }
@@ -624,25 +724,28 @@ object Diagnostics {
         //    packets, exactly what apps send). Only meaningful while
         //    connected on a Tun2Socks route (not OpenVPN/DNS-only).
         onStep(DiagStep(R.string.diag_forwarder, DiagStep.Status.RUNNING))
+        currentCoroutineContext().ensureActive()
         val methodRes = VpnState.info.value.methodNameRes
         when {
-            !alreadyConnected -> onStep(
+            !connectedNow() -> onStep(
                 DiagStep(
                     R.string.diag_forwarder, DiagStep.Status.SKIP,
                     detail = app.getString(R.string.diag_skip_not_connected),
                 )
             )
-            methodRes == R.string.method_openvpn -> onStep(
+            methodRes == R.string.method_openvpn ||
+                methodRes == R.string.method_sstp -> onStep(
                 DiagStep(
                     R.string.diag_forwarder, DiagStep.Status.SKIP,
                     detail = app.getString(R.string.diag_skip_connected),
-                    techDetail = "OpenVPN core owns the TUN; tunnel step covers it",
+                    techDetail = "OpenVPN/SSTP owns the TUN; tunnel step covers it",
                 )
             )
             else -> {
                 val port = when (methodRes) {
                     R.string.method_tor -> Config.TOR_SOCKS_PORT
                     R.string.method_byedpi -> Config.BYEDPI_SOCKS_PORT
+                    R.string.method_xray -> Config.XRAY_SOCKS_PORT
                     else -> Config.AETHER_SOCKS_PORT
                 }
                 val dnsService = DnsServices.byId(Prefs.dnsServiceId)
@@ -690,6 +793,8 @@ object Diagnostics {
                     socket.connect(InetSocketAddress("127.0.0.1", port), 1_500)
                     return true
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Throwable) {
                 delay(1_000)
             }

@@ -35,6 +35,8 @@ object ConfigSources {
     private const val CACHE_META = "v2ray-configs-meta.txt"
     const val MAX_CONFIGS = 300
     private const val FETCH_TIMEOUT_MS = 7_000
+    /** Hard cap on a source body; aggregator files are ~100 KB. */
+    private const val MAX_BODY_BYTES = 2 * 1024 * 1024
 
     val sources = listOf(
         ConfigSource(
@@ -81,9 +83,18 @@ object ConfigSources {
                     V2RayConfigParser.parse(line, "?")
                 }
             }
-            if (configs.isEmpty()) null else FetchResult(
-                configs = configs,
-                perSource = configs.groupingBy { it.source }.eachCount(),
+            // Old caches may hold configs Xray v26 cannot use;
+            // drop them here too (count logged, not silently kept).
+            val usable = configs.filter { it.isUsable }
+            if (usable.size < configs.size) {
+                DiagLog.log(
+                    "config cache filtered",
+                    "unsupported dropped=${configs.size - usable.size}",
+                )
+            }
+            if (usable.isEmpty()) null else FetchResult(
+                configs = usable,
+                perSource = usable.groupingBy { it.source }.eachCount(),
                 fromCache = true,
                 fetchedAtMs = file.lastModified(),
             )
@@ -98,35 +109,62 @@ object ConfigSources {
      * Falls back to cache when every source fails.
      */
     fun fetch(context: Context): FetchResult = synchronized(fetchLock) {
+        // A fetch is a manual refresh (or stale-cache refresh):
+        // stale/negative DNS answers must not pin dead hosts.
+        ResolverRacer.clearCache()
+        val cachedResult = cached(context)
+        val cachedBySource = cachedResult?.configs
+            ?.groupBy { it.source } ?: emptyMap()
         val perSource = linkedMapOf<String, Int>()
         val all = mutableListOf<V2RayConfig>()
         for (source in sources) {
-            val body = fetchSource(source)
-            val parsed = if (body == null) {
-                emptyList()
+            val parsed = fetchSourceParsed(source)
+            if (parsed.isNotEmpty()) {
+                perSource[source.label] = parsed.size
+                all += parsed
+                DiagLog.log(
+                    "config source fetched",
+                    "source=${source.label} configs=${parsed.size}",
+                )
             } else {
-                V2RayConfigParser.parseAll(body, source.label)
+                // Per-source fallback: one dead source must not
+                // shrink the whole set — keep its cached configs.
+                val fallback = cachedBySource[source.label].orEmpty()
+                perSource[source.label] = fallback.size
+                all += fallback
+                DiagLog.log(
+                    "config source failed",
+                    "source=${source.label} cachedFallback=${fallback.size}",
+                )
             }
-            perSource[source.label] = parsed.size
-            all += parsed
-            DiagLog.log(
-                "config source fetched",
-                "source=${source.label} configs=${parsed.size}",
-            )
         }
         if (all.isEmpty()) {
             DiagLog.log("config sources all failed, using cache")
-            return cached(context) ?: FetchResult(
+            return cachedResult ?: FetchResult(
                 emptyList(), perSource, fromCache = true, fetchedAtMs = 0,
             )
         }
         val merged = merge(all)
+        // Shrink guard: a partial fetch (mirrors serving truncated
+        // or stale bodies) must not replace a much larger cache.
+        if (cachedResult != null &&
+            merged.size < cachedResult.configs.size / 2
+        ) {
+            DiagLog.log(
+                "config fetch shrink guard",
+                "merged=${merged.size} " +
+                    "cached=${cachedResult.configs.size}, keeping cache",
+            )
+            return cachedResult
+        }
         try {
             File(context.filesDir, CACHE_FILE).writeText(
                 merged.joinToString("\n") { "${it.source}\t${it.link}" },
             )
             File(context.filesDir, CACHE_META).writeText(
-                perSource.entries.joinToString("\n") { "${it.key}=${it.value}" },
+                perSource.entries.joinToString("\n") {
+                    "${it.key}=${it.value}"
+                },
             )
         } catch (t: Throwable) {
             Log.w(TAG, "config cache write failed", t)
@@ -139,21 +177,66 @@ object ConfigSources {
         )
     }
 
-    /** Dedupe + rank: REALITY/TLS first (safer), then source order. */
+    /**
+     * Filter unusable first (honest count in log), dedupe, then
+     * interleave round-robin by source up to [MAX_CONFIGS] —
+     * a plain security-rank take(300) starved whole sources
+     * (e.g. the ss collector, security=none, never survived).
+     * Within a source, REALITY/TLS still rank first.
+     */
     fun merge(all: List<V2RayConfig>): List<V2RayConfig> {
+        val usable = all.filter { it.isUsable }
+        if (usable.size < all.size) {
+            val reasons = all.filter { !it.isUsable }
+                .groupingBy { it.unsupportedReason ?: "?" }
+                .eachCount()
+            DiagLog.log(
+                "config merge filtered",
+                "unsupported dropped=${all.size - usable.size} $reasons",
+            )
+        }
         val seen = HashSet<String>()
-        val deduped = all.filter { seen.add(it.dedupeKey) }
+        val deduped = usable.filter { seen.add(it.dedupeKey) }
         fun securityRank(config: V2RayConfig): Int = when (config.security) {
             "reality" -> 0
             "tls" -> 1
             else -> 2
         }
-        return deduped
-            .sortedBy { securityRank(it) }
-            .take(MAX_CONFIGS)
+        // Group by source in first-seen order, rank inside group.
+        val bySource = LinkedHashMap<String, ArrayDeque<V2RayConfig>>()
+        for (config in deduped) {
+            bySource.getOrPut(config.source) { ArrayDeque() }
+                .addLast(config)
+        }
+        for (queue in bySource.values) {
+            val sorted = queue.sortedBy { securityRank(it) }
+            queue.clear()
+            queue.addAll(sorted)
+        }
+        val result = mutableListOf<V2RayConfig>()
+        while (result.size < MAX_CONFIGS &&
+            bySource.values.any { it.isNotEmpty() }
+        ) {
+            for (queue in bySource.values) {
+                if (result.size >= MAX_CONFIGS) break
+                if (queue.isNotEmpty()) result += queue.removeFirst()
+            }
+        }
+        return result
     }
 
-    private fun fetchSource(source: ConfigSource): String? {
+    /**
+     * Try every mirror/route for one source; a body that parses to
+     * ZERO configs (HTML error page, truncated mirror, captive
+     * portal) is a fetch failure — keep walking the chain instead
+     * of accepting it and losing the source.
+     */
+    private fun fetchSourceParsed(source: ConfigSource): List<V2RayConfig> {
+        fun attempt(body: String?): List<V2RayConfig>? {
+            if (body == null) return null
+            val parsed = V2RayConfigParser.parseAll(body, source.label)
+            return parsed.takeIf { it.isNotEmpty() }
+        }
         val urls = listOf(
             "https://raw.githubusercontent.com/${source.repoPath}",
             "https://cdn.jsdelivr.net/gh/${jsDelivrPath(source.repoPath)}",
@@ -161,14 +244,14 @@ object ConfigSources {
             "https://gcore.jsdelivr.net/gh/${jsDelivrPath(source.repoPath)}",
         )
         for (url in urls) {
-            fetchPlain(url)?.let { return it }
+            attempt(fetchPlain(url))?.let { return it }
         }
         // Through an already-connected tunnel (WARP/Tor/ByeDPI/Xray).
         for (port in listOf(
             Config.AETHER_SOCKS_PORT, Config.TOR_SOCKS_PORT,
             Config.BYEDPI_SOCKS_PORT, Config.XRAY_SOCKS_PORT,
         )) {
-            fetchViaSocks(urls.first(), port)?.let { return it }
+            attempt(fetchViaSocks(urls.first(), port))?.let { return it }
         }
         // DoH-resolved IP + SNI (Iran DNS filtering bypass, feed pattern).
         for (host in listOf("raw.githubusercontent.com", "cdn.jsdelivr.net")) {
@@ -183,10 +266,10 @@ object ConfigSources {
                 emptyList()
             }
             for (ip in ips.take(3)) {
-                fetchByIp(ip, host, path)?.let { return it }
+                attempt(fetchByIp(ip, host, path))?.let { return it }
             }
         }
-        return null
+        return emptyList()
     }
 
     /** owner/repo/branch/path -> owner/repo@branch/path */
@@ -205,7 +288,18 @@ object ConfigSources {
         conn.setRequestProperty("User-Agent", "WallWeb-Android")
         conn.instanceFollowRedirects = true
         if (conn.responseCode != 200) return null
-        val body = conn.inputStream.bufferedReader().use { it.readText() }
+        if (conn.contentLength > MAX_BODY_BYTES) return null
+        val body = conn.inputStream.use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                out.write(buffer, 0, read)
+                if (out.size() > MAX_BODY_BYTES) return null
+            }
+            String(out.toByteArray(), Charsets.UTF_8)
+        }
         return body.takeIf { it.contains("://") || it.length > 100 }
     }
 

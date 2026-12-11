@@ -308,6 +308,10 @@ class Tun2Socks(
         var finSent = false
         var lastActivityMs = System.currentTimeMillis()
         val writeQueue = LinkedBlockingQueue<ByteArray>()
+        // Bytes currently in writeQueue, guarded by synchronized(this).
+        // The queue was unbounded: a fast client + slow SOCKS writer
+        // grew the heap without limit (audit).
+        var queuedBytes = 0
         val pendingWhileConnecting = mutableListOf<ByteArray>()
         var pendingBytes = 0
         // Flow control / retransmission (audit C4): without these, a
@@ -316,19 +320,34 @@ class Tun2Socks(
         @Volatile var clientWindow: Int = 65535
         var clientWindowScale: Int = 0
         var offeredWindowScale: Boolean = false
-        val unacked = ArrayDeque<Pair<Int, ByteArray>>() // seq -> segment
+        // Sent-but-unacked segments for dup-ACK + RTO retransmission.
+        val unacked = ArrayDeque<UnackedSegment>()
         var unackedBytes: Int = 0
         var lastAckSeen: Int = 0
         var dupAckCount: Int = 0
 
         fun close() {
-            if (closed) return
-            closed = true
+            val sock: Socket?
+            synchronized(this) {
+                if (closed) return
+                closed = true
+                sock = socket
+                socket = null
+                queuedBytes = 0
+            }
             tcpFlows.remove(key, this)
-            try { socket?.close() } catch (_: Exception) {}
+            try { sock?.close() } catch (_: Exception) {}
             writeQueue.offer(POISON)
         }
     }
+
+    /** One sent segment awaiting ACK, with RTO bookkeeping. */
+    private class UnackedSegment(
+        val seq: Int,
+        val data: ByteArray,
+        var sentAtMs: Long,
+        var retries: Int = 0,
+    )
 
     private fun handleTcp(packet: ByteArray, ihl: Int, totalLength: Int, srcIp: Int, dstIp: Int) {
         if (totalLength < ihl + 20) return
@@ -411,10 +430,10 @@ class Tun2Socks(
             flow.clientWindow = u16(packet, ihl + 14) shl flow.clientWindowScale
             synchronized(flow.unacked) {
                 while (flow.unacked.isNotEmpty()) {
-                    val (segSeq, segData) = flow.unacked.first()
-                    if (ack - (segSeq + segData.size) >= 0) {
+                    val seg = flow.unacked.first()
+                    if (ack - (seg.seq + seg.data.size) >= 0) {
                         flow.unacked.removeFirst()
-                        flow.unackedBytes -= segData.size
+                        flow.unackedBytes -= seg.data.size
                     } else break
                 }
             }
@@ -425,12 +444,15 @@ class Tun2Socks(
                 if (flow.dupAckCount >= 3) {
                     flow.dupAckCount = 0
                     val oldest = synchronized(flow.unacked) {
-                        flow.unacked.firstOrNull()
+                        flow.unacked.firstOrNull()?.also {
+                            it.sentAtMs = System.currentTimeMillis()
+                            it.retries++
+                        }
                     }
                     if (oldest != null) {
                         sendTcp(
-                            flow, FLAG_PSH or FLAG_ACK, oldest.second,
-                            seqOverride = oldest.first,
+                            flow, FLAG_PSH or FLAG_ACK, oldest.data,
+                            seqOverride = oldest.seq,
                         )
                     }
                 }
@@ -486,18 +508,48 @@ class Tun2Socks(
         }
     }
 
+    /**
+     * Queue [data] for the socket writer under the per-flow byte cap.
+     * Returns false on overflow/closed; caller closes the flow —
+     * silently dropping bytes the client already had ACKed would
+     * leave a permanent hole in the stream, and an unbounded queue
+     * is a heap-exhaustion path (audit).
+     */
+    private fun queueToSocket(flow: TcpFlow, data: ByteArray): Boolean {
+        synchronized(flow) {
+            if (flow.closed) return false
+            if (flow.queuedBytes + data.size > MAX_WRITE_QUEUE_BYTES) {
+                return false
+            }
+            flow.queuedBytes += data.size
+            flow.writeQueue.offer(data)
+            return true
+        }
+    }
+
     private fun enqueueToSocket(flow: TcpFlow, data: ByteArray) {
         bytesUp.addAndGet(data.size.toLong())
+        var handled = false
+        var overflow = false
         synchronized(flow) {
-            if (!flow.established) {
+            if (!flow.established && !flow.closed) {
+                handled = true
                 if (flow.pendingBytes + data.size <= MAX_PENDING_BYTES) {
                     flow.pendingWhileConnecting.add(data)
                     flow.pendingBytes += data.size
+                } else {
+                    overflow = true
                 }
-                return
             }
         }
-        flow.writeQueue.offer(data)
+        if (handled && !overflow) return
+        if (overflow || !queueToSocket(flow, data)) {
+            if (!flow.closed) {
+                Log.d(TAG, "TCP flow queue overflow, closing flow")
+                sendTcp(flow, FLAG_RST or FLAG_ACK, null)
+                flow.close()
+            }
+        }
     }
 
     private fun connectTcpFlow(flow: TcpFlow) {
@@ -518,20 +570,39 @@ class Tun2Socks(
             flow.close()
             return
         }
-        if (flow.closed || !running.get()) {
-            try { socket.close() } catch (_: Exception) {}
+        // Assign-then-check under the flow lock (audit): the old
+        // check-then-assign let close() slip in between, see a null
+        // socket, and leak this socket + its reader/writer threads
+        // on a closed flow. Now either close() runs first (we see
+        // closed and drop the socket) or we assign first (close()
+        // captures and closes it).
+        var overflow = false
+        synchronized(flow) {
+            if (flow.closed || !running.get()) {
+                try { socket.close() } catch (_: Exception) {}
+                return
+            }
+            flow.socket = socket
+            flow.established = true
+            for (pending in flow.pendingWhileConnecting) {
+                if (flow.queuedBytes + pending.size > MAX_WRITE_QUEUE_BYTES) {
+                    overflow = true
+                    break
+                }
+                flow.queuedBytes += pending.size
+                flow.writeQueue.offer(pending)
+            }
+            flow.pendingWhileConnecting.clear()
+            flow.pendingBytes = 0
+        }
+        if (overflow) {
+            sendTcp(flow, FLAG_RST or FLAG_ACK, null)
+            flow.close()
             return
         }
-        flow.socket = socket
         tcpOkCount.incrementAndGet()
         if (loggedFirstTcp.compareAndSet(false, true)) {
             DiagLog.log("TUN first TCP flow connected", "$dstHost:${flow.key.dstPort}")
-        }
-        synchronized(flow) {
-            flow.established = true
-            flow.pendingWhileConnecting.forEach { flow.writeQueue.offer(it) }
-            flow.pendingWhileConnecting.clear()
-            flow.pendingBytes = 0
         }
         // SYN-ACK consumes one sequence number.
         sendTcp(
@@ -556,6 +627,10 @@ class Tun2Socks(
             while (!flow.closed) {
                 val data = flow.writeQueue.take()
                 if (data === POISON) break
+                synchronized(flow) {
+                    flow.queuedBytes =
+                        (flow.queuedBytes - data.size).coerceAtLeast(0)
+                }
                 out.write(data)
                 out.flush()
                 flow.lastActivityMs = System.currentTimeMillis()
@@ -596,7 +671,11 @@ class Tun2Socks(
                     val data = buffer.copyOfRange(offset, offset + chunk)
                     val segSeq = flow.serverSeqNext
                     synchronized(flow.unacked) {
-                        flow.unacked.addLast(segSeq to data)
+                        flow.unacked.addLast(
+                            UnackedSegment(
+                                segSeq, data, System.currentTimeMillis(),
+                            )
+                        )
                         flow.unackedBytes += chunk
                     }
                     sendTcp(flow, FLAG_PSH or FLAG_ACK, data)
@@ -686,18 +765,26 @@ class Tun2Socks(
 
     private inner class UdpFlow(val key: FlowKey) {
         @Volatile var closed = false
-        var association: Socks5.UdpAssociation? = null
-        var direct = false
-        var datagram: DatagramSocket? = null
+        @Volatile var association: Socks5.UdpAssociation? = null
+        @Volatile var direct = false
+        @Volatile var datagram: DatagramSocket? = null
         val pending = mutableListOf<ByteArray>()
         var lastActivityMs = System.currentTimeMillis()
 
         fun close() {
-            if (closed) return
-            closed = true
+            val dg: DatagramSocket?
+            val assoc: Socks5.UdpAssociation?
+            synchronized(this) {
+                if (closed) return
+                closed = true
+                dg = datagram
+                datagram = null
+                assoc = association
+                association = null
+            }
             udpFlows.remove(key, this)
-            try { datagram?.close() } catch (_: Exception) {}
-            try { association?.control?.close() } catch (_: Exception) {}
+            try { dg?.close() } catch (_: Exception) {}
+            try { assoc?.control?.close() } catch (_: Exception) {}
         }
     }
 
@@ -717,6 +804,12 @@ class Tun2Socks(
             if (dnsUdpPort != null) {
                 // Tor mode: DNS via Tor DNSPort (resolves through Tor).
                 safeExecute(dnsPool) { dnsViaTor(key, payload) }
+            } else if (isPrivateOrLan(dstIp)) {
+                // LAN/private resolver (router/NAS DNS): direct, like
+                // other LAN traffic. Sending it through the tunnel
+                // via DoH/remote resolver breaks local names and
+                // leaks LAN queries to the exit (audit).
+                safeExecute(dnsPool) { dnsDirect(key, payload) }
             } else {
                 // DNS over TCP through SOCKS5: reliable even if UDP relay is weak.
                 safeExecute(dnsPool) { dnsResolve(key, payload) }
@@ -746,14 +839,19 @@ class Tun2Socks(
         try {
             val dstHost = ipToString(flow.key.dstIp)
             if (directBypass(InetAddress.getByName(dstHost))) {
-                flow.direct = true
                 val datagram = DatagramSocket()
                 datagram.connect(java.net.InetSocketAddress(dstHost, flow.key.dstPort))
                 datagram.soTimeout = UDP_IDLE_TIMEOUT_MS
-                flow.datagram = datagram
-                if (flow.closed || !running.get()) {
-                    flow.close()
-                    return
+                // Assign-then-check under the flow lock: close()
+                // either ran first (drop the socket) or captures
+                // and closes what we assigned — no leaked socket.
+                synchronized(flow) {
+                    if (flow.closed || !running.get()) {
+                        try { datagram.close() } catch (_: Exception) {}
+                        return
+                    }
+                    flow.direct = true
+                    flow.datagram = datagram
                 }
                 sendUdp(flow, firstPayload)
                 flushUdpPending(flow)
@@ -766,11 +864,14 @@ class Tun2Socks(
             val datagram = DatagramSocket()
             datagram.connect(association.relay)
             datagram.soTimeout = UDP_IDLE_TIMEOUT_MS
-            flow.association = association
-            flow.datagram = datagram
-            if (flow.closed || !running.get()) {
-                flow.close()
-                return
+            synchronized(flow) {
+                if (flow.closed || !running.get()) {
+                    try { datagram.close() } catch (_: Exception) {}
+                    try { association.control.close() } catch (_: Exception) {}
+                    return
+                }
+                flow.association = association
+                flow.datagram = datagram
             }
             sendUdp(flow, firstPayload)
             flushUdpPending(flow)
@@ -787,8 +888,10 @@ class Tun2Socks(
         val datagram = flow.datagram ?: run {
             // Still associating: queue instead of dropping — QUIC's
             // first flight must not vanish while ASSOCIATE completes.
-            synchronized(flow.pending) {
-                if (flow.pending.size < 32) flow.pending.add(payload)
+            if (!flow.closed) {
+                synchronized(flow.pending) {
+                    if (flow.pending.size < 32) flow.pending.add(payload)
+                }
             }
             return
         }
@@ -874,7 +977,23 @@ class Tun2Socks(
         }
         if (i + 4 > query.size) return null
         val qtype = u16(query, i)
-        return labels.joinToString(".") + "/" + qtype
+        val qclass = u16(query, i + 2)
+        // Header flags (RD/CD/AD...) change the answer's meaning:
+        // a CD=1 answer must not serve a CD=0 query and vice versa.
+        val flags = u16(query, 2) and 0x7FF0
+        return labels.joinToString(".") + "/" + qtype + "/" + qclass +
+            "/" + flags
+    }
+
+    /** Cacheable = NOERROR with answers, not truncated. Negative
+     *  (NXDOMAIN/NODATA) and SERVFAIL answers were cached for 30 s,
+     *  pinning transient failures (audit). */
+    private fun dnsCacheable(response: ByteArray): Boolean {
+        if (response.size < 12) return false
+        val flags = u16(response, 2)
+        if (flags and 0x000F != 0) return false // rcode != NOERROR
+        if (flags and 0x0200 != 0) return false // TC
+        return u16(response, 6) > 0 // ancount
     }
 
     private fun dnsTtlSeconds(response: ByteArray): Long {
@@ -907,6 +1026,39 @@ class Tun2Socks(
             if (minTtl == Long.MAX_VALUE) 60 else minTtl.coerceIn(10, 300)
         } catch (_: Throwable) {
             60
+        }
+    }
+
+    private fun isPrivateOrLan(ip: Int): Boolean = try {
+        val addr = InetAddress.getByName(ipToString(ip))
+        addr.isSiteLocalAddress || addr.isLinkLocalAddress ||
+            addr.isLoopbackAddress
+    } catch (_: Throwable) {
+        false
+    }
+
+    /** Direct UDP DNS to a LAN/private resolver, reply into the TUN. */
+    private fun dnsDirect(key: FlowKey, query: ByteArray) {
+        try {
+            DatagramSocket().use { socket ->
+                socket.soTimeout = 5_000
+                socket.connect(
+                    java.net.InetSocketAddress(ipToString(key.dstIp), 53)
+                )
+                socket.send(DatagramPacket(query, query.size))
+                val buffer = ByteArray(65535)
+                val packet = DatagramPacket(buffer, buffer.size)
+                socket.receive(packet)
+                val response = buffer.copyOfRange(0, packet.length)
+                if (response.size < 12) return
+                dnsOkCount.incrementAndGet()
+                val fitted = fitDnsResponse(response)
+                bytesDown.addAndGet(fitted.size.toLong())
+                writeTun(buildUdpPacket(key, fitted))
+            }
+        } catch (e: Exception) {
+            dnsFailCount.incrementAndGet()
+            Log.d(TAG, "DNS direct to LAN resolver failed: ${e.message}")
         }
     }
 
@@ -944,7 +1096,7 @@ class Tun2Socks(
         if (loggedFirstDns.compareAndSet(false, true)) {
             DiagLog.log("TUN first DNS answer ok", "cache=${dnsCache.size}")
         }
-        if (cacheKey != null) {
+        if (cacheKey != null && dnsCacheable(response)) {
             if (dnsCache.size > 512) dnsCache.clear()
             dnsCache[cacheKey] = DnsCacheEntry(
                 response.copyOf(),
@@ -1091,7 +1243,10 @@ class Tun2Socks(
     private fun sweepLoop() {
         while (running.get()) {
             try {
-                Thread.sleep(15_000)
+                // 1 s cadence: this loop also drives RTO
+                // retransmission (below), which a 15 s sweep
+                // could not serve.
+                Thread.sleep(1_000)
             } catch (_: InterruptedException) {
                 break
             }
@@ -1100,12 +1255,36 @@ class Tun2Socks(
                 val idle = now - flow.lastActivityMs
                 if ((flow.finSent && flow.finFromClient && idle > 5_000) || idle > TCP_IDLE_TIMEOUT_MS) {
                     flow.close()
+                } else if (flow.established && !flow.closed) {
+                    retransmitOldestIfDue(flow, now)
                 }
             }
             udpFlows.values.forEach { flow ->
                 if (now - flow.lastActivityMs > UDP_IDLE_TIMEOUT_MS) flow.close()
             }
         }
+    }
+
+    /**
+     * RTO retransmission (audit): dup-ACK fast retransmit alone
+     * never recovers a lost tail segment — no dup ACKs arrive, the
+     * flow stalls until idle timeout. Resend the oldest unacked
+     * segment when its RTO (exponential backoff per retry) expires.
+     */
+    private fun retransmitOldestIfDue(flow: TcpFlow, now: Long) {
+        val oldest = synchronized(flow.unacked) {
+            val seg = flow.unacked.firstOrNull() ?: return
+            val rto = (RTO_MS shl seg.retries.coerceAtMost(3))
+                .coerceAtMost(RTO_MAX_MS)
+            if (now - seg.sentAtMs < rto) return
+            seg.sentAtMs = now
+            seg.retries++
+            seg
+        }
+        sendTcp(
+            flow, FLAG_PSH or FLAG_ACK, oldest.data,
+            seqOverride = oldest.seq,
+        )
     }
 
     private fun writeIpHeader(packet: ByteArray, total: Int, protocol: Int, srcIp: Int, dstIp: Int) {
@@ -1171,6 +1350,9 @@ class Tun2Socks(
         private const val MAX_TCP_FLOWS = 256
         private const val MAX_UDP_FLOWS = 128
         private const val MAX_PENDING_BYTES = 256 * 1024
+        private const val MAX_WRITE_QUEUE_BYTES = 512 * 1024
+        private const val RTO_MS = 1_500L
+        private const val RTO_MAX_MS = 12_000L
         private const val CONNECT_TIMEOUT_MS = 10_000
         private const val TCP_IDLE_TIMEOUT_MS = 300_000L
         private const val UDP_IDLE_TIMEOUT_MS = 60_000

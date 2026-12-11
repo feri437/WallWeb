@@ -199,7 +199,7 @@
     <string name="loc_vpngate">VPN Gate countries</string>
     <string name="loc_vpngate_desc">Volunteer servers (OpenVPN + SSTP) — pick a country below</string>
     <string name="loc_tor_desc">Slow, private — bridges fetched automatically</string>
-    <string name="loc_psiphon_desc">Not yet available — permission required</string>
+    <string name="loc_psiphon_desc">Not yet available — permission requested from Psiphon Inc., waiting for their reply</string>
     <string name="tile_connected">Connected</string>
     <string name="tile_connecting">Connecting…</string>
     <string name="tile_disconnected">Tap to connect</string>
@@ -221,13 +221,13 @@
     <string name="error_tor_failed">Tor could not connect on this network. Try again later, or open Troubleshooting.</string>
     <string name="error_openvpn_failed">VPN Gate servers did not connect. Pick another country or try again later.</string>
     <string name="psiphon_title">Psiphon — not yet available</string>
-    <string name="psiphon_body">Psiphon can only be included with permission from Psiphon Inc. We have not received that permission yet, so this route is disabled. You can use the official Psiphon app in the meantime.</string>
+    <string name="psiphon_body">Psiphon can only be included with permission from Psiphon Inc. We requested that permission by email on 2026-12-12 and are waiting for their reply, so this route is disabled for now. You can use the official Psiphon app in the meantime.</string>
     <string name="psiphon_get_official">Get the official Psiphon app</string>
     <string name="diag_openvpn">OpenVPN core (VPN Gate)</string>
     <string name="diag_tor">Tor (core, bridges, bootstrap)</string>
     <string name="diag_openvpn_ok">Core present — pick a VPN Gate country and connect to test a server</string>
     <string name="diag_sstp">SSTP (VPN Gate, TLS/443)</string>
-    <string name="diag_sstp_ok">Built in — pick a VPN Gate country and connect to test a server</string>
+    <string name="diag_sstp_ok">Built in, not tested here — pick a VPN Gate country and connect to test a server</string>
     <string name="diag_openvpn_missing">OpenVPN core is not available for this phone.</string>
     <string name="diag_tor_ok">Bridges fetched (%1$s) — pick Tor and connect to test bootstrap</string>
     <string name="diag_tor_cached">Saved bridges ready (%1$s)</string>
@@ -249,7 +249,7 @@
     <string name="method_xray">V2Ray config</string>
     <string name="configs_title">V2Ray configs</string>
     <string name="configs_warning">Public servers from the internet — operator unknown. They can see which sites you visit. Not for sensitive use. Every link is checked in the app: ping, real delay and IP risk.</string>
-    <string name="configs_sources">Sources: 0xRadikal، Alirewa، lagzian (GitHub) • IP data: IP2Location.io، RIPE NCC، ip-api.com</string>
+    <string name="configs_sources">Sources: 0xRadikal, Alirewa, lagzian (GitHub) • IP data: IP2Location.io, RIPE NCC, ip-api.com</string>
     <string name="configs_refresh">Refresh</string>
     <string name="configs_loading">Fetching configs…</string>
     <string name="configs_checking">Checking links… %1$d/%2$d</string>
@@ -300,4 +300,12 @@
     <string name="config_ping_failed">failed</string>
     <string name="configs_chain">Chain via Aether</string>
     <string name="configs_chain_desc">Proxy chain: Aether MASQUE first, then this config — exit is the config location.</string>
+    <string name="applies_next_connect">Saved — applies on next connect</string>
+    <string name="diag_already_running">Diagnostics is already running — wait for it to finish</string>
+    <string name="diag_sstp_connected">Connected via SSTP now — the tunnel check above covers it</string>
+    <string name="ip_native_unknown">Native: unknown</string>
+    <string name="ip_risk_unknown">Risk: unknown</string>
+    <string name="config_already_busy">A connection is already active or connecting — disconnect first, then tap this config</string>
+    <string name="configs_busy">Wait — a check is already running</string>
+    <string name="version_unknown">unknown</string>
 </resources>

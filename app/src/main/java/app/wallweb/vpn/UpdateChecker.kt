@@ -1,7 +1,11 @@
 package app.wallweb.vpn
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -10,6 +14,10 @@ import java.net.URL
  * Checks GitHub Releases for a newer WallWeb version.
  * Distribution is GitHub + Telegram (no Play Store), so in-app update
  * checking is the update mechanism.
+ *
+ * Prerelease policy: stable installs are never offered a prerelease
+ * (tag like "0.7.0-beta" or GitHub's prerelease flag); an install that
+ * is itself a prerelease may be offered newer prereleases too.
  */
 object UpdateChecker {
 
@@ -24,9 +32,17 @@ object UpdateChecker {
     }
 
     suspend fun check(currentVersion: String): Result = withContext(Dispatchers.IO) {
+        var conn: HttpURLConnection? = null
         try {
-            val url = URL("https://api.github.com/repos/${Config.GITHUB_REPO}/releases/latest")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
+            // List (not /latest) so prerelease filtering is ours:
+            // /latest silently hides prereleases even from prerelease
+            // installs, and a prerelease tag must never be offered to
+            // a stable install.
+            val url = URL(
+                "https://api.github.com/repos/${Config.GITHUB_REPO}" +
+                    "/releases?per_page=20",
+            )
+            conn = (url.openConnection() as HttpURLConnection).apply {
                 connectTimeout = 10_000
                 readTimeout = 10_000
                 setRequestProperty("Accept", "application/vnd.github+json")
@@ -37,9 +53,26 @@ object UpdateChecker {
                 return@withContext Result.Failed("HTTP $code")
             }
             val body = conn.inputStream.bufferedReader().use { it.readText() }
-            val json = JSONObject(body)
-            val tag = json.optString("tag_name").removePrefix("v").trim()
-            if (tag.isEmpty()) return@withContext Result.Failed("no tag")
+            currentCoroutineContext().ensureActive()
+            val releases = JSONArray(body)
+            val currentIsPrerelease = isPrereleaseTag(currentVersion)
+            var chosen: JSONObject? = null
+            var chosenTag = ""
+            for (i in 0 until releases.length()) {
+                val release = releases.optJSONObject(i) ?: continue
+                if (release.optBoolean("draft")) continue
+                val tag = release.optString("tag_name")
+                    .removePrefix("v").trim()
+                if (tag.isEmpty()) continue
+                val prerelease = release.optBoolean("prerelease") ||
+                    isPrereleaseTag(tag)
+                if (prerelease && !currentIsPrerelease) continue
+                // Releases come newest-first; first eligible wins.
+                chosen = release
+                chosenTag = tag
+                break
+            }
+            val json = chosen ?: return@withContext Result.UpToDate(currentVersion)
 
             var apkUrl: String? = null
             val assets = json.optJSONArray("assets")
@@ -55,25 +88,49 @@ object UpdateChecker {
             }
             val releaseUrl = json.optString("html_url").ifEmpty { null }
 
-            if (isNewer(tag, currentVersion)) {
-                Result.UpdateAvailable(tag, apkUrl, releaseUrl)
+            if (isNewer(chosenTag, currentVersion)) {
+                Result.UpdateAvailable(chosenTag, apkUrl, releaseUrl)
             } else {
                 Result.UpToDate(currentVersion)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.Failed(e.message ?: e.javaClass.simpleName)
+        } finally {
+            try {
+                conn?.disconnect()
+            } catch (_: Throwable) {
+            }
         }
     }
 
-    /** Numeric dotted-version compare: "0.2.0" > "0.1.9". */
+    /** "0.7.0-beta", "0.7.0-rc1" … (anything after a '-'). */
+    internal fun isPrereleaseTag(version: String): Boolean =
+        version.trim().removePrefix("v").contains('-')
+
+    /**
+     * Numeric dotted-version compare: "0.2.0" > "0.1.9", and a stable
+     * release outranks its own prereleases: "0.7.0" > "0.7.0-beta".
+     */
     internal fun isNewer(latest: String, current: String): Boolean {
-        val l = latest.split(".").map { it.takeWhile { c -> c.isDigit() }.toIntOrNull() ?: 0 }
-        val c = current.split(".").map { it.takeWhile { c -> c.isDigit() }.toIntOrNull() ?: 0 }
+        fun core(v: String) = v.trim().removePrefix("v")
+            .substringBefore('-').split(".")
+            .map { it.takeWhile { c -> c.isDigit() }.toIntOrNull() ?: 0 }
+        fun suffix(v: String) = v.trim().removePrefix("v")
+            .substringAfter('-', "")
+        val l = core(latest)
+        val c = core(current)
         for (i in 0 until maxOf(l.size, c.size)) {
             val lv = l.getOrElse(i) { 0 }
             val cv = c.getOrElse(i) { 0 }
             if (lv != cv) return lv > cv
         }
-        return false
+        val ls = suffix(latest)
+        val cs = suffix(current)
+        if (ls == cs) return false
+        if (ls.isEmpty()) return true // stable > prerelease
+        if (cs.isEmpty()) return false
+        return ls > cs
     }
 }

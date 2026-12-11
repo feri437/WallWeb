@@ -72,7 +72,7 @@ object VpnState {
     fun set(state: ConnectionState) {
         _state.value = state
         if (state == ConnectionState.DISCONNECTED) {
-            _info.value = _info.value.copy(
+            updateInfo { it.copy(
                 methodNameRes = null, pingMs = null,
                 stage = ConnectStage.NONE, bytesUp = 0, bytesDown = 0,
                 upBps = 0, downBps = 0,
@@ -82,7 +82,7 @@ object VpnState {
                 connectedSinceMs = 0, reconnecting = false,
                 reconnectAttempt = 0, reconnectTotal = 0,
                 noticeRes = null, noticeArgRes = null, probeResults = emptyList(),
-            )
+            ) }
         }
     }
 
@@ -100,8 +100,8 @@ object VpnState {
     }
 
     fun clearError() {
-        if (_info.value.errorRes != null) {
-            _info.value = _info.value.copy(errorRes = null)
-        }
+        // CAS via updateInfo: plain read-modify-write could clobber a
+        // concurrent monitor/stats update (audit).
+        updateInfo { if (it.errorRes == null) it else it.copy(errorRes = null) }
     }
 }

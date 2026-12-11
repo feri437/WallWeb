@@ -59,6 +59,11 @@
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
+            <!-- Active tile: system binds it while the shade is open so
+                 onStartListening can observe live VPN state. -->
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="true" />
         </service>
 
         <!-- Tor daemon (vendored tor-android TorService, in-process libtor).

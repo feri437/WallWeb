@@ -64,9 +64,16 @@ class OpenVpnEngine(private val host: Host) {
         fun socketProtect(fd: Int): Boolean
     }
 
-    private var handle: Long = nativeCreate(host)
+    // Atomic: stop()/stats() run on monitor/teardown threads while
+    // destroy() runs on the connect thread. A plain var let a racing
+    // stats()/stop() read the handle, then call into native after
+    // destroy() freed it (use-after-free). destroy() exchanges the
+    // handle to 0 FIRST; every other entry point captures the handle
+    // once and no-ops when it is already 0 (audit).
+    private val handleRef =
+        java.util.concurrent.atomic.AtomicLong(nativeCreate(host))
 
-    val isCreated: Boolean get() = handle != 0L
+    val isCreated: Boolean get() = handleRef.get() != 0L
 
     /**
      * Blocking connect. Returns null on clean disconnect, else
@@ -81,6 +88,7 @@ class OpenVpnEngine(private val host: Host) {
         connTimeoutSec: Int = 25,
         classicProfile: Boolean = false,
     ): String? {
+        val handle = handleRef.get()
         check(handle != 0L) { "nativeCreate failed" }
         return nativeConnect(
             handle, prepareConfig(configText, classicProfile),
@@ -89,10 +97,12 @@ class OpenVpnEngine(private val host: Host) {
     }
 
     fun stop() {
+        val handle = handleRef.get()
         if (handle != 0L) nativeStop(handle)
     }
 
     fun reconnect(seconds: Int = 0) {
+        val handle = handleRef.get()
         if (handle != 0L) nativeReconnect(handle, seconds)
     }
 
@@ -106,17 +116,18 @@ class OpenVpnEngine(private val host: Host) {
     )
 
     fun stats(): Stats {
+        val handle = handleRef.get()
         if (handle == 0L) return Stats(0, 0, 0, 0, -1)
         val v = nativeStats(handle)
         return Stats(v[0], v[1], v[2], v[3], v[4])
     }
 
-    /** Only after connect() has returned. */
+    /** Only after connect() has returned. Idempotent and safe
+     *  against concurrent stop()/stats(): the exchange to 0 happens
+     *  before nativeDestroy, so later callers no-op. */
     fun destroy() {
-        if (handle != 0L) {
-            nativeDestroy(handle)
-            handle = 0L
-        }
+        val handle = handleRef.getAndSet(0L)
+        if (handle != 0L) nativeDestroy(handle)
     }
 
     private external fun nativeCreate(host: Host): Long

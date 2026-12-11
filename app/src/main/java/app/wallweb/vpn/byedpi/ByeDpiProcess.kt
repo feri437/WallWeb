@@ -22,8 +22,18 @@ class ByeDpiProcess(private val context: Context) {
 
     val isRunning: Boolean get() = process?.isAlive == true
 
+    /** Identity of the current core, for proof re-checks (audit). */
+    val processToken: Any? get() = process
+
     fun start(strategy: String, port: Int = Config.BYEDPI_SOCKS_PORT): Boolean {
         stop()
+        if (isRunning) {
+            // Previous ciadpi survived the stop: a second core on
+            // the same port would bind-fail and the old strategy
+            // would answer this strategy's probe (audit).
+            Log.w(TAG, "ciadpi start aborted: previous core still running")
+            return false
+        }
         val binary = File(context.applicationInfo.nativeLibraryDir, "libbyedpi.so")
         if (!binary.exists()) {
             Log.w(TAG, "libbyedpi.so missing for this ABI")
@@ -46,7 +56,8 @@ class ByeDpiProcess(private val context: Context) {
                 }
             }.apply { isDaemon = true }.start()
             Thread.sleep(400)
-            isRunning
+            // The process we started, still alive — not a leftover.
+            process === started && isRunning
         } catch (t: Throwable) {
             Log.w(TAG, "ciadpi start failed", t)
             CrashLog.record("ByeDPI exec", t)
@@ -55,19 +66,19 @@ class ByeDpiProcess(private val context: Context) {
     }
 
     fun stop() {
-        val current = process
-        process = null
+        val current = process ?: return
         try {
-            current?.destroy()
+            current.destroy()
             // Wait briefly so the next core can bind the same port.
-            if (current != null &&
-                !current.waitFor(500, java.util.concurrent.TimeUnit.MILLISECONDS)
-            ) {
+            if (!current.waitFor(500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
                 current.destroyForcibly()
                 current.waitFor(500, java.util.concurrent.TimeUnit.MILLISECONDS)
             }
         } catch (_: Throwable) {
         }
+        // Drop the reference only once exit is confirmed, so
+        // isRunning never lies about a core still holding the port.
+        if (process === current && !current.isAlive) process = null
     }
 
     companion object {
@@ -111,7 +122,10 @@ class ByeDpiProcess(private val context: Context) {
                 }
                 onProgress(index + 1, ordered.size)
                 if (!runner.start(strategy)) return@forEachIndexed
-                if (testThroughSocks()) {
+                val token = runner.processToken
+                if (testThroughSocks() && runner.isRunning &&
+                    runner.processToken === token
+                ) {
                     Log.i(TAG, "strategy ${index + 1}/${ordered.size} passed")
                     return runner to strategy
                 }

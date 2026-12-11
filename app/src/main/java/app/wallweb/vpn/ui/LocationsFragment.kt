@@ -11,11 +11,13 @@ import androidx.recyclerview.widget.RecyclerView
 import android.content.Intent
 import android.net.Uri
 import androidx.appcompat.app.AlertDialog
+import app.wallweb.vpn.ConnectionState
 import app.wallweb.vpn.LocationKind
 import app.wallweb.vpn.Locations
 import app.wallweb.vpn.Prefs
 import app.wallweb.vpn.R
 import app.wallweb.vpn.VpnLocation
+import app.wallweb.vpn.VpnState
 import app.wallweb.vpn.tor.TorEngine
 import app.wallweb.vpn.vpngate.VpnGateCountry
 import app.wallweb.vpn.vpngate.VpnGateFeed
@@ -39,6 +41,23 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 class LocationsFragment : Fragment() {
 
+    /** Location changes only take effect on the next connect; say
+     *  so instead of letting the tap look like a live switch. */
+    private fun appliesNextConnectSuffix(): String =
+        if (VpnState.state.value == ConnectionState.DISCONNECTED) {
+            ""
+        } else {
+            "\n" + getString(R.string.applies_next_connect)
+        }
+
+    private fun hintAppliesNextConnect() {
+        if (VpnState.state.value == ConnectionState.DISCONNECTED) return
+        context?.let {
+            Toast.makeText(it, R.string.applies_next_connect, Toast.LENGTH_LONG)
+                .show()
+        }
+    }
+
     override fun onCreateView(
         inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?,
     ): View = inflater.inflate(R.layout.fragment_locations, container, false)
@@ -52,6 +71,7 @@ class LocationsFragment : Fragment() {
             onSelect = { location ->
                 Prefs.selectedLocationId = location.id
                 list.adapter?.notifyDataSetChanged()
+                hintAppliesNextConnect()
             },
             onUnavailable = { location ->
                 if (location.kind == LocationKind.PSIPHON) showPsiphonDialog()
@@ -62,9 +82,10 @@ class LocationsFragment : Fragment() {
     }
 
     /**
-     * Psiphon cannot be embedded without Psiphon Inc. sponsor permission
-     * (phase-3 spike verdict). Say so plainly and link the official app;
-     * no placeholder config, no fake route.
+     * Psiphon cannot be embedded without Psiphon Inc. sponsor
+     * permission (requested by email 2026-12-12, waiting for their
+     * reply). Say so plainly and link the official app; no
+     * placeholder config, no fake route.
      */
     private fun showPsiphonDialog() {
         AlertDialog.Builder(requireContext())
@@ -113,7 +134,8 @@ class LocationsFragment : Fragment() {
                     setupTorExit(view, locationsList)
                     Toast.makeText(
                         requireContext(),
-                        getString(R.string.tor_exit_selected, label),
+                        getString(R.string.tor_exit_selected, label) +
+                            appliesNextConnectSuffix(),
                         Toast.LENGTH_LONG,
                     ).show()
                 }
@@ -168,7 +190,7 @@ class LocationsFragment : Fragment() {
                         getString(
                             R.string.vpngate_selected,
                             getString(R.string.vpngate_best_any),
-                        ),
+                        ) + appliesNextConnectSuffix(),
                         Toast.LENGTH_LONG,
                     ).show()
                 }
@@ -203,7 +225,7 @@ class LocationsFragment : Fragment() {
                             getString(
                                 R.string.vpngate_selected,
                                 "${country.flag} ${country.countryLong}",
-                            ),
+                            ) + appliesNextConnectSuffix(),
                             Toast.LENGTH_LONG,
                         ).show()
                     }

@@ -274,6 +274,9 @@ class HomeFragment : Fragment() {
 
         fun methodNameRes(candidateId: String): Int? = when (candidateId) {
             "byedpi" -> R.string.method_byedpi
+            // Not in Candidates.all (never in auto ladders), but a
+            // remembered config win still deserves its real name.
+            "xray_config" -> R.string.method_xray
             else -> Candidates.byId(candidateId)?.plainNameRes
         }
 
@@ -314,46 +317,71 @@ class HomeFragment : Fragment() {
             val currentLadder = Candidates.forSelection(
                 Locations.byId(Prefs.selectedLocationId).kind, Prefs.warpModeEnum
             ).map { it.id }
+            // "Already first" means head of the ladder, not merely
+            // present somewhere in it.
             val alreadyFirst = if (bestId == "byedpi") Prefs.byeDpiEnabled
-                else bestId in currentLadder
+                else currentLadder.firstOrNull() == bestId
             if (alreadyFirst) return
+            // Explicit selection that puts this method in the ladder
+            // (at its head where a selection can do that). No honest
+            // selection exists for a specific public config
+            // (xray_config) or an unknown id: hide the suggestion
+            // instead of applying some other method and claiming
+            // success.
+            var targetLocation: String? = null
+            var targetMode: String? = null
+            var targetByeDpi: Boolean? = null
+            when (bestId) {
+                "byedpi" -> targetByeDpi = true
+                "tor" -> {
+                    targetByeDpi = false
+                    targetLocation = "tor"
+                }
+                "openvpn_vpngate", "sstp_vpngate" -> {
+                    targetByeDpi = false
+                    targetLocation = "vpngate"
+                }
+                "gool_classic" -> {
+                    targetByeDpi = false
+                    targetLocation = "foreign"
+                    targetMode = "wg"
+                }
+                "masque_foreign", "mim", "gool" -> {
+                    targetByeDpi = false
+                    targetLocation = "foreign"
+                    targetMode = "masque"
+                }
+                "wg" -> {
+                    targetByeDpi = false
+                    targetLocation = "warp"
+                    targetMode = "wg"
+                }
+                "masque_h2", "masque_h3" -> {
+                    targetByeDpi = false
+                    targetLocation = "warp"
+                    targetMode = "masque"
+                }
+                else -> return // xray_config / unknown: no honest mapping
+            }
+            // If that selection is already in effect there is nothing
+            // to apply; showing the chip would promise a change that
+            // tapping it cannot make.
+            val alreadyApplied =
+                (targetLocation == null ||
+                    Prefs.selectedLocationId == targetLocation) &&
+                    (targetMode == null || Prefs.warpMode == targetMode) &&
+                    (targetByeDpi == null ||
+                        Prefs.byeDpiEnabled == targetByeDpi)
+            if (alreadyApplied) return
             suggestionButton.text = getString(
                 R.string.suggestion_fastest, getString(bestRes),
                 best.record.pingMs.toInt(),
             )
             suggestionButton.visibility = View.VISIBLE
             suggestionButton.setOnClickListener {
-                when (bestId) {
-                    "byedpi" -> Prefs.byeDpiEnabled = true
-                    "tor" -> {
-                        Prefs.byeDpiEnabled = false
-                        Prefs.selectedLocationId = "tor"
-                    }
-                    "openvpn_vpngate" -> {
-                        Prefs.byeDpiEnabled = false
-                        Prefs.selectedLocationId = "vpngate"
-                    }
-                    "gool" -> {
-                        Prefs.byeDpiEnabled = false
-                        Prefs.selectedLocationId = "foreign"
-                        Prefs.warpMode = "wg"
-                    }
-                    "mim" -> {
-                        Prefs.byeDpiEnabled = false
-                        Prefs.selectedLocationId = "foreign"
-                        Prefs.warpMode = "masque"
-                    }
-                    "wg" -> {
-                        Prefs.byeDpiEnabled = false
-                        Prefs.selectedLocationId = "warp"
-                        Prefs.warpMode = "wg"
-                    }
-                    else -> {
-                        Prefs.byeDpiEnabled = false
-                        Prefs.selectedLocationId = "warp"
-                        Prefs.warpMode = "masque"
-                    }
-                }
+                targetByeDpi?.let { Prefs.byeDpiEnabled = it }
+                targetLocation?.let { Prefs.selectedLocationId = it }
+                targetMode?.let { Prefs.warpMode = it }
                 refreshLocationRow()
                 suggestionButton.visibility = View.GONE
                 Toast.makeText(ctx, R.string.suggestion_applied, Toast.LENGTH_SHORT).show()
@@ -547,14 +575,22 @@ class HomeFragment : Fragment() {
         super.onDestroyView()
     }
 
-    /** Live speed; 0 shows as 0KB/s once connected (dashes are pre-connect).
+    /** Live speed; 0 shows as 0B/s once connected (dashes are pre-connect).
      *  Persian digits in FA locale, matching the notification. */
     private fun formatSpeed(bytesPerSec: Long): String {
+        val bps = bytesPerSec.coerceAtLeast(0)
+        // One decimal at every tier (KB used to truncate while MB
+        // rounded), with a GB tier for very fast links.
         val raw = when {
-            bytesPerSec < 1024 -> "${bytesPerSec}B/s"
-            bytesPerSec < 1024 * 1024 -> "${bytesPerSec / 1024}KB/s"
+            bps < 1024 -> "${bps}B/s"
+            bps < 1024L * 1024 -> String.format(
+                java.util.Locale.US, "%.1fKB/s", bps / 1024.0,
+            )
+            bps < 1024L * 1024 * 1024 -> String.format(
+                java.util.Locale.US, "%.1fMB/s", bps / 1048576.0,
+            )
             else -> String.format(
-                java.util.Locale.US, "%.1fMB/s", bytesPerSec / 1048576.0,
+                java.util.Locale.US, "%.1fGB/s", bps / 1073741824.0,
             )
         }
         val lang = try {

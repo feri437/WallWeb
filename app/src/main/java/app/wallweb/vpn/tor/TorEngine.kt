@@ -55,9 +55,9 @@ class TorEngine(private val context: Context) {
     var exitCountry: String? = null
         private set
 
-    private var boundService: TorService? = null
-    private var connection: ServiceConnection? = null
-    private var control: TorControlConnection? = null
+    @Volatile private var boundService: TorService? = null
+    @Volatile private var connection: ServiceConnection? = null
+    @Volatile private var control: TorControlConnection? = null
     private var ptTransport: String? = null
     @Volatile private var geoIpReady: Boolean = false
     private val circuitEstablished = AtomicBoolean(false)
@@ -352,6 +352,16 @@ class TorEngine(private val context: Context) {
                     return TunnelProbe(success = false)
                 }
                 probe = probe.copy(exitCountry = realExit)
+            } else if (exitCountryCode != null) {
+                // A country was requested but the exit cannot be
+                // verified: claiming success would silently deliver
+                // a possibly-wrong-country exit (audit). Fail the
+                // proof; the next transport/retry may verify.
+                DiagLog.log(
+                    "tor exit unverifiable, proof failed",
+                    "wanted=$exitCountryCode",
+                )
+                return TunnelProbe(success = false)
             } else {
                 probe = probe.copy(exitCountry = null)
             }
@@ -545,8 +555,12 @@ class TorEngine(private val context: Context) {
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
-                boundService = null
-                control = null
+                // Identity-checked: a stale binding disconnecting
+                // must not clear the new session's state.
+                if (connection === this) {
+                    boundService = null
+                    control = null
+                }
             }
         }
         connection = conn
@@ -562,9 +576,23 @@ class TorEngine(private val context: Context) {
             return null
         }
         val waitMs = (deadlineMs - System.currentTimeMillis()).coerceIn(1_000, 20_000)
-        try {
+        val arrived = try {
             latch.await(waitMs, TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {
+            false
+        }
+        if (!arrived || service == null || connection !== conn) {
+            // Bind timed out (or stop() superseded us): unbind, or
+            // the late onServiceConnected would resurrect a Tor
+            // service nobody owns, holding the SOCKS/DNS ports for
+            // the next attempt (audit).
+            DiagLog.log(
+                "tor bind timeout, unbinding",
+                "arrived=$arrived service=${service != null}",
+            )
+            if (connection === conn) connection = null
+            try { context.unbindService(conn) } catch (_: Throwable) {}
+            return null
         }
         boundService = service
         return service

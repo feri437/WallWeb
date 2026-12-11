@@ -9,8 +9,8 @@ import java.net.InetAddress
 import java.net.URL
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
+import java.util.concurrent.ThreadFactory
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLParameters
@@ -22,9 +22,9 @@ import kotlin.random.Random
  * Order (research: DoQ reportedly uncensored in Iran, DoH3 works, most DoH
  * passes when SNI is dropped): DoQ → DoH3 → DoH without SNI → DoH → plain
  * DNS. DoQ/DoH3 need a QUIC stack and land in phase 3; the racer interface
- * already orders them first so they slot in without API changes. Today the
- * race runs DoH-no-SNI, DoH, and plain DNS in parallel, first valid answer
- * wins.
+ * already orders them first so they slot in without API changes. Today
+ * DoH-no-SNI and DoH race first; plain DNS runs ONLY as a last resort
+ * after every DoH transport failed (validated txid/question/source).
  */
 object ResolverRacer {
 
@@ -60,6 +60,24 @@ object ResolverRacer {
     private val inFlight = ConcurrentHashMap<String, Any>()
 
     /**
+     * Shared bounded pool: checkAll resolves up to 16 hosts at once,
+     * and a fresh 16-thread pool per race flooded the device with
+     * 250+ threads/sockets. All races + DoH-JSON share 24 workers;
+     * excess tasks queue and are cancelled at their deadline.
+     */
+    private val pool = Executors.newFixedThreadPool(
+        24,
+        ThreadFactory { runnable ->
+            Thread(runnable, "wallweb-resolver").apply { isDaemon = true }
+        },
+    )
+
+    /** Drop positive+negative cache (manual refresh). */
+    fun clearCache() {
+        cache.clear()
+    }
+
+    /**
      * Resolve [hostname] A record, racing transports. Returns raw DNS
      * response of the winner, or null if all fail. Blocking — IO dispatcher.
      *
@@ -74,31 +92,54 @@ object ResolverRacer {
      */
     fun resolve(hostname: String, timeoutMs: Long = 8_000): Result? {
         val query = buildQuery(hostname)
-        val tasks = mutableListOf<Pair<String, Callable<Result?>>>()
+        val deadline = System.currentTimeMillis() + timeoutMs
         // Phase 3: DOQ and DOH3 tasks go here, ahead of DoH.
+        val dohTasks = mutableListOf<Pair<String, Callable<Result?>>>()
         for (endpoint in dohEndpoints) {
-            tasks.add(
+            dohTasks.add(
                 "doh-nosni:${endpoint.host}" to
-                    Callable { dohQuery(endpoint, query, sendSni = false) }
+                    Callable { dohQuery(endpoint, query, sendSni = false) },
             )
         }
         for (endpoint in dohEndpoints) {
-            tasks.add(
+            dohTasks.add(
                 "doh:${endpoint.host}" to
-                    Callable { dohQuery(endpoint, query, sendSni = true) }
+                    Callable { dohQuery(endpoint, query, sendSni = true) },
             )
         }
-        for (server in plainServers) {
-            tasks.add("plain:$server" to Callable { plainQuery(server, query) })
+        val dohWinner = raceTasks(dohTasks, deadline)
+        if (dohWinner != null) return dohWinner
+        // Plain DNS is LAST RESORT ONLY, after every DoH transport
+        // failed: racing it in parallel let Iran's hijack answers
+        // (and plain-DNS exposure) into every lookup.
+        if (System.currentTimeMillis() >= deadline) return null
+        val plainTasks = plainServers.map { server ->
+            "plain:$server" to Callable { plainQuery(server, query) }
         }
-        val pool = Executors.newFixedThreadPool(tasks.size)
-        return try {
-            val futures = tasks.map { (name, task) -> name to pool.submit(task) }
-            val deadline = System.currentTimeMillis() + timeoutMs
-            var winner: Result? = null
-            val outcomes = mutableListOf<String>()
+        val winner = raceTasks(plainTasks, deadline)
+        if (winner == null) {
+            // One short summary line (v0.6.1): full outcome lists
+            // drowned the diagnostic log.
+            DiagLog.log(
+                "resolver unresolved",
+                "host=$hostname doh=${dohTasks.size} plain=${plainTasks.size}",
+            )
+        }
+        return winner
+    }
+
+    /**
+     * Run [tasks] on the shared pool; first response containing a
+     * public A record wins (hijacked/filtered answers never win).
+     */
+    private fun raceTasks(
+        tasks: List<Pair<String, Callable<Result?>>>,
+        deadlineMs: Long,
+    ): Result? {
+        val futures = tasks.map { (name, task) -> name to pool.submit(task) }
+        try {
             val seen = mutableSetOf<String>()
-            while (winner == null && System.currentTimeMillis() < deadline) {
+            while (System.currentTimeMillis() < deadlineMs) {
                 var allDone = true
                 for ((name, future) in futures) {
                     if (!future.isDone) {
@@ -108,46 +149,23 @@ object ResolverRacer {
                     if (name in seen) continue
                     seen += name
                     val result = runCatching { future.get() }.getOrNull()
-                    if (result == null) {
-                        outcomes += "$name=fail"
-                        continue
-                    }
-                    val ips = parseARecords(result.response)
-                    val public = ips.filter { isPublicIpv4(it) }
-                    if (public.isEmpty()) {
-                        // Hijacked/filtered answer (e.g. 10.10.34.35):
-                        // never let it win the race.
-                        outcomes += "$name=filtered$ips"
-                        continue
-                    }
-                    outcomes += "$name=ok$public"
-                    winner = result
-                    break
+                        ?: continue
+                    val public = parseARecords(result.response)
+                        .filter { isPublicIpv4(it) }
+                    if (public.isEmpty()) continue
+                    Log.i(
+                        TAG,
+                        "resolver winner ${result.transport} " +
+                            "${result.latencyMs}ms",
+                    )
+                    return result
                 }
-                if (winner == null) {
-                    if (allDone) break
-                    Thread.sleep(20)
-                }
+                if (allDone) break
+                Thread.sleep(20)
             }
-            futures.forEach { it.second.cancel(true) }
-            // Quiet on success (v0.6.0): 300 config hosts must not
-            // flood the diagnostic log; failures keep full detail.
-            if (winner == null) {
-                // v0.6.1: one short summary line. Field log had 15
-                // full 28-outcome race lines in 2.5 min (dead config
-                // hosts, NXDOMAIN) drowning the report.
-                val filtered = outcomes.count { "=filtered" in it }
-                val failed = outcomes.count { it.endsWith("=fail") }
-                DiagLog.log(
-                    "resolver unresolved",
-                    "host=$hostname filtered=$filtered fail=$failed",
-                )
-            }
-            winner?.also {
-                Log.i(TAG, "resolver winner ${it.transport} ${it.latencyMs}ms for $hostname")
-            }
+            return null
         } finally {
-            pool.shutdownNow()
+            futures.forEach { it.second.cancel(true) }
         }
     }
 
@@ -188,7 +206,7 @@ object ResolverRacer {
                 cache[key] = CacheEntry(
                     ips,
                     System.currentTimeMillis() +
-                        if (ips.isEmpty()) 300_000 else 600_000,
+                        if (ips.isEmpty()) 60_000 else 600_000,
                 )
                 return ips
             } finally {
@@ -204,64 +222,71 @@ object ResolverRacer {
      */
     private fun dohJsonResolve(hostname: String): List<String> {
         val endpoints = listOf("1.1.1.1", "1.0.0.1", "8.8.8.8", "9.9.9.9")
-        val pool = Executors.newFixedThreadPool(endpoints.size)
-        return try {
-            val futures = endpoints.map { ip ->
-                pool.submit(Callable {
-                    try {
-                        val url = URL(
-                            "https://$ip/dns-query?name=" +
-                                java.net.URLEncoder.encode(hostname, "UTF-8") +
-                                "&type=A",
-                        )
-                        val conn = url.openConnection()
-                            as HttpsURLConnection
-                        conn.connectTimeout = 5_000
-                        conn.readTimeout = 5_000
-                        conn.setRequestProperty(
-                            "Accept", "application/dns-json",
-                        )
-                        conn.setRequestProperty("User-Agent", "WallWeb-Android")
-                        if (conn.responseCode != 200) {
-                            emptyList()
-                        } else {
-                            val text = conn.inputStream.bufferedReader()
-                                .use { it.readText() }
-                            val answers = org.json.JSONObject(text)
-                                .optJSONArray("Answer")
-                            val ips = mutableListOf<String>()
-                            if (answers != null) {
-                                for (i in 0 until answers.length()) {
-                                    val item = answers.optJSONObject(i)
-                                        ?: continue
-                                    if (item.optInt("type") == 1) {
-                                        val data = item.optString("data")
-                                        if (isPublicIpv4(data)) ips += data
-                                    }
+        val futures = endpoints.map { ip ->
+            pool.submit(Callable {
+                try {
+                    val url = URL(
+                        "https://$ip/dns-query?name=" +
+                            java.net.URLEncoder.encode(hostname, "UTF-8") +
+                            "&type=A",
+                    )
+                    val conn = url.openConnection() as HttpsURLConnection
+                    conn.connectTimeout = 5_000
+                    conn.readTimeout = 5_000
+                    conn.setRequestProperty(
+                        "Accept", "application/dns-json",
+                    )
+                    conn.setRequestProperty("User-Agent", "WallWeb-Android")
+                    if (conn.responseCode != 200) {
+                        emptyList()
+                    } else {
+                        val text = conn.inputStream.bufferedReader()
+                            .use { it.readText() }
+                        val answers = org.json.JSONObject(text)
+                            .optJSONArray("Answer")
+                        val ips = mutableListOf<String>()
+                        if (answers != null) {
+                            for (i in 0 until answers.length()) {
+                                val item = answers.optJSONObject(i)
+                                    ?: continue
+                                if (item.optInt("type") == 1) {
+                                    val data = item.optString("data")
+                                    if (isPublicIpv4(data)) ips += data
                                 }
                             }
-                            ips
                         }
-                    } catch (_: Throwable) {
-                        emptyList()
+                        ips
                     }
-                })
-            }
-            var result = emptyList<String>()
-            for (future in futures) {
-                val ips = try {
-                    future.get(6, TimeUnit.SECONDS)
                 } catch (_: Throwable) {
                     emptyList()
                 }
-                if (ips.isNotEmpty()) {
-                    result = ips
-                    break
+            })
+        }
+        try {
+            // First COMPLETION with a public answer wins — waiting
+            // in endpoint order let a slow/dead 1.1.1.1 block a fast
+            // 8.8.8.8 answer for its full timeout.
+            val deadline = System.currentTimeMillis() + 6_000
+            val seen = mutableSetOf<Int>()
+            while (System.currentTimeMillis() < deadline) {
+                var allDone = true
+                for ((index, future) in futures.withIndex()) {
+                    if (!future.isDone) {
+                        allDone = false
+                        continue
+                    }
+                    if (index in seen) continue
+                    seen += index
+                    val ips = runCatching { future.get() }
+                        .getOrNull().orEmpty()
+                    if (ips.isNotEmpty()) return ips
                 }
+                if (allDone) break
+                Thread.sleep(20)
             }
-            result
+            return emptyList()
         } finally {
-            pool.shutdownNow()
+            futures.forEach { it.cancel(true) }
         }
     }
 
@@ -370,7 +395,7 @@ object ResolverRacer {
             conn.outputStream.use { it.write(query) }
             if (conn.responseCode != 200) return null
             val response = conn.inputStream.use { it.readBytes() }
-            if (response.size < 12) return null
+            if (!isValidResponse(query, response)) return null
             Result(
                 if (sendSni) Transport.DOH else Transport.DOH_NO_SNI,
                 response,
@@ -386,21 +411,50 @@ object ResolverRacer {
         val started = System.currentTimeMillis()
         return try {
             DatagramSocket().use { socket ->
-                socket.soTimeout = 3_000
                 val address = InetAddress.getByName(serverIp)
                 socket.send(DatagramPacket(query, query.size, address, 53))
+                val deadline = started + 3_000
                 val buffer = ByteArray(2048)
-                val packet = DatagramPacket(buffer, buffer.size)
-                socket.receive(packet)
-                Result(
-                    Transport.PLAIN,
-                    buffer.copyOf(packet.length),
-                    System.currentTimeMillis() - started,
-                )
+                // Validate source IP/port, txid, QR bit and the
+                // echoed question; spoofed/hijacked/stale datagrams
+                // are ignored and we keep waiting until deadline.
+                while (true) {
+                    val remaining = deadline - System.currentTimeMillis()
+                    if (remaining <= 0) return null
+                    socket.soTimeout = remaining.toInt()
+                    val packet = DatagramPacket(buffer, buffer.size)
+                    socket.receive(packet)
+                    if (packet.port != 53) continue
+                    if (packet.address != address) continue
+                    val response = buffer.copyOf(packet.length)
+                    if (!isValidResponse(query, response)) continue
+                    return Result(
+                        Transport.PLAIN,
+                        response,
+                        System.currentTimeMillis() - started,
+                    )
+                }
+                @Suppress("UNREACHABLE_CODE")
+                null
             }
         } catch (e: Exception) {
             null
         }
+    }
+
+    /**
+     * Response must echo our txid + question and have QR=1.
+     * Question section = query bytes from offset 12 (single A/IN
+     * question, no compression possible in a query).
+     */
+    private fun isValidResponse(query: ByteArray, response: ByteArray): Boolean {
+        if (response.size < query.size || query.size < 12) return false
+        if (response[0] != query[0] || response[1] != query[1]) return false
+        if (response[2].toInt() and 0x80 == 0) return false // QR bit
+        for (i in 12 until query.size) {
+            if (response[i] != query[i]) return false
+        }
+        return true
     }
 
     private fun buildQuery(hostname: String): ByteArray {
@@ -412,9 +466,10 @@ object ResolverRacer {
         out.write(0); out.write(0)       // ANCOUNT
         out.write(0); out.write(0)       // NSCOUNT
         out.write(0); out.write(0)       // ARCOUNT
-        for (label in hostname.split(".")) {
-            out.write(label.length)
-            out.write(label.toByteArray(Charsets.US_ASCII))
+        for (label in hostname.split(".").filter { it.isNotEmpty() }) {
+            val bytes = label.toByteArray(Charsets.US_ASCII)
+            out.write(minOf(bytes.size, 63))
+            out.write(bytes, 0, minOf(bytes.size, 63))
         }
         out.write(0)
         out.write(0); out.write(1) // A

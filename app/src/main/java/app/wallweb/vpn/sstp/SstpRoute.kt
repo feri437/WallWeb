@@ -225,9 +225,9 @@ class SstpRoute(
             isConnected = true
             lastEvent = "CONNECTED"
             tls.soTimeout = 0
-            readerThread = Thread({ readerLoop(session, fd, gen) }, "wallweb-sstp-read")
+            readerThread = Thread({ readerLoop(session, fd, tls, gen) }, "wallweb-sstp-read")
                 .apply { isDaemon = true; start() }
-            pumpThread = Thread({ pumpLoop(session, fd, gen) }, "wallweb-sstp-pump")
+            pumpThread = Thread({ pumpLoop(session, fd, tls, gen) }, "wallweb-sstp-pump")
                 .apply { isDaemon = true; start() }
             return true
         } catch (t: Throwable) {
@@ -245,27 +245,71 @@ class SstpRoute(
         isConnected = false
         running.set(false)
         if (wasConnected) disconnectedSinceMs = System.currentTimeMillis()
-        // Best-effort graceful disconnect, never block on it.
-        try {
-            tlsOut?.let { out ->
-                synchronized(writeLock) {
-                    out.write(controlPacket(MSG_CALL_DISCONNECT, ByteArray(0), 0))
-                    out.flush()
-                }
-            }
-        } catch (_: Throwable) {}
+        val out = tlsOut
         tlsOut = null
-        try { socket?.close() } catch (_: Throwable) {}
+        val sock = socket
         socket = null
-        try { tunFd?.close() } catch (_: Throwable) {}
+        val fd = tunFd
         tunFd = null
         readerThread = null
         pumpThread = null
+        // Close the socket FIRST: a graceful-disconnect write to a
+        // filtered/dead peer can block indefinitely (soTimeout does
+        // not bound SSLSocket writes), hanging stop() and every
+        // caller waiting on it. Closing also unblocks the reader
+        // and any pump thread stuck in a write (audit).
+        try { sock?.close() } catch (_: Throwable) {}
+        try { fd?.close() } catch (_: Throwable) {}
+        // Best-effort disconnect after close: fails fast on the
+        // closed socket instead of blocking; the server sees the
+        // TLS close either way.
+        try {
+            out?.let {
+                synchronized(writeLock) {
+                    it.write(controlPacket(MSG_CALL_DISCONNECT, ByteArray(0), 0))
+                    it.flush()
+                }
+            }
+        } catch (_: Throwable) {}
+    }
+
+    /**
+     * A pump/reader thread died on its own (server ended the call,
+     * TLS broke, TUN read failed): tear the whole session down so
+     * no TUN/socket is left blackholing traffic while isRunning
+     * already reads false. Identity-checked: a stale thread from a
+     * previous session must not close the new session's socket/TUN
+     * (audit — the old finally closed socket unconditionally).
+     */
+    private fun onPumpDeath(
+        fd: ParcelFileDescriptor,
+        sock: Socket,
+        gen: Int,
+    ) {
+        if (gen != generation) return
+        isConnected = false
+        running.set(false)
+        disconnectedSinceMs = System.currentTimeMillis()
+        lastEvent = "DISCONNECTED"
+        if (socket === sock) {
+            socket = null
+            tlsOut = null
+            try { sock.close() } catch (_: Throwable) {}
+        }
+        if (tunFd === fd) {
+            tunFd = null
+            try { fd.close() } catch (_: Throwable) {}
+        }
     }
 
     // ------------------------------------------------------------ pumps
 
-    private fun readerLoop(session: Session, fd: ParcelFileDescriptor, gen: Int) {
+    private fun readerLoop(
+        session: Session,
+        fd: ParcelFileDescriptor,
+        sock: Socket,
+        gen: Int,
+    ) {
         val tunOut = FileOutputStream(fd.fileDescriptor)
         try {
             while (running.get() && gen == generation) {
@@ -298,17 +342,18 @@ class SstpRoute(
                 DiagLog.log("sstp reader ended", t.toString())
             }
         } finally {
-            if (gen == generation) {
-                isConnected = false
-                running.set(false)
-                disconnectedSinceMs = System.currentTimeMillis()
-                lastEvent = "DISCONNECTED"
-            }
-            try { socket?.close() } catch (_: Throwable) {}
+            // Reader death = session death: close TUN + socket too,
+            // not just the flags (audit).
+            onPumpDeath(fd, sock, gen)
         }
     }
 
-    private fun pumpLoop(session: Session, fd: ParcelFileDescriptor, gen: Int) {
+    private fun pumpLoop(
+        session: Session,
+        fd: ParcelFileDescriptor,
+        sock: Socket,
+        gen: Int,
+    ) {
         val tunIn = FileInputStream(fd.fileDescriptor)
         val buffer = ByteArray(TUN_MTU + 64)
         try {
@@ -323,6 +368,8 @@ class SstpRoute(
             if (running.get() && gen == generation) {
                 DiagLog.log("sstp pump ended", t.toString())
             }
+        } finally {
+            onPumpDeath(fd, sock, gen)
         }
     }
 
@@ -754,7 +801,12 @@ class SstpRoute(
         private const val PPP_PAP = 0xC023
         private const val PPP_CHAP = 0xC223
 
-        private val KNOWN_LCP_OPTIONS = setOf(1, 2, 3, 5, 7, 8)
+        // PFC (7) / ACFC (8) deliberately NOT known: we do not
+        // implement protocol/address-field compression, so ACKing
+        // them (the old behaviour) invited the server to send
+        // compressed frames our parser misreads. They now get a
+        // Configure-Reject and the server resends without them.
+        private val KNOWN_LCP_OPTIONS = setOf(1, 2, 3, 5)
 
         internal fun u16(bytes: ByteArray, offset: Int): Int =
             ((bytes[offset].toInt() and 0xFF) shl 8) or (bytes[offset + 1].toInt() and 0xFF)

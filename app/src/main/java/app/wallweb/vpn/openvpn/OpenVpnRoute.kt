@@ -27,8 +27,8 @@ class OpenVpnRoute(
     /** DNS used when the server pushes none (selected DNS service). */
     private val fallbackDns: () -> List<String>,
 ) {
-    private var engine: OpenVpnEngine? = null
-    private var thread: Thread? = null
+    @Volatile private var engine: OpenVpnEngine? = null
+    @Volatile private var thread: Thread? = null
     // Session generation: stale threads/events from a previous session
     // must not corrupt the new session's state (audit V5).
     private val generation = java.util.concurrent.atomic.AtomicInteger(0)
@@ -137,6 +137,18 @@ class OpenVpnRoute(
         classicProfile: Boolean,
     ): Boolean {
         stop(waitMs = 3_000)
+        if (thread?.isAlive == true) {
+            // Old core thread did not die inside the stop wait:
+            // starting a second core would fight over the TUN and
+            // the transport socket. Fail this attempt honestly; the
+            // references are kept so the next stop()/connect() can
+            // join the old thread once it finally exits (audit).
+            DiagLog.log(
+                "openvpn start aborted",
+                "previous core thread still alive server=${server.hostName}",
+            )
+            return false
+        }
         val gen = generation.incrementAndGet()
         this.server = server
         isConnected = false
@@ -325,17 +337,19 @@ class OpenVpnRoute(
         generation.incrementAndGet()
         val currentEngine = engine
         val currentThread = thread
-        if (waitMs > 0) {
-            engine = null
-            thread = null
-        }
-        // waitMs == 0 (main thread): keep references so a following
-        // connect()'s stop(3_000) can still join this thread instead
-        // of running two cores concurrently.
         isConnected = false
         try { currentEngine?.stop() } catch (_: Throwable) {}
         if (waitMs > 0 && currentThread != null && currentThread !== Thread.currentThread()) {
             try { currentThread.join(waitMs) } catch (_: InterruptedException) {}
+        }
+        // Drop references only once the thread is confirmed dead
+        // (or there is none). waitMs == 0 (main thread) and a join
+        // timeout both keep them, so a following connect()'s
+        // stop(3_000) can still join this thread instead of running
+        // two cores concurrently, and isRunning stays truthful.
+        if (currentThread == null || !currentThread.isAlive) {
+            if (engine === currentEngine) engine = null
+            if (thread === currentThread) thread = null
         }
     }
 

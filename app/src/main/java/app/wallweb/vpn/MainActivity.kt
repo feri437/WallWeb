@@ -1,16 +1,31 @@
 package app.wallweb.vpn
 
 import android.os.Bundle
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.fragment.app.Fragment
+import androidx.lifecycle.lifecycleScope
 import app.wallweb.vpn.ui.ConfigsFragment
 import app.wallweb.vpn.ui.DiagnosticsFragment
 import app.wallweb.vpn.ui.HomeFragment
 import app.wallweb.vpn.ui.LocationsFragment
 import app.wallweb.vpn.ui.SettingsFragment
 import com.google.android.material.bottomnavigation.BottomNavigationView
+import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
+
+    /** Currently selected bottom-nav tab (diagnostics is not a tab). */
+    private var currentTabId: Int = R.id.nav_home
+
+    /** True while the diagnostics screen covers [currentTabId]. */
+    private var showingDiagnostics = false
+
+    /** Tab diagnostics was opened from; Back returns there. */
+    private var diagnosticsOriginTabId: Int? = null
+
+    /** Guards programmatic nav selection from re-entering the listener. */
+    private var suppressNavListener = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -26,44 +41,153 @@ class MainActivity : AppCompatActivity() {
             insets
         }
 
+        if (savedInstanceState != null) {
+            currentTabId = savedInstanceState.getInt(KEY_TAB, R.id.nav_home)
+            showingDiagnostics =
+                savedInstanceState.getBoolean(KEY_DIAGNOSTICS, false)
+            diagnosticsOriginTabId =
+                savedInstanceState.getInt(KEY_DIAG_ORIGIN, 0).takeIf { it != 0 }
+        }
+
         val nav = findViewById<BottomNavigationView>(R.id.bottom_nav)
+        nav.setOnItemSelectedListener { item ->
+            if (suppressNavListener) return@setOnItemSelectedListener true
+            if (!isTabId(item.itemId)) return@setOnItemSelectedListener false
+            transitionTo(item.itemId)
+            true
+        }
+        // Sync the highlighted tab with restored state. Diagnostics has
+        // no tab of its own: the origin tab stays highlighted, which is
+        // also where Back returns to.
+        selectNavSilently(
+            if (showingDiagnostics) {
+                diagnosticsOriginTabId ?: currentTabId
+            } else {
+                currentTabId
+            },
+        )
         if (savedInstanceState == null) {
             show(HomeFragment())
         }
-        nav.setOnItemSelectedListener { item ->
-            when (item.itemId) {
-                R.id.nav_home -> show(HomeFragment())
-                R.id.nav_locations -> show(LocationsFragment())
-                R.id.nav_configs -> show(ConfigsFragment())
-                R.id.nav_settings -> show(SettingsFragment())
-                else -> return@setOnItemSelectedListener false
+        // FragmentManager restores the visible fragment on recreation;
+        // currentTabId/showingDiagnostics above keep nav + Back honest.
+
+        // Back from diagnostics returns to the tab it was opened from
+        // instead of exiting the app.
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    if (showingDiagnostics) {
+                        closeDiagnostics()
+                    } else {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                        isEnabled = true
+                    }
+                }
+            },
+        )
+
+        // Nudge the QS tile to rebind on state changes made while the
+        // app is alive (the tile also observes state while listening).
+        lifecycleScope.launch {
+            VpnState.state.collect {
+                WallWebTileService.requestRefresh(this@MainActivity)
             }
-            true
         }
     }
 
-    /** Switch to the Locations tab (used by the home location row). */
-    fun openLocations() {
-        findViewById<BottomNavigationView>(R.id.bottom_nav).selectedItemId = R.id.nav_locations
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt(KEY_TAB, currentTabId)
+        outState.putBoolean(KEY_DIAGNOSTICS, showingDiagnostics)
+        outState.putInt(KEY_DIAG_ORIGIN, diagnosticsOriginTabId ?: 0)
     }
+
+    /** Switch to the Locations tab (used by the home location row). */
+    fun openLocations() = transitionTo(R.id.nav_locations)
 
     /** Open troubleshooting («عیب‌یابی») from Settings or Home error state. */
     fun openDiagnostics() {
+        if (showingDiagnostics) return
+        diagnosticsOriginTabId = currentTabId
+        showingDiagnostics = true
         show(DiagnosticsFragment())
     }
 
-    /** Back from troubleshooting to Settings. Direct show(): the nav
-     *  item is already selected, so selectedItemId would only fire
-     *  reselected and do nothing (audit UI-1). */
+    /**
+     * Back arrow on the diagnostics screen: return to the tab it was
+     * opened from (Home error state -> Home, Settings -> Settings),
+     * not always Settings. Outside diagnostics this just opens the
+     * Settings tab. Guarded so a double call cannot stack two
+     * fragment transactions (the old selectedItemId + show() pair
+     * fired the nav listener AND a direct transaction).
+     */
     fun openSettings() {
-        findViewById<BottomNavigationView>(R.id.bottom_nav).selectedItemId =
-            R.id.nav_settings
-        show(SettingsFragment())
+        if (showingDiagnostics) {
+            closeDiagnostics()
+        } else {
+            transitionTo(R.id.nav_settings)
+        }
+    }
+
+    private fun closeDiagnostics() {
+        val origin = diagnosticsOriginTabId ?: currentTabId
+        showingDiagnostics = false
+        diagnosticsOriginTabId = null
+        // Force the transition even though currentTabId may already be
+        // the origin: the diagnostics fragment is what is on screen.
+        currentTabId = origin
+        selectNavSilently(origin)
+        show(fragmentFor(origin))
+    }
+
+    private fun transitionTo(tabId: Int) {
+        if (!showingDiagnostics && currentTabId == tabId) {
+            // Already there (incl. nav reselection): recreating the
+            // fragment would lose its state for nothing.
+            selectNavSilently(tabId)
+            return
+        }
+        showingDiagnostics = false
+        diagnosticsOriginTabId = null
+        currentTabId = tabId
+        selectNavSilently(tabId)
+        show(fragmentFor(tabId))
+    }
+
+    private fun selectNavSilently(tabId: Int) {
+        val nav = findViewById<BottomNavigationView>(R.id.bottom_nav)
+        if (nav.selectedItemId == tabId) return
+        suppressNavListener = true
+        try {
+            nav.selectedItemId = tabId
+        } finally {
+            suppressNavListener = false
+        }
+    }
+
+    private fun isTabId(itemId: Int): Boolean = itemId == R.id.nav_home ||
+        itemId == R.id.nav_locations || itemId == R.id.nav_configs ||
+        itemId == R.id.nav_settings
+
+    private fun fragmentFor(tabId: Int): Fragment = when (tabId) {
+        R.id.nav_locations -> LocationsFragment()
+        R.id.nav_configs -> ConfigsFragment()
+        R.id.nav_settings -> SettingsFragment()
+        else -> HomeFragment()
     }
 
     private fun show(fragment: Fragment) {
         supportFragmentManager.beginTransaction()
             .replace(R.id.fragment_container, fragment)
             .commit()
+    }
+
+    private companion object {
+        const val KEY_TAB = "current_tab"
+        const val KEY_DIAGNOSTICS = "showing_diagnostics"
+        const val KEY_DIAG_ORIGIN = "diagnostics_origin"
     }
 }

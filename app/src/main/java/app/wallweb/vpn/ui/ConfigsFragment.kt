@@ -1,6 +1,7 @@
 package app.wallweb.vpn.ui
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import android.os.Build
@@ -21,8 +22,10 @@ import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import app.wallweb.vpn.ConnectionState
 import app.wallweb.vpn.CrashLog
 import app.wallweb.vpn.R
+import app.wallweb.vpn.VpnState
 import app.wallweb.vpn.configs.CheckedConfig
 import app.wallweb.vpn.configs.ConfigChecker
 import app.wallweb.vpn.configs.ConfigSources
@@ -30,7 +33,11 @@ import app.wallweb.vpn.configs.IpInfo
 import app.wallweb.vpn.configs.IpInfoLookup
 import app.wallweb.vpn.vpn.WallWebVpnService
 import app.wallweb.vpn.vpngate.VpnGateCountry
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -40,16 +47,35 @@ import kotlinx.coroutines.withContext
  * public sources, validates every link (parse + TCP ping), groups by
  * country, shows ipin.io-style IP type/risk badge, tap to connect via
  * Xray core. Public servers, unknown operators — warned in UI.
+ *
+ * The fragment is recreated on every tab switch, so list state, the
+ * load/ping jobs and the pending-permission config live in retained
+ * (companion) state: switching tabs mid-load must not start a second
+ * concurrent load/batch, and filters survive the switch.
  */
 class ConfigsFragment : Fragment() {
 
     private var checked: List<CheckedConfig>
         get() = retainedChecked
         set(value) { retainedChecked = value }
-    private var selectedCountry: String? = null // null = all
-    private var showDead = false
-    private var pendingConfig: CheckedConfig? = null
-    private var loading = false
+    private var selectedCountry: String? // null = all
+        get() = retainedSelectedCountry
+        set(value) { retainedSelectedCountry = value }
+    private var showDead: Boolean
+        get() = retainedShowDead
+        set(value) { retainedShowDead = value }
+    private var pendingConfig: CheckedConfig?
+        get() = retainedPendingConfig
+        set(value) { retainedPendingConfig = value }
+
+    /** Application context captured while attached; safe after detach. */
+    private var appContext: Context? = null
+
+    private var adapter: ConfigAdapter? = null
+
+    // Identity tokens so onDestroyView only clears callbacks it set.
+    private var myRefresh: (() -> Unit)? = null
+    private var myProgress: ((Int, Int, Boolean) -> Unit)? = null
 
     private val vpnPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -72,85 +98,158 @@ class ConfigsFragment : Fragment() {
     ): View = inflater.inflate(R.layout.fragment_configs, container, false)
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        appContext = view.context.applicationContext
+        // Restore a pending permission config across recreation
+        // (process death keeps only the key; the item is re-found in
+        // the retained list when it still exists).
+        if (pendingConfig == null) {
+            savedInstanceState?.getString(KEY_PENDING)?.let { key ->
+                pendingConfig = checked.firstOrNull {
+                    it.config.dedupeKey == key
+                }
+            }
+        }
         val list = view.findViewById<RecyclerView>(R.id.configs_list)
-        list.layoutManager = LinearLayoutManager(requireContext())
-        list.adapter = ConfigAdapter(emptyList(), ::showDetail)
+        list.layoutManager = LinearLayoutManager(view.context)
+        val configAdapter = ConfigAdapter(emptyList(), ::showDetail)
+        adapter = configAdapter
+        list.adapter = configAdapter
         view.findViewById<Button>(R.id.configs_refresh)
-            .setOnClickListener { load(forceFetch = true) }
+            .setOnClickListener { load(forceFetch = true, fromUser = true) }
         view.findViewById<Button>(R.id.configs_real_ping)
             .setOnClickListener { realPingAll(view) }
-        view.findViewById<CheckBox>(R.id.configs_show_dead)
-            .setOnCheckedChangeListener { _, isChecked ->
-                showDead = isChecked
-                render(view)
-            }
+        val showDeadBox = view.findViewById<CheckBox>(R.id.configs_show_dead)
+        showDeadBox.isChecked = showDead
+        showDeadBox.setOnCheckedChangeListener { _, isChecked ->
+            showDead = isChecked
+            render(view)
+        }
         val chainBox = view.findViewById<CheckBox>(R.id.configs_chain)
         chainBox.isChecked = retainedChain
         chainBox.setOnCheckedChangeListener { _, isChecked ->
             retainedChain = isChecked
         }
+        // Retained job callbacks point at the currently visible view.
+        val refresh = { if (isAdded && this.view === view) render(view) }
+        myRefresh = refresh
+        retainedRefresh = refresh
+        val progress = { done: Int, total: Int, isPing: Boolean ->
+            view.post {
+                if (!isAdded || this.view !== view) return@post
+                view.findViewById<TextView>(R.id.configs_status).text =
+                    getString(
+                        if (isPing) {
+                            R.string.configs_real_ping_running
+                        } else {
+                            R.string.configs_checking
+                        },
+                        done, total,
+                    )
+            }
+            Unit
+        }
+        myProgress = progress
+        retainedProgress = progress
         // Farham: auto-load ONLY the first time; afterwards the list
         // refreshes only via the Refresh button (no auto-refresh on
-        // every tab entry).
-        if (retainedLoaded) {
-            render(view)
-        } else {
-            load(forceFetch = false)
+        // every tab entry). A retained job already running (tab
+        // switch mid-load) just re-renders with its progress.
+        when {
+            retainedLoadJob?.isActive == true ||
+                retainedPingJob?.isActive == true -> render(view)
+            retainedLoaded -> render(view)
+            else -> load(forceFetch = false, fromUser = false)
         }
     }
 
-    private fun load(forceFetch: Boolean) {
-        if (loading) return
-        loading = true
-        val view = view ?: return
-        val status = view.findViewById<TextView>(R.id.configs_status)
-        status.text = getString(R.string.configs_loading)
-        lifecycleScope.launch {
-            val app = requireContext().applicationContext
-            val result = withContext(Dispatchers.IO) {
-                val cached = if (forceFetch) null else ConfigSources.cached(app)
-                val fresh = if (cached != null &&
-                    ConfigSources.cacheAgeMs(app) < 3 * 60 * 60 * 1000L
-                ) {
-                    cached
-                } else {
-                    ConfigSources.fetch(app)
-                }
-                if (fresh.configs.isEmpty()) {
-                    fresh to emptyList<CheckedConfig>()
-                } else {
-                    val checkedList = ConfigChecker.checkAll(fresh.configs) {
-                        done, total ->
-                        lifecycleScope.launch {
-                            if (isAdded) {
-                                status.text = getString(
-                                    R.string.configs_checking, done, total,
-                                )
-                            }
+    override fun onDestroyView() {
+        if (retainedRefresh === myRefresh) retainedRefresh = null
+        if (retainedProgress === myProgress) retainedProgress = null
+        myRefresh = null
+        myProgress = null
+        adapter = null
+        super.onDestroyView()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingConfig?.let {
+            outState.putString(KEY_PENDING, it.config.dedupeKey)
+        }
+    }
+
+    private fun load(forceFetch: Boolean, fromUser: Boolean) {
+        val app = context?.applicationContext ?: appContext ?: return
+        if (retainedLoadJob?.isActive == true ||
+            retainedPingJob?.isActive == true
+        ) {
+            // Refresh during a load/real-ping: never run two batches
+            // against the same list at once.
+            if (fromUser) {
+                Toast.makeText(app, R.string.configs_busy, Toast.LENGTH_SHORT)
+                    .show()
+            }
+            view?.let { render(it) }
+            return
+        }
+        view?.findViewById<TextView>(R.id.configs_status)
+            ?.setText(R.string.configs_loading)
+        retainedLoadJob = retainedScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val cached = if (forceFetch) null else ConfigSources.cached(app)
+                    val fresh = if (cached != null &&
+                        ConfigSources.cacheAgeMs(app) < 3 * 60 * 60 * 1000L
+                    ) {
+                        cached
+                    } else {
+                        ConfigSources.fetch(app)
+                    }
+                    if (fresh.configs.isEmpty()) {
+                        emptyList<CheckedConfig>()
+                    } else {
+                        val checkedList = ConfigChecker.checkAll(fresh.configs) {
+                                done, total ->
+                            retainedProgress?.invoke(done, total, false)
+                        }
+                        // Country/type/risk for every resolved server
+                        // (batch, cached) — dead ones too, so country
+                        // grouping/filter works with show-dead on.
+                        val aliveIps = checkedList.mapNotNull { it.serverIp }
+                        val infos = if (aliveIps.isEmpty()) {
+                            emptyMap()
+                        } else {
+                            IpInfoLookup.batchLookup(app, aliveIps)
+                        }
+                        checkedList.map { item ->
+                            item.copy(
+                                ipInfo = item.serverIp?.let { infos[it] },
+                            )
                         }
                     }
-                    // Country/type/risk for alive servers (batch, cached).
-                    val aliveIps = checkedList
-                        .filter { it.alive }
-                        .mapNotNull { it.serverIp }
-                    val infos = if (aliveIps.isEmpty()) {
-                        emptyMap()
-                    } else {
-                        IpInfoLookup.batchLookup(app, aliveIps)
-                    }
-                    fresh to checkedList.map { item ->
-                        item.copy(
-                            ipInfo = item.serverIp?.let { infos[it] },
-                        )
-                    }
                 }
+                if (result.isNotEmpty()) {
+                    checked = result
+                    retainedLoaded = true
+                } else if (checked.isEmpty()) {
+                    // Empty/failed first load must NOT latch: the next
+                    // tab entry auto-retries instead of showing an
+                    // empty list forever.
+                    retainedLoaded = false
+                }
+                // Empty refresh with an existing list keeps the old
+                // list (and the latch) rather than wiping it.
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                CrashLog.record("configs load", t)
+                if (checked.isEmpty()) retainedLoaded = false
+            } finally {
+                retainedLoadJob = null
+                retainedRefresh?.invoke()
             }
-            loading = false
-            retainedLoaded = true
-            if (!isAdded) return@launch
-            checked = result.second
-            render(view)
         }
+        view?.let { render(it) }
     }
 
     /**
@@ -159,58 +258,69 @@ class ConfigsFragment : Fragment() {
      * config, no TUN needed. Results sort the list; failures are
      * marked on the card.
      */
-    private var pinging = false
     private fun realPingAll(view: View) {
-        if (pinging || loading) return
+        val app = context?.applicationContext ?: appContext ?: return
+        if (retainedPingJob?.isActive == true ||
+            retainedLoadJob?.isActive == true
+        ) {
+            Toast.makeText(app, R.string.configs_busy, Toast.LENGTH_SHORT)
+                .show()
+            return
+        }
         val alive = checked.filter { it.alive }
         if (alive.isEmpty()) return
-        pinging = true
-        val button = view.findViewById<Button>(R.id.configs_real_ping)
-        val status = view.findViewById<TextView>(R.id.configs_status)
-        button.isEnabled = false
-        lifecycleScope.launch {
-            val app = requireContext().applicationContext
-            val results = withContext(Dispatchers.IO) {
-                ConfigChecker.realDelayBatch(app, alive) { done, total ->
-                    lifecycleScope.launch {
-                        if (isAdded) {
-                            status.text = getString(
-                                R.string.configs_real_ping_running,
-                                done, total,
-                            )
-                        }
+        retainedPingJob = retainedScope.launch {
+            try {
+                val results = withContext(Dispatchers.IO) {
+                    ConfigChecker.realDelayBatch(app, alive) { done, total ->
+                        retainedProgress?.invoke(done, total, true)
                     }
                 }
-            }
-            pinging = false
-            if (!isAdded) return@launch
-            button.isEnabled = true
-            checked = checked.map { item ->
-                if (item.config.dedupeKey in results) {
-                    val delay = results[item.config.dedupeKey]
-                    item.copy(
-                        realDelayMs = delay,
-                        realDelayFailed = delay == null,
-                    )
-                } else {
-                    item
+                checked = checked.map { item ->
+                    if (item.config.dedupeKey in results) {
+                        val delay = results[item.config.dedupeKey]
+                        item.copy(
+                            realDelayMs = delay,
+                            realDelayFailed = delay == null,
+                        )
+                    } else {
+                        item
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                CrashLog.record("configs real ping", t)
+            } finally {
+                retainedPingJob = null
+                retainedRefresh?.invoke()
             }
-            render(view)
         }
+        render(view)
     }
 
     private fun render(view: View) {
+        if (!isAdded) return
         val status = view.findViewById<TextView>(R.id.configs_status)
+        val loading = retainedLoadJob?.isActive == true
+        val pinging = retainedPingJob?.isActive == true
+        view.findViewById<Button>(R.id.configs_refresh).isEnabled =
+            !loading && !pinging
+        view.findViewById<Button>(R.id.configs_real_ping).isEnabled =
+            !loading && !pinging
         val alive = checked.count { it.alive }
         val countries = checked
             .filter { it.alive }
             .mapNotNull { it.countryCode }
             .distinct().size
-        status.text = if (checked.isEmpty()) {
-            getString(R.string.configs_empty)
-        } else {
-            getString(
+        status.text = when {
+            loading && checked.isEmpty() ->
+                getString(R.string.configs_loading)
+            // Busy with a list on screen: keep the progress text the
+            // job callback is writing instead of overwriting it.
+            loading || pinging -> status.text
+            checked.isEmpty() -> getString(R.string.configs_empty)
+            else -> getString(
                 R.string.configs_counts,
                 alive, checked.size - alive, countries,
             )
@@ -251,26 +361,33 @@ class ConfigsFragment : Fragment() {
             rows += ConfigRow.Header("$flag $name (${items.size})")
             rows += items.map { ConfigRow.Item(it) }
         }
+        // Single adapter, rows swapped in place, scroll preserved.
         val list = view.findViewById<RecyclerView>(R.id.configs_list)
-        list.adapter = ConfigAdapter(rows, ::showDetail)
+        val current = adapter ?: return
+        val scrollState = list.layoutManager?.onSaveInstanceState()
+        current.submit(rows)
+        if (scrollState != null && rows.isNotEmpty()) {
+            list.layoutManager?.onRestoreInstanceState(scrollState)
+        }
     }
 
     private fun renderChips(view: View) {
         val container = view.findViewById<LinearLayout>(
             R.id.configs_country_chips,
         )
+        val ctx = container.context
         container.removeAllViews()
         val countries = checked.filter { it.alive }
             .groupingBy { it.countryCode }.eachCount()
             .entries.sortedByDescending { it.value }
         fun chip(label: String, code: String?) {
-            val button = Button(requireContext()).apply {
+            val button = Button(ctx).apply {
                 text = label
                 isAllCaps = false
                 minHeight = (48 * resources.displayMetrics.density).toInt()
                 setTextColor(
                     ContextCompat.getColor(
-                        requireContext(),
+                        ctx,
                         if (selectedCountry == code) {
                             R.color.ww_orange
                         } else {
@@ -294,7 +411,7 @@ class ConfigsFragment : Fragment() {
 
     /** ipin.io-style detail card + real-delay test + connect. */
     private fun showDetail(item: CheckedConfig) {
-        val ctx = requireContext()
+        val ctx = context ?: return
         val container = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 24, 48, 8)
@@ -317,7 +434,13 @@ class ConfigsFragment : Fragment() {
         }
         container.addView(note)
 
-        fun renderInfo(info: IpInfo?, realDelay: Long?) {
+        // Merged dialog state: the real-delay result and the full IP
+        // lookup arrive independently and must not erase each other.
+        var currentInfo: IpInfo? = item.ipInfo
+        var currentDelay: Long? = item.realDelayMs
+
+        fun renderInfo() {
+            val info = currentInfo
             val flag = info?.countryCode?.let {
                 VpnGateCountry.flagEmoji(it)
             } ?: "🌐"
@@ -332,43 +455,45 @@ class ConfigsFragment : Fragment() {
                         item.config.source,
                 )
                 appendLine("IP: ${item.serverIp ?: "?"}")
-                appendLine("${typeLabel(info?.typeBadge)}")
-                appendLine("${getString(R.string.ip_location)}: $flag $location")
+                appendLine(typeLabel(ctx, info?.typeBadge))
+                appendLine("${ctx.getString(R.string.ip_location)}: $flag $location")
                 appendLine(
-                    "${getString(R.string.ip_network_range)}: " +
+                    "${ctx.getString(R.string.ip_network_range)}: " +
                         "${info?.networkRange ?: "?"}",
                 )
                 appendLine(
-                    "${getString(R.string.ip_type_label)}: " +
-                        nativeLabel(info?.nativeLabel),
+                    "${ctx.getString(R.string.ip_type_label)}: " +
+                        nativeLabel(ctx, info?.nativeLabel),
                 )
                 appendLine("ASN: ${info?.asn ?: "?"} ${info?.org ?: ""}")
                 appendLine(
-                    "${getString(R.string.ip_risk_score)}: " +
-                        "${info?.riskScore ?: "?"} — ${riskLabel(info)}",
+                    "${ctx.getString(R.string.ip_risk_score)}: " +
+                        "${info?.riskScore ?: "?"} — ${riskLabel(ctx, info)}",
                 )
-                if (realDelay != null) {
+                currentDelay?.let { delay ->
                     appendLine(
-                        getString(
-                            R.string.config_real_delay_result, realDelay,
+                        ctx.getString(
+                            R.string.config_real_delay_result, delay,
                         ),
                     )
                 }
             }
+            // Unknown risk: empty neutral bar, never a green "0".
             riskBar.progress = info?.riskScore ?: 0
             riskBar.progressTintList = android.content.res.ColorStateList
                 .valueOf(
                     ContextCompat.getColor(
                         ctx,
                         when {
-                            (info?.riskScore ?: 50) < 34 -> R.color.ww_green
-                            (info?.riskScore ?: 50) <= 66 -> R.color.ww_orange
+                            info == null -> R.color.ww_text_dim
+                            info.riskScore < 34 -> R.color.ww_green
+                            info.riskScore <= 66 -> R.color.ww_orange
                             else -> R.color.ww_red
                         },
                     ),
                 )
         }
-        renderInfo(item.ipInfo, item.realDelayMs)
+        renderInfo()
 
         val dialog = AlertDialog.Builder(ctx)
             .setTitle(R.string.config_detail)
@@ -387,7 +512,7 @@ class ConfigsFragment : Fragment() {
             lifecycleScope.launch {
                 val app = ctx.applicationContext
                 val delay = withContext(Dispatchers.IO) {
-                    ConfigChecker.realDelay(app, item.config)
+                    ConfigChecker.realDelay(app, item.config, serverIp = item.serverIp)
                 }
                 if (!isAdded) return@launch
                 button.isEnabled = true
@@ -399,15 +524,19 @@ class ConfigsFragment : Fragment() {
                         Toast.LENGTH_LONG,
                     ).show()
                 } else {
-                    val updated = item.copy(realDelayMs = delay)
+                    currentDelay = delay
                     checked = checked.map {
                         if (it.config.dedupeKey == item.config.dedupeKey) {
-                            updated
+                            it.copy(
+                                realDelayMs = delay,
+                                realDelayFailed = false,
+                                ipInfo = currentInfo ?: it.ipInfo,
+                            )
                         } else {
                             it
                         }
                     }
-                    renderInfo(item.ipInfo, delay)
+                    renderInfo()
                 }
             }
         }
@@ -420,12 +549,23 @@ class ConfigsFragment : Fragment() {
                     IpInfoLookup.lookup(app, ip)
                 }
                 if (!isAdded || full == null) return@launch
-                renderInfo(full, item.realDelayMs)
+                currentInfo = full
+                checked = checked.map {
+                    if (it.config.dedupeKey == item.config.dedupeKey) {
+                        it.copy(
+                            ipInfo = full,
+                            realDelayMs = currentDelay ?: it.realDelayMs,
+                        )
+                    } else {
+                        it
+                    }
+                }
+                renderInfo()
             }
         }
     }
 
-    private fun typeLabel(badge: String?): String = getString(
+    private fun typeLabel(ctx: Context, badge: String?): String = ctx.getString(
         when (badge) {
             "Data Center" -> R.string.ip_type_datacenter
             "Residential" -> R.string.ip_type_residential
@@ -434,17 +574,18 @@ class ConfigsFragment : Fragment() {
         },
     )
 
-    private fun nativeLabel(label: String?): String = getString(
-        if (label == "Likely Native") {
-            R.string.ip_native
-        } else {
-            R.string.ip_non_native
+    private fun nativeLabel(ctx: Context, label: String?): String = ctx.getString(
+        when (label) {
+            "Likely Native" -> R.string.ip_native
+            "Likely Non-native" -> R.string.ip_non_native
+            // Unknown must not assert non-native.
+            else -> R.string.ip_native_unknown
         },
     )
 
-    private fun riskLabel(info: IpInfo?): String = getString(
+    private fun riskLabel(ctx: Context, info: IpInfo?): String = ctx.getString(
         when {
-            info == null -> R.string.ip_type_unknown
+            info == null -> R.string.ip_risk_unknown
             info.riskScore < 34 -> R.string.ip_risk_low
             info.riskScore <= 66 -> R.string.ip_risk_medium
             else -> R.string.ip_risk_high
@@ -453,6 +594,14 @@ class ConfigsFragment : Fragment() {
 
     private fun connect(item: CheckedConfig) {
         val ctx = context ?: return
+        // UI guard only (the service gate is authoritative): never
+        // silently replace a live/connecting session from here.
+        if (VpnState.state.value != ConnectionState.DISCONNECTED) {
+            Toast.makeText(
+                ctx, R.string.config_already_busy, Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
         try {
             val prepareIntent = VpnService.prepare(ctx)
             if (prepareIntent != null) {
@@ -470,7 +619,13 @@ class ConfigsFragment : Fragment() {
     }
 
     private fun startConfigService(item: CheckedConfig) {
-        val ctx = context ?: return
+        val ctx = context ?: appContext ?: return
+        if (VpnState.state.value != ConnectionState.DISCONNECTED) {
+            Toast.makeText(
+                ctx, R.string.config_already_busy, Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
         try {
             val intent = Intent(ctx, WallWebVpnService::class.java)
                 .setAction(WallWebVpnService.ACTION_START_CONFIG)
@@ -500,11 +655,24 @@ class ConfigsFragment : Fragment() {
     }
 
     companion object {
+        private const val KEY_PENDING = "pending_config_key"
+
         // Retained across tab switches (fragment recreated per tab):
-        // first entry auto-loads, later entries render as-is.
+        // first entry auto-loads, later entries render as-is; jobs
+        // keep running in a retained scope so a tab switch neither
+        // kills nor duplicates them.
+        private val retainedScope =
+            CoroutineScope(SupervisorJob() + Dispatchers.Main)
         private var retainedChecked: List<CheckedConfig> = emptyList()
         private var retainedLoaded = false
         private var retainedChain = false
+        private var retainedSelectedCountry: String? = null
+        private var retainedShowDead = false
+        private var retainedPendingConfig: CheckedConfig? = null
+        private var retainedLoadJob: Job? = null
+        private var retainedPingJob: Job? = null
+        private var retainedRefresh: (() -> Unit)? = null
+        private var retainedProgress: ((Int, Int, Boolean) -> Unit)? = null
     }
 
     private sealed class ConfigRow {
@@ -513,9 +681,16 @@ class ConfigsFragment : Fragment() {
     }
 
     private inner class ConfigAdapter(
-        private val rows: List<ConfigRow>,
+        initialRows: List<ConfigRow>,
         private val onTap: (CheckedConfig) -> Unit,
     ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+
+        private var rows: List<ConfigRow> = initialRows
+
+        fun submit(newRows: List<ConfigRow>) {
+            rows = newRows
+            notifyDataSetChanged()
+        }
 
         override fun getItemViewType(position: Int): Int =
             if (rows[position] is ConfigRow.Header) 0 else 1
@@ -553,6 +728,7 @@ class ConfigsFragment : Fragment() {
         }
 
         private fun bindItem(view: View, item: CheckedConfig) {
+            val ctx = view.context
             val flag = item.countryCode?.let {
                 VpnGateCountry.flagEmoji(it)
             } ?: "🌐"
@@ -573,11 +749,11 @@ class ConfigsFragment : Fragment() {
             val riskView = view.findViewById<TextView>(R.id.config_risk)
             val info = item.ipInfo
             if (info != null) {
-                riskView.text = "${typeLabel(info.typeBadge)} • " +
-                    "${riskLabel(info)} ${info.riskScore}"
+                riskView.text = "${typeLabel(ctx, info.typeBadge)} • " +
+                    "${riskLabel(ctx, info)} ${info.riskScore}"
                 riskView.setTextColor(
                     ContextCompat.getColor(
-                        view.context,
+                        ctx,
                         when {
                             info.riskScore < 34 -> R.color.ww_green
                             info.riskScore <= 66 -> R.color.ww_orange
@@ -586,32 +762,36 @@ class ConfigsFragment : Fragment() {
                     ),
                 )
             } else {
-                riskView.text = ""
+                // Honest unknown, not a blank that looks like "clean".
+                riskView.text = ctx.getString(R.string.ip_risk_unknown)
+                riskView.setTextColor(
+                    ContextCompat.getColor(ctx, R.color.ww_text_dim),
+                )
             }
             val pingView = view.findViewById<TextView>(R.id.config_ping)
             when {
                 item.realDelayMs != null -> {
                     pingView.text = "${item.realDelayMs} ms"
                     pingView.setTextColor(
-                        ContextCompat.getColor(view.context, R.color.ww_green),
+                        ContextCompat.getColor(ctx, R.color.ww_green),
                     )
                 }
                 item.realDelayFailed -> {
-                    pingView.text = getString(R.string.config_ping_failed)
+                    pingView.text = ctx.getString(R.string.config_ping_failed)
                     pingView.setTextColor(
-                        ContextCompat.getColor(view.context, R.color.ww_red),
+                        ContextCompat.getColor(ctx, R.color.ww_red),
                     )
                 }
                 item.tcpPingMs != null -> {
                     pingView.text = "${item.tcpPingMs} ms"
                     pingView.setTextColor(
-                        ContextCompat.getColor(view.context, R.color.ww_green),
+                        ContextCompat.getColor(ctx, R.color.ww_green),
                     )
                 }
                 else -> {
-                    pingView.text = getString(R.string.config_dead)
+                    pingView.text = ctx.getString(R.string.config_dead)
                     pingView.setTextColor(
-                        ContextCompat.getColor(view.context, R.color.ww_red),
+                        ContextCompat.getColor(ctx, R.color.ww_red),
                     )
                 }
             }

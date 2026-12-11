@@ -4,9 +4,12 @@ import android.content.Context
 import app.wallweb.vpn.DiagLog
 import app.wallweb.vpn.dns.ResolverRacer
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URL
 
 /**
@@ -40,6 +43,14 @@ data class IpInfo(
     val isProxy: Boolean,
     val isHosting: Boolean,
     val fetchedAtMs: Long,
+    /**
+     * True only for a full [IpInfoLookup.lookup] result. Batch
+     * results are partial (no network range / open-proxy flag) and
+     * must not be served as the full card for 7 days.
+     */
+    val complete: Boolean = false,
+    /** True if a full lookup was attempted (vs batch partial). */
+    val lookupAttempted: Boolean = false,
 ) {
     val riskLabel: String
         get() = when {
@@ -63,6 +74,8 @@ data class IpInfo(
         .put("isProxy", isProxy)
         .put("isHosting", isHosting)
         .put("fetchedAtMs", fetchedAtMs)
+        .put("complete", complete)
+        .put("lookupAttempted", lookupAttempted)
 
     companion object {
         fun fromJson(json: JSONObject): IpInfo = IpInfo(
@@ -80,6 +93,9 @@ data class IpInfo(
             isProxy = json.optBoolean("isProxy"),
             isHosting = json.optBoolean("isHosting"),
             fetchedAtMs = json.optLong("fetchedAtMs"),
+            // Entries cached before this field existed are partial.
+            complete = json.optBoolean("complete", false),
+            lookupAttempted = json.optBoolean("lookupAttempted", false),
         )
     }
 }
@@ -89,6 +105,7 @@ object IpInfoLookup {
     private const val CACHE_DIR = "ipinfo"
     private const val CACHE_TTL_MS = 7L * 24 * 60 * 60 * 1000
     private const val TIMEOUT_MS = 8_000
+    private const val INCOMPLETE_REUSE_MS = 60L * 60 * 1000
 
     /** Resolve a config server host to an IPv4 (DoH first, Iran-safe). */
     fun resolveServerIp(server: String): String? {
@@ -122,9 +139,22 @@ object IpInfoLookup {
         }
     }
 
-    /** Full lookup (3 keyless APIs). Blocking — IO dispatcher. */
+    /**
+     * Full lookup (3 keyless APIs). Blocking — IO dispatcher.
+     * A partial (batch) cache entry is NOT served as the full card:
+     * it is refetched and used only as fallback field values. A
+     * still-incomplete result is re-served for 1 h to avoid
+     * hammering the APIs on every detail-sheet open.
+     */
     fun lookup(context: Context, ip: String): IpInfo? {
-        cached(context, ip)?.let { return it }
+        val cachedInfo = cached(context, ip)
+        if (cachedInfo != null && cachedInfo.complete) return cachedInfo
+        if (cachedInfo != null && cachedInfo.lookupAttempted &&
+            System.currentTimeMillis() - cachedInfo.fetchedAtMs <
+            INCOMPLETE_REUSE_MS
+        ) {
+            return cachedInfo
+        }
         val ip2 = getJson("https://api.ip2location.io/?ip=$ip")
         val ripe = getJson(
             "https://stat.ripe.net/data/network-info/data.json" +
@@ -136,7 +166,7 @@ object IpInfoLookup {
         )
         if (ip2 == null && ripe == null && ipApi == null) {
             DiagLog.log("ip info lookup failed", "ip=$ip")
-            return null
+            return cachedInfo
         }
         val hosting = ipApi?.optBoolean("hosting") == true
         val mobile = ipApi?.optBoolean("mobile") == true
@@ -164,30 +194,44 @@ object IpInfoLookup {
         val info = IpInfo(
             ip = ip,
             countryCode = ip2?.optString("country_code")?.ifEmpty { null }
-                ?: ipApi?.optString("countryCode")?.ifEmpty { null },
+                ?: ipApi?.optString("countryCode")?.ifEmpty { null }
+                ?: cachedInfo?.countryCode,
             countryName = ip2?.optString("country_name")?.ifEmpty { null }
-                ?: ipApi?.optString("country")?.ifEmpty { null },
+                ?: ipApi?.optString("country")?.ifEmpty { null }
+                ?: cachedInfo?.countryName,
             region = ip2?.optString("region_name")?.ifEmpty { null }
-                ?: ipApi?.optString("regionName")?.ifEmpty { null },
+                ?: ipApi?.optString("regionName")?.ifEmpty { null }
+                ?: cachedInfo?.region,
             city = ip2?.optString("city_name")?.ifEmpty { null }
-                ?: ipApi?.optString("city")?.ifEmpty { null },
-            asn = asn,
-            org = org,
+                ?: ipApi?.optString("city")?.ifEmpty { null }
+                ?: cachedInfo?.city,
+            asn = asn ?: cachedInfo?.asn,
+            org = org ?: cachedInfo?.org,
             typeBadge = typeBadge,
             networkRange = ripe?.optJSONObject("data")
-                ?.optString("prefix")?.ifEmpty { null },
+                ?.optString("prefix")?.ifEmpty { null }
+                ?: cachedInfo?.networkRange,
             nativeLabel = if (native) "Likely Native" else "Likely Non-native",
             riskScore = riskScore(
                 proxy = proxyFlag,
                 hosting = hosting,
                 openProxy = openProxy,
-                org = org,
+                org = org ?: cachedInfo?.org,
                 residential = typeBadge == "Residential" ||
                     typeBadge == "Mobile",
             ),
             isProxy = isProxy,
             isHosting = hosting,
             fetchedAtMs = System.currentTimeMillis(),
+            // Complete only when the flag source (ip-api) and the
+            // range source (RIPEstat) both answered; otherwise the
+            // next lookup refetches instead of caching a partial
+            // card as full for 7 days.
+            complete = ipApi != null &&
+                (ripe?.optJSONObject("data")
+                    ?.optString("prefix")?.isNotEmpty() == true ||
+                    cachedInfo?.networkRange != null),
+            lookupAttempted = true,
         )
         try {
             val file = cacheFile(context, ip)
@@ -284,7 +328,7 @@ object IpInfoLookup {
                         city = item.optString("city").ifEmpty { null },
                         asn = item.optString("as").substringBefore(" ")
                             .removePrefix("AS").ifEmpty { null },
-                        org = org,
+                        org = org ?: result[ip]?.org,
                         typeBadge = typeBadge,
                         networkRange = null,
                         nativeLabel = if (
@@ -298,7 +342,7 @@ object IpInfoLookup {
                             proxy = proxyFlag,
                             hosting = hosting,
                             openProxy = false,
-                            org = org,
+                            org = org ?: result[ip]?.org,
                             residential = typeBadge != "Data Center",
                         ),
                         isProxy = proxyFlag,
@@ -349,6 +393,15 @@ object IpInfoLookup {
     private fun fetchText(url: String, postBody: String? = null): String? {
         val parsed = URL(url)
         val host = parsed.host
+        if (parsed.protocol.equals("http", true)) {
+            // ip-api.com free tier is HTTP-only, and connecting by IP
+            // literal makes HttpURLConnection a cleartext-to-IP
+            // request that Android's network security config blocks
+            // outright — country/risk batch silently returned
+            // nothing. A raw socket is not subject to the cleartext
+            // policy, so speak HTTP/1.1 manually.
+            return fetchHttpRaw(parsed, host, postBody)
+        }
         val ips = try {
             ResolverRacer.resolveA(host)
         } catch (_: Throwable) {
@@ -439,5 +492,127 @@ object IpInfoLookup {
             }
         }
         return null
+    }
+
+    /** Plain HTTP/1.1 over a raw socket to a DoH-resolved IP. */
+    private fun fetchHttpRaw(
+        parsed: URL,
+        host: String,
+        postBody: String?,
+    ): String? {
+        val ips = try {
+            ResolverRacer.resolveA(host)
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        val fallbackIps = when (host) {
+            "ip-api.com" -> listOf("208.95.112.1")
+            else -> emptyList()
+        }
+        val port = if (parsed.port > 0) parsed.port else 80
+        val path = parsed.file.ifEmpty { "/" }
+        for (target in (ips.take(3) + fallbackIps).distinct()) {
+            val result = try {
+                Socket().use { socket ->
+                    socket.connect(
+                        InetSocketAddress(target, port), TIMEOUT_MS,
+                    )
+                    socket.soTimeout = TIMEOUT_MS
+                    val bodyBytes = postBody?.toByteArray(Charsets.UTF_8)
+                    val request = buildString {
+                        append(
+                            if (bodyBytes != null) "POST" else "GET",
+                        )
+                        append(" ").append(path).append(" HTTP/1.1\r\n")
+                        append("Host: ").append(host).append("\r\n")
+                        append("User-Agent: WallWeb-Android\r\n")
+                        append("Accept: application/json\r\n")
+                        append("Connection: close\r\n")
+                        if (bodyBytes != null) {
+                            append(
+                                "Content-Type: application/json\r\n",
+                            )
+                            append("Content-Length: ")
+                                .append(bodyBytes.size).append("\r\n")
+                        }
+                        append("\r\n")
+                    }
+                    val out = socket.getOutputStream()
+                    out.write(request.toByteArray(Charsets.US_ASCII))
+                    if (bodyBytes != null) out.write(bodyBytes)
+                    out.flush()
+                    val raw = ByteArrayOutputStream()
+                    val buffer = ByteArray(8192)
+                    val input = socket.getInputStream()
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        raw.write(buffer, 0, read)
+                        if (raw.size() > 1024 * 1024) break
+                    }
+                    val response = raw.toByteArray()
+                    val headerEnd = indexOfHeaderEnd(response)
+                    if (headerEnd < 0) return@use null
+                    val headers = String(
+                        response, 0, headerEnd, Charsets.US_ASCII,
+                    )
+                    val status = headers.lineSequence().firstOrNull()
+                        ?.split(" ")?.getOrNull(1)?.toIntOrNull()
+                    if (status != 200) return@use null
+                    var body = response.copyOfRange(
+                        headerEnd + 4, response.size,
+                    )
+                    if (headers.contains(
+                            "transfer-encoding: chunked", true,
+                        )
+                    ) {
+                        body = decodeChunked(body)
+                    }
+                    String(body, Charsets.UTF_8)
+                }
+            } catch (_: Throwable) {
+                null // next resolved IP
+            }
+            if (result != null) return result
+        }
+        return null
+    }
+
+    private fun indexOfHeaderEnd(bytes: ByteArray): Int {
+        for (i in 0 until bytes.size - 3) {
+            if (bytes[i] == '\r'.code.toByte() &&
+                bytes[i + 1] == '\n'.code.toByte() &&
+                bytes[i + 2] == '\r'.code.toByte() &&
+                bytes[i + 3] == '\n'.code.toByte()
+            ) {
+                return i
+            }
+        }
+        return -1
+    }
+
+    private fun decodeChunked(body: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        var offset = 0
+        while (offset < body.size) {
+            var lineEnd = offset
+            while (lineEnd + 1 < body.size &&
+                !(body[lineEnd] == '\r'.code.toByte() &&
+                    body[lineEnd + 1] == '\n'.code.toByte())
+            ) {
+                lineEnd++
+            }
+            if (lineEnd + 1 >= body.size) break
+            val sizeText = String(
+                body, offset, lineEnd - offset, Charsets.US_ASCII,
+            ).substringBefore(';').trim()
+            val size = sizeText.toIntOrNull(16) ?: break
+            if (size <= 0) break
+            val chunkStart = lineEnd + 2
+            val chunkEnd = minOf(chunkStart + size, body.size)
+            out.write(body, chunkStart, chunkEnd - chunkStart)
+            offset = chunkEnd + 2 // trailing CRLF
+        }
+        return out.toByteArray()
     }
 }

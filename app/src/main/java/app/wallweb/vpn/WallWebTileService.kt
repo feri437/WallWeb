@@ -1,6 +1,8 @@
 package app.wallweb.vpn
 
 import android.app.PendingIntent
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Icon
 import android.net.VpnService
@@ -8,55 +10,106 @@ import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import app.wallweb.vpn.vpn.WallWebVpnService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
  * Quick Settings tile: one-tap connect/disconnect from the shade.
  * If VPN consent has not been granted yet, opens the app instead
  * (consent can only be granted from an Activity).
+ *
+ * Declared ACTIVE_TILE in the manifest: while the shade is open the
+ * system keeps us listening, and we observe [VpnState] so the tile
+ * flips live when the connection state changes underneath it
+ * (connect finishing, failover drop, disconnect from the app…).
+ * [requestRefresh] additionally nudges the system to rebind us after
+ * state changes that happen while the shade is closed.
  */
 class WallWebTileService : TileService() {
+
+    private var scope: CoroutineScope? = null
+    private var observeJob: Job? = null
 
     override fun onStartListening() {
         super.onStartListening()
         refresh()
+        // Observe live state for as long as the tile is listening;
+        // cancelled in onStopListening so nothing leaks.
+        val listeningScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        scope = listeningScope
+        observeJob = listeningScope.launch {
+            VpnState.state.collect { refresh() }
+        }
+    }
+
+    override fun onStopListening() {
+        observeJob?.cancel()
+        observeJob = null
+        scope?.cancel()
+        scope = null
+        super.onStopListening()
     }
 
     override fun onClick() {
         super.onClick()
         when (VpnState.state.value) {
             ConnectionState.CONNECTED, ConnectionState.CONNECTING -> {
-                startService(
-                    Intent(this, WallWebVpnService::class.java)
-                        .setAction(WallWebVpnService.ACTION_STOP),
-                )
+                sendToService(WallWebVpnService.ACTION_STOP, foreground = false)
             }
             ConnectionState.DISCONNECTED -> {
                 if (VpnService.prepare(this) != null) {
                     openApp()
                 } else {
-                    startService(
-                        Intent(this, WallWebVpnService::class.java)
-                            .setAction(WallWebVpnService.ACTION_START),
-                    )
+                    // Must be startForegroundService: a plain
+                    // startService from the background (shade) can be
+                    // refused / the service killed before it promotes
+                    // itself to foreground.
+                    sendToService(WallWebVpnService.ACTION_START, foreground = true)
                 }
             }
         }
         refresh()
     }
 
+    private fun sendToService(action: String, foreground: Boolean) {
+        try {
+            val intent = Intent(this, WallWebVpnService::class.java)
+                .setAction(action)
+            if (foreground && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+        } catch (t: Throwable) {
+            // e.g. ForegroundServiceStartNotAllowedException — the tile
+            // must never crash the shade; fall back to opening the app
+            // so the user can connect from there.
+            CrashLog.record("tile $action", t)
+            if (action == WallWebVpnService.ACTION_START) openApp()
+        }
+    }
+
     private fun openApp() {
-        val intent = Intent(this, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startActivityAndCollapse(
-                PendingIntent.getActivity(
-                    this, 0, intent,
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-                ),
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            startActivityAndCollapse(intent)
+        try {
+            val intent = Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startActivityAndCollapse(
+                    PendingIntent.getActivity(
+                        this, 0, intent,
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                    ),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                startActivityAndCollapse(intent)
+            }
+        } catch (t: Throwable) {
+            CrashLog.record("tile openApp", t)
         }
     }
 
@@ -80,5 +133,23 @@ class WallWebTileService : TileService() {
         }
         tile.icon = Icon.createWithResource(this, R.drawable.ic_shield)
         tile.updateTile()
+    }
+
+    companion object {
+        /**
+         * Ask the system to rebind the tile so its state refreshes
+         * even if the change happened while the shade was closed.
+         * Safe to call from anywhere; failures are ignored (tile may
+         * not be added to the shade at all).
+         */
+        fun requestRefresh(context: Context) {
+            try {
+                TileService.requestListeningState(
+                    context,
+                    ComponentName(context, WallWebTileService::class.java),
+                )
+            } catch (_: Throwable) {
+            }
+        }
     }
 }

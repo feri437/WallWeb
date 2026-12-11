@@ -24,6 +24,7 @@ import app.wallweb.vpn.MainActivity
 import app.wallweb.vpn.R
 import app.wallweb.vpn.diag.DiagStep
 import app.wallweb.vpn.diag.Diagnostics
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
@@ -44,7 +45,8 @@ class DiagnosticsFragment : Fragment() {
         val logText = view.findViewById<TextView>(R.id.diag_log_text)
 
         fun refreshLog() {
-            val log = DiagLog.read(requireContext())
+            val ctx = context ?: return
+            val log = DiagLog.read(ctx)
             logText.text = log.ifBlank { getString(R.string.diag_log_empty) }
         }
         refreshLog()
@@ -58,9 +60,10 @@ class DiagnosticsFragment : Fragment() {
             runButton.setText(R.string.diag_running)
             stepsContainer.removeAllViews()
             val rows = mutableMapOf<Int, LinearLayout>()
+            val appContext = view.context.applicationContext
             viewLifecycleOwner.lifecycleScope.launch {
                 try {
-                    Diagnostics.run(requireContext()) { step ->
+                    Diagnostics.run(appContext) { step ->
                         // Steps arrive from IO; hop to main for UI.
                         activity?.runOnUiThread {
                             if (!isAdded) return@runOnUiThread
@@ -72,6 +75,8 @@ class DiagnosticsFragment : Fragment() {
                             renderStep(row, step)
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (t: Throwable) {
                     CrashLog.record("diagnostics run", t)
                 } finally {

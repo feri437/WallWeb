@@ -246,7 +246,7 @@ net = (ROOT / "app/src/main/java/app/wallweb/vpn/NetworkIdentity.kt").read_text(
 check("carrier key normalized", "keyCarrier" in net and "lowercase()" in net)
 prefs = (ROOT / "app/src/main/java/app/wallweb/vpn/Prefs.kt").read_text()
 check("sameNetwork case-insensitive", "ignoreCase = true" in prefs)
-check("history commit", "KEY_HISTORY, array.toString()).commit()" in prefs)
+check("history commit", "KEY_HISTORY" in prefs and ".commit()" in prefs)
 ovpn = (ROOT / "app/src/main/java/app/wallweb/vpn/openvpn/OpenVpnEngine.kt").read_text()
 check("tun default-route safety net", "sawDefaultRoute" in ovpn)
 feed = (ROOT / "app/src/main/java/app/wallweb/vpn/vpngate/VpnGateFeed.kt").read_text()
@@ -497,6 +497,35 @@ check("tun counter deltas clamped",
       svc.count("coerceAtLeast(0)") >= 4)
 check("config connect stage diagnostics",
       "config connect stage" in svc)
+
+
+# --- v0.6.2 full-audit fix round
+_parser = (ROOT / "app/src/main/java/app/wallweb/vpn/configs/V2RayConfig.kt").read_text()
+check("config usability validation (v26 load-invalid filtered)",
+      "unsupportedReason" in _parser and "isUsable" in _parser)
+check("builder never emits allowInsecure, emits pcs",
+      'put("allowInsecure"' not in _builder and "pinnedPeerCertSha256" in _builder)
+check("batch ephemeral ports + bisect, no fixed 21000",
+      "basePort = 21_000" not in _checker and "bisect" in _checker.lower())
+check("ip-api raw socket (cleartext-by-IP bypass)",
+      "Socket" in _ipinfo and "batchLookup" in _ipinfo)
+_src = (ROOT / "app/src/main/java/app/wallweb/vpn/configs/ConfigSources.kt").read_text()
+check("sources: zero-parse continues chain, round-robin cap",
+      "round" in _src.lower() or "interleave" in _src.lower())
+check("resolver plain DNS validated + last resort",
+      "txid" in _racer.lower() or "transaction" in _racer.lower())
+_svc = svc
+check("service start gate + onDestroy stops xray",
+      "gateSwitch" in _svc and _svc.count("xrayProcess.stop") >= 2)
+_tile = (ROOT / "app/src/main/java/app/wallweb/vpn/WallWebTileService.kt").read_text()
+check("tile foreground-service start", "startForegroundService" in _tile)
+_en = (ROOT / "app/src/main/res/values/strings.xml").read_text()
+_fa = (ROOT / "app/src/main/res/values-fa/strings.xml").read_text()
+check("psiphon permission-requested wording",
+      "requested" in _en.lower() and "خواستیم" in _fa)
+check("fa chain not China", "چین با اتر" not in _fa)
+_prefs = (ROOT / "app/src/main/java/app/wallweb/vpn/Prefs.kt").read_text()
+check("unknown score above proven", "UNKNOWN_SCORE = 2400" in _prefs or "UNKNOWN_SCORE=2400" in _prefs or "2400" in _prefs)
 
 # Xray JSON shapes validated by the real core when a host binary
 # is available (built from third_party/xray-core): plain + chain

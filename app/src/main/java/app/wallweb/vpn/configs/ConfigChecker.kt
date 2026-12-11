@@ -1,14 +1,15 @@
 package app.wallweb.vpn.configs
 
 import android.content.Context
-import app.wallweb.vpn.Config
 import app.wallweb.vpn.DiagLog
 import app.wallweb.vpn.vpn.TunnelProber
 import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Validation state of one config link (Farham: «لینکا رو هم چک کن»). */
 data class CheckedConfig(
@@ -22,7 +23,15 @@ data class CheckedConfig(
     val realDelayFailed: Boolean = false,
     val ipInfo: IpInfo? = null,
 ) {
-    val alive: Boolean get() = tcpPingMs != null
+    /** Why Xray cannot use this config (see V2RayConfig), if any. */
+    val unsupportedReason: String? get() = config.unsupportedReason
+
+    /**
+     * Alive = reachable AND usable. An unsupported config (removed
+     * transport, no TLS, bad cipher…) is never counted alive and
+     * never offered as connectable, however fast its TCP connect is.
+     */
+    val alive: Boolean get() = tcpPingMs != null && config.isUsable
     val countryCode: String? get() = ipInfo?.countryCode
 }
 
@@ -30,10 +39,13 @@ object ConfigChecker {
 
     private const val TCP_TIMEOUT_MS = 4_000
     private const val PARALLEL = 24
+    private const val BATCH_CHUNK = 20
 
     /**
-     * Validate every link: resolve + TCP ping in parallel. Dead links
-     * stay in the list marked (UI filters by default), counts honest.
+     * Validate every link: resolve + TCP ping in parallel. Dead and
+     * unsupported links stay in the list marked (UI filters by
+     * default), counts honest. Unsupported links are resolved (so
+     * country/IP info can still show) but never TCP-pinged.
      * Blocking — IO dispatcher. [onProgress] called with done/total.
      */
     fun checkAll(
@@ -65,7 +77,7 @@ object ConfigChecker {
             "hosts=${hosts.size} resolved=${hostIps.values.count { it != null }}",
         )
         val pool = Executors.newFixedThreadPool(PARALLEL)
-        val done = java.util.concurrent.atomic.AtomicInteger(0)
+        val done = AtomicInteger(0)
         try {
             val futures = configs.map { config ->
                 pool.submit(Callable {
@@ -82,12 +94,16 @@ object ConfigChecker {
                 }
             }.filterNotNull()
             val alive = results.count { it.alive }
+            val unsupported = results.count { !it.config.isUsable }
             DiagLog.log(
                 "config links checked",
-                "total=${configs.size} alive=$alive dead=${configs.size - alive}",
+                "total=${configs.size} alive=$alive " +
+                    "dead=${results.size - alive - unsupported} " +
+                    "unsupported=$unsupported",
             )
             return results.sortedWith(
                 compareBy<CheckedConfig> { if (it.alive) 0 else 1 }
+                    .thenBy { if (it.config.isUsable) 0 else 1 }
                     .thenBy { it.tcpPingMs ?: Long.MAX_VALUE },
             )
         } finally {
@@ -100,6 +116,10 @@ object ConfigChecker {
         resolvedIp: String? = IpInfoLookup.resolveServerIp(config.server),
     ): CheckedConfig {
         val ip = resolvedIp ?: return CheckedConfig(config)
+        if (!config.isUsable) {
+            // Keep the IP for country/risk display; no ping, never alive.
+            return CheckedConfig(config, serverIp = ip)
+        }
         val started = System.currentTimeMillis()
         val ping = try {
             Socket().use { socket ->
@@ -116,49 +136,41 @@ object ConfigChecker {
 
     /**
      * Real delay: run a throwaway Xray instance for this one config
-     * and time a real HTTPS request through its SOCKS5. Sequential by
-     * nature (one temp port) — used on tap / top-N batch. Blocking.
+     * and time a real HTTPS request through its SOCKS5. Ephemeral
+     * port + unique process tag, so it can run beside a batch test
+     * without port/file collisions. [serverIp]: already-checked IP
+     * to reuse (null = resolve here). Blocking.
      */
     fun realDelay(
         context: Context,
         config: V2RayConfig,
         timeoutMs: Int = 15_000,
+        serverIp: String? = null,
     ): Long? {
+        config.unsupportedReason?.let { reason ->
+            DiagLog.log(
+                "config real delay skipped",
+                "name=${config.name} unsupported=$reason",
+            )
+            return null
+        }
         val xray = XrayProcess(context)
         if (!xray.binaryPresent()) return null
-        val serverIp = IpInfoLookup.resolveServerIp(config.server)
+        val ip = serverIp ?: IpInfoLookup.resolveServerIp(config.server)
+        val port = allocateFreePorts(1) ?: return null
         val json = XrayConfigBuilder.build(
-            config, Config.XRAY_TEST_PORT, serverIpOverride = serverIp,
+            config, port, serverIpOverride = ip,
         )
-        if (!xray.start(json, tag = "test")) return null
+        if (!xray.start(json, tag = "test-${System.nanoTime()}")) return null
         try {
-            // Wait for SOCKS bind, then probe (warm: second attempt).
-            val deadline = System.currentTimeMillis() + 5_000
-            var socksUp = false
-            while (System.currentTimeMillis() < deadline) {
-                try {
-                    Socket().use {
-                        it.connect(
-                            InetSocketAddress(
-                                "127.0.0.1", Config.XRAY_TEST_PORT,
-                            ),
-                            800,
-                        )
-                    }
-                    socksUp = true
-                    break
-                } catch (_: Throwable) {
-                    Thread.sleep(250)
-                }
-            }
-            if (!socksUp) return null
+            if (!waitForSocks(xray, port)) return null
             var probe = TunnelProber.probeOnce(
-                timeoutMs = timeoutMs, port = Config.XRAY_TEST_PORT,
+                timeoutMs = timeoutMs, port = port,
                 latencyAttempts = 2,
             )
             if (!probe.success) {
                 probe = TunnelProber.probeOnce(
-                    timeoutMs = timeoutMs, port = Config.XRAY_TEST_PORT,
+                    timeoutMs = timeoutMs, port = port,
                     latencyAttempts = 2,
                 )
             }
@@ -174,11 +186,63 @@ object ConfigChecker {
         }
     }
 
+    /** Wait until the SOCKS inbound accepts, core dies, or 5 s pass. */
+    private fun waitForSocks(xray: XrayProcess, port: Int): Boolean {
+        val deadline = System.currentTimeMillis() + 5_000
+        while (System.currentTimeMillis() < deadline) {
+            if (!xray.isRunning) return false
+            try {
+                Socket().use {
+                    it.connect(InetSocketAddress("127.0.0.1", port), 800)
+                }
+                return true
+            } catch (_: Throwable) {
+                Thread.sleep(200)
+            }
+        }
+        return false
+    }
+
+    /**
+     * Allocate [count] consecutive free localhost ports (ephemeral
+     * base instead of a fixed 21000 that collides with a concurrent
+     * single test / leftover instance). Returns the base port.
+     * There is an inherent close-then-bind race; the batch
+     * bisect-retry absorbs a lost race.
+     */
+    private fun allocateFreePorts(count: Int): Int? {
+        repeat(20) {
+            val base = try {
+                ServerSocket(0).use { it.localPort }
+            } catch (_: Throwable) {
+                return null
+            }
+            if (base + count - 1 > 65535) return@repeat
+            val sockets = mutableListOf<ServerSocket>()
+            try {
+                for (offset in 0 until count) {
+                    sockets += ServerSocket(base + offset)
+                }
+                return base
+            } catch (_: Throwable) {
+                // Some port in the range is taken; try another base.
+            } finally {
+                sockets.forEach { runCatching { it.close() } }
+            }
+        }
+        return null
+    }
+
     /**
      * Batch real delay, v2rayNG-style (Farham order): ONE Xray
      * instance with an inbound+outbound per config, HTTPS request
      * timed through each config in parallel. No TUN / VPN
      * permission needed. Chunks of 20 to bound ports/sockets.
+     * Unsupported configs are pre-filtered (one load-invalid
+     * outbound would fail the whole chunk instance) and reported
+     * as failed without entering Xray. A chunk whose instance
+     * fails to bind is bisected and retried, isolating the bad
+     * config / lost port race instead of failing all 20.
      * Returns dedupeKey -> delay ms (null = failed/dead).
      * Blocking — IO dispatcher.
      */
@@ -188,60 +252,81 @@ object ConfigChecker {
         onProgress: (Int, Int) -> Unit = { _, _ -> },
     ): Map<String, Long?> {
         val result = mutableMapOf<String, Long?>()
-        val xray = XrayProcess(context)
-        if (!xray.binaryPresent()) {
-            DiagLog.log("config real ping batch", "xray binary missing")
-            return items.associate { it.config.dedupeKey to null }
-        }
-        val basePort = 21_000
-        var done = 0
-        for (chunk in items.chunked(20)) {
-            val json = XrayConfigBuilder.buildBatch(
-                chunk.map { it.config },
-                chunk.map { it.serverIp },
-                basePort,
-            )
-            if (!xray.start(json, tag = "test")) {
-                chunk.forEach { result[it.config.dedupeKey] = null }
-                done += chunk.size
-                onProgress(done, items.size)
-                continue
+        val done = AtomicInteger(0)
+        fun reportProgress() = onProgress(done.get(), items.size)
+
+        val usable = items.filter { item ->
+            val reason = item.config.unsupportedReason
+            if (reason != null) {
+                result[item.config.dedupeKey] = null
+                done.incrementAndGet()
+                false
+            } else {
+                true
             }
-            try {
-                // Wait for first SOCKS bind (core start / bad config).
-                val deadline = System.currentTimeMillis() + 5_000
-                var up = false
-                while (System.currentTimeMillis() < deadline) {
-                    try {
-                        Socket().use {
-                            it.connect(
-                                InetSocketAddress("127.0.0.1", basePort), 800,
-                            )
-                        }
-                        up = true
-                        break
-                    } catch (_: Throwable) {
-                        if (!xray.isRunning) break
-                        Thread.sleep(200)
-                    }
-                }
-                if (!up) {
+        }
+        if (usable.size < items.size) {
+            DiagLog.log(
+                "config real ping batch",
+                "unsupported pre-filtered=${items.size - usable.size}",
+            )
+            reportProgress()
+        }
+        if (usable.isEmpty()) return result
+
+        val probe = XrayProcess(context)
+        if (!probe.binaryPresent()) {
+            DiagLog.log("config real ping batch", "xray binary missing")
+            usable.forEach { result[it.config.dedupeKey] = null }
+            return result
+        }
+
+        fun runChunk(chunk: List<CheckedConfig>) {
+            val basePort = allocateFreePorts(chunk.size)
+            val xray = XrayProcess(context)
+            val started = basePort != null && xray.start(
+                XrayConfigBuilder.buildBatch(
+                    chunk.map { it.config },
+                    chunk.map { it.serverIp },
+                    basePort,
+                ),
+                tag = "batch-${System.nanoTime()}",
+            )
+            val up = started && basePort != null &&
+                waitForSocks(xray, basePort)
+            if (!up) {
+                val tail = xray.logTail().takeLast(2)
+                xray.stop()
+                if (chunk.size > 1) {
+                    // Bisect: one bad outbound (or a lost port race)
+                    // must not fail the whole chunk.
                     DiagLog.log(
                         "config real ping batch",
-                        "xray test instance failed to bind " +
-                            "tail=${xray.logTail().takeLast(2)}",
+                        "chunk bind failed size=${chunk.size}, " +
+                            "bisecting tail=$tail",
                     )
-                    chunk.forEach { result[it.config.dedupeKey] = null }
-                    done += chunk.size
-                    onProgress(done, items.size)
-                    continue
+                    val mid = chunk.size / 2
+                    runChunk(chunk.subList(0, mid))
+                    runChunk(chunk.subList(mid, chunk.size))
+                } else {
+                    DiagLog.log(
+                        "config real ping batch",
+                        "single bind failed " +
+                            "name=${chunk[0].config.name} tail=$tail",
+                    )
+                    result[chunk[0].config.dedupeKey] = null
+                    done.incrementAndGet()
+                    reportProgress()
                 }
+                return
+            }
+            try {
                 val pool = Executors.newFixedThreadPool(chunk.size)
                 try {
                     val futures = chunk.mapIndexed { index, item ->
                         item to pool.submit(Callable {
                             TunnelProber.timedTraceMs(
-                                port = basePort + index,
+                                port = basePort!! + index,
                                 timeoutMs = 8_000,
                             )
                         })
@@ -252,8 +337,8 @@ object ConfigChecker {
                         } catch (_: Throwable) {
                             null
                         }
-                        done++
-                        onProgress(done, items.size)
+                        done.incrementAndGet()
+                        reportProgress()
                     }
                 } finally {
                     pool.shutdownNow()
@@ -261,6 +346,10 @@ object ConfigChecker {
             } finally {
                 xray.stop()
             }
+        }
+
+        for (chunk in usable.chunked(BATCH_CHUNK)) {
+            runChunk(chunk)
         }
         val ok = result.values.count { it != null }
         DiagLog.log(

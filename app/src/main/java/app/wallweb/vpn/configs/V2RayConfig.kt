@@ -2,8 +2,7 @@ package app.wallweb.vpn.configs
 
 import android.util.Base64
 import org.json.JSONObject
-import java.net.URI
-import java.net.URLDecoder
+import java.io.ByteArrayOutputStream
 
 /**
  * One public V2Ray config link (Farham's explicit order 2026-12-12:
@@ -24,8 +23,8 @@ data class V2RayConfig(
     val password: String = "",
     val method: String = "", // ss cipher / vmess security
     val alterId: Int = 0,
-    val network: String = "tcp", // tcp|ws|grpc|httpupgrade|xhttp|kcp|quic
-    val security: String = "none", // none|tls|reality
+    val network: String = "tcp", // tcp|ws|grpc|httpupgrade|xhttp|kcp (+removed quic/http/h2)
+    val security: String = "none", // none|tls|reality (xtls normalized to tls)
     val sni: String = "",
     val host: String = "",
     val path: String = "",
@@ -38,17 +37,201 @@ data class V2RayConfig(
     val headerType: String = "",
     val alpn: String = "",
     val allowInsecure: Boolean = false,
+    /** VLESS PQ encryption string (mlkem768x25519plus.…), "" = none. */
+    val encryption: String = "",
+    /** pcs= pinnedPeerCertSha256 (hex, colons allowed). */
+    val pinnedPeerCertSha256: String = "",
+    /** vcn= verifyPeerCertByName. */
+    val verifyPeerCertByName: String = "",
+    /** xhttp mode= (auto|packet-up|stream-up|stream-one), "" = default. */
+    val xhttpMode: String = "",
+    val grpcAuthority: String = "",
+    val grpcMultiMode: Boolean = false,
+    /** packetEncoding= (none|xudp|packet); share-link only, see builder. */
+    val packetEncoding: String = "",
+    /** ss plugin= (obfs/v2ray-plugin…); unsupported by plain ss outbound. */
+    val plugin: String = "",
+    /** kcp seed=. */
+    val seed: String = "",
 ) {
-    /** Dedupe key: same server+credential+transport = same config. */
+    /**
+     * Dedupe key: every outbound-affecting field, so two links that
+     * would build different Xray outbounds never collapse into one.
+     */
     val dedupeKey: String
         get() = listOf(
-            protocol, server.lowercase(), port, uuid, password,
-            network, security, sni, path, serviceName,
-        ).joinToString("|")
+            protocol, server.lowercase(), port.toString(), uuid, password,
+            method.lowercase(), alterId.toString(), network, security,
+            sni, host, path, serviceName, flow, fingerprint, publicKey,
+            shortId, spiderX, headerType, plugin, alpn, encryption,
+            pinnedPeerCertSha256, verifyPeerCertByName, xhttpMode,
+            grpcAuthority, grpcMultiMode.toString(), packetEncoding,
+            seed, allowInsecure.toString(),
+        ).joinToString("\u001F")
 
     val isIpServer: Boolean
         get() = server.matches(Regex("""\d{1,3}(\.\d{1,3}){3}""")) ||
             server.contains(":")
+
+    /**
+     * Why Xray v26 cannot use this config, or null if usable.
+     * Verified against the Xray v26.11.9 binary (run -test):
+     * vless/trojan without TLS/other encryption is prohibited,
+     * allowInsecure / QUIC / HTTP(h2) / legacy XTLS / Trojan flow
+     * were removed, unknown fingerprint/cipher/flow fails load,
+     * malformed mlkem encryption PANICS the core. Unusable configs
+     * must never count as alive, be offered as connectable, or
+     * enter the real-ping batch (one bad outbound fails the whole
+     * batch instance load).
+     */
+    val unsupportedReason: String?
+        get() {
+            if (port !in 1..65535) return "port out of range"
+            if (server.isBlank()) return "empty server"
+            when (network) {
+                "quic", "http", "h2" -> return "removed transport: $network"
+                "tcp", "raw", "ws", "websocket", "grpc", "httpupgrade",
+                "xhttp", "splithttp", "kcp" -> Unit
+                else -> return "unknown transport: $network"
+            }
+            when (security) {
+                "none", "tls", "reality" -> Unit
+                else -> return "unknown security: $security"
+            }
+            if (security == "reality") {
+                if (publicKey.isBlank()) return "reality without pbk"
+                if (base64DecodedLength(publicKey) != 32) {
+                    return "reality pbk malformed"
+                }
+                if (shortId.isNotEmpty() &&
+                    (shortId.length > 16 || shortId.length % 2 != 0 ||
+                        !shortId.all { it in "0123456789abcdefABCDEF" })
+                ) {
+                    return "reality sid malformed"
+                }
+            }
+            if (allowInsecure && pinnedPeerCertSha256.isBlank()) {
+                // allowInsecure was removed in v26; without a pcs pin
+                // there is no loadable equivalent.
+                return "allowInsecure without pcs pin"
+            }
+            if (pinnedPeerCertSha256.isNotBlank()) {
+                val hex = pinnedPeerCertSha256.replace(":", "")
+                if (hex.length != 64 ||
+                    !hex.all { it in "0123456789abcdefABCDEF" }
+                ) {
+                    return "pcs pin malformed"
+                }
+            }
+            when (protocol) {
+                "vless" -> {
+                    if (uuid.isBlank()) return "vless without uuid"
+                    if (encryption.isNotEmpty() &&
+                        !encryption.equals("none", true) &&
+                        !isValidPqEncryption(encryption)
+                    ) {
+                        return "malformed PQ encryption"
+                    }
+                    if (security == "none" && !isValidPqEncryption(encryption)) {
+                        return "vless without TLS or PQ encryption"
+                    }
+                    if (flow.isNotEmpty() && flow !in KNOWN_FLOWS) {
+                        return "unknown flow: $flow"
+                    }
+                }
+                "trojan" -> {
+                    if (password.isEmpty()) return "trojan without password"
+                    if (security == "none") return "trojan without TLS"
+                }
+                "vmess" -> {
+                    if (uuid.isBlank()) return "vmess without uuid"
+                }
+                "ss" -> {
+                    if (plugin.isNotBlank()) {
+                        return "ss plugin unsupported: " +
+                            plugin.substringBefore(';')
+                    }
+                    val cipher = method.lowercase()
+                    if (cipher !in KNOWN_SS_CIPHERS) {
+                        return "unknown ss cipher: $method"
+                    }
+                    val keyBytes = when (cipher) {
+                        "2022-blake3-aes-128-gcm" -> 16
+                        "2022-blake3-aes-256-gcm",
+                        "2022-blake3-chacha20-poly1305" -> 32
+                        else -> 0
+                    }
+                    if (keyBytes > 0) {
+                        // SIP022: password may be serverKey:userKey.
+                        val parts = password.split(":")
+                        if (parts.any {
+                                base64DecodedLength(it) != keyBytes
+                            }
+                        ) {
+                            return "ss-2022 key malformed"
+                        }
+                    }
+                    if (password.isEmpty()) return "ss without password"
+                }
+                else -> return "unknown protocol: $protocol"
+            }
+            return null
+        }
+
+    val isUsable: Boolean get() = unsupportedReason == null
+
+    companion object {
+        val KNOWN_FLOWS = setOf("xtls-rprx-vision", "xtls-rprx-vision-udp443")
+
+        // uTLS fingerprints Xray v26.11.9 accepts (run -test verified;
+        // chrome_psk / chrome_pq / firefox_psk etc. are rejected).
+        val KNOWN_FINGERPRINTS = setOf(
+            "chrome", "firefox", "safari", "ios", "android", "edge",
+            "360", "qq", "random", "randomized", "hellogolang", "unsafe",
+        )
+
+        val KNOWN_SS_CIPHERS = setOf(
+            "aes-128-gcm", "aes-256-gcm", "chacha20-poly1305",
+            "chacha20-ietf-poly1305", "xchacha20-ietf-poly1305",
+            "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm",
+            "2022-blake3-chacha20-poly1305",
+        )
+
+        /** Unknown fingerprint -> "" (dropped, never load-fatal). */
+        fun sanitizeFingerprint(fp: String): String =
+            fp.trim().lowercase().takeIf { it in KNOWN_FINGERPRINTS } ?: ""
+
+        /**
+         * mlkem768x25519plus.<native|xorpub|random>.<0rtt|1rtt>.<client>
+         * where client is base64url of 1184 bytes (xray mlkem768).
+         * Anything else is load-fatal — a short client panics v26.
+         */
+        fun isValidPqEncryption(encryption: String): Boolean {
+            val parts = encryption.trim().split(".")
+            if (parts.size != 4) return false
+            if (parts[0] != "mlkem768x25519plus") return false
+            if (parts[1] !in setOf("native", "xorpub", "random")) return false
+            if (parts[2] !in setOf("0rtt", "1rtt")) return false
+            return base64DecodedLength(parts[3]) == 1184
+        }
+
+        fun base64DecodedLength(value: String): Int {
+            val compact = value.trim()
+            if (compact.isEmpty()) return -1
+            for (flags in listOf(
+                Base64.URL_SAFE or Base64.NO_WRAP,
+                Base64.DEFAULT or Base64.NO_WRAP,
+            )) {
+                try {
+                    val padded = compact +
+                        "=".repeat((4 - compact.length % 4) % 4)
+                    return Base64.decode(padded, flags).size
+                } catch (_: Throwable) {
+                }
+            }
+            return -1
+        }
+    }
 }
 
 object V2RayConfigParser {
@@ -60,7 +243,14 @@ object V2RayConfigParser {
 
     /** Extract + parse every config link in a text blob (sub body). */
     fun parseAll(text: String, source: String): List<V2RayConfig> {
-        val decoded = maybeBase64Decode(text)
+        // HTML-escaped bodies (aggregator pages) carry &amp; in query
+        // strings; unescape before splitting params or every param
+        // after the first is lost.
+        val unescaped = text
+            .replace("&amp;", "&")
+            .replace("&#38;", "&")
+            .replace("&#x26;", "&")
+        val decoded = maybeBase64Decode(unescaped)
         return linkRegex.findAll(decoded)
             .mapNotNull { parse(it.value.trim().trimEnd(',', ';'), source) }
             .toList()
@@ -70,31 +260,31 @@ object V2RayConfigParser {
     fun maybeBase64Decode(text: String): String {
         val trimmed = text.trim()
         if (trimmed.contains("://")) return text
-        val compact = trimmed.replace(Regex("\\s"), "")
+        val compact = trimmed.replace(Regex("""\s"""), "")
         if (compact.length < 40) return text
-        return try {
-            val bytes = Base64.decode(
-                compact,
-                Base64.DEFAULT or Base64.NO_WRAP,
-            )
-            val decoded = String(bytes, Charsets.UTF_8)
-            if (decoded.contains("://")) decoded else text
-        } catch (_: Throwable) {
+        for (flags in listOf(
+            Base64.DEFAULT or Base64.NO_WRAP,
+            Base64.URL_SAFE or Base64.NO_WRAP,
+        )) {
             try {
-                val padded = compact + "=".repeat((4 - compact.length % 4) % 4)
-                val bytes = Base64.decode(padded, Base64.URL_SAFE or Base64.NO_WRAP)
-                val decoded = String(bytes, Charsets.UTF_8)
-                if (decoded.contains("://")) decoded else text
+                val padded = compact +
+                    "=".repeat((4 - compact.length % 4) % 4)
+                val decoded = String(
+                    Base64.decode(padded, flags), Charsets.UTF_8,
+                )
+                if (decoded.contains("://")) return decoded
             } catch (_: Throwable) {
-                text
             }
         }
+        return text
     }
 
     fun parse(link: String, source: String): V2RayConfig? = try {
         when {
-            link.startsWith("vless://", true) -> parseVlessLike(link, source, "vless")
-            link.startsWith("trojan://", true) -> parseVlessLike(link, source, "trojan")
+            link.startsWith("vless://", true) ->
+                parseVlessLike(link, source, "vless")
+            link.startsWith("trojan://", true) ->
+                parseVlessLike(link, source, "trojan")
             link.startsWith("vmess://", true) -> parseVmess(link, source)
             link.startsWith("ss://", true) -> parseSs(link, source)
             else -> null
@@ -103,92 +293,222 @@ object V2RayConfigParser {
         null
     }
 
-    private fun queryParams(query: String?): Map<String, String> {
-        if (query.isNullOrEmpty()) return emptyMap()
-        return query.split("&").mapNotNull { pair ->
+    /**
+     * Percent-decode ONLY (%XX as UTF-8 bytes). URLDecoder also turns
+     * '+' into space, corrupting passwords/paths/names that carry a
+     * literal '+', and decoding an already-decoded URI component a
+     * second time corrupts %25 sequences — so callers always pass
+     * the RAW component and decode exactly once here.
+     */
+    fun percentDecode(raw: String): String {
+        if (!raw.contains('%')) return raw
+        val out = ByteArrayOutputStream(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            val c = raw[i]
+            if (c == '%' && i + 2 < raw.length) {
+                val hex = raw.substring(i + 1, i + 3).toIntOrNull(16)
+                if (hex != null) {
+                    out.write(hex)
+                    i += 3
+                    continue
+                }
+            }
+            out.write(c.toString().toByteArray(Charsets.UTF_8))
+            i++
+        }
+        return String(out.toByteArray(), Charsets.UTF_8)
+    }
+
+    private fun queryParams(rawQuery: String?): Map<String, String> {
+        if (rawQuery.isNullOrEmpty()) return emptyMap()
+        return rawQuery.split("&").mapNotNull { pair ->
             val idx = pair.indexOf('=')
-            if (idx <= 0) null else {
-                val key = URLDecoder.decode(pair.substring(0, idx), "UTF-8")
-                val value = URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
-                key.lowercase() to value
+            if (idx <= 0) {
+                null
+            } else {
+                percentDecode(pair.substring(0, idx)).lowercase() to
+                    percentDecode(pair.substring(idx + 1))
             }
         }.toMap()
     }
 
-    private fun fragmentName(uri: URI, fallback: String): String {
-        val raw = uri.rawFragment ?: return fallback
-        val decoded = try {
-            URLDecoder.decode(raw, "UTF-8")
-        } catch (_: Throwable) {
-            raw
-        }
-        return decoded.trim().ifEmpty { fallback }
+    /** Split link into raw authority / raw query / raw fragment. */
+    private data class RawLink(
+        val authority: String,
+        val query: String?,
+        val fragment: String?,
+    )
+
+    private fun splitLink(link: String): RawLink {
+        val rest = link.substringAfter("://")
+        val hashIdx = rest.indexOf('#')
+        val fragment = if (hashIdx >= 0) rest.substring(hashIdx + 1) else null
+        val beforeFragment =
+            if (hashIdx >= 0) rest.substring(0, hashIdx) else rest
+        val queryIdx = beforeFragment.indexOf('?')
+        val query =
+            if (queryIdx >= 0) beforeFragment.substring(queryIdx + 1) else null
+        val beforeQuery =
+            if (queryIdx >= 0) beforeFragment.substring(0, queryIdx)
+            else beforeFragment
+        // Authority ends at the first '/' (path is not used in links).
+        val authority = beforeQuery.substringBefore('/')
+        return RawLink(authority, query, fragment)
     }
 
-    private fun parseVlessLike(link: String, source: String, protocol: String): V2RayConfig? {
-        val uri = URI(link)
-        val server = uri.host ?: return null
-        val port = if (uri.port > 0) uri.port else 443
-        val credential = uri.userInfo?.let {
-            try { URLDecoder.decode(it, "UTF-8") } catch (_: Throwable) { it }
-        } ?: return null
-        if (credential.isEmpty()) return null
-        val q = queryParams(uri.rawQuery)
-        val security = (q["security"] ?: if (protocol == "trojan") "tls" else "none")
-            .lowercase()
+    private data class Authority(
+        val userInfo: String?,
+        val host: String,
+        val port: Int?,
+    )
+
+    /**
+     * Manual authority parse: java.net.URI returns host=null for
+     * underscore hostnames (common in public configs) and keeps IPv6
+     * brackets; both are handled here. UserInfo is returned RAW.
+     */
+    private fun parseAuthority(authority: String): Authority? {
+        val atIdx = authority.lastIndexOf('@')
+        val userInfo =
+            if (atIdx >= 0) authority.substring(0, atIdx) else null
+        val hostPort =
+            if (atIdx >= 0) authority.substring(atIdx + 1) else authority
+        if (hostPort.isEmpty()) return null
+        if (hostPort.startsWith("[")) {
+            val close = hostPort.indexOf(']')
+            if (close <= 1) return null
+            val host = hostPort.substring(1, close)
+            val rest = hostPort.substring(close + 1)
+            val port = when {
+                rest.isEmpty() -> null
+                rest.startsWith(":") -> rest.substring(1).toIntOrNull()
+                    ?: return null
+                else -> return null
+            }
+            return Authority(userInfo, host, port)
+        }
+        val colonIdx = hostPort.lastIndexOf(':')
+        return if (colonIdx > 0) {
+            val portText = hostPort.substring(colonIdx + 1)
+            val port = portText.toIntOrNull() ?: return null
+            Authority(userInfo, hostPort.substring(0, colonIdx), port)
+        } else {
+            Authority(userInfo, hostPort, null)
+        }
+    }
+
+    private fun fragmentName(raw: RawLink, fallback: String): String {
+        val fragment = raw.fragment ?: return fallback
+        return percentDecode(fragment).trim().ifEmpty { fallback }
+    }
+
+    private fun normalizeNetwork(network: String): String =
+        when (network.trim().lowercase()) {
+            "websocket" -> "ws"
+            "splithttp" -> "xhttp"
+            "raw" -> "tcp"
+            "" -> "tcp"
+            else -> network.trim().lowercase()
+        }
+
+    private fun normalizeSecurity(security: String, fallback: String): String =
+        when (security.trim().lowercase()) {
+            // Legacy XTLS removed in v26; the same server speaks TLS
+            // (vision flow, if any, is kept separately).
+            "xtls" -> "tls"
+            "" -> fallback
+            else -> security.trim().lowercase()
+        }
+
+    private fun truthy(value: String?): Boolean =
+        value == "1" || value.equals("true", true)
+
+    private fun parseVlessLike(
+        link: String,
+        source: String,
+        protocol: String,
+    ): V2RayConfig? {
+        val raw = splitLink(link)
+        val authority = parseAuthority(raw.authority) ?: return null
+        val server = percentDecode(authority.host).trim()
+        if (server.isEmpty()) return null
+        val port = authority.port ?: 443
+        if (port !in 1..65535) return null
+        val credential = authority.userInfo
+            ?.let { percentDecode(it) }
+            ?.takeIf { it.isNotEmpty() } ?: return null
+        val q = queryParams(raw.query)
+        val network = normalizeNetwork(q["type"] ?: "tcp")
+        val security = normalizeSecurity(
+            q["security"] ?: "",
+            if (protocol == "trojan") "tls" else "none",
+        )
         return V2RayConfig(
             link = link,
             protocol = protocol,
-            name = fragmentName(uri, "$protocol $server"),
+            name = fragmentName(raw, "$protocol $server"),
             server = server,
             port = port,
             source = source,
             uuid = if (protocol == "vless") credential else "",
             password = if (protocol == "trojan") credential else "",
-            network = (q["type"] ?: "tcp").lowercase(),
+            network = network,
             security = security,
             sni = q["sni"] ?: q["peer"] ?: "",
             host = q["host"] ?: "",
             path = q["path"] ?: "",
             serviceName = q["servicename"] ?: q["service_name"] ?: "",
             flow = q["flow"] ?: "",
-            fingerprint = q["fp"] ?: "",
+            fingerprint = V2RayConfig.sanitizeFingerprint(q["fp"] ?: ""),
             publicKey = q["pbk"] ?: "",
             shortId = q["sid"] ?: "",
             spiderX = q["spx"] ?: "",
             headerType = q["headertype"] ?: "",
             alpn = q["alpn"] ?: "",
-            allowInsecure = q["allowinsecure"] == "1" ||
-                q["allowinsecure"].equals("true", true),
+            allowInsecure = truthy(q["allowinsecure"]) ||
+                truthy(q["insecure"]),
+            encryption = q["encryption"] ?: "",
+            pinnedPeerCertSha256 = q["pcs"] ?: "",
+            verifyPeerCertByName = q["vcn"] ?: "",
+            xhttpMode = if (network == "xhttp") {
+                (q["mode"] ?: "").lowercase().takeIf {
+                    it in setOf("auto", "packet-up", "stream-up", "stream-one")
+                } ?: ""
+            } else {
+                ""
+            },
+            grpcAuthority = if (network == "grpc") {
+                q["authority"] ?: ""
+            } else {
+                ""
+            },
+            grpcMultiMode = network == "grpc" &&
+                ((q["mode"] ?: "").equals("multi", true) ||
+                    truthy(q["multimode"])),
+            packetEncoding = (q["packetencoding"] ?: "").lowercase()
+                .takeIf { it in setOf("none", "xudp", "packet") } ?: "",
+            seed = q["seed"] ?: "",
         )
     }
 
     private fun parseVmess(link: String, source: String): V2RayConfig? {
         val body = link.substringAfter("://").substringBefore("#")
-        val jsonText = try {
-            val padded = body + "=".repeat((4 - body.length % 4) % 4)
-            String(
-                Base64.decode(padded, Base64.DEFAULT or Base64.NO_WRAP),
-                Charsets.UTF_8,
-            )
-        } catch (_: Throwable) {
-            try {
-                val padded = body + "=".repeat((4 - body.length % 4) % 4)
-                String(
-                    Base64.decode(padded, Base64.URL_SAFE or Base64.NO_WRAP),
-                    Charsets.UTF_8,
-                )
-            } catch (_: Throwable) {
-                return null
-            }
-        }
+        val jsonText = decodeBase64Text(body) ?: return null
         val json = JSONObject(jsonText)
-        val server = json.optString("add").trim()
+        val server = json.optString("add").trim().trim('[', ']')
         val port = json.optString("port").toIntOrNull()
             ?: json.optInt("port", 0)
         val uuid = json.optString("id").trim()
-        if (server.isEmpty() || port <= 0 || uuid.isEmpty()) return null
-        val tls = json.optString("tls").lowercase()
+        if (server.isEmpty() || port !in 1..65535 || uuid.isEmpty()) {
+            return null
+        }
+        val network = normalizeNetwork(json.optString("net", "tcp"))
+        val security = normalizeSecurity(json.optString("tls"), "none")
+        val allowInsecure = json.optBoolean("allowInsecure", false) ||
+            truthy(json.optString("allowInsecure")) ||
+            truthy(json.optString("insecure")) ||
+            json.optBoolean("insecure", false)
         return V2RayConfig(
             link = link,
             protocol = "vmess",
@@ -198,99 +518,146 @@ object V2RayConfigParser {
             source = source,
             uuid = uuid,
             method = json.optString("scy", "auto").ifEmpty { "auto" },
-            alterId = json.optString("aid").toIntOrNull() ?: json.optInt("aid", 0),
-            network = json.optString("net", "tcp").lowercase().ifEmpty { "tcp" },
-            security = if (tls == "tls" || tls == "reality") tls else "none",
+            alterId = (json.optString("aid").toIntOrNull()
+                ?: json.optInt("aid", 0)).coerceAtLeast(0),
+            network = network,
+            security = security,
             sni = json.optString("sni"),
             host = json.optString("host"),
             path = json.optString("path"),
-            serviceName = json.optString("path").takeIf {
-                json.optString("net") == "grpc"
-            } ?: "",
-            fingerprint = json.optString("fp"),
+            serviceName = json.optString("serviceName").ifEmpty {
+                if (network == "grpc") json.optString("path") else ""
+            },
+            fingerprint = V2RayConfig.sanitizeFingerprint(
+                json.optString("fp"),
+            ),
+            publicKey = json.optString("pbk"),
+            shortId = json.optString("sid"),
+            spiderX = json.optString("spx"),
             headerType = json.optString("type"),
             alpn = json.optString("alpn"),
+            allowInsecure = allowInsecure,
+            pinnedPeerCertSha256 = json.optString("pcs"),
+            verifyPeerCertByName = json.optString("vcn"),
+            xhttpMode = if (network == "xhttp") {
+                json.optString("mode").lowercase().takeIf {
+                    it in setOf("auto", "packet-up", "stream-up", "stream-one")
+                } ?: ""
+            } else {
+                ""
+            },
+            grpcAuthority = if (network == "grpc") {
+                json.optString("authority")
+            } else {
+                ""
+            },
+            grpcMultiMode = network == "grpc" &&
+                json.optString("mode").equals("multi", true),
+            packetEncoding = json.optString("packetEncoding").lowercase()
+                .takeIf { it in setOf("none", "xudp", "packet") } ?: "",
+            seed = json.optString("seed"),
         )
+    }
+
+    private fun decodeBase64Text(body: String): String? {
+        val compact = body.trim()
+        for (flags in listOf(
+            Base64.DEFAULT or Base64.NO_WRAP,
+            Base64.URL_SAFE or Base64.NO_WRAP,
+        )) {
+            try {
+                val padded = compact +
+                    "=".repeat((4 - compact.length % 4) % 4)
+                return String(Base64.decode(padded, flags), Charsets.UTF_8)
+            } catch (_: Throwable) {
+            }
+        }
+        return null
     }
 
     private fun parseSs(link: String, source: String): V2RayConfig? {
         // ss://base64(method:password)@host:port#name  (SIP002)
+        // ss://method:password@host:port#name          (SIP002 plain)
         // ss://base64(method:password@host:port)#name  (legacy)
-        val uri = URI(link)
-        val name = fragmentName(uri, "ss")
-        val host = uri.host
-        if (host != null && uri.port > 0 && uri.userInfo != null) {
-            val userInfo = try {
-                URLDecoder.decode(uri.userInfo, "UTF-8")
-            } catch (_: Throwable) {
-                uri.userInfo
-            }
+        val raw = splitLink(link)
+        val name = fragmentName(raw, "ss")
+        val authority = parseAuthority(raw.authority)
+        if (authority != null && authority.userInfo != null &&
+            authority.host.isNotEmpty()
+        ) {
+            val userInfo = percentDecode(authority.userInfo)
             val decoded = if (userInfo.contains(":")) {
                 userInfo
             } else {
-                val padded = userInfo + "=".repeat((4 - userInfo.length % 4) % 4)
-                try {
-                    String(
-                        Base64.decode(padded, Base64.URL_SAFE or Base64.NO_WRAP),
-                        Charsets.UTF_8,
-                    )
-                } catch (_: Throwable) {
-                    String(
-                        Base64.decode(padded, Base64.DEFAULT or Base64.NO_WRAP),
-                        Charsets.UTF_8,
-                    )
-                }
+                decodeBase64Text(userInfo) ?: return null
             }
             val idx = decoded.indexOf(':')
             if (idx <= 0) return null
-            val q = queryParams(uri.rawQuery)
+            // SIP002 default port when omitted.
+            val port = authority.port ?: 8388
+            if (port !in 1..65535) return null
+            val q = queryParams(raw.query)
             return V2RayConfig(
                 link = link,
                 protocol = "ss",
                 name = name,
-                server = host,
-                port = uri.port,
+                server = percentDecode(authority.host).trim(),
+                port = port,
                 source = source,
-                method = decoded.substring(0, idx),
+                method = decoded.substring(0, idx).trim().lowercase(),
                 password = decoded.substring(idx + 1),
                 network = "tcp",
                 security = "none",
-                // plugin= obfs/v2ray-plugin not supported by plain ss outbound
-                headerType = q["plugin"] ?: "",
+                // plugin= obfs/v2ray-plugin: plain ss outbound cannot
+                // run it; kept so unsupportedReason can mark it.
+                plugin = q["plugin"] ?: "",
             )
         }
         val body = link.substringAfter("://").substringBefore("#")
             .substringBefore("?")
-        val padded = body + "=".repeat((4 - body.length % 4) % 4)
-        val decoded = try {
-            String(
-                Base64.decode(padded, Base64.DEFAULT or Base64.NO_WRAP),
-                Charsets.UTF_8,
-            )
-        } catch (_: Throwable) {
-            String(
-                Base64.decode(padded, Base64.URL_SAFE or Base64.NO_WRAP),
-                Charsets.UTF_8,
-            )
-        }
-        // method:password@host:port
+        val decoded = decodeBase64Text(percentDecode(body)) ?: return null
+        // method:password@host:port (host may be [IPv6])
         val at = decoded.lastIndexOf('@')
         if (at <= 0) return null
         val cred = decoded.substring(0, at)
         val hostPort = decoded.substring(at + 1)
         val colon = cred.indexOf(':')
-        val portColon = hostPort.lastIndexOf(':')
-        if (colon <= 0 || portColon <= 0) return null
-        val port = hostPort.substring(portColon + 1).toIntOrNull() ?: return null
+        if (colon <= 0) return null
+        val host: String
+        val port: Int
+        if (hostPort.startsWith("[")) {
+            val close = hostPort.indexOf(']')
+            if (close <= 1) return null
+            host = hostPort.substring(1, close)
+            val rest = hostPort.substring(close + 1)
+            port = if (rest.startsWith(":")) {
+                rest.substring(1).toIntOrNull() ?: return null
+            } else {
+                8388
+            }
+        } else {
+            val portColon = hostPort.lastIndexOf(':')
+            if (portColon <= 0) {
+                host = hostPort
+                port = 8388
+            } else {
+                host = hostPort.substring(0, portColon)
+                port = hostPort.substring(portColon + 1).toIntOrNull()
+                    ?: return null
+            }
+        }
+        if (host.isEmpty() || port !in 1..65535) return null
+        val q = queryParams(raw.query)
         return V2RayConfig(
             link = link,
             protocol = "ss",
             name = name,
-            server = hostPort.substring(0, portColon).trim('[', ']'),
+            server = host,
             port = port,
             source = source,
-            method = cred.substring(0, colon),
+            method = cred.substring(0, colon).trim().lowercase(),
             password = cred.substring(colon + 1),
+            plugin = q["plugin"] ?: "",
         )
     }
 }

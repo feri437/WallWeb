@@ -36,6 +36,11 @@ class AetherProcess(private val context: Context) {
     val isRunning: Boolean
         get() = process?.let { runCatching { it.exitValue() }.isFailure } ?: false
 
+    /** Identity of the current core process, for proof re-checks:
+     *  a probe that succeeded against a previous core on the same
+     *  SOCKS port must not prove the new candidate (audit). */
+    val processToken: Any? get() = process
+
     /** Last log lines from the core, for diagnostics. */
     fun logTail(): List<String> = synchronized(logLock) { recentLog.toList() }
 
@@ -53,6 +58,14 @@ class AetherProcess(private val context: Context) {
         scanMode: String = "turbo",
     ): Boolean {
         stop()
+        if (isRunning) {
+            // Old core survived destroy+destroyForcibly: starting a
+            // second core on the same SOCKS port would bind-fail or,
+            // worse, the old core would answer the new candidate's
+            // proof probe. Fail honestly instead.
+            DiagLog.log("aether start aborted", "previous core still running")
+            return false
+        }
         val binary = binaryFile()
         if (!binary.exists()) {
             Log.e(TAG, "Aether binary missing at ${binary.absolutePath}")
@@ -180,7 +193,10 @@ class AetherProcess(private val context: Context) {
     fun stopAsync() {
         snapshotLastConn()
         val current = process ?: return
-        process = null
+        // Keep the reference until exit is confirmed: dropping it
+        // first made isRunning lie (false while the old core still
+        // held the SOCKS port) and let a new candidate be "proven"
+        // by the old core (audit).
         Thread({ stopProcess(current) }, "aether-stop")
             .apply { isDaemon = true }.start()
     }
@@ -188,7 +204,6 @@ class AetherProcess(private val context: Context) {
     fun stop() {
         snapshotLastConn()
         val current = process ?: return
-        process = null
         stopProcess(current)
     }
 
@@ -204,6 +219,14 @@ class AetherProcess(private val context: Context) {
             }
         } catch (t: Throwable) {
             Log.w(TAG, "error stopping Aether", t)
+        }
+        // Only drop the reference once exit is confirmed; if the
+        // core is somehow still alive, isRunning stays truthful and
+        // the next start() retries the stop instead of double-binding.
+        if (process === current &&
+            runCatching { current.exitValue() }.isSuccess
+        ) {
+            process = null
         }
     }
 
@@ -236,6 +259,7 @@ class AetherProcess(private val context: Context) {
             // stream closed on process exit
         }
         val code = runCatching { proc.exitValue() }.getOrNull()
+        if (code != null && process === proc) process = null
         Log.i(TAG, "Aether exited (code=$code)")
         CrashLog.note("Aether exited code=$code tail=${logTail().takeLast(3)}")
     }

@@ -144,16 +144,30 @@ object XrayConfigBuilder {
                                 JSONArray().put(
                                     JSONObject()
                                         .put("id", config.uuid)
-                                        .put("encryption", "none")
+                                        .put(
+                                            "encryption",
+                                            if (V2RayConfig.isValidPqEncryption(
+                                                    config.encryption,
+                                                )
+                                            ) {
+                                                config.encryption
+                                            } else {
+                                                "none"
+                                            },
+                                        )
                                         .apply {
-                                            // flow (vision) is only
-                                            // valid on tcp+tls/reality;
-                                            // public links often carry
-                                            // it on ws where Xray
-                                            // rejects the outbound.
-                                            if (config.flow.isNotEmpty() &&
-                                                config.network in listOf("tcp", "raw", "") &&
-                                                config.security in listOf("tls", "reality")
+                                            // Vision flow: tcp/xhttp +
+                                            // tls/reality (xhttp verified
+                                            // loadable on v26.11.9).
+                                            // Dropped on ws/grpc/etc.
+                                            // and for unknown flows,
+                                            // which fail config load.
+                                            if (config.flow in V2RayConfig.KNOWN_FLOWS &&
+                                                config.network in listOf(
+                                                    "tcp", "raw", "xhttp",
+                                                    "splithttp", "",
+                                                ) &&
+                                                config.security in listOf("tls", "reality", "xtls")
                                             ) {
                                                 put("flow", config.flow)
                                             }
@@ -192,6 +206,10 @@ object XrayConfigBuilder {
                     ),
                 ),
             )
+            // Trojan flow is parsed/stored but NOT emitted: Xray
+            // v26 removed it ("The feature Flow for Trojan has been
+            // removed", run -test verified) — emitting it would
+            // make every trojan+flow config fail to load.
             "trojan" -> outbound.put(
                 "settings",
                 JSONObject().put(
@@ -212,7 +230,7 @@ object XrayConfigBuilder {
                         JSONObject()
                             .put("address", address)
                             .put("port", config.port)
-                            .put("method", config.method)
+                            .put("method", config.method.lowercase())
                             .put("password", config.password),
                     ),
                 ),
@@ -223,19 +241,26 @@ object XrayConfigBuilder {
     }
 
     private fun streamSettings(config: V2RayConfig, dialerProxyTag: String? = null): JSONObject {
+        // Removed transports (quic/http/h2) and unknown networks are
+        // marked unsupported upstream and never reach the builder;
+        // tcp here is only a load-safe fallback. xtls -> tls (legacy
+        // XTLS removed in v26, parser already normalizes).
         val network = when (config.network) {
             "ws", "websocket" -> "ws"
             "grpc" -> "grpc"
             "httpupgrade" -> "httpupgrade"
             "xhttp", "splithttp" -> "xhttp"
             "kcp" -> "kcp"
-            "quic" -> "quic"
-            "http", "h2" -> "http"
             else -> "tcp"
+        }
+        val security = when (config.security) {
+            "tls", "reality" -> config.security
+            "xtls" -> "tls"
+            else -> "none"
         }
         val stream = JSONObject()
             .put("network", network)
-            .put("security", config.security)
+            .put("security", security)
         when (network) {
             "ws" -> stream.put(
                 "wsSettings",
@@ -257,7 +282,12 @@ object XrayConfigBuilder {
                         "serviceName",
                         config.serviceName.ifEmpty { config.path.trim('/') },
                     )
-                    .put("multiMode", false),
+                    .put("multiMode", config.grpcMultiMode)
+                    .apply {
+                        if (config.grpcAuthority.isNotEmpty()) {
+                            put("authority", config.grpcAuthority)
+                        }
+                    },
             )
             "httpupgrade" -> stream.put(
                 "httpupgradeSettings",
@@ -273,6 +303,36 @@ object XrayConfigBuilder {
                     .put("path", config.path.ifEmpty { "/" })
                     .apply {
                         if (config.host.isNotEmpty()) put("host", config.host)
+                        // Unknown modes fail config load (verified);
+                        // parser already whitelists, re-check here.
+                        if (config.xhttpMode in setOf(
+                                "auto", "packet-up", "stream-up",
+                                "stream-one",
+                            )
+                        ) {
+                            put("mode", config.xhttpMode)
+                        }
+                    },
+            )
+            "kcp" -> stream.put(
+                "kcpSettings",
+                JSONObject()
+                    .put(
+                        "header",
+                        JSONObject().put(
+                            "type",
+                            config.headerType.lowercase().takeIf {
+                                it in setOf(
+                                    "none", "srtp", "utp",
+                                    "wechat-video", "dtls", "wireguard",
+                                )
+                            } ?: "none",
+                        ),
+                    )
+                    .apply {
+                        if (config.seed.isNotEmpty()) {
+                            put("seed", config.seed)
+                        }
                     },
             )
             "tcp" -> {
@@ -302,7 +362,7 @@ object XrayConfigBuilder {
                 }
             }
         }
-        when (config.security) {
+        when (security) {
             "tls" -> stream.put(
                 "tlsSettings",
                 JSONObject()
@@ -311,21 +371,37 @@ object XrayConfigBuilder {
                         config.sni.ifEmpty { config.host }
                             .ifEmpty { config.server },
                     )
-                    .put("allowInsecure", config.allowInsecure)
+                    // NEVER emit allowInsecure: removed in Xray v26
+                    // (load error, verified). allowInsecure links
+                    // without a pcs pin are marked unsupported
+                    // upstream; with a pin, pcs/vcn below replace it.
                     .apply {
                         // fp=chrome convention: empty fingerprint on WS
                         // links gets chrome (Farham's standing rule).
-                        val fp = config.fingerprint.ifEmpty {
+                        // Unknown fingerprints fail load — sanitize.
+                        val fp = V2RayConfig.sanitizeFingerprint(
+                            config.fingerprint,
+                        ).ifEmpty {
                             if (network == "ws") "chrome" else ""
                         }
                         if (fp.isNotEmpty()) put("fingerprint", fp)
-                        if (config.alpn.isNotEmpty()) {
+                        if (config.pinnedPeerCertSha256.isNotBlank()) {
                             put(
-                                "alpn",
-                                JSONArray(
-                                    config.alpn.split(",").map { it.trim() },
-                                ),
+                                "pinnedPeerCertSha256",
+                                config.pinnedPeerCertSha256,
                             )
+                        }
+                        if (config.verifyPeerCertByName.isNotBlank()) {
+                            put(
+                                "verifyPeerCertByName",
+                                config.verifyPeerCertByName,
+                            )
+                        }
+                        val alpn = config.alpn.split(",")
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                        if (alpn.isNotEmpty()) {
+                            put("alpn", JSONArray(alpn))
                         }
                     },
             )
@@ -337,7 +413,11 @@ object XrayConfigBuilder {
                         config.sni.ifEmpty { config.host }
                             .ifEmpty { config.server },
                     )
-                    .put("fingerprint", config.fingerprint.ifEmpty { "chrome" })
+                    .put(
+                        "fingerprint",
+                        V2RayConfig.sanitizeFingerprint(config.fingerprint)
+                            .ifEmpty { "chrome" },
+                    )
                     .put("publicKey", config.publicKey)
                     .put("shortId", config.shortId)
                     .apply {
@@ -346,6 +426,16 @@ object XrayConfigBuilder {
                         }
                     },
             )
+        }
+        // packetEncoding is a share-link parameter with no Xray
+        // v26.11.9 JSON field (string absent from the binary;
+        // streamSettings/sockopt/user placements all load but are
+        // ignored — verified). Emitted in streamSettings so the
+        // value survives round-trips and future cores can use it.
+        if (config.packetEncoding.isNotEmpty() &&
+            config.packetEncoding != "none"
+        ) {
+            stream.put("packetEncoding", config.packetEncoding)
         }
         if (dialerProxyTag != null) {
             stream.put(
@@ -360,8 +450,9 @@ object XrayConfigBuilder {
      * Batch real-delay config (v2rayNG-style): one Xray instance,
      * one SOCKS inbound per config on [basePort]+index, routing
      * each inbound to its own outbound. No TUN / VPN permission
-     * needed for the ping test. Invalid links are the caller's
-     * problem to filter; a bad outbound only fails its own probe.
+     * needed for the ping test. Caller MUST pre-filter unsupported
+     * configs (ConfigChecker.realDelayBatch does): one load-invalid
+     * outbound fails the whole instance, not just its own probe.
      */
     fun buildBatch(
         configs: List<V2RayConfig>,

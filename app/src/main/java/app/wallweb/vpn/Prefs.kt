@@ -10,8 +10,25 @@ import kotlin.math.exp
 object Prefs {
     private lateinit var prefs: SharedPreferences
 
+    // Guards history/failure/vpngate read-modify-write: probe, monitor
+    // and failover threads record concurrently and lost each other's
+    // records (audit). Reentrant, so nested calls are fine.
+    private val memoryLock = Any()
+
+    // Parsed-history cache keyed by the raw JSON: candidateScore is
+    // called per candidate per ranking and re-parsed both JSON arrays
+    // every time (audit). Invalidated by any write (raw changes).
+    @Volatile private var cachedHistoryRaw: String? = null
+    @Volatile private var cachedHistory: List<ConnectionRecord> = emptyList()
+    @Volatile private var cachedFailuresRaw: String? = null
+    @Volatile private var cachedFailures: List<FailureRecord> = emptyList()
+
     fun init(context: Context) {
         prefs = context.getSharedPreferences("wallweb", Context.MODE_PRIVATE)
+        synchronized(memoryLock) {
+            cachedHistoryRaw = null
+            cachedFailuresRaw = null
+        }
     }
 
     /** WARP transport mode: "auto" | "wg" (WireGuard) | "masque". */
@@ -96,25 +113,29 @@ object Prefs {
         pingMs: Long,
         connectDurationMs: Long,
     ) {
-        val now = System.currentTimeMillis()
-        val record = ConnectionRecord(
-            networkKey, networkLabel, candidateId, locationId,
-            pingMs.coerceAtLeast(1), connectDurationMs.coerceAtLeast(0),
-            now, NetworkIdentity.timeBucket(now),
-        )
-        val all = (connectionHistory() + record)
-            .filter { now - it.atMs <= HISTORY_RETENTION_MS }
-            .takeLast(MAX_HISTORY)
-        saveHistory(all)
-        rememberBest(networkKey, candidateId, pingMs)
+        synchronized(memoryLock) {
+            val now = System.currentTimeMillis()
+            val record = ConnectionRecord(
+                networkKey, networkLabel, candidateId, locationId,
+                pingMs.coerceAtLeast(1), connectDurationMs.coerceAtLeast(0),
+                now, NetworkIdentity.timeBucket(now),
+            )
+            val all = (connectionHistory() + record)
+                .filter { now - it.atMs <= HISTORY_RETENTION_MS }
+                .takeLast(MAX_HISTORY)
+            saveHistory(all)
+            rememberBest(networkKey, candidateId, pingMs)
+        }
     }
 
     fun recordFailure(networkKey: String, candidateId: String, locationId: String) {
-        val now = System.currentTimeMillis()
-        val all = (failureHistory() + FailureRecord(
-            networkKey, candidateId, locationId, now, NetworkIdentity.timeBucket(now),
-        )).filter { now - it.atMs <= HISTORY_RETENTION_MS }.takeLast(MAX_HISTORY)
-        saveFailures(all)
+        synchronized(memoryLock) {
+            val now = System.currentTimeMillis()
+            val all = (failureHistory() + FailureRecord(
+                networkKey, candidateId, locationId, now, NetworkIdentity.timeBucket(now),
+            )).filter { now - it.atMs <= HISTORY_RETENTION_MS }.takeLast(MAX_HISTORY)
+            saveFailures(all)
+        }
     }
 
     /**
@@ -131,21 +152,24 @@ object Prefs {
         pingMs: Long,
         connectDurationMs: Long,
     ) {
-        val now = System.currentTimeMillis()
-        val record = ConnectionRecord(
-            networkKey, networkLabel, candidateId, locationId,
-            pingMs.coerceAtLeast(1), connectDurationMs.coerceAtLeast(0),
-            now, NetworkIdentity.timeBucket(now),
-        )
-        val all = (connectionHistory() + record)
-            .filter { now - it.atMs <= HISTORY_RETENTION_MS }
-            .takeLast(MAX_HISTORY)
-        saveHistory(all)
+        synchronized(memoryLock) {
+            val now = System.currentTimeMillis()
+            val record = ConnectionRecord(
+                networkKey, networkLabel, candidateId, locationId,
+                pingMs.coerceAtLeast(1), connectDurationMs.coerceAtLeast(0),
+                now, NetworkIdentity.timeBucket(now),
+            )
+            val all = (connectionHistory() + record)
+                .filter { now - it.atMs <= HISTORY_RETENTION_MS }
+                .takeLast(MAX_HISTORY)
+            saveHistory(all)
+        }
     }
 
-    fun connectionHistory(): List<ConnectionRecord> {
-        val raw = prefs.getString(KEY_HISTORY, null) ?: return emptyList()
-        return try {
+    fun connectionHistory(): List<ConnectionRecord> = synchronized(memoryLock) {
+        val raw = prefs.getString(KEY_HISTORY, null) ?: return@synchronized emptyList()
+        if (raw == cachedHistoryRaw) return@synchronized cachedHistory
+        val parsed = try {
             val array = JSONArray(raw)
             (0 until array.length()).mapNotNull { i ->
                 val o = array.optJSONObject(i) ?: return@mapNotNull null
@@ -158,11 +182,15 @@ object Prefs {
         } catch (_: Throwable) {
             emptyList()
         }
+        cachedHistoryRaw = raw
+        cachedHistory = parsed
+        parsed
     }
 
-    fun failureHistory(): List<FailureRecord> {
-        val raw = prefs.getString(KEY_FAILURES, null) ?: return emptyList()
-        return try {
+    fun failureHistory(): List<FailureRecord> = synchronized(memoryLock) {
+        val raw = prefs.getString(KEY_FAILURES, null) ?: return@synchronized emptyList()
+        if (raw == cachedFailuresRaw) return@synchronized cachedFailures
+        val parsed = try {
             val array = JSONArray(raw)
             (0 until array.length()).mapNotNull { i ->
                 val o = array.optJSONObject(i) ?: return@mapNotNull null
@@ -174,6 +202,9 @@ object Prefs {
         } catch (_: Throwable) {
             emptyList()
         }
+        cachedFailuresRaw = raw
+        cachedFailures = parsed
+        parsed
     }
 
     private fun saveHistory(records: List<ConnectionRecord>) {
@@ -185,7 +216,10 @@ object Prefs {
                 .put("ping", r.pingMs).put("dur", r.connectDurationMs)
                 .put("at", r.atMs).put("bucket", r.timeBucket))
         }
-        prefs.edit().putString(KEY_HISTORY, array.toString()).commit()
+        val raw = array.toString()
+        prefs.edit().putString(KEY_HISTORY, raw).commit()
+        cachedHistoryRaw = raw
+        cachedHistory = records
     }
 
     private fun saveFailures(records: List<FailureRecord>) {
@@ -196,7 +230,10 @@ object Prefs {
                 .put("loc", r.locationId).put("at", r.atMs)
                 .put("bucket", r.timeBucket))
         }
-        prefs.edit().putString(KEY_FAILURES, array.toString()).commit()
+        val raw = array.toString()
+        prefs.edit().putString(KEY_FAILURES, raw).commit()
+        cachedFailuresRaw = raw
+        cachedFailures = records
     }
 
     /** Keys that should count as "this network" (SSID key + legacy wifi). */
@@ -311,16 +348,23 @@ object Prefs {
         ).map { it.first }
     }
 
-    /** Fastest learned method for this network (any location), or null. */
-    fun bestForNetwork(networkKey: String): NetworkBest? {
+    /**
+     * Fastest learned method for this network, or null. With
+     * [locationId] set the ranking is scoped to that location (a Tor
+     * win must not make Tor the "learned best" for the Auto ladder);
+     * null = any location (Home/Settings display).
+     */
+    fun bestForNetwork(networkKey: String, locationId: String? = null): NetworkBest? {
         val now = System.currentTimeMillis()
         val records = connectionHistory().filter {
-            sameNetwork(it.networkKey, networkKey) && now - it.atMs <= HISTORY_RETENTION_MS
+            sameNetwork(it.networkKey, networkKey) && now - it.atMs <= HISTORY_RETENTION_MS &&
+                (locationId == null || it.locationId == locationId)
         }
         if (records.isEmpty()) return null
         return records.map { it.candidateId }.distinct()
             .mapNotNull { id ->
-                val score = candidateScore(networkKey, id) ?: return@mapNotNull null
+                val score = candidateScore(networkKey, id, locationId)
+                    ?: return@mapNotNull null
                 val mine = records.filter { it.candidateId == id }
                 // Representative record: best recent ping for display.
                 val representative = mine.minByOrNull { it.pingMs } ?: return@mapNotNull null
@@ -380,6 +424,7 @@ object Prefs {
         authFailed: Boolean = false, dead: Boolean = false,
         ip: String? = null,
     ) {
+        synchronized(memoryLock) {
         try {
             val now = System.currentTimeMillis()
             val obj = JSONObject(prefs.getString("vpngate_servers", null) ?: "{}")
@@ -394,14 +439,25 @@ object Prefs {
             entry.put("udp", udp)
             if (!ip.isNullOrBlank()) entry.put("ip", ip)
             obj.put(host, entry)
-            // Cap: drop oldest-fail entries beyond 200 hosts.
+            // Cap: drop least-recently-active entries beyond 200
+            // hosts. Sorting by lastFail alone evicted proven hosts
+            // that simply never failed (lastFail=0 sorted first).
             if (obj.length() > 200) {
                 val hosts = obj.keys().asSequence().toList()
-                    .sortedBy { obj.optJSONObject(it)?.optLong("lastFail") ?: 0 }
+                    .sortedBy { host ->
+                        val o = obj.optJSONObject(host)
+                        maxOf(
+                            o?.optLong("lastOk") ?: 0,
+                            o?.optLong("lastFail") ?: 0,
+                            o?.optLong("lastAuthFail") ?: 0,
+                            o?.optLong("lastDead") ?: 0,
+                        )
+                    }
                 hosts.take(obj.length() - 200).forEach { obj.remove(it) }
             }
             prefs.edit().putString("vpngate_servers", obj.toString()).apply()
         } catch (_: Throwable) {
+        }
         }
     }
 
@@ -430,6 +486,9 @@ object Prefs {
     }
 
     fun clearConnectionMemory() {
+        synchronized(memoryLock) {
+        cachedHistoryRaw = null
+        cachedFailuresRaw = null
         val editor = prefs.edit()
         editor.remove(KEY_HISTORY).remove(KEY_FAILURES)
             .remove("vpngate_servers").remove("dns_auto_picked")
@@ -437,6 +496,7 @@ object Prefs {
             .filter { it.startsWith("best:") || it.startsWith("byedpi_best_") || it.startsWith("sstp_cert_") }
             .forEach { editor.remove(it) }
         editor.apply()
+        }
     }
 
     // ------------------------------------------------- smart behavior toggles
@@ -469,9 +529,12 @@ object Prefs {
     private const val MAX_HISTORY = 200
     private const val HISTORY_RETENTION_MS = 30L * 24 * 60 * 60 * 1000
     private const val FAILURE_PENALTY_WINDOW_MS = 24L * 60 * 60 * 1000
-    // Untried methods rank ahead of known-bad ones (field log: h3 kept
-    // going first at score ~4000 because untried h2/wg scored 10000).
-    private const val UNKNOWN_SCORE = 600.0
+    // Above every realistic proven score (ping capped 2000 + duration
+    // penalty capped 300 - reliability bonus), so a proven slow route
+    // beats an untried one; a method with several recent failures
+    // (450 each) still sinks below untried (audit: 600 ranked untried
+    // ahead of a proven 900 ms route).
+    private const val UNKNOWN_SCORE = 2400.0
 
     // ------------------------------------------------- DNS services
 
