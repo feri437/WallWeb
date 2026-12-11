@@ -174,19 +174,40 @@ object AutoBestPolicy {
     /** A success faster than this is accepted without probing the rest. */
     const val GOOD_ENOUGH_PING_MS: Long = 350
 
-    /** Budget for the remembered winner (quick reconnect path). */
-    const val REMEMBERED_BUDGET_MS: Long = 30_000
+    /**
+     * Budget for the remembered winner. v0.2.3 field regression: budgets
+     * were fair-share divided (remaining/left) inside a 180 s total, so
+     * on Outside-Iran the WARP-nearest fallback routes got ~17 s each —
+     * too short for Aether registration/scan on Iranian mobile networks,
+     * and every method "did not connect". Budgets are now per-method
+     * full and never divided; totals are sized to the sum of budgets.
+     */
+    const val REMEMBERED_BUDGET_MS: Long = 45_000
 
     /** Default budget per fresh candidate (first connect incl. registration). */
     const val CANDIDATE_BUDGET_MS: Long = 40_000
 
-    /** Overall cap for one connect attempt, fallback ladder included. */
-    const val TOTAL_BUDGET_MS: Long = 180_000
+    /**
+     * Overall cap for one auto connect attempt, fallback ladder included.
+     * Sized for the worst ladder at full per-method budgets:
+     * foreign 60+60 + nearest 40+40+40 = 240 s; auto location
+     * 40+40+40 + OpenVPN 45 + Tor ~105 = 270 s. First success wins
+     * immediately in auto mode, so this cap is only reached when
+     * everything is failing.
+     */
+    const val TOTAL_BUDGET_MS: Long = 330_000
 
     /**
-     * Outside-Iran primary window: nested routes must prove a foreign exit
-     * within this long, then the WARP-nearest fallback takes over (the
-     * remaining total budget is reserved for it).
+     * Ask-after-test total cap: every method gets its full budget
+     * (Aether 40×3 + OpenVPN 45 + Tor 150 = 315 s) plus winner restart.
+     * Only reached when the user opted into testing everything.
      */
-    const val FOREIGN_PRIMARY_BUDGET_MS: Long = 120_000
+    const val ASK_TOTAL_BUDGET_MS: Long = 480_000
+
+    /**
+     * Outside-Iran primary window: nested routes (60 s each) must prove a
+     * foreign exit within this long, then the WARP-nearest fallback takes
+     * over with its own full budgets.
+     */
+    const val FOREIGN_PRIMARY_BUDGET_MS: Long = 130_000
 }

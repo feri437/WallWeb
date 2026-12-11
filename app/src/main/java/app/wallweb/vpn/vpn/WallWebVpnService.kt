@@ -564,23 +564,26 @@ class WallWebVpnService : VpnService() {
     )
 
     /**
-     * Probe methods/routes and pick one (v0.2.3, Farham's request):
-     * every candidate in the ladder is tested (sequentially — parallel
-     * Aether instances would share one identity/config, which is not safe),
-     * results with pings are published live to Home, then:
-     * - ask-after-test ON: a sheet shows connected methods + pings (failed
-     *   greyed with a short reason, remembered-fastest marked recommended)
-     *   and the user taps one; no tap within [CHOICE_TIMEOUT_MS] connects
-     *   the fastest automatically.
-     * - auto (default): fastest ping connects by itself at the end; the
-     *   tested results stay visible on Home with the winner marked.
+     * Probe methods/routes and pick one.
      *
-     * Bounds: probing + winner restart fit the v0.2.2 overall budget
-     * ([AutoBestPolicy.TOTAL_BUDGET_MS]); remembered-fastest is probed
-     * first; after the first success, remaining routes get a shorter cap.
-     * Outside Iran probes nested routes first and only probes the
-     * WARP-nearest fallback if neither proves a foreign exit.
-     * Leaves the winner's Aether process running. IO dispatcher.
+     * - auto (default): FIRST SUCCESS WINS IMMEDIATELY (v0.2.2 behavior,
+     *   restored in v0.3.1 after the v0.2.3 field regression where
+     *   test-all probing with fair-share-divided budgets starved every
+     *   route to ~17 s and nothing connected). Remembered/learned fastest
+     *   is probed first with its full budget; on success we connect with
+     *   that very process — no probing the rest, no winner restart. The
+     *   results card shows what was tested up to the winner.
+     * - ask-after-test ON (Farham's pick-after-test): every candidate is
+     *   tested sequentially (parallel Aether instances would share one
+     *   identity/config — not safe), each with its FULL per-method
+     *   budget, results published live; a sheet shows connected methods
+     *   + pings and the user taps one; no tap within [CHOICE_TIMEOUT_MS]
+     *   connects the fastest automatically.
+     *
+     * Budgets are never fair-share divided. Outside Iran probes nested
+     * routes first (60 s each) and only probes the WARP-nearest fallback
+     * (full 40 s each) if neither proves a foreign exit.
+     * Leaves the winner's core running. IO dispatcher.
      */
     private suspend fun pickCandidate(
         candidates: List<Candidate>,
@@ -588,11 +591,22 @@ class WallWebVpnService : VpnService() {
         locationKind: LocationKind,
         extraResults: List<RouteProbeUi> = emptyList(),
     ): PickOutcome {
+        val askMode = Prefs.askAfterTest
         val startedAt = System.currentTimeMillis()
-        val hardDeadline = startedAt + AutoBestPolicy.TOTAL_BUDGET_MS
-        val probingDeadline = hardDeadline - RESTART_BUDGET_MS
+        val hardDeadline = startedAt + if (askMode) {
+            AutoBestPolicy.ASK_TOTAL_BUDGET_MS
+        } else {
+            AutoBestPolicy.TOTAL_BUDGET_MS
+        }
+        // Auto first-success needs no restart reserve (winner stays up);
+        // ask mode reserves time to restart the picked method.
+        val probingDeadline = if (askMode) hardDeadline - RESTART_BUDGET_MS
+            else hardDeadline
         val primaryDeadline = if (fallbackCandidates.isEmpty()) probingDeadline
-            else minOf(probingDeadline, startedAt + 100_000)
+            else minOf(
+                probingDeadline,
+                startedAt + AutoBestPolicy.FOREIGN_PRIMARY_BUDGET_MS,
+            )
         val attemptTotal = candidates.size + fallbackCandidates.size + extraResults.size
         var attempt = extraResults.size
         val results = extraResults.toMutableList()
@@ -648,7 +662,7 @@ class WallWebVpnService : VpnService() {
                 // Explicit Tor/VPN Gate locations have a single-candidate
                 // ladder and are never gated.
                 if (!candidate.kind.isAether && ordered.size > 1 &&
-                    !Prefs.askAfterTest && anySuccess &&
+                    !askMode && anySuccess &&
                     candidate.id != learnedBestId
                 ) {
                     results += RouteProbeUi(
@@ -680,20 +694,31 @@ class WallWebVpnService : VpnService() {
                         attemptTotal = attemptTotal,
                     )
                 }
-                val left = ordered.size - index
-                val fairShare = remaining / left
-                var budget = minOf(
-                    if (candidate.id == learnedBestId && candidate.kind.isAether) {
-                        AutoBestPolicy.REMEMBERED_BUDGET_MS
-                    } else {
-                        candidate.budgetMs
-                    },
-                    maxOf(fairShare, MIN_ROUTE_BUDGET_MS),
+                // Full per-method budget, never divided (v0.2.3 regression:
+                // fair-share division starved fallback routes to ~17 s).
+                // Remembered fastest gets at least its generous budget.
+                val budget = minOf(
+                    maxOf(
+                        candidate.budgetMs,
+                        if (candidate.id == learnedBestId) {
+                            AutoBestPolicy.REMEMBERED_BUDGET_MS
+                        } else {
+                            0L
+                        },
+                    ),
                     remaining,
                 )
-                if (anySuccess && candidate.kind.isAether) budget = minOf(budget, 30_000)
-                val result = probeCandidate(candidate, budget, keepConnected = false)
-                    .copy(fellBack = fellBack)
+                DiagLog.log(
+                    "probing ${candidate.id}",
+                    "budget=${budget}ms askMode=$askMode attempt=$attempt/$attemptTotal",
+                )
+                val result = probeCandidate(
+                    candidate, budget,
+                    // Auto: first success is the winner, keep it connected.
+                    // Ask: OpenVPN probe disconnects (no TUN held while
+                    // testing/picking); winner reconnects after the pick.
+                    keepConnected = !askMode,
+                ).copy(fellBack = fellBack)
                 lastProbedId = candidate.id
                 if (cancelled.get()) {
                     stopRoutesExcept(null)
@@ -711,10 +736,18 @@ class WallWebVpnService : VpnService() {
                 publish()
                 if (result.success) {
                     anySuccess = true
-                    // Aether: keep the process only if this is the last
-                    // route to probe. OpenVPN probe already disconnected
-                    // (TUN released). Tor stays up (no TUN yet, restart
-                    // is expensive) until the winner is known.
+                    if (!askMode) {
+                        // Auto: connect NOW with this process. No probing
+                        // the rest, no restart — reliability first.
+                        DiagLog.log(
+                            "auto first success wins",
+                            "method=${candidate.id} ping=${result.latencyMs}ms",
+                        )
+                        break
+                    }
+                    // Ask mode: Aether keep only if last route to probe.
+                    // OpenVPN probe already disconnected (TUN released).
+                    // Tor stays up (no TUN yet) until the winner is known.
                     if (candidate.kind.isAether && index != ordered.lastIndex) {
                         aether.stop()
                     }
@@ -747,7 +780,7 @@ class WallWebVpnService : VpnService() {
 
         // Decide: user pick (ask mode) or fastest (auto).
         var choiceTimedOut = false
-        val chosenId: String = if (Prefs.askAfterTest && results.size > 1) {
+        val chosenId: String = if (askMode && results.size > 1) {
             val deferred = CompletableDeferred<String?>()
             choiceDeferred = deferred
             publish(awaiting = true)
@@ -787,7 +820,8 @@ class WallWebVpnService : VpnService() {
             // winner reconnects here (bounded, server failover).
             val stillUp = when (choice.candidate.kind) {
                 CandidateKind.TOR -> torProven && torEngine.isAlive
-                CandidateKind.OPENVPN_VPNGATE -> false
+                // Auto probe kept it connected; ask probe disconnected.
+                CandidateKind.OPENVPN_VPNGATE -> openVpnRoute.isConnected
                 else -> choice.candidate.id == lastProbedId && aether.isRunning
             }
             if (stillUp) {
@@ -1607,7 +1641,7 @@ class WallWebVpnService : VpnService() {
         private const val NETWORK_DEBOUNCE_MS = 2_500L
         private const val SWITCH_COOLDOWN_MS = 180_000L
         private const val CHOICE_TIMEOUT_MS = 90_000L
-        private const val RESTART_BUDGET_MS = 30_000L
+        private const val RESTART_BUDGET_MS = 45_000L
         private const val MIN_ROUTE_BUDGET_MS = 8_000L
         private const val OPENVPN_MAX_SERVERS = 3
         private const val OPENVPN_PER_SERVER_MS = 20_000L

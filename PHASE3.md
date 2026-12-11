@@ -1,7 +1,32 @@
 # Phase 3 — OpenVPN/VPN Gate + Tor + Psiphon honesty (2026-12-11)
 
-Version 0.3.0 (code 6), minSdk 29. APK: `dist/WallWeb.apk`
-(= `dist/wallweb-v0.3.0-debug.apk`), debug-signed.
+Version 0.3.0 (code 6) → **0.3.1 (code 7) hotfix**, minSdk 29.
+APK: `dist/WallWeb.apk` (= `dist/wallweb-v0.3.1-debug.apk`), debug-signed,
+37,936,097 B, MD5 `7499b5355093f8b7494844b6d9e743d6`.
+
+## v0.3.1 hotfix — v0.2.3 connect regression (field report 21:09)
+
+Farham on v0.2.3, Outside-Iran ladder: Foreign exit ×2, MASQUE ×2,
+WireGuard — all "No answer in time", nothing connected. Cause was the
+v0.2.3 test-all probing design, not identity/network: budgets were
+fair-share divided (`remaining/left`) inside a 180 s total with a 100 s
+primary window, so gool/mim got ~50 s each and the WARP-nearest
+fallback routes were starved to ~17 s each — too short for Aether
+registration/scan on Iranian mobile networks. Auto mode also probed
+every method before connecting and restarted the winner (30 s budget),
+so even a working route could be lost.
+
+Fix (also shipped as clean v0.2.4 hotfix APK on branch `hotfix-0.2.4`
+from the v0.2.3 tree, code 6 — install that *before* v0.3.1 if testing
+both, Android blocks downgrades):
+- Auto mode: **first success wins immediately** (v0.2.2 behavior),
+  remembered/learned fastest first, connect with that process, no
+  probing the rest, no restart. Results card shows tested-up-to-winner.
+- Per-method budgets full, never divided: nearest 40 s, foreign 60 s,
+  remembered ≥45 s, OpenVPN 45 s, Tor 150 s. Totals sized to budget
+  sums (auto 330 s, ask-after-test 480 s), still bounded with stage
+  progress; ask mode keeps per-method results with realistic budgets
+  and a 45 s winner-restart budget.
 Farham's order: add the remaining protocols marked coming-soon.
 Kept: free-only, no user configs (VPN Gate exception), FA/EN, connection
 memory/smart/auto-best, bounded probing, plain errors, diagnostics per

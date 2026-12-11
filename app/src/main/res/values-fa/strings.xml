@@ -170,7 +170,7 @@
     <string name="notice_quality_switched">خودکار به روش بهتر تعویض شد.</string>
 
     <string name="settings_ask_after_test">انتخاب روش بعد از تست با خودم باشد</string>
-    <string name="settings_ask_after_test_desc">خاموش: برنامه روش‌ها را تست می‌کند، سریع‌ترین را انتخاب می‌کند و خودش وصل می‌شود. روشن: نشان می‌دهد کدام روش‌ها با چه پینگی وصل شدند و تو روی هر کدام خواستی می‌زنی.</string>
+    <string name="settings_ask_after_test_desc">خاموش: برنامه با اولین روشی که جواب بدهد وصل می‌شود (سریع‌ترین روش قبلی اول). روشن: همه روش‌ها را تست می‌کند، نشان می‌دهد کدام‌ها با چه پینگی وصل شدند و تو روی هر کدام خواستی می‌زنی.</string>
     <string name="probe_results_title">روش‌های تست‌شده</string>
     <string name="probe_choose_title">با کدام روش وصل شوم؟</string>
     <string name="probe_choose_desc">این روش‌ها روی شبکه تو تست شدند. روی هر کدام خواستی بزن تا با همان وصل شوم.</string>
