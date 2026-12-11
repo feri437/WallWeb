@@ -121,6 +121,11 @@
     <string name="diag_dns">پاسخ DNSها</string>
     <string name="diag_core_binary">هسته اتصال موجود است</string>
     <string name="diag_tunnel">اتصال تونل (خروجی و پینگ)</string>
+    <string name="diag_forwarder">ترافیک برنامه‌ها از تونل (DNS و وب)</string>
+    <string name="diag_forwarder_ok">برنامه‌ها واقعاً از تونل رد می‌شن</string>
+    <string name="diag_forwarder_fail">تونل وصله ولی ترافیک برنامه‌ها رد نمی‌شه — دوباره وصل شو یا روش دیگه‌ای انتخاب کن</string>
+    <string name="diag_skip_not_connected">اول وصل شو، بعد این بررسی رو اجرا کن</string>
+    <string name="error_tun_traffic_failed">وصل شد ولی ترافیک برنامه‌ها رد نمی‌شه. یه روش دیگه رو امتحان کن.</string>
     <string name="diag_byedpi">حالت سبک ByeDPI</string>
     <string name="diag_vpngate">دسترسی به لیست سرورهای VPN Gate</string>
     <string name="diag_vpngate_ok">لیست سرورها بارگذاری شد (%1$d سرور).</string>

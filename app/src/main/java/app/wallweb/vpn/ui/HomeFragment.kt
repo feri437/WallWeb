@@ -197,6 +197,11 @@ class HomeFragment : Fragment() {
                     choiceSheet?.dismiss()
                     val ctx = requireContext()
                     val sheet = BottomSheetDialog(ctx)
+                    // Swipe/back dismiss must not strand awaitingChoice
+                    // until the 90 s timeout (audit UI-6); the sheet has
+                    // an explicit Cancel button.
+                    sheet.setCancelable(false)
+                    sheet.setCanceledOnTouchOutside(false)
                     val pad = (20 * resources.displayMetrics.density).toInt()
                     val content = LinearLayout(ctx).apply {
                         orientation = LinearLayout.VERTICAL
@@ -347,7 +352,17 @@ class HomeFragment : Fragment() {
 
         connectButton.setOnClickListener {
             when (VpnState.state.value) {
-                ConnectionState.DISCONNECTED -> requestVpnAndStart()
+                ConnectionState.DISCONNECTED -> {
+                    // Foreground notification (with Disconnect) needs the
+                    // runtime permission on API 33+ (audit UI-9).
+                    if (android.os.Build.VERSION.SDK_INT >= 33) {
+                        requestPermissions(
+                            arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
+                            1001,
+                        )
+                    }
+                    requestVpnAndStart()
+                }
                 ConnectionState.CONNECTING, ConnectionState.CONNECTED -> stopVpnService()
             }
         }

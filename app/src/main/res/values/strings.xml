@@ -121,6 +121,11 @@
     <string name="diag_dns">DNS resolvers answer</string>
     <string name="diag_core_binary">Connection core present</string>
     <string name="diag_tunnel">Tunnel connects (exit + ping)</string>
+    <string name="diag_forwarder">App traffic through tunnel (DNS + web)</string>
+    <string name="diag_forwarder_ok">Apps can really browse through the tunnel</string>
+    <string name="diag_forwarder_fail">Tunnel is up but app traffic does not pass — reconnect or pick another method</string>
+    <string name="diag_skip_not_connected">Connect first, then run this check</string>
+    <string name="error_tun_traffic_failed">Connected, but app traffic is not passing. Try another method.</string>
     <string name="diag_byedpi">ByeDPI light mode</string>
     <string name="diag_vpngate">VPN Gate server list reachable</string>
     <string name="diag_vpngate_ok">Server list loaded (%1$d servers).</string>

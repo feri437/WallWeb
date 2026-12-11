@@ -286,8 +286,9 @@ class TorEngine(private val context: Context) {
             // circuit — bail early so the next transport / refetched
             // bridges get their chance inside the budget instead of
             // burning it all on one stalled attempt.
-            if (bootstrapPct in 1..99 &&
-                System.currentTimeMillis() - lastProgressAt > BOOTSTRAP_STALL_MS
+            if (bootstrapPct in 0..99 &&
+                System.currentTimeMillis() - lastProgressAt >
+                if (bootstrapPct == 0) BOOTSTRAP_STALL_MS * 2 else BOOTSTRAP_STALL_MS
             ) {
                 stalled = true
                 DiagLog.log(
@@ -340,26 +341,30 @@ class TorEngine(private val context: Context) {
 
     /** Stop Tor + PT. Safe from any thread; never throws. */
     fun stop() {
-        try {
-            control?.removeRawEventListener(rawListener)
-        } catch (_: Throwable) {
-        }
-        try {
-            control?.shutdownTor("SHUTDOWN")
-        } catch (_: Throwable) {
-        }
+        // Capture-and-null first: a reconnect may start a new session
+        // while this stop runs on a teardown thread.
+        val capturedControl = control
         control = null
         val conn = connection
         connection = null
         boundService = null
+        val capturedPt = ptTransport
+        ptTransport = null
+        try {
+            capturedControl?.removeRawEventListener(rawListener)
+        } catch (_: Throwable) {
+        }
+        try {
+            capturedControl?.shutdownTor("SHUTDOWN")
+        } catch (_: Throwable) {
+        }
         if (conn != null) {
             try {
                 context.unbindService(conn)
             } catch (_: Throwable) {
             }
         }
-        ptTransport?.let { PtController.stop(context, it) }
-        ptTransport = null
+        capturedPt?.let { PtController.stop(context, it) }
         activeTransport = null
         bootstrapPct = 0
         circuitEstablished.set(false)
@@ -387,12 +392,12 @@ class TorEngine(private val context: Context) {
                 dest.outputStream().use { output -> input.copyTo(output) }
             }
             DiagLog.log("tor geoip copied", "bytes=${dest.length()}")
-            dest.length() > 0
+            dest.length() == GEOIP_SIZE_BYTES
         } catch (t: Throwable) {
             // ExitNodes needs GeoIP; Auto still works without it.
             Log.w(TAG, "geoip copy failed", t)
             DiagLog.log("tor geoip copy failed", t.toString())
-            File(context.filesDir, "tor/geoip").exists()
+            File(context.filesDir, "tor/geoip").length() == GEOIP_SIZE_BYTES
         }
     }
 
@@ -423,7 +428,16 @@ class TorEngine(private val context: Context) {
         } else {
             lines += "UseBridges 1"
             lines += "ClientTransportPlugin ${option.transport} socks5 127.0.0.1:$ptPort"
-            option.lines.forEach { lines += "Bridge $it" }
+            option.lines.forEach { raw ->
+                // Bridge lines come from Moat/cache: single line, no
+                // torrc directive injection.
+                val clean = raw.trim().replace(Regex("[\r\n]+"), " ")
+                if (clean.isNotEmpty() && clean.length < 1024 &&
+                    clean.first().isLetterOrDigit()
+                ) {
+                    lines += "Bridge $clean"
+                }
+            }
         }
         if (exitCountryCode != null && geoip.exists()) {
             lines += "ExitNodes {${exitCountryCode.lowercase()}}"

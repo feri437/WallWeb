@@ -34,9 +34,11 @@ object DiagLog {
     /** Log one stage. [detail] is technical detail (optional). */
     fun log(stage: String, detail: String? = null) {
         try {
-            val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
-            val line = if (detail.isNullOrBlank()) "[$stamp] $stage"
-            else "[$stamp] $stage — $detail"
+            val stamp = SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date())
+            val cleanStage = stage.replace(Regex("[\r\n]+"), " ")
+            val cleanDetail = detail?.replace(Regex("[\r\n]+"), " ")
+            val line = if (cleanDetail.isNullOrBlank()) "[$stamp] $cleanStage"
+            else "[$stamp] $cleanStage — $cleanDetail"
             synchronized(memory) {
                 memory.addLast(line)
                 while (memory.size > MAX_MEMORY_LINES) memory.removeFirst()
@@ -55,14 +57,17 @@ object DiagLog {
     }
 
     fun read(context: Context): String {
-        val fromMemory = synchronized(memory) { memory.joinToString("\n") }
-        if (fromMemory.isNotBlank()) return fromMemory
-        return try {
+        // File holds previous sessions too; memory alone would hide the
+        // crashed/failed session after a restart (audit). File is the
+        // superset (every log() appends), so prefer it when present.
+        val fromFile = try {
             val file = File(context.filesDir, FILE_NAME)
             if (file.exists()) file.readText().trim() else ""
         } catch (_: Throwable) {
             ""
         }
+        if (fromFile.isNotBlank()) return fromFile
+        return synchronized(memory) { memory.joinToString("\n") }
     }
 
     fun clear(context: Context) {

@@ -55,11 +55,19 @@ class ByeDpiProcess(private val context: Context) {
     }
 
     fun stop() {
+        val current = process
+        process = null
         try {
-            process?.destroy()
+            current?.destroy()
+            // Wait briefly so the next core can bind the same port.
+            if (current != null &&
+                !current.waitFor(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            ) {
+                current.destroyForcibly()
+                current.waitFor(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            }
         } catch (_: Throwable) {
         }
-        process = null
     }
 
     companion object {

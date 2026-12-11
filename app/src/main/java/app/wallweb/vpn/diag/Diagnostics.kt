@@ -18,6 +18,7 @@ import app.wallweb.vpn.openvpn.OpenVpnRoute
 import app.wallweb.vpn.tor.MoatFetcher
 import app.wallweb.vpn.tor.PtController
 import app.wallweb.vpn.vpn.AetherProcess
+import app.wallweb.vpn.vpn.ForwarderSelfTest
 import app.wallweb.vpn.vpn.TunnelProber
 import app.wallweb.vpn.vpngate.VpnGateFeed
 import kotlinx.coroutines.Dispatchers
@@ -49,12 +50,39 @@ data class DiagStep(
  */
 object Diagnostics {
 
+    private val running = java.util.concurrent.atomic.AtomicBoolean(false)
+
     suspend fun run(
         context: Context,
         onStep: (DiagStep) -> Unit,
     ) = withContext(Dispatchers.IO) {
+        if (!running.compareAndSet(false, true)) {
+            DiagLog.log("diagnostics already running, skipped")
+            return@withContext
+        }
+        try {
+            runLocked(context, onStep)
+        } finally {
+            running.set(false)
+        }
+    }
+
+    private suspend fun runLocked(
+        context: Context,
+        onStepRaw: (DiagStep) -> Unit,
+    ) = withContext(Dispatchers.IO) {
         val app = context.applicationContext
         DiagLog.log("diagnostics started")
+        // Every finished step lands in the shareable report too.
+        val onStep: (DiagStep) -> Unit = { step ->
+            if (step.status != DiagStep.Status.RUNNING) {
+                DiagLog.log(
+                    "diag step ${step.status}",
+                    "${app.getString(step.titleRes)} ${step.detail} ${step.techDetail}",
+                )
+            }
+            onStepRaw(step)
+        }
 
         // 1) Internet reachable (direct; our app is excluded from the VPN).
         onStep(DiagStep(R.string.diag_internet, DiagStep.Status.RUNNING))
@@ -129,10 +157,19 @@ object Diagnostics {
         onStep(DiagStep(R.string.diag_tunnel, DiagStep.Status.RUNNING))
         val alreadyConnected = VpnState.state.value == ConnectionState.CONNECTED &&
             !VpnState.info.value.dnsOnly
+        // Never start a second core on the same ports while the service
+        // is mid-connect (audit: diagnostics fighting a live connect).
+        val connecting = VpnState.state.value == ConnectionState.CONNECTING
         var startedHere = false
         var tunnelStep: DiagStep
         try {
-            if (!binaryOk && !alreadyConnected) {
+            if (connecting) {
+                tunnelStep = DiagStep(
+                    R.string.diag_tunnel, DiagStep.Status.SKIP,
+                    detail = app.getString(R.string.diag_skip_connected),
+                    techDetail = "connect in progress",
+                )
+            } else if (!binaryOk && !alreadyConnected) {
                 tunnelStep = DiagStep(
                     R.string.diag_tunnel, DiagStep.Status.SKIP,
                     detail = app.getString(R.string.error_core_missing),
@@ -229,7 +266,7 @@ object Diagnostics {
                     techDetail = "path=${byeBinary.absolutePath}",
                 )
             )
-        } else if (alreadyConnected) {
+        } else if (alreadyConnected || connecting) {
             onStep(
                 DiagStep(
                     R.string.diag_byedpi, DiagStep.Status.SKIP,
@@ -401,6 +438,60 @@ object Diagnostics {
                         )
                     )
                 }
+            }
+        }
+
+        // 9) App traffic through the TUN forwarder (DNS + TCP as raw IP
+        //    packets, exactly what apps send). Only meaningful while
+        //    connected on a Tun2Socks route (not OpenVPN/DNS-only).
+        onStep(DiagStep(R.string.diag_forwarder, DiagStep.Status.RUNNING))
+        val methodRes = VpnState.info.value.methodNameRes
+        when {
+            !alreadyConnected -> onStep(
+                DiagStep(
+                    R.string.diag_forwarder, DiagStep.Status.SKIP,
+                    detail = app.getString(R.string.diag_skip_not_connected),
+                )
+            )
+            methodRes == R.string.method_openvpn -> onStep(
+                DiagStep(
+                    R.string.diag_forwarder, DiagStep.Status.SKIP,
+                    detail = app.getString(R.string.diag_skip_connected),
+                    techDetail = "OpenVPN core owns the TUN; tunnel step covers it",
+                )
+            )
+            else -> {
+                val port = when (methodRes) {
+                    R.string.method_tor -> Config.TOR_SOCKS_PORT
+                    R.string.method_byedpi -> Config.BYEDPI_SOCKS_PORT
+                    else -> Config.AETHER_SOCKS_PORT
+                }
+                val dnsService = DnsServices.byId(Prefs.dnsServiceId)
+                val result = ForwarderSelfTest.run(
+                    proxyPort = port,
+                    dnsDohUrl = if (methodRes == R.string.method_tor) null
+                        else dnsService?.dohUrl
+                            ?: "https://cloudflare-dns.com/dns-query",
+                    dnsUdpPort = if (methodRes == R.string.method_tor) {
+                        Config.TOR_DNS_PORT
+                    } else {
+                        null
+                    },
+                )
+                onStep(
+                    DiagStep(
+                        R.string.diag_forwarder,
+                        if (result.ok) DiagStep.Status.PASS
+                        else DiagStep.Status.FAIL,
+                        detail = if (result.ok) {
+                            app.getString(R.string.diag_forwarder_ok) +
+                                " • ${result.latencyMs}ms"
+                        } else {
+                            app.getString(R.string.diag_forwarder_fail)
+                        },
+                        techDetail = result.detail,
+                    )
+                )
             }
         }
 

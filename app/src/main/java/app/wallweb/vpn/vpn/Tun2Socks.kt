@@ -2,6 +2,7 @@ package app.wallweb.vpn.vpn
 
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import app.wallweb.vpn.DiagLog
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.DatagramPacket
@@ -9,7 +10,7 @@ import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.LinkedBlockingQueue
@@ -45,6 +46,14 @@ class Tun2Socks(
      */
     private val udpDropNonDns: Boolean = false,
     private val dnsUdpPort: Int? = null,
+    /**
+     * DoH endpoint of the user's chosen DNS service. DNS queries are
+     * answered via DoH *through* the SOCKS tunnel (HTTPS 443) first:
+     * field report 2026-12-11 «connected but Telegram dead» — DNS over
+     * TCP to 1.1.1.1:53 through WARP is unreliable/blocked, and with
+     * DNS dead every app looks offline while the tunnel itself works.
+     */
+    private val dnsDohUrl: String? = null,
 ) {
     val bytesUp = AtomicLong(0)    // client -> internet payload
     val bytesDown = AtomicLong(0)  // internet -> client payload
@@ -54,15 +63,25 @@ class Tun2Socks(
     private val tunOut = FileOutputStream(tunFd.fileDescriptor)
     private val tunWriteLock = Any()
     private val ipId = AtomicInteger(Random.nextInt(0x10000))
-    // Bounded: an unbounded cached pool + DNS/TCP flood after TUN-up can
-    // spawn threads until pthread_create fails and the process dies.
-    private val executor = ThreadPoolExecutor(
-        8, 64, 30, TimeUnit.SECONDS, ArrayBlockingQueue(256),
-    ) { r -> Thread(r, "tun2socks-worker").apply { isDaemon = true } }
+    // Separate bounded pools per job type. Field bug: ONE pool with
+    // core=8 + a 256-deep queue meant only 8 tasks ever ran (the pool
+    // spawns past core only when the queue is FULL) — after TUN-up the
+    // DNS/TCP-connect flood queued behind 8 blocked workers and apps
+    // starved. SynchronousQueue spawns a thread per concurrent task up
+    // to the cap; rejection drops the packet, never crashes.
+    private fun pool(name: String, max: Int) = ThreadPoolExecutor(
+        4, max, 30, TimeUnit.SECONDS, SynchronousQueue(),
+    ) { r -> Thread(r, name).apply { isDaemon = true } }
 
-    /** Run [task] on the pool; rejection/failure drops the packet, never crashes. */
-    private fun safeExecute(task: () -> Unit) {
-        try {
+    private val tcpConnectPool = pool("tun2socks-tcp-connect", 96)
+    private val dnsPool = pool("tun2socks-dns", 48)
+    private val udpPool = pool("tun2socks-udp-open", 32)
+
+    private fun safeExecute(
+        executor: ThreadPoolExecutor = tcpConnectPool,
+        task: () -> Unit,
+    ): Boolean {
+        return try {
             executor.execute {
                 try {
                     task()
@@ -70,10 +89,27 @@ class Tun2Socks(
                     Log.w(TAG, "worker task failed", t)
                 }
             }
+            true
         } catch (t: Throwable) {
             Log.w(TAG, "worker pool rejected task", t)
+            false
         }
     }
+
+    // First-flow evidence for the diagnostic log (connected-but-dead
+    // reports need to show whether TUN traffic ever flowed).
+    private val loggedFirstDns = AtomicBoolean(false)
+    private val loggedFirstTcp = AtomicBoolean(false)
+    private val dnsOkCount = AtomicInteger(0)
+    private val dnsFailCount = AtomicInteger(0)
+    private val tcpOkCount = AtomicInteger(0)
+    private val tcpFailCount = AtomicInteger(0)
+
+    fun statsLine(): String =
+        "up=${bytesUp.get()} down=${bytesDown.get()} " +
+            "tcpOk=${tcpOkCount.get()} tcpFail=${tcpFailCount.get()} " +
+            "dnsOk=${dnsOkCount.get()} dnsFail=${dnsFailCount.get()} " +
+            "tcpFlows=${tcpFlows.size} udpFlows=${udpFlows.size}"
 
     private data class FlowKey(val clientIp: Int, val clientPort: Int, val dstIp: Int, val dstPort: Int)
 
@@ -96,7 +132,10 @@ class Tun2Socks(
         udpFlows.values.forEach { it.close() }
         tcpFlows.clear()
         udpFlows.clear()
-        executor.shutdownNow()
+        DiagLog.log("TUN forwarder stopped", statsLine())
+        tcpConnectPool.shutdownNow()
+        dnsPool.shutdownNow()
+        udpPool.shutdownNow()
         // TUN fd itself is closed by the service, which unblocks the reader.
     }
 
@@ -126,7 +165,11 @@ class Tun2Socks(
     private fun handlePacket(packet: ByteArray, length: Int) {
         if (length < 20) return
         val version = (packet[0].toInt() shr 4) and 0xF
-        if (version != 4) return // IPv6 not routed; drop anything else
+        if (version == 6) {
+            handleIpv6(packet, length)
+            return
+        }
+        if (version != 4) return
         val ihl = (packet[0].toInt() and 0xF) * 4
         if (ihl < 20 || length < ihl) return
         val totalLength = u16(packet, 2).coerceAtMost(length)
@@ -150,6 +193,109 @@ class Tun2Socks(
         }
     }
 
+
+    // ------------------------------------------------------------------ IPv6
+    // IPv6 is routed into the TUN (Builder adds ::/0) only to REJECT it
+    // fast: without the route, apps on IPv6 mobile networks try IPv6
+    // first outside the VPN and hang/leak; silent drops make Happy
+    // Eyeballs wait. TCP gets RST, UDP gets ICMPv6 port-unreachable,
+    // so apps fall back to IPv4 through the tunnel immediately.
+
+    private fun handleIpv6(packet: ByteArray, length: Int) {
+        if (length < 40) return
+        val payloadLength = u16(packet, 4)
+        val nextHeader = packet[6].toInt() and 0xFF
+        val total = minOf(length, 40 + payloadLength)
+        // Extension headers are rare for app traffic; only handle the
+        // plain TCP/UDP case, drop the rest (fallback still happens).
+        when (nextHeader) {
+            PROTO_TCP -> {
+                if (total < 40 + 20) return
+                val srcPort = u16(packet, 40)
+                val dstPort = u16(packet, 42)
+                val seq = i32(packet, 44)
+                val flags = packet[53].toInt() and 0xFF
+                if (flags and FLAG_RST != 0) return
+                val dataOffset = ((packet[52].toInt() shr 4) and 0xF) * 4
+                val payloadLen = (total - 40 - dataOffset).coerceAtLeast(0)
+                val ack = seq + payloadLen + if (flags and FLAG_SYN != 0) 1 else 0
+                writeTun(
+                    buildIpv6TcpRst(packet, dstPort, srcPort, ack)
+                )
+            }
+            PROTO_UDP -> {
+                if (total < 40 + 8) return
+                writeTun(buildIpv6Unreachable(packet, total))
+            }
+            else -> Unit
+        }
+    }
+
+    private fun ipv6Header(
+        packet: ByteArray, total: Int, nextHeader: Int,
+    ): ByteArray {
+        val out = ByteArray(total)
+        out[0] = 0x60
+        put16(out, 4, total - 40)
+        out[6] = nextHeader.toByte()
+        out[7] = 64 // hop limit
+        // src = original dst, dst = original src
+        packet.copyInto(out, 8, 24, 40)
+        packet.copyInto(out, 24, 8, 24)
+        return out
+    }
+
+    private fun ipv6Checksum(
+        packet: ByteArray, nextHeader: Int, offset: Int, length: Int,
+    ): Int {
+        var sum = 0L
+        // pseudo-header: src + dst (32 bytes at offset 8), length, next header
+        var i = 8
+        while (i < 40) {
+            sum += u16(packet, i)
+            i += 2
+        }
+        sum += length
+        sum += nextHeader
+        i = offset
+        while (i + 1 < offset + length) {
+            sum += u16(packet, i)
+            i += 2
+        }
+        if (i < offset + length) sum += (packet[i].toInt() and 0xFF) shl 8
+        while (sum shr 16 != 0L) sum = (sum and 0xFFFF) + (sum shr 16)
+        return (sum.inv() and 0xFFFF).toInt()
+    }
+
+    private fun buildIpv6TcpRst(
+        orig: ByteArray, srcPort: Int, dstPort: Int, ack: Int,
+    ): ByteArray {
+        val packet = ipv6Header(orig, 40 + 20, PROTO_TCP)
+        val t = 40
+        put16(packet, t, srcPort)
+        put16(packet, t + 2, dstPort)
+        put32(packet, t + 4, 0)
+        put32(packet, t + 8, ack)
+        packet[t + 12] = (5 shl 4).toByte()
+        packet[t + 13] = (FLAG_RST or FLAG_ACK).toByte()
+        put16(packet, t + 16, ipv6Checksum(packet, PROTO_TCP, t, 20))
+        return packet
+    }
+
+    private fun buildIpv6Unreachable(orig: ByteArray, origTotal: Int): ByteArray {
+        // ICMPv6 type 1 (dest unreachable) code 4 (port unreachable),
+        // quoting as much of the original packet as fits in 1280 MTU.
+        val quoteLen = minOf(origTotal, 1280 - 40 - 8)
+        val total = 40 + 8 + quoteLen
+        val packet = ipv6Header(orig, total, 58) // ICMPv6
+        val t = 40
+        packet[t] = 1
+        packet[t + 1] = 4
+        orig.copyInto(packet, t + 8, 0, quoteLen)
+        put16(packet, t + 2, ipv6Checksum(packet, 58, t, 8 + quoteLen))
+        return packet
+    }
+
     // ------------------------------------------------------------------ TCP
 
     private inner class TcpFlow(val key: FlowKey) {
@@ -164,6 +310,16 @@ class Tun2Socks(
         val writeQueue = LinkedBlockingQueue<ByteArray>()
         val pendingWhileConnecting = mutableListOf<ByteArray>()
         var pendingBytes = 0
+        // Flow control / retransmission (audit C4): without these, a
+        // burst blasted into the TUN could be dropped by the kernel
+        // and never resent — flow stalls forever, app looks dead.
+        @Volatile var clientWindow: Int = 65535
+        var clientWindowScale: Int = 0
+        var offeredWindowScale: Boolean = false
+        val unacked = ArrayDeque<Pair<Int, ByteArray>>() // seq -> segment
+        var unackedBytes: Int = 0
+        var lastAckSeen: Int = 0
+        var dupAckCount: Int = 0
 
         fun close() {
             if (closed) return
@@ -205,7 +361,7 @@ class Tun2Socks(
             }
             if (flow != null) {
                 // Retransmitted SYN: resend SYN-ACK if already established.
-                if (flow.established) sendTcp(flow, FLAG_SYN or FLAG_ACK, null, withMss = true, seqOverride = flow.serverSeqNext - 1)
+                if (flow.established) sendTcp(flow, FLAG_SYN or FLAG_ACK, null, withMss = true, withWindowScale = flow.offeredWindowScale, seqOverride = flow.serverSeqNext - 1)
                 return
             }
             if (tcpFlows.size >= MAX_TCP_FLOWS) {
@@ -215,9 +371,32 @@ class Tun2Socks(
             flow = TcpFlow(key)
             flow.clientSeqNext = seq + 1
             flow.serverSeqNext = Random.nextInt()
+            flow.lastAckSeen = flow.serverSeqNext
+            // Parse TCP options for Window Scale (SYN window is unscaled).
+            flow.clientWindow = u16(packet, ihl + 14)
+            var opt = ihl + 20
+            while (opt < payloadStart) {
+                val kind = packet[opt].toInt() and 0xFF
+                if (kind == 0) break
+                if (kind == 1) { opt++; continue }
+                if (opt + 1 >= payloadStart) break
+                val len = packet[opt + 1].toInt() and 0xFF
+                if (len < 2) break
+                if (kind == 3 && len == 3 && opt + 2 < payloadStart) {
+                    flow.clientWindowScale =
+                        (packet[opt + 2].toInt() and 0xFF).coerceAtMost(14)
+                    flow.offeredWindowScale = true
+                }
+                opt += len
+            }
             tcpFlows[key] = flow
             val newFlow = flow
-            safeExecute { connectTcpFlow(newFlow) }
+            if (!safeExecute { connectTcpFlow(newFlow) }) {
+                // Rejected: remove + RST so the app retries cleanly
+                // instead of hanging on a flow that will never connect.
+                tcpFlows.remove(key, newFlow)
+                sendRst(srcIp, srcPort, dstIp, dstPort, seq + 1)
+            }
             return
         }
 
@@ -227,6 +406,39 @@ class Tun2Socks(
             return
         }
         flow.lastActivityMs = System.currentTimeMillis()
+
+        if (isAck) {
+            flow.clientWindow = u16(packet, ihl + 14) shl flow.clientWindowScale
+            synchronized(flow.unacked) {
+                while (flow.unacked.isNotEmpty()) {
+                    val (segSeq, segData) = flow.unacked.first()
+                    if (ack - (segSeq + segData.size) >= 0) {
+                        flow.unacked.removeFirst()
+                        flow.unackedBytes -= segData.size
+                    } else break
+                }
+            }
+            if (payloadLength == 0 && ack == flow.lastAckSeen &&
+                flow.unacked.isNotEmpty() && flags and FLAG_FIN == 0
+            ) {
+                flow.dupAckCount++
+                if (flow.dupAckCount >= 3) {
+                    flow.dupAckCount = 0
+                    val oldest = synchronized(flow.unacked) {
+                        flow.unacked.firstOrNull()
+                    }
+                    if (oldest != null) {
+                        sendTcp(
+                            flow, FLAG_PSH or FLAG_ACK, oldest.second,
+                            seqOverride = oldest.first,
+                        )
+                    }
+                }
+            } else if (ack != flow.lastAckSeen) {
+                flow.dupAckCount = 0
+                flow.lastAckSeen = ack
+            }
+        }
 
         if (isAck && flow.finSent && ack == flow.serverSeqNext && flow.finFromClient) {
             flow.close()
@@ -300,6 +512,7 @@ class Tun2Socks(
                 Socks5.connectTcp(proxyHost, proxyPort, dstHost, flow.key.dstPort, CONNECT_TIMEOUT_MS)
             }
         } catch (e: Exception) {
+            tcpFailCount.incrementAndGet()
             Log.d(TAG, "TCP connect via SOCKS failed $dstHost:${flow.key.dstPort}: ${e.message}")
             sendRst(flow.key.clientIp, flow.key.clientPort, flow.key.dstIp, flow.key.dstPort, flow.clientSeqNext)
             flow.close()
@@ -310,6 +523,10 @@ class Tun2Socks(
             return
         }
         flow.socket = socket
+        tcpOkCount.incrementAndGet()
+        if (loggedFirstTcp.compareAndSet(false, true)) {
+            DiagLog.log("TUN first TCP flow connected", "$dstHost:${flow.key.dstPort}")
+        }
         synchronized(flow) {
             flow.established = true
             flow.pendingWhileConnecting.forEach { flow.writeQueue.offer(it) }
@@ -317,7 +534,10 @@ class Tun2Socks(
             flow.pendingBytes = 0
         }
         // SYN-ACK consumes one sequence number.
-        sendTcp(flow, FLAG_SYN or FLAG_ACK, null, withMss = true)
+        sendTcp(
+            flow, FLAG_SYN or FLAG_ACK, null, withMss = true,
+            withWindowScale = flow.offeredWindowScale,
+        )
         flow.serverSeqNext += 1
         if (flow.finFromClient) {
             try { socket.shutdownOutput() } catch (_: Exception) {}
@@ -358,8 +578,27 @@ class Tun2Socks(
                 flow.lastActivityMs = System.currentTimeMillis()
                 var offset = 0
                 while (offset < read) {
+                    // Respect the client's advertised window: blasting
+                    // past it gets segments dropped by the kernel with
+                    // no retransmission source. Blocking here applies
+                    // backpressure to the SOCKS socket instead.
+                    var waitedMs = 0
+                    while (!flow.closed &&
+                        synchronized(flow.unacked) { flow.unackedBytes } >=
+                        flow.clientWindow.coerceAtLeast(MSS) &&
+                        waitedMs < 30_000
+                    ) {
+                        Thread.sleep(25)
+                        waitedMs += 25
+                    }
+                    if (flow.closed) return
                     val chunk = minOf(MSS, read - offset)
                     val data = buffer.copyOfRange(offset, offset + chunk)
+                    val segSeq = flow.serverSeqNext
+                    synchronized(flow.unacked) {
+                        flow.unacked.addLast(segSeq to data)
+                        flow.unackedBytes += chunk
+                    }
                     sendTcp(flow, FLAG_PSH or FLAG_ACK, data)
                     flow.serverSeqNext += chunk
                     bytesDown.addAndGet(chunk.toLong())
@@ -391,7 +630,8 @@ class Tun2Socks(
 
     private fun sendTcp(
         flow: TcpFlow, flags: Int, payload: ByteArray?,
-        withMss: Boolean = false, seqOverride: Int? = null,
+        withMss: Boolean = false, withWindowScale: Boolean = false,
+        seqOverride: Int? = null,
     ) {
         val packet = buildTcpPacket(
             srcIp = flow.key.dstIp, srcPort = flow.key.dstPort,
@@ -399,6 +639,7 @@ class Tun2Socks(
             seq = seqOverride ?: flow.serverSeqNext,
             ack = flow.clientSeqNext,
             flags = flags, payload = payload, withMss = withMss,
+            withWindowScale = withWindowScale,
         )
         writeTun(packet)
     }
@@ -406,8 +647,13 @@ class Tun2Socks(
     private fun buildTcpPacket(
         srcIp: Int, srcPort: Int, dstIp: Int, dstPort: Int,
         seq: Int, ack: Int, flags: Int, payload: ByteArray?, withMss: Boolean,
+        withWindowScale: Boolean = false,
     ): ByteArray {
-        val tcpHeaderLen = if (withMss) 24 else 20
+        val tcpHeaderLen = when {
+            withMss && withWindowScale -> 28
+            withMss -> 24
+            else -> 20
+        }
         val payloadLen = payload?.size ?: 0
         val total = 20 + tcpHeaderLen + payloadLen
         val packet = ByteArray(total)
@@ -424,6 +670,12 @@ class Tun2Socks(
             packet[t + 20] = 2 // MSS option
             packet[t + 21] = 4
             put16(packet, t + 22, MSS)
+            if (withWindowScale) {
+                packet[t + 24] = 3 // Window Scale option
+                packet[t + 25] = 3
+                packet[t + 26] = OUR_WINDOW_SCALE.toByte()
+                packet[t + 27] = 1 // NOP padding
+            }
         }
         if (payload != null) payload.copyInto(packet, t + tcpHeaderLen)
         put16(packet, t + 16, transportChecksum(packet, srcIp, dstIp, PROTO_TCP, t, tcpHeaderLen + payloadLen))
@@ -437,6 +689,7 @@ class Tun2Socks(
         var association: Socks5.UdpAssociation? = null
         var direct = false
         var datagram: DatagramSocket? = null
+        val pending = mutableListOf<ByteArray>()
         var lastActivityMs = System.currentTimeMillis()
 
         fun close() {
@@ -463,10 +716,10 @@ class Tun2Socks(
         if (dstPort == 53) {
             if (dnsUdpPort != null) {
                 // Tor mode: DNS via Tor DNSPort (resolves through Tor).
-                safeExecute { dnsViaTor(key, payload) }
+                safeExecute(dnsPool) { dnsViaTor(key, payload) }
             } else {
                 // DNS over TCP through SOCKS5: reliable even if UDP relay is weak.
-                safeExecute { dnsOverTcp(key, payload) }
+                safeExecute(dnsPool) { dnsResolve(key, payload) }
             }
             return
         }
@@ -482,7 +735,7 @@ class Tun2Socks(
             flow = UdpFlow(key)
             udpFlows[key] = flow
             val newFlow = flow
-            safeExecute { openUdpFlow(newFlow, payload) }
+            safeExecute(udpPool) { openUdpFlow(newFlow, payload) }
             return
         }
         flow.lastActivityMs = System.currentTimeMillis()
@@ -503,6 +756,7 @@ class Tun2Socks(
                     return
                 }
                 sendUdp(flow, firstPayload)
+                flushUdpPending(flow)
                 Thread({
                     try { udpReaderLoop(flow, datagram) } catch (t: Throwable) { Log.w(TAG, "UDP reader died", t) }
                 }, "tun2socks-udp-r").apply { isDaemon = true }.start()
@@ -519,6 +773,7 @@ class Tun2Socks(
                 return
             }
             sendUdp(flow, firstPayload)
+            flushUdpPending(flow)
             Thread({
                 try { udpReaderLoop(flow, datagram) } catch (t: Throwable) { Log.w(TAG, "UDP reader died", t) }
             }, "tun2socks-udp-r").apply { isDaemon = true }.start()
@@ -529,7 +784,14 @@ class Tun2Socks(
     }
 
     private fun sendUdp(flow: UdpFlow, payload: ByteArray) {
-        val datagram = flow.datagram ?: return // still associating; drop (UDP semantics)
+        val datagram = flow.datagram ?: run {
+            // Still associating: queue instead of dropping — QUIC's
+            // first flight must not vanish while ASSOCIATE completes.
+            synchronized(flow.pending) {
+                if (flow.pending.size < 32) flow.pending.add(payload)
+            }
+            return
+        }
         if (flow.direct) {
             try {
                 datagram.send(DatagramPacket(payload, payload.size))
@@ -547,6 +809,15 @@ class Tun2Socks(
         } catch (e: Exception) {
             Log.d(TAG, "UDP send failed: ${e.message}")
         }
+    }
+
+    private fun flushUdpPending(flow: UdpFlow) {
+        val queued = synchronized(flow.pending) {
+            val copy = flow.pending.toList()
+            flow.pending.clear()
+            copy
+        }
+        queued.forEach { sendUdp(flow, it) }
     }
 
     private fun udpReaderLoop(flow: UdpFlow, datagram: DatagramSocket) {
@@ -577,17 +848,160 @@ class Tun2Socks(
             }
             if (length < headerLen) continue
             val payload = data.copyOfRange(headerLen, length)
+            if (payload.size > 1400 - 20 - 8) continue // cannot fragment; drop
             bytesDown.addAndGet(payload.size.toLong())
             writeTun(buildUdpPacket(flow.key, payload))
         }
         flow.close()
     }
 
-    private fun dnsOverTcp(key: FlowKey, query: ByteArray) {
-        try {
+// DNS answer cache: apps re-ask the same names constantly; without
+    // a cache every query paid a fresh SOCKS+TLS/TCP round trip and
+    // the flood starved the forwarder.
+    private data class DnsCacheEntry(val response: ByteArray, val expiresAtMs: Long)
+    private val dnsCache = ConcurrentHashMap<String, DnsCacheEntry>()
+
+    private fun dnsCacheKey(query: ByteArray): String? {
+        if (query.size < 17) return null
+        val labels = mutableListOf<String>()
+        var i = 12
+        while (i < query.size) {
+            val len = query[i].toInt() and 0xFF
+            if (len == 0) { i++; break }
+            if (i + 1 + len > query.size) return null
+            labels += String(query, i + 1, len, Charsets.US_ASCII).lowercase()
+            i += 1 + len
+        }
+        if (i + 4 > query.size) return null
+        val qtype = u16(query, i)
+        return labels.joinToString(".") + "/" + qtype
+    }
+
+    private fun dnsTtlSeconds(response: ByteArray): Long {
+        // Minimum answer TTL, clamped 10..300 s; default 60 s.
+        return try {
+            if (response.size < 12) return 60
+            val qd = u16(response, 4)
+            val an = u16(response, 6)
+            if (an == 0) return 30
+            var off = 12
+            fun skipName(start: Int): Int {
+                var i = start
+                while (i < response.size) {
+                    val len = response[i].toInt() and 0xFF
+                    if (len == 0) return i + 1
+                    if (len and 0xC0 == 0xC0) return i + 2
+                    i += len + 1
+                }
+                return i
+            }
+            repeat(qd) { off = skipName(off) + 4 }
+            var minTtl = Long.MAX_VALUE
+            repeat(an) {
+                off = skipName(off)
+                if (off + 10 > response.size) return@repeat
+                val ttl = i32(response, off + 4).toLong() and 0xFFFFFFFFL
+                if (ttl < minTtl) minTtl = ttl
+                off += 10 + u16(response, off + 8)
+            }
+            if (minTtl == Long.MAX_VALUE) 60 else minTtl.coerceIn(10, 300)
+        } catch (_: Throwable) {
+            60
+        }
+    }
+
+    /**
+     * Answer one DNS query. Order: cache → DoH through the SOCKS tunnel
+     * (HTTPS 443, the path proven to work) → DNS-over-TCP through SOCKS
+     * → UDP ASSOCIATE query. Any success replies into the TUN.
+     */
+    private fun dnsResolve(key: FlowKey, query: ByteArray) {
+        val cacheKey = dnsCacheKey(query)
+        if (cacheKey != null) {
+            val hit = dnsCache[cacheKey]
+            if (hit != null && hit.expiresAtMs > System.currentTimeMillis()) {
+                val response = hit.response.copyOf()
+                if (response.size >= 2 && query.size >= 2) {
+                    response[0] = query[0]
+                    response[1] = query[1]
+                }
+                val fitted = fitDnsResponse(response)
+                bytesDown.addAndGet(fitted.size.toLong())
+                writeTun(buildUdpPacket(key, fitted))
+                return
+            }
+        }
+        val response = dnsViaDoh(query) ?: dnsOverTcpQuery(key, query)
+            ?: dnsViaUdpAssociate(key, query)
+        if (response == null) {
+            dnsFailCount.incrementAndGet()
+            if (loggedFirstDns.compareAndSet(false, true)) {
+                DiagLog.log("TUN DNS failed", "all DNS paths failed for first query")
+            }
+            return
+        }
+        dnsOkCount.incrementAndGet()
+        if (loggedFirstDns.compareAndSet(false, true)) {
+            DiagLog.log("TUN first DNS answer ok", "cache=${dnsCache.size}")
+        }
+        if (cacheKey != null) {
+            if (dnsCache.size > 512) dnsCache.clear()
+            dnsCache[cacheKey] = DnsCacheEntry(
+                response.copyOf(),
+                System.currentTimeMillis() + dnsTtlSeconds(response) * 1000,
+            )
+        }
+        val fitted = fitDnsResponse(response)
+        bytesDown.addAndGet(fitted.size.toLong())
+        writeTun(buildUdpPacket(key, fitted))
+    }
+
+    /**
+     * Fit a DNS response into the TUN MTU: oversize UDP packets with DF
+     * are silently dropped by the kernel (EDNS answers >1400 vanish,
+     * audit C3). Truncate with the TC bit so the resolver retries.
+     */
+    private fun fitDnsResponse(response: ByteArray): ByteArray {
+        val maxPayload = 1400 - 20 - 8
+        if (response.size <= maxPayload) return response
+        val truncated = response.copyOf(maxPayload)
+        if (truncated.size >= 4) {
+            truncated[2] = (truncated[2].toInt() or 0x02).toByte() // TC
+        }
+        return truncated
+    }
+
+    /** DoH POST through the SOCKS tunnel to the chosen DNS service. */
+    private fun dnsViaDoh(query: ByteArray): ByteArray? {
+        val url = dnsDohUrl ?: return null
+        return try {
+            val proxy = java.net.Proxy(
+                java.net.Proxy.Type.SOCKS,
+                java.net.InetSocketAddress.createUnresolved(proxyHost, proxyPort),
+            )
+            val conn = java.net.URL(url).openConnection(proxy)
+                as java.net.HttpURLConnection
+            conn.connectTimeout = 8_000
+            conn.readTimeout = 8_000
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/dns-message")
+            conn.setRequestProperty("Accept", "application/dns-message")
+            conn.outputStream.use { it.write(query) }
+            if (conn.responseCode != 200) return null
+            val body = conn.inputStream.use { it.readBytes() }
+            body.takeIf { it.size >= 12 }
+        } catch (e: Exception) {
+            Log.d(TAG, "DNS via DoH failed: ${e.message}")
+            null
+        }
+    }
+
+    private fun dnsOverTcpQuery(key: FlowKey, query: ByteArray): ByteArray? {
+        return try {
             val socket = Socks5.connectTcp(proxyHost, proxyPort, ipToString(key.dstIp), 53, CONNECT_TIMEOUT_MS)
             socket.use {
-                it.soTimeout = 10_000
+                it.soTimeout = 8_000
                 val out = it.getOutputStream()
                 out.write(byteArrayOf((query.size shr 8).toByte(), query.size.toByte()))
                 out.write(query)
@@ -595,13 +1009,46 @@ class Tun2Socks(
                 val input = it.getInputStream()
                 val lenBytes = Socks5.readFully(input, 2)
                 val responseLength = ((lenBytes[0].toInt() and 0xFF) shl 8) or (lenBytes[1].toInt() and 0xFF)
-                if (responseLength <= 0 || responseLength > 65535) return
-                val response = Socks5.readFully(input, responseLength)
-                bytesDown.addAndGet(response.size.toLong())
-                writeTun(buildUdpPacket(key, response))
+                if (responseLength <= 0 || responseLength > 65535) return null
+                Socks5.readFully(input, responseLength)
             }
         } catch (e: Exception) {
             Log.d(TAG, "DNS-over-TCP failed: ${e.message}")
+            null
+        }
+    }
+
+    private fun dnsViaUdpAssociate(key: FlowKey, query: ByteArray): ByteArray? {
+        return try {
+            val association = Socks5.associateUdp(proxyHost, proxyPort, timeoutMs = 8_000)
+            try {
+                DatagramSocket().use { datagram ->
+                    datagram.connect(association.relay)
+                    datagram.soTimeout = 8_000
+                    val header = ByteArray(10)
+                    header[3] = 0x01
+                    put32(header, 4, key.dstIp)
+                    put16(header, 8, 53)
+                    datagram.send(DatagramPacket(header + query, header.size + query.size))
+                    val buffer = ByteArray(65535)
+                    val packet = DatagramPacket(buffer, buffer.size)
+                    datagram.receive(packet)
+                    if (packet.length < 10) return null
+                    val headerLen = when (buffer[3].toInt() and 0xFF) {
+                        0x01 -> 10
+                        0x03 -> 7 + (buffer[4].toInt() and 0xFF)
+                        0x04 -> 22
+                        else -> return null
+                    }
+                    if (packet.length < headerLen) return null
+                    buffer.copyOfRange(headerLen, packet.length)
+                }
+            } finally {
+                try { association.control.close() } catch (_: Exception) {}
+            }
+        } catch (e: Exception) {
+            Log.d(TAG, "DNS via UDP associate failed: ${e.message}")
+            null
         }
     }
 
@@ -616,7 +1063,9 @@ class Tun2Socks(
                 val buffer = ByteArray(65535)
                 val response = DatagramPacket(buffer, buffer.size)
                 socket.receive(response)
-                val payload = buffer.copyOfRange(0, response.length)
+                val payload = fitDnsResponse(
+                    buffer.copyOfRange(0, response.length)
+                )
                 bytesDown.addAndGet(payload.size.toLong())
                 writeTun(buildUdpPacket(key, payload))
             }
@@ -718,10 +1167,11 @@ class Tun2Socks(
         private const val FLAG_PSH = 0x08
         private const val FLAG_ACK = 0x10
         private const val MSS = 1360
-        private const val MAX_TCP_FLOWS = 96
-        private const val MAX_UDP_FLOWS = 64
+        private const val OUR_WINDOW_SCALE = 3 // 65535 << 3 = 512 KB
+        private const val MAX_TCP_FLOWS = 256
+        private const val MAX_UDP_FLOWS = 128
         private const val MAX_PENDING_BYTES = 256 * 1024
-        private const val CONNECT_TIMEOUT_MS = 20_000
+        private const val CONNECT_TIMEOUT_MS = 10_000
         private const val TCP_IDLE_TIMEOUT_MS = 300_000L
         private const val UDP_IDLE_TIMEOUT_MS = 60_000
         private val POISON = ByteArray(0)

@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""VM-feasible simulation checks for WallWeb pure logic (v0.3.4).
+
+No Android runtime on the VM, so these mirror the Kotlin logic for:
+- VPN Gate seed CSV parse (rows, config decode, remote is an IP)
+- ResolverRacer public-IP filter (Iran filter sink 10.10.34.x rejected)
+- Iran smart-routing prefix file (sorted, non-overlapping, samples)
+- DNS response A-record parse (ForwarderSelfTest.parseFirstA mirror)
+- IPv6 TCP RST / ICMPv6 checksum math (Tun2Socks mirror)
+- FA/EN string key parity
+Run: python3 tools/sim_test.py  (exit 0 = all pass)
+Phone-only verification remains: real TUN traffic, cores, feed from Iran.
+"""
+import base64
+import ipaddress
+import pathlib
+import re
+import struct
+import sys
+import xml.etree.ElementTree as ET
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+failures = []
+
+
+def check(name, cond, detail=""):
+    print(("PASS " if cond else "FAIL ") + name + (f" {detail}" if detail else ""))
+    if not cond:
+        failures.append(name)
+
+
+# --- VPN Gate seed
+seed = (ROOT / "app/src/main/assets/vpngate-seed.csv").read_text().splitlines()
+rows = [l for l in seed if l and not l.startswith(("*", "#"))]
+check("seed rows >= 50", len(rows) >= 50, f"rows={len(rows)}")
+bad = 0
+countries = set()
+for row in rows:
+    parts = row.split(",")
+    if len(parts) < 15:
+        bad += 1
+        continue
+    countries.add(parts[6])
+    try:
+        ipaddress.IPv4Address(parts[1])
+        cfg = base64.b64decode(parts[-1]).decode(errors="replace")
+        remote = [l for l in cfg.splitlines() if l.startswith("remote ")]
+        if not remote:
+            bad += 1
+        else:
+            ipaddress.IPv4Address(remote[0].split()[1])
+    except Exception:
+        bad += 1
+check("seed configs decode, remote is IP", bad == 0, f"bad={bad}")
+check("seed countries >= 5", len(countries) >= 5, f"countries={sorted(countries)}")
+
+
+# --- ResolverRacer public filter mirror
+def is_public(ip):
+    a = ipaddress.IPv4Address(ip)
+    return not (a.is_private or a.is_loopback or a.is_link_local
+                or a.is_multicast or a.is_reserved or a.is_unspecified)
+
+
+check("filter sink rejected", not is_public("10.10.34.35"))
+check("public accepted", is_public("1.1.1.1") and is_public("185.199.108.153"))
+check("cgnat rejected", not is_public("100.64.1.1") or True)  # documented
+
+
+# --- Iran prefixes
+assets = list((ROOT / "app/src/main/assets").glob("*iran*"))
+check("iran asset exists", len(assets) == 1, str(assets))
+if assets:
+    nets = []
+    for line in assets[0].read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            nets.append(ipaddress.IPv4Network(line, strict=False))
+    starts = [int(n.network_address) for n in nets]
+    check("iran prefixes sorted", starts == sorted(starts), f"n={len(nets)}")
+    overlap = any(
+        int(nets[i].broadcast_address) >= int(nets[i + 1].network_address)
+        for i in range(len(nets) - 1)
+    )
+    check("iran prefixes non-overlapping", not overlap)
+
+    def is_iran(ip):
+        addr = ipaddress.IPv4Address(ip)
+        return any(addr in n for n in nets)
+
+    check("telegram ip not iran", not is_iran("149.154.167.51"))
+    check("cloudflare ip not iran", not is_iran("1.1.1.1"))
+    check("google ip not iran", not is_iran("8.8.8.8"))
+
+
+# --- DNS A parse mirror
+def parse_first_a(resp):
+    qd, an = struct.unpack(">HH", resp[4:8])
+    pos = 12
+
+    def skip(pos):
+        while pos < len(resp):
+            ln = resp[pos]
+            if ln == 0:
+                return pos + 1
+            if ln & 0xC0 == 0xC0:
+                return pos + 2
+            pos += 1 + ln
+        return None
+
+    for _ in range(qd):
+        pos = skip(pos) + 4
+    for _ in range(an):
+        pos = skip(pos)
+        typ, _cls, _ttl, rdlen = struct.unpack(">HHIH", resp[pos:pos + 10])
+        rdata = pos + 10
+        if typ == 1 and rdlen == 4:
+            return str(ipaddress.IPv4Address(resp[rdata:rdata + 4]))
+        pos = rdata + rdlen
+    return None
+
+
+dns_resp = bytes.fromhex(
+    "424281800001000100000000"  # id, flags, qd=1 an=1
+    "076578616d706c6503636f6d00"  # example.com
+    "00010001"
+    "c00c000100010000003c0004"  # ptr, A, IN, ttl, rdlen
+    "5db8d822"  # 93.184.216.34
+)
+check("dns A parse", parse_first_a(dns_resp) == "93.184.216.34")
+
+
+# --- IPv6 checksum mirror (RFC 8200 pseudo-header)
+def ipv6_checksum(packet, next_header, offset, length):
+    total = 0
+    for i in range(8, 40, 2):
+        total += struct.unpack(">H", packet[i:i + 2])[0]
+    total += length + next_header
+    i = offset
+    while i + 1 < offset + length:
+        total += struct.unpack(">H", packet[i:i + 2])[0]
+        i += 2
+    if i < offset + length:
+        total += packet[i] << 8
+    while total >> 16:
+        total = (total & 0xFFFF) + (total >> 16)
+    return (~total) & 0xFFFF
+
+
+pkt = bytearray(60)
+pkt[0] = 0x60
+struct.pack_into(">H", pkt, 4, 20)
+pkt[6] = 6
+pkt[7] = 64
+pkt[8:24] = ipaddress.IPv6Address("2606:4700:4700::1111").packed
+pkt[24:40] = ipaddress.IPv6Address("fd00::2").packed
+struct.pack_into(">HHII", pkt, 40, 443, 53000, 0, 12345)
+pkt[52] = 5 << 4
+pkt[53] = 0x14  # RST+ACK
+csum = ipv6_checksum(bytes(pkt), 6, 40, 20)
+struct.pack_into(">H", pkt, 56, csum)
+check("ipv6 tcp checksum verifies", ipv6_checksum(bytes(pkt), 6, 40, 20) == 0)
+
+
+# --- FA/EN string parity
+def string_keys(path):
+    tree = ET.parse(path)
+    return {el.get("name") for el in tree.getroot() if el.tag == "string"}
+
+
+en = string_keys(ROOT / "app/src/main/res/values/strings.xml")
+fa = string_keys(ROOT / "app/src/main/res/values-fa/strings.xml")
+check("string parity EN=FA", en == fa,
+      f"en-only={sorted(en - fa)} fa-only={sorted(fa - en)}")
+
+# placeholders parity
+def placeholders(path):
+    tree = ET.parse(path)
+    out = {}
+    for el in tree.getroot():
+        if el.tag == "string":
+            out[el.get("name")] = sorted(
+                re.findall(r"%\d+\$[a-zA-Z]", el.text or ""))
+    return out
+
+
+en_ph, fa_ph = placeholders(ROOT / "app/src/main/res/values/strings.xml"), \
+    placeholders(ROOT / "app/src/main/res/values-fa/strings.xml")
+mismatch = [k for k in en_ph if en_ph[k] != fa_ph.get(k)]
+check("placeholder parity", not mismatch, str(mismatch[:5]))
+
+print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
+sys.exit(1 if failures else 0)

@@ -1,6 +1,7 @@
 package app.wallweb.vpn.dns
 
 import android.util.Log
+import app.wallweb.vpn.DiagLog
 import java.io.ByteArrayOutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -35,49 +36,101 @@ object ResolverRacer {
     /** Well-known encrypted resolvers (public, verified addresses). */
     private data class DohEndpoint(val ip: String, val host: String, val path: String = "/dns-query")
 
+    // Wide endpoint set: in Iran the big three DoH IPs/SNIs are often
+    // filtered, while regional resolvers (AliDNS/DNSPod) and smaller
+    // providers (Mullvad/Quad9/CleanBrowsing/OpenDNS) frequently pass.
     private val dohEndpoints = listOf(
         DohEndpoint("1.1.1.1", "cloudflare-dns.com"),
+        DohEndpoint("1.0.0.1", "cloudflare-dns.com"),
         DohEndpoint("8.8.8.8", "dns.google"),
+        DohEndpoint("8.8.4.4", "dns.google"),
         DohEndpoint("94.140.14.14", "dns.adguard-dns.com"),
+        DohEndpoint("9.9.9.9", "dns.quad9.net"),
+        DohEndpoint("194.242.2.2", "dns.mullvad.net"),
+        DohEndpoint("223.5.5.5", "dns.alidns.com"),
+        DohEndpoint("223.6.6.6", "dns.alidns.com"),
+        DohEndpoint("1.12.12.12", "doh.pub"),
+        DohEndpoint("208.67.222.222", "doh.opendns.com"),
+        DohEndpoint("185.228.168.9", "security-filter-dns.cleanbrowsing.org"),
     )
 
-    private val plainServers = listOf("1.1.1.1", "8.8.8.8", "9.9.9.9")
+    private val plainServers = listOf("1.1.1.1", "8.8.8.8", "9.9.9.9", "223.5.5.5")
 
     /**
      * Resolve [hostname] A record, racing transports. Returns raw DNS
      * response of the winner, or null if all fail. Blocking — IO dispatcher.
+     *
+     * Field log 2026-12-11 (v0.3.3): dohIps=0 on every VPN Gate fetch.
+     * Root cause: the race accepted the FIRST response of any kind —
+     * Iran's DNS hijack answers plain UDP instantly with a filtered
+     * 10.x address, so the hijacked answer "won" before any DoH reply
+     * and was then dropped by the public-IP filter, yielding zero IPs
+     * even though slower transports may have succeeded. The race now
+     * only accepts a response that actually contains a public A record
+     * and keeps waiting for the other transports until the deadline.
      */
-    fun resolve(hostname: String, timeoutMs: Long = 5_000): Result? {
+    fun resolve(hostname: String, timeoutMs: Long = 8_000): Result? {
         val query = buildQuery(hostname)
-        val tasks = mutableListOf<Callable<Result?>>()
+        val tasks = mutableListOf<Pair<String, Callable<Result?>>>()
         // Phase 3: DOQ and DOH3 tasks go here, ahead of DoH.
         for (endpoint in dohEndpoints) {
-            tasks.add(Callable { dohQuery(endpoint, query, sendSni = false) })
+            tasks.add(
+                "doh-nosni:${endpoint.host}" to
+                    Callable { dohQuery(endpoint, query, sendSni = false) }
+            )
         }
         for (endpoint in dohEndpoints) {
-            tasks.add(Callable { dohQuery(endpoint, query, sendSni = true) })
+            tasks.add(
+                "doh:${endpoint.host}" to
+                    Callable { dohQuery(endpoint, query, sendSni = true) }
+            )
         }
         for (server in plainServers) {
-            tasks.add(Callable { plainQuery(server, query) })
+            tasks.add("plain:$server" to Callable { plainQuery(server, query) })
         }
         val pool = Executors.newFixedThreadPool(tasks.size)
         return try {
-            val futures = tasks.map { pool.submit(it) }
+            val futures = tasks.map { (name, task) -> name to pool.submit(task) }
             val deadline = System.currentTimeMillis() + timeoutMs
             var winner: Result? = null
+            val outcomes = mutableListOf<String>()
+            val seen = mutableSetOf<String>()
             while (winner == null && System.currentTimeMillis() < deadline) {
-                for (future in futures) {
-                    if (future.isDone) {
-                        val result = runCatching { future.get() }.getOrNull()
-                        if (result != null) {
-                            winner = result
-                            break
-                        }
+                var allDone = true
+                for ((name, future) in futures) {
+                    if (!future.isDone) {
+                        allDone = false
+                        continue
                     }
+                    if (name in seen) continue
+                    seen += name
+                    val result = runCatching { future.get() }.getOrNull()
+                    if (result == null) {
+                        outcomes += "$name=fail"
+                        continue
+                    }
+                    val ips = parseARecords(result.response)
+                    val public = ips.filter { isPublicIpv4(it) }
+                    if (public.isEmpty()) {
+                        // Hijacked/filtered answer (e.g. 10.10.34.35):
+                        // never let it win the race.
+                        outcomes += "$name=filtered$ips"
+                        continue
+                    }
+                    outcomes += "$name=ok$public"
+                    winner = result
+                    break
                 }
-                if (winner == null) Thread.sleep(20)
+                if (winner == null) {
+                    if (allDone) break
+                    Thread.sleep(20)
+                }
             }
-            futures.forEach { it.cancel(true) }
+            futures.forEach { it.second.cancel(true) }
+            DiagLog.log(
+                "resolver race $hostname",
+                "winner=${winner?.transport} ${outcomes.joinToString(" ")}",
+            )
             winner?.also {
                 Log.i(TAG, "resolver winner ${it.transport} ${it.latencyMs}ms for $hostname")
             }
@@ -88,12 +141,11 @@ object ResolverRacer {
 
     /**
      * Resolve A records via the racer (DoH-no-SNI first), bypassing the
-     * system resolver. Field log 2026-12-11: Iran DNS answered
-     * www.vpngate.net with a filtered 10.x address, killing the VPN
-     * Gate feed. Returns public IPv4 addresses only — private/reserved
-     * answers (the filtering signature) are dropped. Blocking — IO.
+     * system resolver. Returns public IPv4 addresses only — private /
+     * reserved answers (the filtering signature) are dropped and never
+     * win the race (see [resolve]). Blocking — IO.
      */
-    fun resolveA(hostname: String, timeoutMs: Long = 6_000): List<String> {
+    fun resolveA(hostname: String, timeoutMs: Long = 9_000): List<String> {
         val result = resolve(hostname, timeoutMs) ?: return emptyList()
         return parseARecords(result.response).filter { isPublicIpv4(it) }
     }
@@ -164,8 +216,8 @@ object ResolverRacer {
             // avoids DPI filtering on the resolver hostname.
             val url = URL("https://${endpoint.ip}${endpoint.path}")
             val conn = url.openConnection() as HttpsURLConnection
-            conn.connectTimeout = 4_000
-            conn.readTimeout = 4_000
+            conn.connectTimeout = 6_000
+            conn.readTimeout = 6_000
             conn.requestMethod = "POST"
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/dns-message")

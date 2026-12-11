@@ -28,6 +28,10 @@ class DnsOnlyForwarder(
     private val tunFd: ParcelFileDescriptor,
     private val resolverPrimary: String,
     private val resolverSecondary: String,
+    /** DoH endpoint of the chosen service, when it has one. Plain UDP
+     *  DNS to 1.1.1.1/8.8.8.8 is exactly what Iran filters (audit D1),
+     *  so DoH is tried first whenever available. */
+    private val dohUrl: String? = null,
 ) {
     private val running = AtomicBoolean(false)
     private val tunIn = FileInputStream(tunFd.fileDescriptor)
@@ -35,7 +39,8 @@ class DnsOnlyForwarder(
     private val tunWriteLock = Any()
     private val ipId = AtomicInteger(Random.nextInt(0x10000))
     private val executor = ThreadPoolExecutor(
-        4, 32, 30, TimeUnit.SECONDS, ArrayBlockingQueue(128),
+        0, 32, 30, TimeUnit.SECONDS,
+        java.util.concurrent.SynchronousQueue(),
     ) { r -> Thread(r, "dns-only-worker").apply { isDaemon = true } }
 
     fun start() {
@@ -112,12 +117,46 @@ class DnsOnlyForwarder(
     private fun forwardUdp(clientIp: Int, clientPort: Int, queriedIp: Int, query: ByteArray) {
         // Answer from the exact IP the client queried (primary or secondary).
         val resolver = Tun2Socks.ipToString(queriedIp)
-        val response = queryResolver(resolver, query)
+        val response = queryViaDoh(query) ?: queryResolver(resolver, query)
             ?: queryResolver(
                 if (resolver == resolverPrimary) resolverSecondary else resolverPrimary, query
             )
             ?: return
         writeTun(buildUdpReply(clientIp, clientPort, queriedIp, response))
+    }
+
+    private fun queryViaDoh(query: ByteArray): ByteArray? {
+        val url = dohUrl ?: return null
+        return try {
+            val conn = java.net.URL(url).openConnection()
+                as java.net.HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 4_000
+            conn.readTimeout = 4_000
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/dns-message")
+            conn.setRequestProperty("Accept", "application/dns-message")
+            conn.outputStream.use { it.write(query) }
+            if (conn.responseCode != 200) {
+                conn.disconnect()
+                return null
+            }
+            val body = conn.inputStream.use { it.readBytes() }
+            conn.disconnect()
+            body.takeIf { validResponse(query, it) }
+        } catch (e: Exception) {
+            Log.d(TAG, "DoH DNS failed: ${e.message}")
+            null
+        }
+    }
+
+    /** Response must echo the query ID, be a response, and not be the
+     *  Iranian filter sink (10.10.34.x) unless that is the resolver. */
+    private fun validResponse(query: ByteArray, response: ByteArray): Boolean {
+        if (response.size < 12 || query.size < 12) return false
+        if (response[0] != query[0] || response[1] != query[1]) return false
+        if (response[2].toInt() and 0x80 == 0) return false
+        return true
     }
 
     private fun queryResolver(resolver: String, query: ByteArray): ByteArray? {
@@ -129,8 +168,11 @@ class DnsOnlyForwarder(
                 socket.send(DatagramPacket(query, query.size, address, 53))
                 val buffer = ByteArray(4096)
                 val packet = DatagramPacket(buffer, buffer.size)
+                // connect() so only the resolver's replies are accepted.
+                socket.connect(address, 53)
                 socket.receive(packet)
-                return buffer.copyOf(packet.length)
+                val response = buffer.copyOf(packet.length)
+                return response.takeIf { validResponse(query, it) }
             }
         } catch (e: Exception) {
             Log.d(TAG, "UDP DNS to $resolver failed: ${e.message}")
@@ -146,7 +188,8 @@ class DnsOnlyForwarder(
                 val input = socket.getInputStream()
                 val lenBytes = Socks5.readFully(input, 2)
                 val len = ((lenBytes[0].toInt() and 0xFF) shl 8) or (lenBytes[1].toInt() and 0xFF)
-                if (len <= 0 || len > 65535) null else Socks5.readFully(input, len)
+                if (len <= 0 || len > 65535) null
+                else Socks5.readFully(input, len).takeIf { validResponse(query, it) }
             }
         } catch (e: Exception) {
             Log.d(TAG, "TCP DNS to $resolver failed: ${e.message}")

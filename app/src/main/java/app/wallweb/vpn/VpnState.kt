@@ -71,6 +71,7 @@ object VpnState {
                 attemptMethodRes = null, attemptIndex = 0, attemptTotal = 0,
                 exitCountry = null, dnsOnly = false, dnsServiceName = null,
                 awaitingChoice = false, torBootstrapPct = null,
+                noticeRes = null, probeResults = emptyList(),
             )
         }
     }

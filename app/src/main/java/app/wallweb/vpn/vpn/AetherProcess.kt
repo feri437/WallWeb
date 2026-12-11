@@ -3,6 +3,7 @@ package app.wallweb.vpn.vpn
 import android.content.Context
 import android.util.Log
 import app.wallweb.vpn.Config
+import app.wallweb.vpn.DiagLog
 import app.wallweb.vpn.CrashLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -160,19 +161,47 @@ class AetherProcess(private val context: Context) {
         }
     }
 
+    /** Capture the current process now, stop it on a daemon thread.
+     *  Safe against an immediate reconnect starting a new core. */
+    fun stopAsync() {
+        snapshotLastConn()
+        val current = process ?: return
+        process = null
+        Thread({ stopProcess(current) }, "aether-stop")
+            .apply { isDaemon = true }.start()
+    }
+
     fun stop() {
         snapshotLastConn()
         val current = process ?: return
         process = null
+        stopProcess(current)
+    }
+
+    private fun stopProcess(current: Process) {
         try {
             current.destroy()
-            // Give it a moment to release the SOCKS port, then force.
-            Thread.sleep(300)
-            if (runCatching { current.exitValue() }.isFailure) {
+            // Wait for actual exit so the next core can bind the SOCKS
+            // port (audit M3: no waitFor -> bind failure counted as a
+            // route failure).
+            if (!current.waitFor(800, java.util.concurrent.TimeUnit.MILLISECONDS)) {
                 current.destroyForcibly()
+                current.waitFor(800, java.util.concurrent.TimeUnit.MILLISECONDS)
             }
         } catch (t: Throwable) {
             Log.w(TAG, "error stopping Aether", t)
+        }
+    }
+
+    /** Drop cached last-connection gateways (after a failed scan, the
+     *  cached gateway is likely the one that just failed). */
+    fun invalidateLastConnCache() {
+        try {
+            identityDir().listFiles { f ->
+                f.name.startsWith("lastconn") || f.name == "aether-lastconn.toml"
+            }?.forEach { it.delete() }
+            DiagLog.log("aether lastconn cache invalidated")
+        } catch (_: Throwable) {
         }
     }
 

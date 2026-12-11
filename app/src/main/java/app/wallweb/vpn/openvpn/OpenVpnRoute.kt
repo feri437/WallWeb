@@ -29,6 +29,9 @@ class OpenVpnRoute(
 ) {
     private var engine: OpenVpnEngine? = null
     private var thread: Thread? = null
+    // Session generation: stale threads/events from a previous session
+    // must not corrupt the new session's state (audit V5).
+    private val generation = java.util.concurrent.atomic.AtomicInteger(0)
     private val connectedLatch = AtomicReference<CountDownLatch?>(null)
     private val everConnected = AtomicBoolean(false)
 
@@ -55,6 +58,7 @@ class OpenVpnRoute(
      */
     fun connect(server: VpnGateServer, timeoutMs: Long): Boolean {
         stop(waitMs = 3_000)
+        val gen = generation.incrementAndGet()
         this.server = server
         isConnected = false
         everConnected.set(false)
@@ -69,6 +73,7 @@ class OpenVpnRoute(
                 listOf("1.1.1.1", "8.8.8.8")
             },
             onEvent = { name, info, error, fatal ->
+                if (gen == generation.get()) {
                 lastEvent = name
                 DiagLog.log(
                     "openvpn event $name",
@@ -86,6 +91,7 @@ class OpenVpnRoute(
                         latch.countDown()
                     }
                     else -> if (fatal) latch.countDown()
+                }
                 }
             },
             onLog = { text ->
@@ -118,8 +124,10 @@ class OpenVpnRoute(
                 error = "EXCEPTION: $t"
                 Log.e(TAG, "openvpn connect threw", t)
             } finally {
-                isConnected = false
-                connectedLatch.get()?.countDown()
+                if (gen == generation.get()) {
+                    isConnected = false
+                    connectedLatch.get()?.countDown()
+                }
                 DiagLog.log(
                     "openvpn connect returned",
                     "server=${server.hostName} error=${error ?: "clean"}",
@@ -142,10 +150,16 @@ class OpenVpnRoute(
      * main thread use waitMs = 0; the daemon thread cleans up async.
      */
     fun stop(waitMs: Long = 0) {
+        generation.incrementAndGet()
         val currentEngine = engine
         val currentThread = thread
-        engine = null
-        thread = null
+        if (waitMs > 0) {
+            engine = null
+            thread = null
+        }
+        // waitMs == 0 (main thread): keep references so a following
+        // connect()'s stop(3_000) can still join this thread instead
+        // of running two cores concurrently.
         isConnected = false
         try { currentEngine?.stop() } catch (_: Throwable) {}
         if (waitMs > 0 && currentThread != null && currentThread !== Thread.currentThread()) {

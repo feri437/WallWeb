@@ -94,16 +94,21 @@ object DnsPing {
                 socket.soTimeout = timeoutMs
                 val address = InetAddress.getByName(serverIp)
                 val started = System.currentTimeMillis()
+                socket.connect(address, 53)
                 socket.send(DatagramPacket(query, query.size, address, 53))
                 val buffer = ByteArray(512)
                 val response = DatagramPacket(buffer, buffer.size)
                 socket.receive(response)
-                // Transaction ID must match.
-                if (response.length >= 2 &&
-                    buffer[0] == query[0] && buffer[1] == query[1]
-                ) {
-                    System.currentTimeMillis() - started
-                } else null
+                // Must be a real answer: txid match, QR set, rcode 0,
+                // at least one answer — a filtered/SERVFAIL/spoofed
+                // reply must not win auto-pick (audit).
+                val valid = response.length >= 12 &&
+                    buffer[0] == query[0] && buffer[1] == query[1] &&
+                    (buffer[2].toInt() and 0x80) != 0 &&
+                    (buffer[3].toInt() and 0x0F) == 0 &&
+                    (((buffer[6].toInt() and 0xFF) shl 8) or
+                        (buffer[7].toInt() and 0xFF)) > 0
+                if (valid) System.currentTimeMillis() - started else null
             }
         } catch (e: Exception) {
             null

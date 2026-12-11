@@ -224,3 +224,83 @@ code 9, minSdk 29, targetSdk 35, debug-signed, 38,433,580 B,
 MD5 `dcd6304083903a29c8f0506b8c5eddcc`. Badging + native libs +
 assets/geoip verified in APK. Not yet device-verified: Tor bootstrap
 with GeoIP + SE exit, DoH feed fetch from Iran, real-ping values.
+
+## v0.3.4 — full audit + fix pass (Farham, 2026-12-11 22:00)
+
+Field facts (v0.3.3): Tor obfs4 connected (100%, ping 448 ms), MASQUE
+h2 151 ms, WireGuard 142 ms selected, TUN established, ping 145–186 ms
+shown — but «هیچی کار نکرد روش تلگرام و اینا»: no app traffic through
+the tunnel. VPN Gate feed `dohIps=0` every fetch, HTTPS to filtered
+10.10.34.35 timed out, HTTP fallback died on cleartext policy. MASQUE
+h3 turbo scan failed 45 s + 30 s while h2 connected in ~9 s.
+
+### Root causes + fixes
+
+1. **Connected but no traffic** (compounding forwarder weaknesses):
+   - Executor `core=8, max=64, queue=256` only ever ran 8 tasks;
+     post-TUN SYN/DNS flood starved apps. Now separate SynchronousQueue
+     pools (TCP-connect 96, DNS 48, UDP-open 32), rejection removes the
+     flow + RST, connect timeout 20 s → 10 s.
+   - App DNS was DNS-over-TCP to resolver:53 through WARP SOCKS —
+     unreliable; dead DNS = every app offline while probes pass. Now:
+     cache (TTL-clamped, ID rewritten) → DoH through the tunnel to the
+     chosen service → DNS-over-TCP → UDP ASSOCIATE. Oversize DNS
+     answers truncated with TC bit instead of vanishing past MTU.
+   - No IPv6 in TUN: apps tried IPv6 outside the VPN first. TUN now
+     routes `::/0` (fd00::2) and Tun2Socks rejects fast (TCP RST /
+     ICMPv6 port-unreachable) so apps fall back to IPv4 immediately.
+   - UDP payloads dropped while ASSOCIATE was opening; now queued
+     (32/flow) and flushed. TCP flow control: client window tracked
+     (window-scale parsed/offered), unacked segments kept, dup-ACK
+     retransmit — bursts no longer stall permanently.
+   - **ForwarderSelfTest**: after connect + in diagnostics, synthetic
+     DNS + TCP/HTTP raw IP packets through a throwaway Tun2Socks on a
+     socketpair against the real core — proof apps can browse, not
+     just SOCKS. Failure after one retry shows a plain error notice.
+2. **VPN Gate feed `dohIps=0`**: ResolverRacer accepted Iran's instant
+   plain-UDP DNS injection (10.10.34.35), then filtered it as
+   non-public and returned empty before DoH could win. Race now only
+   accepts responses with a public A record; filtered answers logged
+   and racing continues; more DoH endpoints; per-transport DiagLog.
+   Feed ladder adds HTTPS via running-tunnel SOCKS (Aether/Tor/ByeDPI),
+   bare-domain attempts, cleartext HTTP allowed only for vpngate.net
+   (networkSecurityConfig), fetch lock + 50 s deadline + atomic cache,
+   and a bundled seed snapshot (top 60 servers, 2026-12-11) so the
+   list + OpenVPN work on first run even if every fetch fails.
+3. **h3 kept failing first**: probe successes for h2/WG were never
+   recorded for learning, failure penalty 160 was trivial, untried
+   scored 10000. Now every probe success is recorded, penalty 500
+   decaying, unknown = 600, ping capped. h3 first attempt gets 4/5 of
+   budget (≥60 s, past the scan's own 45 s deadline); retry only on
+   fast failure, with lastconn gateway cache invalidated.
+4. **Audit fixes**: ByeDPI now monitored + failover (was "connected
+   forever"); OpenVPN session generation token (stale thread/events
+   can't corrupt a new session); config decode cached (sort comparator
+   no longer re-decodes); Aether/ByeDPI stop waits for exit (port
+   rebind); teardown core stops off main thread, capture-safe vs
+   reconnect; Tor stall-abort includes 0% (2× window), bridge lines
+   validated against torrc injection, GeoIP exact-size check;
+   DNS-only mode forwards via DoH first with response validation
+   (plain UDP to 1.1.1.1 is the filtered path) + pool fix.
+
+### Verification
+
+- `tools/sim_test.py` ALL PASS: seed CSV parse/configs/remote-IP,
+  public-IP filter, Iran prefixes sorted/non-overlapping + samples,
+  DNS A parse, IPv6 checksum, FA/EN string + placeholder parity.
+- Build + APK badging/native libs/assets verified (below).
+- Phone-only (Farham): real TUN traffic (Telegram/site/Iranian site),
+  VPN Gate list + OpenVPN connect from Iran, Tor still connects,
+  h3/h2/WG order after learning, diagnostics forwarder step PASS.
+
+APK: `dist/WallWeb.apk` = `dist/wallweb-v0.3.4-debug.apk`, v0.3.4
+code 10, minSdk 29, targetSdk 35, debug-signed, 38,980,753 B,
+MD5 `5f4112e140577e13dedc3187193081e8`. Badging + native libs
+(arm64 aether/byedpi/tor/gojni/wallwebovpn; armv7/x86_64
+byedpi/wallwebovpn) + assets/geoip + assets/vpngate-seed.csv verified
+in APK; sim_test ALL PASS. Known open items: per-SSID learning needs
+a Wi-Fi/location permission decision (SSID redacted on Android 10+
+without it — Wi-Fi networks currently share one learning bucket);
+update checker still points at placeholder repo `farham4371/wallweb`
+until Farham approves creating it; Psiphon still blocked on sponsor
+permission; MS-SSTP not done.

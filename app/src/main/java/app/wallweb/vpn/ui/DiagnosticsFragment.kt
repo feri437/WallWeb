@@ -63,6 +63,7 @@ class DiagnosticsFragment : Fragment() {
                     Diagnostics.run(requireContext()) { step ->
                         // Steps arrive from IO; hop to main for UI.
                         activity?.runOnUiThread {
+                            if (!isAdded) return@runOnUiThread
                             val row = rows.getOrPut(step.titleRes) {
                                 buildStepRow(stepsContainer, step).also {
                                     stepsContainer.addView(it)
@@ -75,6 +76,7 @@ class DiagnosticsFragment : Fragment() {
                     CrashLog.record("diagnostics run", t)
                 } finally {
                     activity?.runOnUiThread {
+                        if (!isAdded) return@runOnUiThread
                         runButton.isEnabled = true
                         runButton.setText(R.string.diag_run_again)
                         refreshLog()

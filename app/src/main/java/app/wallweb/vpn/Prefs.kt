@@ -117,6 +117,32 @@ object Prefs {
         saveFailures(all)
     }
 
+    /**
+     * Record a probe success for learning WITHOUT changing the
+     * remembered best. Field log: ask-after-test probe wins for
+     * h2/wg were never recorded (only the final winner was), so the
+     * learner kept ranking failing h3 first.
+     */
+    fun recordProbeSuccess(
+        networkKey: String,
+        networkLabel: String,
+        candidateId: String,
+        locationId: String,
+        pingMs: Long,
+        connectDurationMs: Long,
+    ) {
+        val now = System.currentTimeMillis()
+        val record = ConnectionRecord(
+            networkKey, networkLabel, candidateId, locationId,
+            pingMs.coerceAtLeast(1), connectDurationMs.coerceAtLeast(0),
+            now, NetworkIdentity.timeBucket(now),
+        )
+        val all = (connectionHistory() + record)
+            .filter { now - it.atMs <= HISTORY_RETENTION_MS }
+            .takeLast(MAX_HISTORY)
+        saveHistory(all)
+    }
+
     fun connectionHistory(): List<ConnectionRecord> {
         val raw = prefs.getString(KEY_HISTORY, null) ?: return emptyList()
         return try {
@@ -213,7 +239,7 @@ object Prefs {
                 var w = exp(-ageDays / 7.0)
                 if (r.timeBucket == bucket) w *= 1.8
                 if (locationId != null && r.locationId == locationId) w *= 1.3
-                val ping = r.pingMs.coerceIn(1, 5_000).toDouble()
+                val ping = r.pingMs.coerceIn(1, 2_000).toDouble()
                 val durationPenalty = (r.connectDurationMs / 40.0).coerceAtMost(300.0)
                 weighted += w * (ping + durationPenalty)
                 weightSum += w
@@ -224,7 +250,7 @@ object Prefs {
         // while; the penalty decays as failures age out of the window.
         for (f in failures) {
             val ageHours = (now - f.atMs) / 3_600_000.0
-            score += 160.0 * exp(-ageHours / 6.0)
+            score += 500.0 * exp(-ageHours / 6.0)
         }
         return score
     }
@@ -319,7 +345,9 @@ object Prefs {
     private const val MAX_HISTORY = 200
     private const val HISTORY_RETENTION_MS = 30L * 24 * 60 * 60 * 1000
     private const val FAILURE_PENALTY_WINDOW_MS = 24L * 60 * 60 * 1000
-    private const val UNKNOWN_SCORE = 10_000.0
+    // Untried methods rank ahead of known-bad ones (field log: h3 kept
+    // going first at score ~4000 because untried h2/wg scored 10000).
+    private const val UNKNOWN_SCORE = 600.0
 
     // ------------------------------------------------- DNS services
 

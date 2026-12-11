@@ -40,9 +40,13 @@ class MainActivity : AppCompatActivity() {
         show(DiagnosticsFragment())
     }
 
-    /** Back from troubleshooting to Settings. */
+    /** Back from troubleshooting to Settings. Direct show(): the nav
+     *  item is already selected, so selectedItemId would only fire
+     *  reselected and do nothing (audit UI-1). */
     fun openSettings() {
-        findViewById<BottomNavigationView>(R.id.bottom_nav).selectedItemId = R.id.nav_settings
+        findViewById<BottomNavigationView>(R.id.bottom_nav).selectedItemId =
+            R.id.nav_settings
+        show(SettingsFragment())
     }
 
     private fun show(fragment: Fragment) {

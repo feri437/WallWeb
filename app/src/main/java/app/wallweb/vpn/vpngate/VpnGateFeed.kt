@@ -3,10 +3,13 @@ package app.wallweb.vpn.vpngate
 import android.content.Context
 import android.util.Base64
 import android.util.Log
+import app.wallweb.vpn.Config
 import app.wallweb.vpn.DiagLog
 import app.wallweb.vpn.dns.ResolverRacer
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SNIHostName
@@ -38,18 +41,21 @@ data class VpnGateServer(
     val operator: String,
     val configBase64: String,
 ) {
-    /** Decoded .ovpn profile text. */
-    val configText: String
-        get() = try {
+    /** Decoded .ovpn profile text (decoded once, cached — the sort
+     *  comparator must not re-decode every config per comparison). */
+    val configText: String by lazy {
+        try {
             String(Base64.decode(configBase64, Base64.DEFAULT), Charsets.UTF_8)
         } catch (e: Exception) {
             ""
         }
+    }
 
-    val usesUdp: Boolean
-        get() = configText.lineSequence().any {
+    val usesUdp: Boolean by lazy {
+        configText.lineSequence().any {
             it.trim().startsWith("proto udp", ignoreCase = true)
         }
+    }
 }
 
 data class VpnGateCountry(
@@ -117,7 +123,15 @@ object VpnGateFeed {
      *    still verified by the OpenVPN handshake itself).
      * Throws only when every strategy fails.
      */
-    fun fetch(context: Context): List<VpnGateServer> {
+    private val fetchLock = Any()
+
+    fun fetch(context: Context): List<VpnGateServer> =
+        // Serialize fetches (UI + service + diagnostics) so cache
+        // writes never race; bounded by an overall deadline below.
+        synchronized(fetchLock) { fetchLocked(context) }
+
+    private fun fetchLocked(context: Context): List<VpnGateServer> {
+        val deadline = System.currentTimeMillis() + 50_000
         var lastError: Throwable? = null
         val ips = try {
             ResolverRacer.resolveA(FEED_HOST)
@@ -130,18 +144,39 @@ object VpnGateFeed {
         for (ip in ips.take(3)) {
             attempts += "https-ip" to { fetchByIp(ip, https = true) }
         }
+        // Through an already-running tunnel (Aether/Tor/ByeDPI SOCKS):
+        // when the user is connected, the feed fetch rides the tunnel
+        // and Iran DNS filtering of vpngate.net is irrelevant. Java
+        // SOCKS sends the hostname to the proxy (socks5h semantics).
+        for (port in listOf(
+            Config.AETHER_SOCKS_PORT, Config.TOR_SOCKS_PORT, Config.BYEDPI_SOCKS_PORT,
+        )) {
+            attempts += "https-socks:$port" to { fetchViaSocks(port) }
+        }
         attempts += "https" to { fetchPlain("https://$FEED_HOST$FEED_PATH") }
+        attempts += "https-bare" to { fetchPlain("https://vpngate.net$FEED_PATH") }
         for (ip in ips.take(2)) {
             attempts += "http-ip" to { fetchByIp(ip, https = false) }
         }
         attempts += "http" to { fetchPlain("http://$FEED_HOST$FEED_PATH") }
+        attempts += "http-bare" to { fetchPlain("http://vpngate.net$FEED_PATH") }
         for ((name, attempt) in attempts) {
+            if (System.currentTimeMillis() > deadline) {
+                DiagLog.log("vpngate feed deadline", "skipping remaining attempts")
+                break
+            }
             try {
                 val text = attempt()
                 val servers = parse(text)
                 if (servers.isNotEmpty()) {
                     try {
-                        File(context.filesDir, CACHE_FILE).writeText(text)
+                        // Atomic cache write: tmp + rename.
+                        val tmp = File(context.filesDir, "$CACHE_FILE.tmp")
+                        tmp.writeText(text)
+                        if (!tmp.renameTo(File(context.filesDir, CACHE_FILE))) {
+                            File(context.filesDir, CACHE_FILE).writeText(text)
+                            tmp.delete()
+                        }
                     } catch (e: Exception) {
                         Log.w(TAG, "cache write failed", e)
                     }
@@ -158,6 +193,24 @@ object VpnGateFeed {
             }
         }
         throw lastError ?: IllegalStateException("VPN Gate feed unreachable")
+    }
+
+    /** Fetch through a local SOCKS5 (running tunnel); hostname resolved by proxy. */
+    private fun fetchViaSocks(port: Int): String {
+        val proxy = Proxy(
+            Proxy.Type.SOCKS,
+            InetSocketAddress.createUnresolved("127.0.0.1", port),
+        )
+        val conn = URL("https://$FEED_HOST$FEED_PATH")
+            .openConnection(proxy) as HttpURLConnection
+        conn.connectTimeout = 6_000
+        conn.readTimeout = 15_000
+        conn.setRequestProperty("User-Agent", "WallWeb-Android")
+        try {
+            return conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private fun fetchPlain(url: String): String {
@@ -224,14 +277,31 @@ object VpnGateFeed {
         }
     }
 
-    /** Last cached feed (offline list), empty if none. */
+    /**
+     * Last cached feed (offline list). Falls back to the bundled seed
+     * snapshot (assets/vpngate-seed.csv, top servers at build time) so
+     * the country list and OpenVPN attempts work even when the feed
+     * has never been reachable from this network — the first
+     * successful fetch replaces it with the live list.
+     */
     fun cached(context: Context): List<VpnGateServer> {
         val file = File(context.filesDir, CACHE_FILE)
-        if (!file.exists()) return emptyList()
+        if (file.exists()) {
+            try {
+                val servers = parse(file.readText())
+                if (servers.isNotEmpty()) return servers
+            } catch (e: Exception) {
+                Log.w(TAG, "cache read failed", e)
+            }
+        }
         return try {
-            parse(file.readText())
+            val seed = context.assets.open("vpngate-seed.csv")
+                .bufferedReader().use { it.readText() }
+            parse(seed).also {
+                DiagLog.log("vpngate seed list", "servers=${it.size}")
+            }
         } catch (e: Exception) {
-            Log.w(TAG, "cache read failed", e)
+            Log.w(TAG, "seed read failed", e)
             emptyList()
         }
     }
