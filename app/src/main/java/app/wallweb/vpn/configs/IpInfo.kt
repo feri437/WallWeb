@@ -110,6 +110,34 @@ object IpInfoLookup {
     private const val INCOMPLETE_REUSE_MS = 60L * 60 * 1000
 
     /**
+     * Manual refresh (v0.6.5): drop host->IP and ipinfo caches
+     * too, not just the config list — stale country/risk data
+     * must not survive an explicit refresh.
+     */
+    fun clearCaches(context: Context) {
+        for (dir in listOf("hostip", CACHE_DIR)) {
+            try {
+                File(context.filesDir, dir).listFiles()
+                    ?.forEach { it.delete() }
+            } catch (_: Throwable) {
+            }
+        }
+        ResolverRacer.clearCache()
+        DiagLog.log("ip caches cleared", "hostip+ipinfo (manual refresh)")
+    }
+
+    /** Write via temp file + rename: no torn cache on kill. */
+    private fun writeAtomic(file: File, text: String) {
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile, file.name + ".tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(file)) {
+            file.writeText(text)
+            tmp.delete()
+        }
+    }
+
+    /**
      * Resolve a config server host to an IPv4, multi-path
      * (v0.6.4 country P0): IP literal = zero DNS; persistent
      * host cache; DoH-IP racer; DNS through an already-up
@@ -194,9 +222,10 @@ object IpInfoLookup {
         ip: String?,
     ) {
         try {
-            val file = hostCacheFile(context, host)
-            file.parentFile?.mkdirs()
-            file.writeText("${ip ?: ""}|${System.currentTimeMillis()}")
+            writeAtomic(
+                hostCacheFile(context, host),
+                "${ip ?: ""}|${System.currentTimeMillis()}",
+            )
         } catch (_: Throwable) {
         }
     }
@@ -319,9 +348,7 @@ object IpInfoLookup {
             lookupAttempted = true,
         )
         try {
-            val file = cacheFile(context, ip)
-            file.parentFile?.mkdirs()
-            file.writeText(info.toJson().toString())
+            writeAtomic(cacheFile(context, ip), info.toJson().toString())
         } catch (_: Throwable) {
         }
         DiagLog.log(
@@ -369,6 +396,7 @@ object IpInfoLookup {
     fun batchLookup(
         context: Context,
         ips: List<String>,
+        deadlineMs: Long = System.currentTimeMillis() + 180_000,
         onProgress: (Map<String, IpInfo>) -> Unit = {},
     ): Map<String, IpInfo> {
         val result = mutableMapOf<String, IpInfo>()
@@ -382,6 +410,7 @@ object IpInfoLookup {
         }
         if (result.isNotEmpty()) onProgress(result.toMap())
         for (chunk in missing.chunked(100)) {
+            if (System.currentTimeMillis() >= deadlineMs) break
             try {
                 val body = org.json.JSONArray(chunk).toString()
                 // v0.6.0: ip-api.com via DoH-resolved IP + Host header.
@@ -444,9 +473,10 @@ object IpInfoLookup {
                     )
                     result[ip] = info
                     try {
-                        val file = cacheFile(context, ip)
-                        file.parentFile?.mkdirs()
-                        file.writeText(info.toJson().toString())
+                        writeAtomic(
+                            cacheFile(context, ip),
+                            info.toJson().toString(),
+                        )
                     } catch (_: Throwable) {
                     }
                 }
@@ -460,33 +490,49 @@ object IpInfoLookup {
         // Provider fallbacks for IPs ip-api missed (v0.6.4):
         // ip2location keyless per-IP, then RIPEstat geoloc.
         // Country-only partials keep risk honestly unknown.
-        var stillMissing = ips.distinct()
+        // v0.6.5: capped + deadline-bound; [ips] arrives
+        // alive-first from the catalog, so the cap spends the
+        // fallback budget on configs that can actually connect.
+        fun missingCapped(): List<String> = ips.distinct()
             .filter { result[it]?.countryCode == null }
-        if (stillMissing.isNotEmpty()) {
-            val found = parallelCountryLookup(stillMissing) { ip ->
+            .take(MAX_FALLBACK_IPS)
+        var stillMissing = missingCapped()
+        if (stillMissing.isNotEmpty() &&
+            System.currentTimeMillis() < deadlineMs
+        ) {
+            val found = parallelCountryLookup(
+                stillMissing, deadlineMs,
+            ) { ip ->
                 val json = getJson("https://api.ip2location.io/?ip=$ip")
                 val code = json?.optString("country_code")
                     ?.ifEmpty { null }
                     ?.takeIf { it.length == 2 && it != "-" }
                 code?.let {
-                    it to json.optString("country_name")
-                        .ifEmpty { null }
+                    CountryHit(
+                        code = it,
+                        countryName = json.optString("country_name")
+                            .ifEmpty { null },
+                        city = null,
+                    )
                 }
             }
             mergeCountryFallback(context, result, found)
             onProgress(result.toMap())
-            stillMissing = ips.distinct()
-                .filter { result[it]?.countryCode == null }
+            stillMissing = missingCapped()
         }
-        if (stillMissing.isNotEmpty()) {
-            val found = parallelCountryLookup(stillMissing) { ip ->
+        if (stillMissing.isNotEmpty() &&
+            System.currentTimeMillis() < deadlineMs
+        ) {
+            val found = parallelCountryLookup(
+                stillMissing, deadlineMs,
+            ) { ip ->
                 val json = getJson(
                     "https://stat.ripe.net/data/geoloc/data.json" +
                         "?resource=$ip&sourceapp=wallweb",
                 )
                 val locations = json?.optJSONObject("data")
                     ?.optJSONArray("locations")
-                var pair: Pair<String, String?>? = null
+                var hit: CountryHit? = null
                 if (locations != null) {
                     for (i in 0 until locations.length()) {
                         val loc = locations.optJSONObject(i)
@@ -495,13 +541,21 @@ object IpInfoLookup {
                             .ifEmpty { null }
                             ?.takeIf { it.length == 2 }
                         if (code != null) {
-                            pair = code to loc.optString("city")
-                                .ifEmpty { null }
+                            // RIPE geoloc gives a CITY, not a
+                            // country name (v0.6.5): storing it
+                            // as countryName showed "Frankfurt"
+                            // as the country.
+                            hit = CountryHit(
+                                code = code,
+                                countryName = null,
+                                city = loc.optString("city")
+                                    .ifEmpty { null },
+                            )
                             break
                         }
                     }
                 }
-                pair
+                hit
             }
             mergeCountryFallback(context, result, found)
             onProgress(result.toMap())
@@ -516,11 +570,21 @@ object IpInfoLookup {
         return result
     }
 
+    /** One country fallback hit; city is NOT a country name. */
+    private data class CountryHit(
+        val code: String,
+        val countryName: String?,
+        val city: String?,
+    )
+
+    private const val MAX_FALLBACK_IPS = 120
+
     /** Parallel per-IP country lookup, bounded (16 workers). */
     private fun parallelCountryLookup(
         ips: List<String>,
-        lookup: (String) -> Pair<String, String?>?,
-    ): Map<String, Pair<String, String?>> {
+        deadlineMs: Long,
+        lookup: (String) -> CountryHit?,
+    ): Map<String, CountryHit> {
         val pool = java.util.concurrent.Executors
             .newFixedThreadPool(16)
         try {
@@ -535,16 +599,23 @@ object IpInfoLookup {
                     },
                 )
             }
-            val out = mutableMapOf<String, Pair<String, String?>>()
+            val out = mutableMapOf<String, CountryHit>()
             for ((ip, future) in futures) {
-                val pair = try {
-                    future.get(
-                        12, java.util.concurrent.TimeUnit.SECONDS,
-                    )
+                val hit = try {
+                    val remaining = deadlineMs -
+                        System.currentTimeMillis()
+                    if (remaining <= 0) {
+                        null
+                    } else {
+                        future.get(
+                            minOf(12_000L, remaining),
+                            java.util.concurrent.TimeUnit.MILLISECONDS,
+                        )
+                    }
                 } catch (_: Throwable) {
                     null
                 }
-                if (pair != null) out[ip] = pair
+                if (hit != null) out[ip] = hit
             }
             return out
         } finally {
@@ -556,19 +627,20 @@ object IpInfoLookup {
     private fun mergeCountryFallback(
         context: Context,
         result: MutableMap<String, IpInfo>,
-        found: Map<String, Pair<String, String?>>,
+        found: Map<String, CountryHit>,
     ) {
-        for ((ip, pair) in found) {
+        for ((ip, hit) in found) {
             val existing = result[ip]
             val info = existing?.copy(
-                countryCode = pair.first,
-                countryName = existing.countryName ?: pair.second,
+                countryCode = hit.code,
+                countryName = existing.countryName ?: hit.countryName,
+                city = existing.city ?: hit.city,
             ) ?: IpInfo(
                 ip = ip,
-                countryCode = pair.first,
-                countryName = pair.second,
+                countryCode = hit.code,
+                countryName = hit.countryName,
                 region = null,
-                city = null,
+                city = hit.city,
                 asn = null,
                 org = null,
                 typeBadge = "Unknown",
@@ -582,9 +654,7 @@ object IpInfoLookup {
             )
             result[ip] = info
             try {
-                val file = cacheFile(context, ip)
-                file.parentFile?.mkdirs()
-                file.writeText(info.toJson().toString())
+                writeAtomic(cacheFile(context, ip), info.toJson().toString())
             } catch (_: Throwable) {
             }
         }

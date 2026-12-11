@@ -232,15 +232,28 @@ class LocationsFragment : Fragment() {
             ).show()
         }
 
+        // Stable rows (v0.6.5): progressive publishes update
+        // row text in place and append new countries; rows are
+        // never rebuilt, so scroll position survives a load.
+        val rowViews = linkedMapOf<String, TextView>()
         fun render() {
             if (!isAdded) return
-            rowsContainer.removeAllViews()
             val groups = ConfigCatalog.countryGroups()
                 .filter { it.code != null }
+            val selected = selectedCountry()
+            val vanished = selected != null &&
+                !ConfigCatalog.loading && !ConfigCatalog.pinging &&
+                ConfigCatalog.checked.isNotEmpty() &&
+                groups.none { it.code == selected }
             status.text = when {
-                ConfigCatalog.loading &&
-                    ConfigCatalog.checked.isEmpty() ->
+                // Loading is loading, never "empty" (v0.6.5).
+                ConfigCatalog.loading || ConfigCatalog.pinging ||
+                    (ConfigCatalog.checked.isEmpty() &&
+                        !ConfigCatalog.loaded) ->
                     getString(R.string.country_picker_loading)
+                vanished -> getString(
+                    R.string.country_picker_vanished, selected,
+                )
                 groups.isEmpty() ->
                     getString(R.string.country_picker_empty)
                 else -> getString(
@@ -253,9 +266,27 @@ class LocationsFragment : Fragment() {
             }
             refresh.isEnabled = !ConfigCatalog.loading
             fun row(label: String, code: String?) {
-                val selected = selectedCountry() == code
-                rowsContainer.addView(TextView(ctx).apply {
-                    text = (if (selected) "✓ " else "") + label
+                val key = code ?: "__best__"
+                val isSelected = selected == code
+                val text = (if (isSelected) "✓ " else "") + label
+                val existing = rowViews[key]
+                if (existing != null) {
+                    existing.text = text
+                    existing.tag = label
+                    existing.setTextColor(
+                        ContextCompat.getColor(
+                            ctx,
+                            if (isSelected) {
+                                R.color.ww_orange
+                            } else {
+                                R.color.ww_text
+                            },
+                        ),
+                    )
+                    return
+                }
+                val view = TextView(ctx).apply {
+                    this.text = text
                     textSize = 15f
                     minHeight =
                         (52 * resources.displayMetrics.density).toInt()
@@ -263,27 +294,46 @@ class LocationsFragment : Fragment() {
                     setTextColor(
                         ContextCompat.getColor(
                             ctx,
-                            if (selected) {
+                            if (isSelected) {
                                 R.color.ww_orange
                             } else {
                                 R.color.ww_text
                             },
                         ),
                     )
-                    if (selected) {
+                    if (isSelected) {
                         setTypeface(typeface, Typeface.BOLD)
                     }
-                    setOnClickListener { pick(code, label) }
-                })
+                    tag = label
+                    setOnClickListener {
+                        pick(code, tag as? String ?: label)
+                    }
+                }
+                rowViews[key] = view
+                rowsContainer.addView(view)
             }
             row(getString(R.string.country_picker_best), null)
+            // Drop rows whose country vanished (only removals
+            // touch the view tree; survivors keep scroll).
+            val present = groups.mapNotNull { it.code }.toSet()
+            for (key in rowViews.keys.toList()) {
+                if (key != "__best__" && key !in present &&
+                    !ConfigCatalog.loading
+                ) {
+                    rowViews.remove(key)?.let {
+                        rowsContainer.removeView(it)
+                    }
+                }
+            }
             for (group in groups) {
                 val code = group.code ?: continue
                 val name = group.name ?: Locale("", code)
                     .getDisplayCountry(Locale.getDefault())
                     .ifBlank { code }
-                val ping = group.bestRealPingMs?.let { "$it ms" }
-                    ?: getString(R.string.country_picker_untested)
+                // FA unit is میلی‌ثانیه, not "ms" (v0.6.5).
+                val ping = group.bestRealPingMs?.let {
+                    getString(R.string.ping_ms, it.toInt())
+                } ?: getString(R.string.country_picker_untested)
                 row(
                     getString(
                         R.string.country_picker_row,

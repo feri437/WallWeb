@@ -639,6 +639,16 @@ object Prefs {
         set(value) = prefs.edit().putString("vpnbook_country", value).apply()
 
     /**
+     * Last VPNBook host that proved a foreign exit (v0.6.5):
+     * persisted so the next explicit connect tries it first
+     * instead of re-walking the pool from page order.
+     */
+    var vpnBookProvenHost: String?
+        get() = prefs.getString("vpnbook_proven_host", null)
+        set(value) = prefs.edit()
+            .putString("vpnbook_proven_host", value).apply()
+
+    /**
      * Configs-tab chain toggle, persisted and synced with the
      * methods-list chain entry: selecting «پروکسی زنجیره‌ای»
      * turns it on, selecting «اتصال کانفیگ» turns it off, and

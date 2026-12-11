@@ -126,10 +126,20 @@ class ConfigsFragment : Fragment() {
             render(view)
         }
         val chainBox = view.findViewById<CheckBox>(R.id.configs_chain)
-        // Synced with the Methods chain/config entries (Prefs).
-        chainBox.isChecked = Prefs.configChainEnabled
+        // Two-way sync with the Methods chain/config entries
+        // (v0.6.5): the toggle reflects the selected method,
+        // and flipping it selects that method — previously it
+        // only flipped a flag Home/Connect ignored.
+        chainBox.isChecked = Prefs.selectedLocationId == "chain" ||
+            (Prefs.selectedLocationId != "config" &&
+                Prefs.configChainEnabled)
         chainBox.setOnCheckedChangeListener { _, isChecked ->
             Prefs.configChainEnabled = isChecked
+            if (isChecked) {
+                Prefs.selectedLocationId = "chain"
+            } else if (Prefs.selectedLocationId == "chain") {
+                Prefs.selectedLocationId = "config"
+            }
         }
         // Catalog callbacks point at the currently visible view;
         // progressive partials re-render grouping/chips live.
@@ -666,7 +676,9 @@ class ConfigsFragment : Fragment() {
             riskView.setBackgroundResource(R.drawable.bg_badge)
             when {
                 item.realDelayMs != null -> {
-                    pingView.text = "${item.realDelayMs} ms"
+                    pingView.text = ctx.getString(
+                        R.string.ping_ms, item.realDelayMs.toInt(),
+                    )
                     pingView.setTextColor(
                         ContextCompat.getColor(
                             ctx,
@@ -687,7 +699,9 @@ class ConfigsFragment : Fragment() {
                     )
                 }
                 item.tcpPingMs != null -> {
-                    pingView.text = "${item.tcpPingMs} ms"
+                    pingView.text = ctx.getString(
+                        R.string.ping_ms, item.tcpPingMs.toInt(),
+                    )
                     pingView.setTextColor(
                         ContextCompat.getColor(
                             ctx,

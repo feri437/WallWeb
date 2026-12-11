@@ -137,6 +137,10 @@ object ConfigSources {
                 perSource = usable.groupingBy { it.source }.eachCount(),
                 fromCache = true,
                 fetchedAtMs = file.lastModified(),
+                // Honest counters from cache too (v0.6.5): a
+                // cached load must not report fetched=0 parsed=0.
+                fetchedLines = lines.size,
+                parsedTotal = configs.size,
             )
         } catch (_: Throwable) {
             null
@@ -289,10 +293,12 @@ object ConfigSources {
             )
         }
         try {
-            File(context.filesDir, CACHE_FILE).writeText(
+            writeAtomic(
+                File(context.filesDir, CACHE_FILE),
                 merged.joinToString("\n") { "${it.source}\t${it.link}" },
             )
-            File(context.filesDir, CACHE_META).writeText(
+            writeAtomic(
+                File(context.filesDir, CACHE_META),
                 perSource.entries.joinToString("\n") {
                     "${it.key}=${it.value}"
                 },
@@ -331,19 +337,15 @@ object ConfigSources {
         }
         val seen = HashSet<String>()
         val deduped = usable.filter { seen.add(it.dedupeKey) }
-        fun securityRank(config: V2RayConfig): Int = when (config.security) {
-            "reality" -> 0
-            "tls" -> 1
-            else -> 2
-        }
-        // Group by source in first-seen order, rank inside group.
+        // Group by source in first-seen order, rank inside
+        // group with protocol diversity (SS quota preserved).
         val bySource = LinkedHashMap<String, ArrayDeque<V2RayConfig>>()
         for (config in deduped) {
             bySource.getOrPut(config.source) { ArrayDeque() }
                 .addLast(config)
         }
         for (queue in bySource.values) {
-            val sorted = queue.sortedBy { securityRank(it) }
+            val sorted = diverseRank(queue.toList())
             queue.clear()
             queue.addAll(sorted)
         }
@@ -387,13 +389,7 @@ object ConfigSources {
                 return null
             }
             val sampled = if (parsed.size > source.sampleCap) {
-                parsed.sortedBy {
-                    when (it.security) {
-                        "reality" -> 0
-                        "tls" -> 1
-                        else -> 2
-                    }
-                }.take(source.sampleCap)
+                diverseRank(parsed).take(source.sampleCap)
             } else {
                 parsed
             }
@@ -438,6 +434,46 @@ object ConfigSources {
             }
         }
         return SourceOutcome(source, emptyList(), 0, 0, lastFailure)
+    }
+
+    /** Write via temp file + rename: no torn cache on kill. */
+    private fun writeAtomic(file: File, text: String) {
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile, file.name + ".tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(file)) {
+            file.writeText(text)
+            tmp.delete()
+        }
+    }
+
+    /**
+     * Within-source ranking with protocol diversity (v0.6.5):
+     * a plain REALITY/TLS-first sort starved whole protocols
+     * (lagzian is all Shadowsocks, security=none — inside a
+     * mixed bundle SS never survived the sample cap). Rank by
+     * security inside each protocol, then round-robin across
+     * protocols so every protocol keeps a quota of the head.
+     */
+    fun diverseRank(configs: List<V2RayConfig>): List<V2RayConfig> {
+        fun securityRank(config: V2RayConfig): Int =
+            when (config.security) {
+                "reality" -> 0
+                "tls" -> 1
+                else -> 2
+            }
+        val byProtocol = LinkedHashMap<String, ArrayDeque<V2RayConfig>>()
+        for (config in configs.sortedBy { securityRank(it) }) {
+            byProtocol.getOrPut(config.protocol) { ArrayDeque() }
+                .addLast(config)
+        }
+        val out = mutableListOf<V2RayConfig>()
+        while (byProtocol.values.any { it.isNotEmpty() }) {
+            for (queue in byProtocol.values) {
+                if (queue.isNotEmpty()) out += queue.removeFirst()
+            }
+        }
+        return out
     }
 
     /** owner/repo/branch/path -> owner/repo@branch/path */

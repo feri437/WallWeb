@@ -325,7 +325,7 @@
     <string name="loc_config">Config connection</string>
     <string name="loc_config_desc">Best public config, direct. Tap to pick a country</string>
     <string name="loc_vpnbook">VPNBook — free server</string>
-    <string name="loc_vpnbook_desc">Anonymous operator, logs IP and connection time; not for sensitive use</string>
+    <string name="loc_vpnbook_desc">Anonymous operator, logs IP and connection time; not for sensitive use. Only when you pick it here — never in Auto</string>
     <string name="method_config_chain">Proxy chain</string>
     <string name="method_config_direct">Config connection</string>
     <string name="method_vpnbook">VPNBook — free server</string>
@@ -339,7 +339,7 @@
     <string name="country_picker_selected">%1$s selected — tap Connect on Home</string>
     <string name="country_picker_refresh">Refresh configs</string>
     <string name="vpnbook_title">VPNBook country</string>
-    <string name="vpnbook_desc">Free OpenVPN servers (US, Canada, UK, Germany, France). Anonymous operator, logs IP and connection time; not for sensitive use.</string>
+    <string name="vpnbook_desc">Free OpenVPN servers (US, Canada, UK, Germany, France). Anonymous operator, logs IP and connection time; not for sensitive use. Only when you pick it here — never in Auto.</string>
     <string name="vpnbook_best_any">Best server (any country)</string>
     <string name="vpnbook_selected">%1$s selected — tap Connect on Home</string>
     <string name="notice_vpnbook_trust">Connected via VPNBook — anonymous operator, not for sensitive use.</string>
@@ -362,4 +362,9 @@
     <string name="diag_stage_fail">%1$s: failed</string>
     <string name="diag_stage_skip">%1$s: skipped (%2$s)</string>
     <string name="configs_counter_line">%1$d alive • %2$d dead • %3$d countries • %4$d unknown country</string>
+    <string name="ping_ms">%1$d ms</string>
+    <string name="diag_partial_label">Partial — only some checks passed</string>
+    <string name="diag_method_not_live">Ready, but not live-tested here — Connect proves it</string>
+    <string name="diag_vpnbook_partial">%1$d servers from saved data, or profile not fetched — not a live pass</string>
+    <string name="country_picker_vanished">Your saved country %1$s has no alive configs now — pick another country or refresh</string>
 </resources>

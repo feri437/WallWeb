@@ -211,7 +211,7 @@ check("reconnect backoff loop present", "backoffsMs" in svc and "auto-reconnect 
 check("monitor interval <= 10s", "MONITOR_INTERVAL_MS = 10_000L" in svc)
 check("switch notice names method", "notice_switched_to" in svc)
 eng = (ROOT / "app/src/main/java/app/wallweb/vpn/engine/AutoBestEngine.kt").read_text()
-check("auto ladder includes openvpn+sstp+vpnbook+tor", eng.count("openVpnGate, sstpGate, vpnBook, tor") >= 1)
+check("auto ladder openvpn+sstp+tor, no vpnbook (v0.6.5)", eng.count("openVpnGate, sstpGate, tor") >= 1 and "sstpGate, vpnBook" not in eng)
 check("gool-classic foreign candidate", "gool_classic" in eng)
 moat = (ROOT / "app/src/main/java/app/wallweb/vpn/tor/MoatFetcher.kt").read_text()
 check("obfs4 transport first", moat.index("IPtProxy.Obfs4") < moat.index("IPtProxy.Webtunnel"))
@@ -238,8 +238,8 @@ for row in rows[:20]:
 check("prepareConfig37: redirect-gateway, no persist-tun", True)
 check("foreign ladder h2 carriers", '"--mim", "--h2"' in eng and '"--gool", "--h2"' in eng)
 check("masque foreign allowlist candidate", "masque_foreign" in eng)
-check("foreign ladder includes openvpn+tor",
-      "goolClassicForeign," in eng and "foreignOpenVpn, foreignSstp," in eng and "vpnBook.copy(budgetMs = 90_000), foreignTor" in eng)
+check("foreign ladder includes openvpn+tor, no vpnbook (v0.6.5)",
+      "goolClassicForeign," in eng and "foreignOpenVpn, foreignSstp," in eng and "vpnBook.copy(budgetMs" not in eng)
 check("h2 before h3 in auto ladder",
       "listOf(masqueH2, wireGuard, masqueH3" in eng)
 net = (ROOT / "app/src/main/java/app/wallweb/vpn/NetworkIdentity.kt").read_text()
@@ -836,13 +836,13 @@ check("23 warp nearest only",
       "LocationKind.WARP" in _eng63
       and "WarpMode.AUTO -> listOf(masqueH2, wireGuard, masqueH3)" in _eng63)
 check("23 auto ladder order",
-      "masqueH2, wireGuard, masqueH3, masqueForeign,\n                    openVpnGate, sstpGate, vpnBook, tor" in _eng63)
+      "masqueH2, wireGuard, masqueH3, masqueForeign,\n                    openVpnGate, sstpGate, tor" in _eng63)
 check("23 foreign ladder order+budgets",
       "masqueForeign, mimForeign, goolForeign," in _eng63
       and "foreignOpenVpn = openVpnGate.copy(budgetMs = 60_000)" in _eng63
       and "foreignTor = tor.copy(budgetMs = 180_000)" in _eng63)
 check("23 mode filters aether only",
-      "wireGuard, openVpnGate, sstpGate, vpnBook, tor" in _eng63
+      "wireGuard, openVpnGate, sstpGate, tor" in _eng63
       and "masqueH2, masqueH3, masqueForeign," in _eng63)
 check("23 ask caps foreign",
       '"masque_foreign", "mim", "gool", "gool_classic"' in _svc63
@@ -896,9 +896,9 @@ check("26 dead strings gone",
 
 # version bump
 _gradle63 = _read("app/build.gradle.kts")
-check("version 0.6.4 code 23",
-      'versionName = "0.6.4"' in _gradle63
-      and "versionCode = 23" in _gradle63)
+check("version 0.6.5 code 24",
+      'versionName = "0.6.5"' in _gradle63
+      and "versionCode = 24" in _gradle63)
 
 
 # --- v0.6.4 chain/config first-class + country P0 + VPNBook
@@ -943,7 +943,7 @@ check("64 candidates chain/config/vpnbook + ladders",
       and '"vpnbook"' in _eng64
       and "LocationKind.CHAIN -> listOf(configChain)" in _eng64
       and "LocationKind.CONFIG -> listOf(configDirect)" in _eng64
-      and _eng64.count("vpnBook") >= 8)
+      and _eng64.count("vpnBook") >= 3)
 check("64 fa method names",
       "پروکسی زنجیره‌ای" in _fa64 and "اتصال کانفیگ" in _fa64
       and "VPNBook — سرور رایگان" in _fa64
@@ -988,7 +988,7 @@ check("64 country providers ip-api+ip2location+ripe geoloc",
       and "parallelCountryLookup" in _ip64)
 check("64 progressive grouping partials",
       "onPartial" in _chk64 and "onProgress(result.toMap())" in _ip64
-      and "updateChecked(current)" in _cat64)
+      and "updateChecked(current, generation)" in _cat64)
 check("64 counters line fetched/parsed/resolved/country/unknown",
       "fetched=$fetchedLines parsed=$parsed" in _cat64
       and "resolved=$resolved country=$country" in _cat64
@@ -1171,6 +1171,197 @@ if _os.path.exists(_xray_bin):
 else:
     print("SKIP xray -test shapes (no host binary at "
           f"{_xray_bin}; build third_party/xray-core ./main)")
+
+
+# --- v0.6.5 night pass2 audit fixes
+_svc65 = _read("app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt")
+_eng65 = _read("app/src/main/java/app/wallweb/vpn/engine/AutoBestEngine.kt")
+_loc65 = _read("app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt")
+_cfg65 = _read("app/src/main/java/app/wallweb/vpn/ui/ConfigsFragment.kt")
+_src65 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigSources.kt")
+_ip65 = _read("app/src/main/java/app/wallweb/vpn/configs/IpInfo.kt")
+_cat65 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigCatalog.kt")
+_chk65 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigChecker.kt")
+_racer65 = _read("app/src/main/java/app/wallweb/vpn/dns/ResolverRacer.kt")
+_vb65 = _read("app/src/main/java/app/wallweb/vpn/vpnbook/VpnBookFeed.kt")
+_diag65 = _read("app/src/main/java/app/wallweb/vpn/diag/Diagnostics.kt")
+_prefs65 = _read("app/src/main/java/app/wallweb/vpn/Prefs.kt")
+_en65 = _read("app/src/main/res/values/strings.xml")
+_fa65 = _read("app/src/main/res/values-fa/strings.xml")
+
+# P0 VPNBook username: live-shaped fixture — prose
+# "username and password?" BEFORE the credentials card.
+_live65 = (
+    "<html><body>"
+    "<h2>Forgot your username and password?</h2>"
+    "<p>What is the username and password for the free "
+    "servers? The username and password are below.</p>"
+    '<script>self.__next_f.push([1,"{\\"hostname\\":'
+    '\\"de20.vpnbook.com\\",\\"ipAddress\\":\\"203.0.113.9\\",'
+    '\\"countryCode\\":\\"DE\\"},{\\"hostname\\":'
+    '\\"us16.vpnbook.com\\",\\"ipAddress\\":\\"198.51.100.7\\",'
+    '\\"countryCode\\":\\"US\\"}"])</script>'
+    "<div><span>Username</span><code>vpnbook</code></div>"
+    "<div><span>Password</span><code>synthpass42</code></div>"
+    "<p>Username: vpnbook. Password: synthpass42.</p>"
+    "</body></html>"
+)
+_STOP65 = {"and", "or", "the", "password", "forgot", "your"}
+def _parse_username65(html):
+    pats = [
+        r"Username</[^>]+>\s*<code[^>]*>([A-Za-z0-9_-]{3,32})</code>",
+        r'[Uu]sername\\?"?\s*:\s*\\?"?([A-Za-z0-9_-]{3,32})',
+    ]
+    for pat in pats:
+        for m in re.finditer(pat, html):
+            if m.group(1).lower() not in _STOP65:
+                return m.group(1)
+    return None
+check("65 P0 live-shaped fixture username not 'and'",
+      _parse_username65(_live65) == "vpnbook")
+check("65 P0 prose-only username yields none",
+      _parse_username65(
+          "Forgot your username and password? username: and "
+          "password: the") is None)
+check("65 P0 kotlin parseUsername colon/card+stopwords",
+      "fun parseUsername" in _vb65 and '"and"' in _vb65
+      and "Username</[^>]+>" in _vb65
+      and "[Uu]sername" in _vb65 and ":\\s*" in _vb65
+      and "[Uu]sername[:\\s]*" not in _vb65)
+check("65 P0 auth refresh once + other servers, no first-fail kill",
+      "vpnbook credentials refreshed after auth fail" in _svc65
+      and "authRefreshed" in _svc65 and "authFails >= 3" in _svc65
+      and "queue.removeAll" in _svc65)
+
+# P1 ask cap exempt explicit single routes
+check("65 P1 ask cap exempt chain/config/vpnbook",
+      "LocationKind.CHAIN" in _svc65
+      and "LocationKind.CONFIG" in _svc65
+      and "LocationKind.VPNBOOK" in _svc65
+      and _svc65.count("Long.MAX_VALUE") >= 5)
+# P1 VPNBook explicit-only
+check("65 P1 vpnbook out of auto+foreign ladders",
+      "sstpGate, vpnBook" not in _eng65
+      and "vpnBook.copy(budgetMs" not in _eng65
+      and "EXPLICIT-ONLY" in _eng65
+      and "LocationKind.VPNBOOK -> listOf(" in _eng65
+      and "never in Auto" in _en65
+      and "هیچ‌وقت در خودکار نه" in _fa65)
+# P1 catalog single-flight/generation/deadline
+check("65 P1 catalog single-flight mutex+generation",
+      "loadLock" in _cat65 and "loadGeneration" in _cat65
+      and "ensureLoadedBlocking" in _cat65
+      and "tryLock" in _cat65
+      and "stale load publishing" in _cat65)
+check("65 P1 deadline checkAll+country fallback cap/alive-first",
+      "deadlineMs" in _chk65 and "check-deadline" in _chk65
+      and "MAX_FALLBACK_IPS" in _ip65
+      and "sortedByDescending { it.alive }" in _cat65
+      and "deadlineMs = deadlineMs" in _cat65)
+# P1 VPNBook probe budget
+check("65 P1 vpnbook deadline fetch+recheck+tcp443-first+proven",
+      "remainingTimeout" in _vb65
+      and "budget spent on profile fetch" in _svc65
+      and "PROTOCOLS.flatMap" in _svc65
+      and "Country diversity" in _svc65
+      and "vpnBookProvenHost" in _prefs65
+      and "Prefs.vpnBookProvenHost = server.hostName" in _svc65)
+# P1 diagnostics mapping
+check("65 P1 diag chain/direct xray, vpnbook direct/skip",
+      _diag65.count("method_config_chain") >= 2
+      and _diag65.count("method_config_direct") >= 2
+      and _diag65.count("method_vpnbook") >= 2
+      and "XRAY_SOCKS_PORT" in _diag65)
+
+# P2 best proof / pinned drift
+check("65 P2 best any non-IR, pinned strict+monitor drift",
+      "val expected = normalizeCountry(expectedCountry)" in _svc65
+      and "expectedCountry ?: item?.countryCode" not in _svc65
+      and "pinnedDrift" in _svc65
+      and "pinned country drift" in _svc65)
+# P2 chain toggle two-way
+check("65 P2 chain toggle updates selectedLocationId",
+      'Prefs.selectedLocationId = "chain"' in _cfg65
+      and 'Prefs.selectedLocationId = "config"' in _cfg65)
+# P2 picker stable/loading/vanished/fa unit
+check("65 P2 picker stable rows+loading+vanished+fa ping unit",
+      "rowViews" in _loc65
+      and "rowsContainer.removeAllViews()" not in _loc65
+      and "country_picker_vanished" in _loc65
+      and "R.string.ping_ms" in _loc65
+      and "میلی‌ثانیه" in _fa65
+      and '"$it ms"' not in _loc65)
+# P2 refresh clears caches, RIPE city, reserved ranges, counters, atomic
+check("65 P2 manual refresh clears host/ipinfo caches",
+      "clearCaches" in _ip65 and "IpInfoLookup.clearCaches" in _cat65)
+check("65 P2 ripe city not countryName",
+      "CountryHit" in _ip65 and "city = hit.city" in _ip65
+      and "pair.second" not in _ip65)
+check("65 P2 isPublicIpv4 excludes 198.18/15+TEST-NET",
+      "198 && b in 18..19" in _racer65
+      and "parts[2] == 2" in _racer65
+      and "parts[2] == 100" in _racer65
+      and "parts[2] == 113" in _racer65)
+def _is_public65(ip):
+    a, b, c, _d = (int(x) for x in ip.split("."))
+    return not (
+        a in (0, 10, 127) or (a == 172 and 16 <= b <= 31)
+        or (a == 192 and b == 168) or (a == 169 and b == 254)
+        or (a == 100 and 64 <= b <= 127)
+        or (a == 198 and b in (18, 19))
+        or (a, b, c) in ((192, 0, 2), (198, 51, 100),
+                         (203, 0, 113), (192, 0, 0))
+        or a >= 224)
+check("65 P2 reserved mirror",
+      not _is_public65("198.18.0.1")
+      and not _is_public65("198.19.255.1")
+      and not _is_public65("192.0.2.1")
+      and not _is_public65("198.51.100.1")
+      and not _is_public65("203.0.113.1")
+      and _is_public65("8.8.8.8"))
+check("65 P2 honest cache counters + atomic writes",
+      "fetchedLines = lines.size" in _src65
+      and "parsedTotal = configs.size" in _src65
+      and "writeAtomic" in _src65 and "writeAtomic" in _ip65
+      and "writeAtomic" in _vb65)
+# P2 sampling protocol diversity
+def _diverse65(items):
+    # items: (protocol, security_rank, name)
+    from collections import OrderedDict, deque
+    by = OrderedDict()
+    for it in sorted(items, key=lambda x: x[1]):
+        by.setdefault(it[0], deque()).append(it)
+    out = []
+    while any(by.values()):
+        for q in by.values():
+            if q:
+                out.append(q.popleft())
+    return out
+_mix65 = ([("vless", 0, f"v{i}") for i in range(50)]
+          + [("ss", 2, f"s{i}") for i in range(50)])
+_head65 = _diverse65(_mix65)[:20]
+check("65 P2 sampling protocol quota (ss not starved)",
+      sum(1 for x in _head65 if x[0] == "ss") >= 8
+      and "diverseRank" in _src65
+      and "diverseRank(parsed).take" in _src65
+      and "diverseRank(queue.toList())" in _src65)
+# P2 diagnostics honesty
+check("65 P2 diag majority/partial, chain skip, vpnbook profile, ip-api http",
+      "endpointsOk * 2 > endpointHosts.size" in _diag65
+      and "diag_partial_label" in _diag65
+      and "diag_method_not_live" in _diag65
+      and "diag_vpnbook_partial" in _diag65
+      and 'host == "ip-api.com"' in _diag65
+      and '"HTTP" to httpMs' in _diag65)
+# P2 stats vpnbook + KCP label
+check("65 P2 stats vpnbook via openvpn counters, kcp label",
+      "activeCandidate?.kind?.isOpenVpn == true" in _svc65
+      and "alive-udp-untested" in _chk65)
+# FA/EN parity for new keys
+for _k65 in ("ping_ms", "diag_partial_label", "diag_method_not_live",
+             "diag_vpnbook_partial", "country_picker_vanished"):
+    check(f"65 parity {_k65}",
+          f'name="{_k65}"' in _en65 and f'name="{_k65}"' in _fa65)
 
 
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")

@@ -444,6 +444,13 @@ object ResolverRacer {
             a == 192 && b == 168 -> false
             a == 169 && b == 254 -> false
             a == 100 && b in 64..127 -> false // CGNAT / filter sink
+            a == 198 && b in 18..19 -> false // 198.18/15 benchmarking
+            // TEST-NET documentation ranges are never real exits.
+            a == 192 && b == 0 && parts[2] == 2 -> false
+            a == 198 && b == 51 && parts[2] == 100 -> false
+            a == 203 && b == 0 && parts[2] == 113 -> false
+            a == 192 && b == 0 && parts[2] == 0 -> false // 192.0.0/24
+            a == 240 || a == 255 -> false // reserved / broadcast
             a >= 224 -> false
             else -> true
         }

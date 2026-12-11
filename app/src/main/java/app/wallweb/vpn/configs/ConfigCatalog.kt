@@ -79,6 +79,19 @@ object ConfigCatalog {
     var pinging: Boolean = false
         private set
 
+    /**
+     * Single-flight (v0.6.5): load()/loadBlocking()/
+     * ensureLoadedBlocking() serialize on this lock, so a UI
+     * load, a connect probe and diagnostics can never run
+     * two fetch/check pipelines at once or publish over each
+     * other. [loadGeneration] tags partial publishes: a stale
+     * generation's partials are dropped.
+     */
+    private val loadLock = java.util.concurrent.locks.ReentrantLock()
+
+    @Volatile
+    private var loadGeneration: Int = 0
+
     private var loadJob: Job? = null
     private var pingJob: Job? = null
     private val listeners =
@@ -104,7 +117,13 @@ object ConfigCatalog {
         snapshot.forEach { runCatching { it() } }
     }
 
-    private fun updateChecked(items: List<CheckedConfig>) {
+    private fun updateChecked(
+        items: List<CheckedConfig>,
+        generation: Int = -1,
+    ) {
+        if (generation >= 0 && generation != loadGeneration) {
+            return // stale load publishing over a newer one
+        }
         synchronized(lock) {
         checked = items
         counters = counters.copy(
@@ -162,11 +181,39 @@ object ConfigCatalog {
         return true
     }
 
-    /** Blocking load pipeline. IO dispatcher. */
+    /**
+     * Blocking load pipeline. IO dispatcher. Single-flight:
+     * concurrent callers wait for the in-flight load instead
+     * of starting a second pipeline; [deadlineMs] threads
+     * through check + country fallback.
+     */
     fun loadBlocking(
         context: Context,
         forceFetch: Boolean,
+        deadlineMs: Long = System.currentTimeMillis() + 240_000,
+        clearCaches: Boolean = forceFetch,
     ): List<CheckedConfig> {
+        loadLock.lock()
+        try {
+            return loadBlockingLocked(
+                context, forceFetch, deadlineMs, clearCaches,
+            )
+        } finally {
+            loadLock.unlock()
+        }
+    }
+
+    private fun loadBlockingLocked(
+        context: Context,
+        forceFetch: Boolean,
+        deadlineMs: Long,
+        clearCaches: Boolean = forceFetch,
+    ): List<CheckedConfig> {
+        val generation = synchronized(lock) { ++loadGeneration }
+        if (clearCaches) {
+            // Manual refresh clears host->IP + ipinfo too.
+            IpInfoLookup.clearCaches(context)
+        }
         val cached = if (forceFetch) {
             null
         } else {
@@ -194,6 +241,7 @@ object ConfigCatalog {
         var current: List<CheckedConfig> = ConfigChecker.checkAll(
             fresh.configs,
             context = context,
+            deadlineMs = deadlineMs,
             onProgress = { done, total ->
                 progressListener?.invoke(done, total, false)
             },
@@ -202,25 +250,32 @@ object ConfigCatalog {
                 val known = checked.associateBy {
                     it.config.dedupeKey
                 }
-                updateChecked(partial.map { item ->
-                    val old = known[item.config.dedupeKey]
-                    if (old?.ipInfo != null) {
-                        item.copy(
-                            ipInfo = old.ipInfo,
-                            realDelayMs = old.realDelayMs,
-                            realDelayFailed = old.realDelayFailed,
-                        )
-                    } else {
-                        item
-                    }
-                })
+                updateChecked(
+                    partial.map { item ->
+                        val old = known[item.config.dedupeKey]
+                        if (old?.ipInfo != null) {
+                            item.copy(
+                                ipInfo = old.ipInfo,
+                                realDelayMs = old.realDelayMs,
+                                realDelayFailed = old.realDelayFailed,
+                            )
+                        } else {
+                            item
+                        }
+                    },
+                    generation,
+                )
             },
         )
-        updateChecked(current)
-        val ips = current.mapNotNull { it.serverIp }
+        updateChecked(current, generation)
+        // Alive IPs first: the country-fallback cap/deadline
+        // spends its budget on connectable configs.
+        val ips = current.sortedByDescending { it.alive }
+            .mapNotNull { it.serverIp }
         if (ips.isNotEmpty()) {
-            val infos = IpInfoLookup.batchLookup(context, ips) {
-                partialInfos ->
+            val infos = IpInfoLookup.batchLookup(
+                context, ips, deadlineMs = deadlineMs,
+            ) { partialInfos ->
                 current = current.map { item ->
                     item.copy(
                         ipInfo = item.serverIp
@@ -228,7 +283,7 @@ object ConfigCatalog {
                             ?: item.ipInfo,
                     )
                 }
-                updateChecked(current)
+                updateChecked(current, generation)
             }
             current = current.map { item ->
                 item.copy(
@@ -236,16 +291,47 @@ object ConfigCatalog {
                         ?: item.ipInfo,
                 )
             }
-            updateChecked(current)
+            updateChecked(current, generation)
         }
         DiagLog.log("config counters", counters.logLine())
         return current
     }
 
-    /** Ensure a checked list exists (connect path). Blocking. */
-    fun ensureLoadedBlocking(context: Context): List<CheckedConfig> {
+    /**
+     * Ensure a checked list exists (connect path). Blocking.
+     * Single-flight: if a load is already running, wait for
+     * it (bounded by [deadlineMs]) and reuse its result
+     * instead of starting a second pipeline.
+     */
+    fun ensureLoadedBlocking(
+        context: Context,
+        deadlineMs: Long = System.currentTimeMillis() + 240_000,
+    ): List<CheckedConfig> {
         if (checked.isNotEmpty()) return checked
-        return loadBlocking(context, forceFetch = false)
+        val remaining = deadlineMs - System.currentTimeMillis()
+        val acquired = try {
+            loadLock.tryLock(
+                remaining.coerceAtLeast(0),
+                java.util.concurrent.TimeUnit.MILLISECONDS,
+            )
+        } catch (_: InterruptedException) {
+            false
+        }
+        if (!acquired) {
+            DiagLog.log(
+                "config catalog ensure timed out waiting for load",
+                "checked=${checked.size}",
+            )
+            return checked
+        }
+        try {
+            if (checked.isNotEmpty()) return checked
+            return loadBlockingLocked(
+                context, forceFetch = false, deadlineMs,
+            )
+        } finally {
+            loadLock.unlock()
+        }
     }
 
     /** Real-ping every alive config (v2rayNG style). */

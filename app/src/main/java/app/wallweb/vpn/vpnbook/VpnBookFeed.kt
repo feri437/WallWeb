@@ -74,8 +74,11 @@ object VpnBookFeed {
      * Fetch + parse the page; fall back to last-good cache.
      * Blocking — IO dispatcher. Null = no data anywhere.
      */
-    fun fetch(context: Context): VpnBookData? {
-        val html = fetchText(PAGE_URL)
+    fun fetch(
+        context: Context,
+        deadlineMs: Long = System.currentTimeMillis() + 60_000,
+    ): VpnBookData? {
+        val html = fetchText(PAGE_URL, deadlineMs)
         val parsed = html?.let { parsePage(it) }
         if (parsed != null) {
             saveCache(context, parsed)
@@ -136,7 +139,8 @@ object VpnBookFeed {
                         .put("country", server.countryName),
                 )
             }
-            File(context.filesDir, CACHE_FILE).writeText(
+            writeAtomic(
+                File(context.filesDir, CACHE_FILE),
                 JSONObject()
                     .put("servers", servers)
                     .put("username", data.username)
@@ -209,10 +213,7 @@ object VpnBookFeed {
         }
         if (servers.isEmpty()) return null
         val password = parsePassword(html) ?: return null
-        val username = Regex(
-            """[Uu]sername[:\s]*\\?"?([A-Za-z0-9_-]{3,32})""",
-        ).find(html)?.groupValues?.get(1)
-            ?.takeIf { it != "Password" } ?: "vpnbook"
+        val username = parseUsername(html) ?: "vpnbook"
         return VpnBookData(
             servers = servers.values.toList(),
             username = username,
@@ -220,6 +221,42 @@ object VpnBookFeed {
             fromCache = false,
             fetchedAtMs = System.currentTimeMillis(),
         )
+    }
+
+    /**
+     * Shared username (v0.6.5 P0): the live page has prose like
+     * "Forgot your username and password?" BEFORE the real
+     * credentials card, and the old `Username[:\s]*word` regex
+     * parsed "and" as the username — every AUTH then failed.
+     * Only two shapes count now: `Username: value` (colon
+     * required, FAQ form) or a Username label immediately
+     * followed by a <code>value</code> card. Stopwords are
+     * rejected in both shapes; no match = the known default.
+     */
+    fun parseUsername(html: String): String? {
+        val stopwords = setOf(
+            "and", "or", "the", "a", "an", "is", "are", "was",
+            "password", "forgot", "your", "you", "for", "to",
+            "with", "what", "where", "when", "how", "if",
+            "changed", "last", "free", "vpn", "openvpn",
+        )
+        val patterns = listOf(
+            // Credentials card: Username label then <code>value</code>
+            Regex(
+                """Username</[^>]+>\s*<code[^>]*>([A-Za-z0-9_-]{3,32})</code>""",
+            ),
+            // FAQ / RSC: "Username: vpnbook" / "username":"vpnbook"
+            Regex(
+                """[Uu]sername\\?"?\s*:\s*\\?"?([A-Za-z0-9_-]{3,32})""",
+            ),
+        )
+        for (pattern in patterns) {
+            for (match in pattern.findAll(html)) {
+                val value = match.groupValues[1]
+                if (value.lowercase() !in stopwords) return value
+            }
+        }
+        return null
     }
 
     private fun parsePassword(html: String): String? {
@@ -236,13 +273,16 @@ object VpnBookFeed {
             ),
         )
         for (pattern in patterns) {
-            val value = pattern.find(html)?.groupValues?.get(1)
-            if (!value.isNullOrEmpty() &&
-                value.lowercase() !in setOf(
-                    "the", "was", "last", "changed", "vpnbook",
-                )
-            ) {
-                return value
+            for (match in pattern.findAll(html)) {
+                val value = match.groupValues[1]
+                if (value.isNotEmpty() &&
+                    value.lowercase() !in setOf(
+                        "the", "was", "last", "changed", "vpnbook",
+                        "and", "your", "forgot", "username",
+                    )
+                ) {
+                    return value
+                }
             }
         }
         return null
@@ -260,6 +300,7 @@ object VpnBookFeed {
         context: Context,
         server: VpnBookServer,
         protocol: String,
+        deadlineMs: Long = System.currentTimeMillis() + 60_000,
     ): String? {
         val cacheFile = File(
             File(context.filesDir, PROFILE_DIR),
@@ -275,14 +316,16 @@ object VpnBookFeed {
                 append(URLEncoder.encode(it, "UTF-8"))
             }
         }
-        val body = fetchText("https://$PAGE_HOST/api/openvpn?$query")
+        val body = fetchText(
+            "https://$PAGE_HOST/api/openvpn?$query", deadlineMs,
+        )
         val profile = body?.takeIf {
             it.contains("remote ") && it.contains("<ca>")
         }
         if (profile != null) {
             try {
                 cacheFile.parentFile?.mkdirs()
-                cacheFile.writeText(profile)
+                writeAtomic(cacheFile, profile)
             } catch (_: Throwable) {
             }
             return pinRemote(profile, server)
@@ -330,31 +373,66 @@ object VpnBookFeed {
      * DoH-resolved IP + SNI/Host (filtered-network pattern
      * shared with the config sources).
      */
-    private fun fetchText(url: String): String? {
-        fetchPlain(url)?.let { return it }
+    /**
+     * Deadline-aware (v0.6.5): every attempt gets only the
+     * remaining budget (capped at [TIMEOUT_MS]); no attempt
+     * starts with <1.5 s left, so a probe budget is a real cap
+     * instead of 9 attempts x 8 s past it.
+     */
+    private fun fetchText(url: String, deadlineMs: Long): String? {
+        fun remainingTimeout(): Int? {
+            val remaining = deadlineMs - System.currentTimeMillis()
+            return if (remaining < 1_500) {
+                null
+            } else {
+                minOf(TIMEOUT_MS.toLong(), remaining).toInt()
+            }
+        }
+        remainingTimeout()?.let { fetchPlain(url, it) }
+            ?.let { return it }
         for (port in listOf(
             Config.AETHER_SOCKS_PORT, Config.TOR_SOCKS_PORT,
             Config.BYEDPI_SOCKS_PORT, Config.XRAY_SOCKS_PORT,
         )) {
-            fetchViaSocks(url, port)?.let { return it }
+            val timeout = remainingTimeout() ?: return null
+            fetchViaSocks(url, port, timeout)?.let { return it }
         }
         val parsed = URL(url)
         val host = parsed.host
+        val resolveTimeout = remainingTimeout() ?: return null
         val ips = try {
-            ResolverRacer.resolveA(host, timeoutMs = 5_000)
+            ResolverRacer.resolveA(
+                host,
+                timeoutMs = minOf(5_000, resolveTimeout).toLong(),
+            )
         } catch (_: Throwable) {
             emptyList()
         }
         for (ip in ips.take(3)) {
-            fetchByIp(ip, host, parsed.file.ifEmpty { "/" })
+            val timeout = remainingTimeout() ?: return null
+            fetchByIp(ip, host, parsed.file.ifEmpty { "/" }, timeout)
                 ?.let { return it }
         }
         return null
     }
 
-    private fun readBody(conn: HttpURLConnection): String? {
-        conn.connectTimeout = TIMEOUT_MS
-        conn.readTimeout = TIMEOUT_MS
+    /** Write via temp file + rename: no torn cache on kill. */
+    private fun writeAtomic(file: File, text: String) {
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile, file.name + ".tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(file)) {
+            file.writeText(text)
+            tmp.delete()
+        }
+    }
+
+    private fun readBody(
+        conn: HttpURLConnection,
+        timeoutMs: Int = TIMEOUT_MS,
+    ): String? {
+        conn.connectTimeout = timeoutMs
+        conn.readTimeout = timeoutMs
         conn.setRequestProperty(
             "User-Agent",
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
@@ -377,23 +455,37 @@ object VpnBookFeed {
         return body.takeIf { it.isNotBlank() }
     }
 
-    private fun fetchPlain(url: String): String? = try {
-        readBody(URL(url).openConnection() as HttpURLConnection)
+    private fun fetchPlain(url: String, timeoutMs: Int): String? = try {
+        readBody(
+            URL(url).openConnection() as HttpURLConnection, timeoutMs,
+        )
     } catch (_: Throwable) {
         null
     }
 
-    private fun fetchViaSocks(url: String, port: Int): String? = try {
+    private fun fetchViaSocks(
+        url: String,
+        port: Int,
+        timeoutMs: Int,
+    ): String? = try {
         val proxy = Proxy(
             Proxy.Type.SOCKS,
             InetSocketAddress("127.0.0.1", port),
         )
-        readBody(URL(url).openConnection(proxy) as HttpURLConnection)
+        readBody(
+            URL(url).openConnection(proxy) as HttpURLConnection,
+            timeoutMs,
+        )
     } catch (_: Throwable) {
         null
     }
 
-    private fun fetchByIp(ip: String, host: String, path: String): String? =
+    private fun fetchByIp(
+        ip: String,
+        host: String,
+        path: String,
+        timeoutMs: Int,
+    ): String? =
         try {
             val conn = URL("https://$ip$path").openConnection()
                 as HttpsURLConnection
@@ -443,7 +535,7 @@ object VpnBookFeed {
                         localPort: Int,
                     ) = factory.createSocket(address, port, local, localPort)
                 }
-            readBody(conn)
+            readBody(conn, timeoutMs)
         } catch (_: Throwable) {
             null
         }

@@ -153,11 +153,19 @@ object Diagnostics {
             DiagStep(
                 R.string.diag_dns,
                 when {
-                    dnsOk == dnsResults.size -> DiagStep.Status.PASS
-                    dnsOk > 0 -> DiagStep.Status.PASS
+                    // PASS needs a majority (v0.6.5); a minority
+                    // answering is partial, labelled as such.
+                    dnsOk * 2 > dnsResults.size ->
+                        DiagStep.Status.PASS
+                    dnsOk > 0 -> DiagStep.Status.SKIP
                     else -> DiagStep.Status.FAIL
                 },
-                detail = "$dnsOk/${dnsResults.size}",
+                detail = "$dnsOk/${dnsResults.size}" +
+                    if (dnsOk in 1..dnsResults.size / 2) {
+                        "\n" + app.getString(R.string.diag_partial_label)
+                    } else {
+                        ""
+                    },
                 techDetail = dnsResults.joinToString("\n") {
                     "${it.first}: ${it.second?.let { ms -> "${ms}ms" } ?: "no answer"}"
                 },
@@ -239,13 +247,22 @@ object Diagnostics {
                     !alreadyConnected -> Config.AETHER_SOCKS_PORT
                     connectedMethodRes == R.string.method_tor -> Config.TOR_SOCKS_PORT
                     connectedMethodRes == R.string.method_byedpi -> Config.BYEDPI_SOCKS_PORT
-                    connectedMethodRes == R.string.method_xray -> Config.XRAY_SOCKS_PORT
+                    // Config routes incl. chain/direct methods
+                    // (v0.6.5): Xray SOCKS, not Aether's.
+                    connectedMethodRes == R.string.method_xray ||
+                        connectedMethodRes ==
+                        R.string.method_config_chain ||
+                        connectedMethodRes ==
+                        R.string.method_config_direct ->
+                        Config.XRAY_SOCKS_PORT
                     else -> Config.AETHER_SOCKS_PORT
                 }
-                // OpenVPN and SSTP own the TUN themselves (no SOCKS
-                // port to probe): the app rides the TUN, probe direct.
+                // OpenVPN (Gate + VPNBook) and SSTP own the TUN
+                // themselves (no SOCKS port to probe): the app
+                // rides the TUN, probe direct.
                 val probeDirect = alreadyConnected &&
                     (connectedMethodRes == R.string.method_openvpn ||
+                        connectedMethodRes == R.string.method_vpnbook ||
                         connectedMethodRes == R.string.method_sstp)
                 val socksUp = probeDirect || waitForSocks(probePort, 25_000) {
                     alreadyConnected || aether.isRunning
@@ -672,7 +689,9 @@ object Diagnostics {
         onStep(DiagStep(R.string.diag_configs, DiagStep.Status.RUNNING))
         currentCoroutineContext().ensureActive()
         val checkedLinks = try {
-            ConfigCatalog.loadBlocking(app, forceFetch = true)
+            ConfigCatalog.loadBlocking(
+                app, forceFetch = true, clearCaches = false,
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
@@ -770,12 +789,19 @@ object Diagnostics {
             DiagStep(
                 R.string.diag_endpoints,
                 when {
-                    endpointsOk == endpointHosts.size ->
+                    // PASS requires a majority (v0.6.5); fewer
+                    // is partial, not a pass.
+                    endpointsOk * 2 > endpointHosts.size ->
                         DiagStep.Status.PASS
-                    endpointsOk > 0 -> DiagStep.Status.PASS
+                    endpointsOk > 0 -> DiagStep.Status.SKIP
                     else -> DiagStep.Status.FAIL
                 },
-                detail = endpointLines.joinToString("\n"),
+                detail = endpointLines.joinToString("\n") +
+                    if (endpointsOk in 1..endpointHosts.size / 2) {
+                        "\n" + app.getString(R.string.diag_partial_label)
+                    } else {
+                        ""
+                    },
                 techDetail = "ok=$endpointsOk/${endpointHosts.size}",
             ),
         )
@@ -823,15 +849,29 @@ object Diagnostics {
                 DiagStep(
                     titleRes,
                     when {
+                        // PASS only when the hop was actually
+                        // tested: connected via this method now
+                        // (v0.6.5). Candidates + core present is
+                        // readiness, not proof — SKIP/partial.
                         connectedHere -> DiagStep.Status.PASS
                         candidates.isNotEmpty() &&
                             xray.binaryPresent() ->
-                            DiagStep.Status.PASS
+                            DiagStep.Status.SKIP
                         ConfigCatalog.checked.isEmpty() ->
                             DiagStep.Status.SKIP
                         else -> DiagStep.Status.FAIL
                     },
-                    detail = detail,
+                    detail = detail +
+                        if (!connectedHere &&
+                            candidates.isNotEmpty() &&
+                            xray.binaryPresent()
+                        ) {
+                            "\n" + app.getString(
+                                R.string.diag_method_not_live,
+                            )
+                        } else {
+                            ""
+                        },
                     techDetail = "chain=$chain country=$country " +
                         "xray=${xray.binaryPresent()} " +
                         "connectedHere=$connectedHere",
@@ -871,16 +911,24 @@ object Diagnostics {
                     vpnBookData != null -> DiagStep.Status.SKIP
                     else -> DiagStep.Status.FAIL
                 },
-                detail = if (vpnBookData != null) {
-                    app.getString(
-                        R.string.diag_vpnbook_ok,
+                detail = when {
+                    // "Profile ready" only when a profile was
+                    // actually fetched fresh (v0.6.5).
+                    vpnBookData != null &&
+                        !vpnBookData.fromCache &&
+                        vpnBookProfile != null ->
+                        app.getString(
+                            R.string.diag_vpnbook_ok,
+                            vpnBookData.servers.size,
+                            vpnBookData.servers
+                                .map { it.countryCode }
+                                .distinct().joinToString(","),
+                        )
+                    vpnBookData != null -> app.getString(
+                        R.string.diag_vpnbook_partial,
                         vpnBookData.servers.size,
-                        vpnBookData.servers
-                            .map { it.countryCode }
-                            .distinct().joinToString(","),
                     )
-                } else {
-                    app.getString(R.string.diag_vpnbook_fail)
+                    else -> app.getString(R.string.diag_vpnbook_fail)
                 },
                 techDetail = "fromCache=${vpnBookData?.fromCache} " +
                     "profile=${vpnBookProfile != null} " +
@@ -902,6 +950,7 @@ object Diagnostics {
                 )
             )
             methodRes == R.string.method_openvpn ||
+                methodRes == R.string.method_vpnbook ||
                 methodRes == R.string.method_sstp -> onStep(
                 DiagStep(
                     R.string.diag_forwarder, DiagStep.Status.SKIP,
@@ -913,7 +962,10 @@ object Diagnostics {
                 val port = when (methodRes) {
                     R.string.method_tor -> Config.TOR_SOCKS_PORT
                     R.string.method_byedpi -> Config.BYEDPI_SOCKS_PORT
-                    R.string.method_xray -> Config.XRAY_SOCKS_PORT
+                    R.string.method_xray,
+                    R.string.method_config_chain,
+                    R.string.method_config_direct ->
+                        Config.XRAY_SOCKS_PORT
                     else -> Config.AETHER_SOCKS_PORT
                 }
                 val dnsService = DnsServices.byId(Prefs.dnsServiceId)
@@ -973,17 +1025,52 @@ object Diagnostics {
         if (ip == null) {
             return listOf("DNS" to null, "TCP" to null, "TLS" to null)
         }
+        // ip-api.com free tier is HTTP/80 only (v0.6.5): its
+        // stage must test the path the app actually uses,
+        // not TLS/443 which the service does not serve.
+        val httpOnly = host == "ip-api.com"
+        val port = if (httpOnly) 80 else 443
         started = System.currentTimeMillis()
         val tcpMs = try {
             Socket().use { socket ->
-                socket.connect(InetSocketAddress(ip, 443), 5_000)
+                socket.connect(InetSocketAddress(ip, port), 5_000)
                 System.currentTimeMillis() - started
             }
         } catch (_: Throwable) {
             null
         }
         if (tcpMs == null) {
-            return listOf("DNS" to dnsMs, "TCP" to null, "TLS" to null)
+            return listOf(
+                "DNS" to dnsMs, "TCP" to null,
+                (if (httpOnly) "HTTP" else "TLS") to null,
+            )
+        }
+        if (httpOnly) {
+            started = System.currentTimeMillis()
+            val httpMs = try {
+                Socket().use { socket ->
+                    socket.connect(InetSocketAddress(ip, 80), 5_000)
+                    socket.soTimeout = 5_000
+                    socket.getOutputStream().write(
+                        ("GET /json/8.8.8.8?fields=status HTTP/1.1\r\n" +
+                            "Host: $host\r\n" +
+                            "Connection: close\r\n\r\n")
+                            .toByteArray(Charsets.US_ASCII),
+                    )
+                    val statusLine = socket.getInputStream()
+                        .bufferedReader().readLine()
+                    if (statusLine?.contains(" 200") == true) {
+                        System.currentTimeMillis() - started
+                    } else {
+                        null
+                    }
+                }
+            } catch (_: Throwable) {
+                null
+            }
+            return listOf(
+                "DNS" to dnsMs, "TCP" to tcpMs, "HTTP" to httpMs,
+            )
         }
         started = System.currentTimeMillis()
         val tlsMs = try {

@@ -205,7 +205,11 @@ object Candidates {
      * VPNBook free OpenVPN servers (v0.6.4): servers + shared
      * password + profile fetched at runtime from vpnbook.com,
      * never bundled. Anonymous operator — UI carries the trust
-     * warning. TCP443 -> TCP80 -> UDP53 per server.
+     * warning. TCP443 -> TCP80 -> UDP53 across servers.
+     * EXPLICIT-ONLY (v0.6.5 trust): removed from the Auto and
+     * Foreign ladders — an anonymous operator that logs IP +
+     * connection time must never win a connect the user did
+     * not specifically ask for. Own card only.
      */
     val vpnBook = Candidate(
         "vpnbook", CandidateKind.OPENVPN_VPNBOOK, R.string.method_vpnbook,
@@ -240,19 +244,19 @@ object Candidates {
         val foreignTor = tor.copy(budgetMs = 180_000)
         return when (location) {
             LocationKind.FOREIGN -> when (mode) {
+                // No VPNBook here (v0.6.5): explicit-only.
                 WarpMode.WIREGUARD -> listOf(
                     goolClassicForeign, foreignOpenVpn, foreignSstp,
-                    vpnBook.copy(budgetMs = 90_000), foreignTor,
+                    foreignTor,
                 )
                 WarpMode.MASQUE -> listOf(
                     masqueForeign, mimForeign, goolForeign,
-                    foreignOpenVpn, foreignSstp,
-                    vpnBook.copy(budgetMs = 90_000), foreignTor,
+                    foreignOpenVpn, foreignSstp, foreignTor,
                 )
                 WarpMode.AUTO -> listOf(
                     masqueForeign, mimForeign, goolForeign,
                     goolClassicForeign, foreignOpenVpn, foreignSstp,
-                    vpnBook.copy(budgetMs = 90_000), foreignTor,
+                    foreignTor,
                 )
             }
             // Explicit route locations ignore the WARP mode setting.
@@ -269,17 +273,18 @@ object Candidates {
                 // seconds (field logs 2026-12-11).
                 WarpMode.AUTO -> listOf(masqueH2, wireGuard, masqueH3)
             }
+            // No VPNBook in Auto either (v0.6.5): explicit-only.
             LocationKind.AUTO -> when (mode) {
                 WarpMode.WIREGUARD -> listOf(
-                    wireGuard, openVpnGate, sstpGate, vpnBook, tor,
+                    wireGuard, openVpnGate, sstpGate, tor,
                 )
                 WarpMode.MASQUE -> listOf(
                     masqueH2, masqueH3, masqueForeign,
-                    openVpnGate, sstpGate, vpnBook, tor,
+                    openVpnGate, sstpGate, tor,
                 )
                 WarpMode.AUTO -> listOf(
                     masqueH2, wireGuard, masqueH3, masqueForeign,
-                    openVpnGate, sstpGate, vpnBook, tor,
+                    openVpnGate, sstpGate, tor,
                 )
             }
             // Explicit config/chain/VPNBook methods: single route,

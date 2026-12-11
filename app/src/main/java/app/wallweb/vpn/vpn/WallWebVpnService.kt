@@ -1036,10 +1036,24 @@ class WallWebVpnService : VpnService() {
                 // location is exempt (full 300 s — the user picked
                 // Tor and ask-testing its single route must not
                 // starve bootstrap).
+                // v0.6.5: explicit single-route chain/config/
+                // VPNBook are exempt the same way — capping the
+                // only route the user picked starves its catalog
+                // load / first hop / page fetch for no benefit.
                 val askCapMs = when {
                     !askMode -> Long.MAX_VALUE
                     locationKind == LocationKind.TOR &&
                         candidate.kind == CandidateKind.TOR ->
+                        Long.MAX_VALUE
+                    locationKind == LocationKind.CHAIN &&
+                        candidate.kind == CandidateKind.XRAY_CHAIN ->
+                        Long.MAX_VALUE
+                    locationKind == LocationKind.CONFIG &&
+                        candidate.kind == CandidateKind.XRAY_CONFIG ->
+                        Long.MAX_VALUE
+                    locationKind == LocationKind.VPNBOOK &&
+                        candidate.kind ==
+                        CandidateKind.OPENVPN_VPNBOOK ->
                         Long.MAX_VALUE
                     candidate.id in setOf(
                         "masque_foreign", "mim", "gool", "gool_classic",
@@ -2406,7 +2420,24 @@ class WallWebVpnService : VpnService() {
                 val foreignEscaped = activeCandidate?.foreignExit == true &&
                     probe.success &&
                     probe.exitCountry.equals("IR", ignoreCase = true)
-                if (probe.success && !openVpnEscaped && !foreignEscaped) {
+                // Pinned-country drift (v0.6.5): a chain/config
+                // session pinned to a country whose exit moved
+                // elsewhere is a failure, not a silent success.
+                // Best/Auto (no pin) accepts any non-IR exit.
+                val pinnedDrift = activeKind?.isXrayConfig == true &&
+                    activeConfigCountry != null && probe.success &&
+                    normalizeCountry(probe.exitCountry) !=
+                    normalizeCountry(activeConfigCountry)
+                if (pinnedDrift) {
+                    DiagLog.log(
+                        "pinned country drift",
+                        "pinned=$activeConfigCountry " +
+                            "exit=${probe.exitCountry}",
+                    )
+                }
+                if (probe.success && !openVpnEscaped &&
+                    !foreignEscaped && !pinnedDrift
+                ) {
                     failures = 0
                     VpnState.updateInfo {
                         it.copy(
@@ -2833,8 +2864,12 @@ class WallWebVpnService : VpnService() {
                 try {
                     // OpenVPN: core TUN counters (in=up, out=down).
                     // Aether/Tor/ByeDPI: Tun2Socks payload counters.
+                    // OpenVPN routes (Gate + VPNBook, v0.6.5):
+                    // core TUN counters. VPNBook used to fall
+                    // through to the Tun2Socks branch and its
+                    // speed/total froze at zero.
                     val (up, down) = if (
-                        activeCandidate?.kind == CandidateKind.OPENVPN_VPNGATE
+                        activeCandidate?.kind?.isOpenVpn == true
                     ) {
                         val stats = openVpnRoute.stats()
                         (stats?.tunBytesIn ?: 0L) to (stats?.tunBytesOut ?: 0L)
@@ -3076,7 +3111,7 @@ class WallWebVpnService : VpnService() {
                 "security=${config.security} " +
                 "server=${config.server}:${config.port} " +
                 "serverIp=$serverIp chain=$chain " +
-                "expectedCountry=${expectedCountry ?: item?.countryCode}",
+                "expectedCountry=${expectedCountry ?: "best-any-non-IR"}",
         )
         val json = XrayConfigBuilder.build(
             config, Config.XRAY_SOCKS_PORT,
@@ -3138,11 +3173,13 @@ class WallWebVpnService : VpnService() {
                 null, R.string.probe_fail_core, hopUp,
             )
         }
-        // Exit proof: picked/config country must match the real
-        // exit; IR exit is never a foreign config success.
-        val expected = normalizeCountry(
-            expectedCountry ?: item?.countryCode,
-        )
+        // Exit proof (v0.6.5): a PINNED country must match the
+        // real exit exactly; Best/Auto (no pin) accepts any
+        // non-IR exit — the catalog country is where the server
+        // IP geolocates, anycast/CDN exits legitimately differ,
+        // and rejecting them killed working best configs.
+        // IR exit is never a foreign config success.
+        val expected = normalizeCountry(expectedCountry)
         val exit = normalizeCountry(result.exitCountry)
         if (exit == null || exit == "IR" ||
             (expected != null && exit != expected)
@@ -3208,7 +3245,7 @@ class WallWebVpnService : VpnService() {
             delay(500)
         }
         if (ConfigCatalog.checked.isEmpty() && !stale(generation)) {
-            ConfigCatalog.ensureLoadedBlocking(this)
+            ConfigCatalog.ensureLoadedBlocking(this, deadline)
         }
         DiagLog.log(
             "config method catalog",
@@ -3304,11 +3341,20 @@ class WallWebVpnService : VpnService() {
     }
 
     /**
-     * VPNBook probe (v0.6.4): runtime page parse (servers +
-     * shared password, never bundled), profile per
-     * server/protocol from the site endpoint, TCP443 ->
-     * TCP80 -> UDP53, foreign-exit proof with TUN counters
-     * moving and exit country matching the server country.
+     * VPNBook probe (v0.6.4, hardened v0.6.5): runtime page
+     * parse (servers + shared password, never bundled),
+     * profile per server/protocol from the site endpoint,
+     * foreign-exit proof with TUN counters moving and exit
+     * country matching the server country. Explicit-only
+     * route (never Auto/Foreign). Budget is a hard deadline:
+     * page/profile fetches are deadline-aware and remaining
+     * time is rechecked after the profile fetch. Attempts are
+     * protocol-major — TCP443 across the whole country-diverse
+     * pool first, then TCP80, then UDP53 — so one dead server
+     * cannot eat the budget on three protocols. AUTH_FAIL does
+     * not kill the probe: the feed is refreshed once (password
+     * rotation) and retried; with unchanged credentials other
+     * servers still get their turn (bounded auth fails).
      * IO dispatcher.
      */
     private fun probeVpnBook(
@@ -3324,219 +3370,291 @@ class WallWebVpnService : VpnService() {
             "trying route ${candidate.id}",
             "budget=${budgetMs}ms keep=$keepConnected",
         )
+        fun fail(reasonRes: Int): ProbeResult = ProbeResult(
+            candidate, success = false,
+            failureReasonRes = reasonRes,
+            connectDurationMs =
+                System.currentTimeMillis() - startedAt,
+        )
         if (!OpenVpnRoute.coreAvailable()) {
-            return ProbeResult(
-                candidate, success = false,
-                failureReasonRes = R.string.probe_fail_core,
-                connectDurationMs =
-                    System.currentTimeMillis() - startedAt,
-            )
+            return fail(R.string.probe_fail_core)
         }
-        val data = VpnBookFeed.fetch(this)
-        if (data == null || data.servers.isEmpty()) {
-            DiagLog.log("vpnbook no data", "page+cache empty")
-            return ProbeResult(
-                candidate, success = false,
-                failureReasonRes = R.string.probe_fail_vpnbook_page,
-                connectDurationMs =
-                    System.currentTimeMillis() - startedAt,
-            )
-        }
-        // Country pin only for the explicit VPNBook method; in
-        // Auto/Foreign ladders any foreign server may win.
+        var data = VpnBookFeed.fetch(this, deadline)
+            ?.takeIf { it.servers.isNotEmpty() }
+            ?: run {
+                DiagLog.log("vpnbook no data", "page+cache empty")
+                return fail(R.string.probe_fail_vpnbook_page)
+            }
+        // Country pin only for the explicit VPNBook method.
         val country = if (Prefs.selectedLocationId == "vpnbook") {
             Prefs.vpnBookCountry
         } else {
             null
         }
-        var pool = data.servers.filter {
-            it.hostName != excludeHost &&
-                (country == null ||
-                    normalizeCountry(it.countryCode) ==
-                    normalizeCountry(country))
-        }
-        if (candidate.foreignExit) {
-            pool = pool.filterNot {
-                it.countryCode.equals("IR", ignoreCase = true)
+        // Proven host: in-memory, else persisted (v0.6.5).
+        val provenHost = lastVpnBookHost ?: Prefs.vpnBookProvenHost
+
+        fun buildPool(
+            servers: List<app.wallweb.vpn.vpnbook.VpnBookServer>,
+        ): List<app.wallweb.vpn.vpnbook.VpnBookServer> {
+            var pool = servers.filter {
+                it.hostName != excludeHost &&
+                    (country == null ||
+                        normalizeCountry(it.countryCode) ==
+                        normalizeCountry(country))
             }
+            if (candidate.foreignExit) {
+                pool = pool.filterNot {
+                    it.countryCode.equals("IR", ignoreCase = true)
+                }
+            }
+            // Country diversity: round-robin across countries
+            // so the head of the pool is not five servers in
+            // one blocked country. Proven host still first.
+            val byCountry = LinkedHashMap<
+                String,
+                ArrayDeque<app.wallweb.vpn.vpnbook.VpnBookServer>,
+                >()
+            for (server in pool) {
+                byCountry.getOrPut(
+                    normalizeCountry(server.countryCode) ?: "?",
+                ) { ArrayDeque() }.addLast(server)
+            }
+            val diverse = mutableListOf<
+                app.wallweb.vpn.vpnbook.VpnBookServer>()
+            while (byCountry.values.any { it.isNotEmpty() }) {
+                for (queue in byCountry.values) {
+                    if (queue.isNotEmpty()) {
+                        diverse += queue.removeFirst()
+                    }
+                }
+            }
+            return diverse.sortedByDescending {
+                it.hostName == provenHost
+            }.take(6)
         }
-        // Proven host first, then page order.
-        pool = pool.sortedByDescending {
-            it.hostName == lastVpnBookHost
-        }
+
+        var pool = buildPool(data.servers)
         DiagLog.log(
             "vpnbook pool",
             "servers=${pool.size} country=${country ?: "any"} " +
-                "fromCache=${data.fromCache}",
+                "fromCache=${data.fromCache} proven=$provenHost",
         )
         if (pool.isEmpty()) {
-            return ProbeResult(
-                candidate, success = false,
-                failureReasonRes = R.string.probe_fail_no_country_configs,
-                connectDurationMs =
-                    System.currentTimeMillis() - startedAt,
-            )
+            return fail(R.string.probe_fail_no_country_configs)
         }
         var lastFailure: Int? = null
-        for (server in pool.take(4)) {
-            for (protocol in VpnBookFeed.PROTOCOLS) {
-                if (stale(generation)) break
-                val remaining = deadline - System.currentTimeMillis()
-                if (remaining < MIN_ROUTE_BUDGET_MS) break
-                val profile = VpnBookFeed.profile(
-                    this, server, protocol,
-                )
-                if (profile == null) {
-                    lastFailure = R.string.probe_fail_vpnbook_page
-                    DiagLog.log(
-                        "vpnbook profile missing",
-                        "server=${server.hostName} protocol=$protocol",
-                    )
-                    continue
-                }
-                val perAttemptMs = remaining.coerceIn(
-                    MIN_ROUTE_BUDGET_MS, 25_000L,
-                )
+        var authRefreshed = false
+        var authFails = 0
+        // Protocol-major attempt list, rebuilt after a
+        // credential refresh.
+        fun attempts(): List<Pair<
+            app.wallweb.vpn.vpnbook.VpnBookServer, String>> =
+            VpnBookFeed.PROTOCOLS.flatMap { protocol ->
+                pool.map { server -> server to protocol }
+            }
+        var queue = ArrayDeque(attempts())
+        while (queue.isNotEmpty()) {
+            if (stale(generation)) break
+            val (server, protocol) = queue.removeFirst()
+            val remainingBeforeProfile =
+                deadline - System.currentTimeMillis()
+            if (remainingBeforeProfile < MIN_ROUTE_BUDGET_MS) break
+            val profile = VpnBookFeed.profile(
+                this, server, protocol, deadline,
+            )
+            if (profile == null) {
+                lastFailure = R.string.probe_fail_vpnbook_page
                 DiagLog.log(
-                    "vpnbook trying",
-                    "server=${server.hostName} " +
-                        "country=${server.countryCode} " +
-                        "protocol=$protocol budget=${perAttemptMs}ms",
+                    "vpnbook profile missing",
+                    "server=${server.hostName} protocol=$protocol",
                 )
-                val connected = try {
-                    openVpnRoute.connectProfile(
-                        configText = profile,
-                        username = data.username,
-                        password = data.password,
-                        hostLabel = server.hostName,
-                        countryShort = server.countryCode,
-                        usesUdp = protocol.startsWith("udp"),
-                        timeoutMs = perAttemptMs,
-                    )
-                } catch (t: Throwable) {
-                    Log.e(TAG, "vpnbook connect threw", t)
-                    CrashLog.record("probeVpnBook", t)
-                    false
-                }
-                if (connected && !stale(generation)) {
-                    // Stability + proof, same bar as VPN Gate.
-                    val stableDeadline = minOf(
-                        deadline, System.currentTimeMillis() + 20_000,
-                    )
-                    while (!stale(generation) &&
-                        System.currentTimeMillis() < stableDeadline
+                continue
+            }
+            // Recheck remaining after the profile fetch: the
+            // fetch may have eaten most of the budget.
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining < MIN_ROUTE_BUDGET_MS) {
+                DiagLog.log(
+                    "vpnbook budget spent on profile fetch",
+                    "server=${server.hostName} remaining=${remaining}ms",
+                )
+                break
+            }
+            val perAttemptMs = remaining.coerceIn(
+                MIN_ROUTE_BUDGET_MS, 25_000L,
+            )
+            DiagLog.log(
+                "vpnbook trying",
+                "server=${server.hostName} " +
+                    "country=${server.countryCode} " +
+                    "protocol=$protocol budget=${perAttemptMs}ms",
+            )
+            val connected = try {
+                openVpnRoute.connectProfile(
+                    configText = profile,
+                    username = data.username,
+                    password = data.password,
+                    hostLabel = server.hostName,
+                    countryShort = server.countryCode,
+                    usesUdp = protocol.startsWith("udp"),
+                    timeoutMs = perAttemptMs,
+                )
+            } catch (t: Throwable) {
+                Log.e(TAG, "vpnbook connect threw", t)
+                CrashLog.record("probeVpnBook", t)
+                false
+            }
+            var authFailedNow = false
+            if (connected && !stale(generation)) {
+                // Stability + proof, same bar as VPN Gate.
+                val stableDeadline = minOf(
+                    deadline, System.currentTimeMillis() + 20_000,
+                )
+                while (!stale(generation) &&
+                    System.currentTimeMillis() < stableDeadline
+                ) {
+                    if (openVpnRoute.authFailed ||
+                        openVpnRoute.decryptFailed ||
+                        !openVpnRoute.isRunning
                     ) {
-                        if (openVpnRoute.authFailed ||
-                            openVpnRoute.decryptFailed ||
-                            !openVpnRoute.isRunning
-                        ) {
-                            break
-                        }
-                        if (openVpnRoute.isConnected &&
-                            System.currentTimeMillis() -
-                            openVpnRoute.lastConnectedAtMs >= 3_000
-                        ) {
-                            break
-                        }
-                        Thread.sleep(250)
+                        break
                     }
-                    val statsBefore = openVpnRoute.stats()
-                    var probe = TunnelProber.probeDirect(
+                    if (openVpnRoute.isConnected &&
+                        System.currentTimeMillis() -
+                        openVpnRoute.lastConnectedAtMs >= 3_000
+                    ) {
+                        break
+                    }
+                    Thread.sleep(250)
+                }
+                val statsBefore = openVpnRoute.stats()
+                var probe = TunnelProber.probeDirect(
+                    timeoutMs = 8_000,
+                )
+                fun proofValid(p: TunnelProbe): Boolean {
+                    val after = openVpnRoute.stats()
+                    val moved = (((after?.tunBytesIn ?: 0) -
+                        (statsBefore?.tunBytesIn ?: 0))
+                        .coerceAtLeast(0)) > 0 &&
+                        (((after?.tunBytesOut ?: 0) -
+                            (statsBefore?.tunBytesOut ?: 0))
+                            .coerceAtLeast(0)) > 0
+                    val exit = normalizeCountry(p.exitCountry)
+                    return p.success &&
+                        openVpnRoute.isConnected && moved &&
+                        exit != null && exit != "IR" &&
+                        exit == normalizeCountry(
+                            server.countryCode,
+                        )
+                }
+                var tries = 0
+                while (!proofValid(probe) && tries < 3 &&
+                    !stale(generation) &&
+                    !openVpnRoute.authFailed &&
+                    System.currentTimeMillis() < deadline
+                ) {
+                    Thread.sleep(1_000)
+                    probe = TunnelProber.probeDirect(
                         timeoutMs = 8_000,
                     )
-                    fun proofValid(p: TunnelProbe): Boolean {
-                        val after = openVpnRoute.stats()
-                        val moved = (((after?.tunBytesIn ?: 0) -
-                            (statsBefore?.tunBytesIn ?: 0))
-                            .coerceAtLeast(0)) > 0 &&
-                            (((after?.tunBytesOut ?: 0) -
-                                (statsBefore?.tunBytesOut ?: 0))
-                                .coerceAtLeast(0)) > 0
-                        val exit = normalizeCountry(p.exitCountry)
-                        return p.success &&
-                            openVpnRoute.isConnected && moved &&
-                            exit != null && exit != "IR" &&
-                            exit == normalizeCountry(
-                                server.countryCode,
-                            )
-                    }
-                    var tries = 0
-                    while (!proofValid(probe) && tries < 3 &&
-                        !stale(generation) &&
-                        !openVpnRoute.authFailed &&
-                        System.currentTimeMillis() < deadline
-                    ) {
-                        Thread.sleep(1_000)
-                        probe = TunnelProber.probeDirect(
-                            timeoutMs = 8_000,
-                        )
-                        tries++
-                    }
-                    if (proofValid(probe)) {
-                        lastVpnBookHost = server.hostName
-                        DiagLog.log(
-                            "vpnbook connected",
-                            "server=${server.hostName} " +
-                                "protocol=$protocol " +
-                                "ping=${probe.latencyMs}ms " +
-                                "exit=${probe.exitCountry} " +
-                                "exitIp=${probe.exitIp}",
-                        )
-                        if (!keepConnected) {
-                            openVpnRoute.stop(waitMs = 3_000)
-                        }
-                        return ProbeResult(
-                            candidate = candidate,
-                            success = true,
-                            latencyMs = probe.latencyMs,
-                            exitCountry = probe.exitCountry,
-                            connectDurationMs =
-                                System.currentTimeMillis() - startedAt,
-                        )
-                    }
-                    lastFailure = when {
-                        probe.success && probe.exitCountry
-                            .equals("IR", ignoreCase = true) ->
-                            R.string.probe_fail_exit_ir
-                        probe.success && probe.exitCountry != null ->
-                            R.string.probe_fail_exit_mismatch
-                        openVpnRoute.authFailed ->
-                            R.string.probe_fail_vpnbook_auth
-                        else -> R.string.probe_fail_timeout
-                    }
+                    tries++
+                }
+                if (proofValid(probe)) {
+                    lastVpnBookHost = server.hostName
+                    Prefs.vpnBookProvenHost = server.hostName
                     DiagLog.log(
-                        "vpnbook proof failed",
+                        "vpnbook connected",
                         "server=${server.hostName} " +
                             "protocol=$protocol " +
+                            "ping=${probe.latencyMs}ms " +
                             "exit=${probe.exitCountry} " +
-                            "auth=${openVpnRoute.authFailed}",
+                            "exitIp=${probe.exitIp}",
                     )
-                } else if (openVpnRoute.authFailed) {
-                    // Shared password rotated: one page refetch
-                    // already happened at probe start; sinking
-                    // every server would waste the budget.
-                    lastFailure = R.string.probe_fail_vpnbook_auth
-                    DiagLog.log(
-                        "vpnbook auth failed",
-                        "server=${server.hostName} protocol=$protocol",
-                    )
-                    openVpnRoute.stop(waitMs = 1_500)
+                    if (!keepConnected) {
+                        openVpnRoute.stop(waitMs = 3_000)
+                    }
                     return ProbeResult(
-                        candidate, success = false,
-                        failureReasonRes = lastFailure,
+                        candidate = candidate,
+                        success = true,
+                        latencyMs = probe.latencyMs,
+                        exitCountry = probe.exitCountry,
                         connectDurationMs =
                             System.currentTimeMillis() - startedAt,
                     )
                 }
-                openVpnRoute.stop(waitMs = 1_500)
+                authFailedNow = openVpnRoute.authFailed
+                lastFailure = when {
+                    probe.success && probe.exitCountry
+                        .equals("IR", ignoreCase = true) ->
+                        R.string.probe_fail_exit_ir
+                    probe.success && probe.exitCountry != null ->
+                        R.string.probe_fail_exit_mismatch
+                    authFailedNow ->
+                        R.string.probe_fail_vpnbook_auth
+                    else -> R.string.probe_fail_timeout
+                }
+                DiagLog.log(
+                    "vpnbook proof failed",
+                    "server=${server.hostName} " +
+                        "protocol=$protocol " +
+                        "exit=${probe.exitCountry} " +
+                        "auth=$authFailedNow",
+                )
+            } else if (openVpnRoute.authFailed) {
+                authFailedNow = true
+                lastFailure = R.string.probe_fail_vpnbook_auth
+                DiagLog.log(
+                    "vpnbook auth failed",
+                    "server=${server.hostName} protocol=$protocol",
+                )
+            }
+            openVpnRoute.stop(waitMs = 1_500)
+            if (authFailedNow && !stale(generation)) {
+                authFails++
+                // Password may have rotated (or the cached page
+                // was stale): refresh the feed ONCE and retry
+                // with fresh credentials instead of dying on
+                // the first AUTH_FAIL (v0.6.5 P0).
+                if (!authRefreshed &&
+                    deadline - System.currentTimeMillis() >
+                    MIN_ROUTE_BUDGET_MS
+                ) {
+                    authRefreshed = true
+                    val refreshed = VpnBookFeed.fetch(this, deadline)
+                    if (refreshed != null &&
+                        (refreshed.username != data.username ||
+                            refreshed.password != data.password)
+                    ) {
+                        DiagLog.log(
+                            "vpnbook credentials refreshed after auth fail",
+                            "servers=${refreshed.servers.size} " +
+                                "fromCache=${refreshed.fromCache}",
+                        )
+                        data = refreshed
+                        pool = buildPool(data.servers)
+                        queue = ArrayDeque(attempts())
+                        authFails = 0
+                        continue
+                    }
+                    DiagLog.log(
+                        "vpnbook auth refresh: credentials unchanged",
+                        "trying other servers",
+                    )
+                }
+                // Same credentials: other servers may still
+                // accept (one bad host must not kill the
+                // probe), but bound repeated auth fails.
+                if (authFails >= 3) {
+                    DiagLog.log(
+                        "vpnbook auth failed on $authFails servers, stopping",
+                    )
+                    break
+                }
+                queue.removeAll { it.first.hostName == server.hostName }
             }
         }
-        return ProbeResult(
-            candidate, success = false,
-            failureReasonRes = lastFailure
-                ?: R.string.probe_fail_timeout,
-            connectDurationMs = System.currentTimeMillis() - startedAt,
-        )
+        return fail(lastFailure ?: R.string.probe_fail_timeout)
     }
 
     /**

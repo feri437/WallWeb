@@ -22,6 +22,8 @@ data class CheckedConfig(
     val realDelayMs: Long? = null,
     val realDelayFailed: Boolean = false,
     val ipInfo: IpInfo? = null,
+    /** False = the check deadline cut this config off untested. */
+    val checked: Boolean = true,
 ) {
     /** Why Xray cannot use this config (see V2RayConfig), if any. */
     val unsupportedReason: String? get() = config.unsupportedReason
@@ -37,7 +39,7 @@ data class CheckedConfig(
      * in the real-delay batch); the real delay decides alive/dead.
      */
     val pingable: Boolean
-        get() = config.isUsable && serverIp != null &&
+        get() = checked && config.isUsable && serverIp != null &&
             (tcpPingMs != null || config.network == "kcp")
 
     val alive: Boolean
@@ -49,9 +51,14 @@ data class CheckedConfig(
     val deadReason: String
         get() = when {
             alive && realDelayMs != null -> "alive-real-ping"
+            // KCP is UDP: never TCP-pinged, so "alive-tcp" was
+            // a lie for it (v0.6.5) — label the untested UDP.
+            alive && config.network == "kcp" -> "alive-udp-untested"
+            alive && realDelayFailed -> "alive-tcp-real-ping-failed"
             alive -> "alive-tcp"
             unsupportedReason != null ->
                 "unsupported:$unsupportedReason"
+            !checked -> "check-deadline"
             serverIp == null -> "dns-failed"
             realDelayFailed -> "real-ping-failed"
             config.network == "kcp" -> "udp-untested"
@@ -77,6 +84,7 @@ object ConfigChecker {
         context: Context? = null,
         onProgress: (Int, Int) -> Unit = { _, _ -> },
         onPartial: (List<CheckedConfig>) -> Unit = {},
+        deadlineMs: Long = System.currentTimeMillis() + 180_000,
     ): List<CheckedConfig> {
         // Resolve each distinct host once, IN PARALLEL (v0.6.1):
         // v0.6.0 resolved sequentially, so ~15 dead hosts at 6-9 s
@@ -90,7 +98,16 @@ object ConfigChecker {
                 })
             }.associate { (host, future) ->
                 host to try {
-                    future.get(20, TimeUnit.SECONDS)
+                    val remaining = deadlineMs -
+                        System.currentTimeMillis()
+                    if (remaining <= 0) {
+                        null
+                    } else {
+                        future.get(
+                            minOf(20_000L, remaining),
+                            TimeUnit.MILLISECONDS,
+                        )
+                    }
                 } catch (_: Throwable) {
                     null
                 }
@@ -125,13 +142,29 @@ object ConfigChecker {
                     checked
                 })
             }
-            val results = futures.map {
+            // Deadline-aware (v0.6.5): configs the deadline cut
+            // off stay in the list marked unchecked, never
+            // silently dropped or counted alive/dead.
+            val results = configs.mapIndexed { index, config ->
+                val future = futures[index]
                 try {
-                    it.get(30, TimeUnit.SECONDS)
+                    val remaining = deadlineMs -
+                        System.currentTimeMillis()
+                    if (remaining <= 0) {
+                        throw java.util.concurrent.TimeoutException()
+                    }
+                    future.get(
+                        minOf(30_000L, remaining),
+                        TimeUnit.MILLISECONDS,
+                    )
                 } catch (_: Throwable) {
-                    null
+                    CheckedConfig(
+                        config,
+                        serverIp = hostIps[config.server],
+                        checked = false,
+                    )
                 }
-            }.filterNotNull()
+            }
             val alive = results.count { it.alive }
             val unsupported = results.count { !it.config.isUsable }
             DiagLog.log(

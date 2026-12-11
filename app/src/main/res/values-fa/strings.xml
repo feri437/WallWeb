@@ -325,7 +325,7 @@
     <string name="loc_config">اتصال کانفیگ</string>
     <string name="loc_config_desc">بهترین کانفیگ عمومی، مستقیم. برای انتخاب کشور بزن</string>
     <string name="loc_vpnbook">VPNBook — سرور رایگان</string>
-    <string name="loc_vpnbook_desc">اپراتور ناشناس، آی‌پی و زمان اتصال را ثبت می‌کند؛ برای کار حساس نه</string>
+    <string name="loc_vpnbook_desc">اپراتور ناشناس، آی‌پی و زمان اتصال را ثبت می‌کند؛ برای کار حساس نه. فقط وقتی خودت همین‌جا انتخابش کنی — هیچ‌وقت در خودکار نه</string>
     <string name="method_config_chain">پروکسی زنجیره‌ای</string>
     <string name="method_config_direct">اتصال کانفیگ</string>
     <string name="method_vpnbook">VPNBook — سرور رایگان</string>
@@ -339,7 +339,7 @@
     <string name="country_picker_selected">%1$s انتخاب شد — در خانه «اتصال» را بزن</string>
     <string name="country_picker_refresh">به‌روزرسانی کانفیگ‌ها</string>
     <string name="vpnbook_title">کشور VPNBook</string>
-    <string name="vpnbook_desc">سرورهای رایگان OpenVPN (آمریکا، کانادا، بریتانیا، آلمان، فرانسه). اپراتور ناشناس، آی‌پی و زمان اتصال را ثبت می‌کند؛ برای کار حساس نه.</string>
+    <string name="vpnbook_desc">سرورهای رایگان OpenVPN (آمریکا، کانادا، بریتانیا، آلمان، فرانسه). اپراتور ناشناس، آی‌پی و زمان اتصال را ثبت می‌کند؛ برای کار حساس نه. فقط وقتی خودت همین‌جا انتخابش کنی — هیچ‌وقت در خودکار نه.</string>
     <string name="vpnbook_best_any">بهترین سرور (هر کشوری)</string>
     <string name="vpnbook_selected">%1$s انتخاب شد — در خانه «اتصال» را بزن</string>
     <string name="notice_vpnbook_trust">با VPNBook وصل شدی — اپراتور ناشناس، برای کار حساس نه.</string>
@@ -362,4 +362,9 @@
     <string name="diag_stage_fail">%1$s: ناموفق</string>
     <string name="diag_stage_skip">%1$s: رد شد (%2$s)</string>
     <string name="configs_counter_line">%1$d زنده • %2$d مرده • %3$d کشور • %4$d کشور نامعلوم</string>
+    <string name="ping_ms">%1$d میلی‌ثانیه</string>
+    <string name="diag_partial_label">ناقص — فقط بخشی از چک‌ها سالم بود</string>
+    <string name="diag_method_not_live">آماده است، ولی اینجا زنده تست نشده — با «اتصال» ثابت می‌شود</string>
+    <string name="diag_vpnbook_partial">%1$d سرور از داده ذخیره‌شده، یا پروفایل گرفته نشد — قبولی زنده نیست</string>
+    <string name="country_picker_vanished">کشور ذخیره‌شده‌ات %1$s الان کانفیگ زنده‌ای ندارد — کشور دیگری انتخاب کن یا به‌روزرسانی کن</string>
 </resources>
