@@ -191,6 +191,7 @@
     <string name="probe_fail_core">Core could not start</string>
     <string name="probe_fail_exit_ir">Exit was still Iran</string>
     <string name="probe_fail_skipped">Not tested (time ran out)</string>
+    <string name="probe_fail_known_bad">Skipped — keeps failing on this network</string>
     <string name="probe_cancel">Cancel</string>
     <string name="stage_awaiting_choice">Pick a method to connect</string>
     <string name="notice_choice_timeout">No method was picked, so the fastest one connected automatically.</string>

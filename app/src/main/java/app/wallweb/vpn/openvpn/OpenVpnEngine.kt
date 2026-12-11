@@ -158,12 +158,35 @@ class OpenVpnEngine(private val host: Host) {
             //   ping/ping-restart     -> keepalive, dead-peer detect
             //   tun-mtu/mssfix        -> survive mobile MTU
             // CRLF from the feed -> LF.
+            // v0.4.1 DECRYPT_ERROR (field log 2026-12-12: JP TCP
+            // CONNECTED, then "Session invalidated: DECRYPT_ERROR"
+            // and a reconnect loop, tunIn/Out=0): SoftEther does not
+            // do OpenVPN NCP negotiation — it speaks exactly the
+            // cipher/auth in the generated profile (AES-128-CBC/SHA1).
+            // If the profile's cipher/data-ciphers/auth lines are
+            // missing, duplicated, or reordered by feed variants, the
+            // core can negotiate a data channel the server cannot
+            // decrypt. Normalize: read the generated cipher/auth,
+            // strip every cipher/auth/compression directive, and
+            // re-emit exactly one set incl. data-ciphers-fallback so
+            // both sides pin the same data channel. Compression
+            // directives are stripped too (SoftEther sends none; a
+            // stray comp-lzo stub byte also surfaces as DECRYPT_ERROR).
+            val rawLines = configText.replace("\r\n", "\n").lines()
+            fun directive(name: String): String? = rawLines
+                .map { it.trim() }
+                .firstOrNull { it.startsWith("$name ") }
+                ?.substringAfter(' ')?.trim()?.takeIf { it.isNotEmpty() }
+            val cipher = directive("cipher") ?: "AES-128-CBC"
+            val auth = directive("auth") ?: "SHA1"
             val strip = listOf(
                 "auth-user-pass", "persist-tun", "persist-key",
                 "resolv-retry", "redirect-gateway", "ping ",
                 "ping-restart", "keepalive", "tun-mtu", "mssfix",
+                "cipher ", "data-ciphers", "auth ", "comp-lzo",
+                "compress", "allow-compression",
             )
-            val lines = configText.replace("\r\n", "\n").lines()
+            val lines = rawLines
                 .filterNot { line ->
                     val t = line.trim().trimStart('#', ';', ' ')
                     strip.any { t.startsWith(it) }
@@ -176,6 +199,10 @@ class OpenVpnEngine(private val host: Host) {
                 insertAt,
                 listOf(
                     "auth-user-pass",
+                    "cipher $cipher",
+                    "data-ciphers $cipher",
+                    "data-ciphers-fallback $cipher",
+                    "auth $auth",
                     "redirect-gateway def1",
                     "ping 10",
                     "ping-restart 60",

@@ -219,13 +219,11 @@ object VpnGateFeed {
         }
         DiagLog.log("vpngate feed fetch", "dohIps=${ips.size}")
         val attempts = mutableListOf<Pair<String, () -> String>>()
-        for (ip in ips.take(1)) {
-            attempts += "https-ip" to { fetchByIp(ip, https = true) }
-        }
-        // Through an already-running tunnel (Aether/Tor/ByeDPI SOCKS):
-        // when the user is connected, the feed fetch rides the tunnel
-        // and Iran DNS filtering of vpngate.net is irrelevant. Java
-        // SOCKS sends the hostname to the proxy (socks5h semantics).
+        // Through an already-running tunnel FIRST (Aether/Tor/ByeDPI
+        // SOCKS): field logs show direct https-ip read-timeouts and
+        // plain https hitting Iran's filtered 10.10.34.35, while the
+        // same fetch through a tunnel succeeded (98-99 servers).
+        // Java SOCKS sends the hostname to the proxy (socks5h).
         for (port in listOf(
             Config.AETHER_SOCKS_PORT, Config.TOR_SOCKS_PORT, Config.BYEDPI_SOCKS_PORT,
         )) {
@@ -242,6 +240,11 @@ object VpnGateFeed {
             if (listening) {
                 attempts += "https-socks:$port" to { fetchViaSocks(port) }
             }
+        }
+        // Up to 3 DoH IPs (was 1: a single blocked/filtered edge IP
+        // killed the whole direct ladder in the field log).
+        for (ip in ips.take(3)) {
+            attempts += "https-ip:$ip" to { fetchByIp(ip, https = true) }
         }
         attempts += "https" to { fetchPlain("https://$FEED_HOST$FEED_PATH") }
         attempts += "https-bare" to { fetchPlain("https://vpngate.net$FEED_PATH") }
@@ -279,6 +282,12 @@ object VpnGateFeed {
                 }
                 DiagLog.log("vpngate feed empty", "via=$name")
             } catch (t: Throwable) {
+                // Per-attempt reason in the report (was silent until
+                // the final summary — undiagnosable from field logs).
+                DiagLog.log(
+                    "vpngate feed attempt failed",
+                    "via=$name error=${t.javaClass.simpleName}: ${t.message?.take(80)}",
+                )
                 lastError = t
                 failedAttempts += name
             }
@@ -310,8 +319,8 @@ object VpnGateFeed {
 
     private fun fetchPlain(url: String): String {
         val conn = URL(url).openConnection() as HttpURLConnection
-        conn.connectTimeout = 8_000
-        conn.readTimeout = 15_000
+        conn.connectTimeout = 6_000
+        conn.readTimeout = 10_000
         conn.setRequestProperty("User-Agent", "WallWeb-Android")
         try {
             return conn.inputStream.bufferedReader().use { it.readText() }
@@ -325,8 +334,8 @@ object VpnGateFeed {
         val scheme = if (https) "https" else "http"
         val conn = URL("$scheme://$ip$FEED_PATH")
             .openConnection() as HttpURLConnection
-        conn.connectTimeout = 8_000
-        conn.readTimeout = 15_000
+        conn.connectTimeout = 6_000
+        conn.readTimeout = 10_000
         conn.setRequestProperty("User-Agent", "WallWeb-Android")
         conn.setRequestProperty("Host", FEED_HOST)
         if (conn is HttpsURLConnection) {

@@ -191,6 +191,7 @@
     <string name="probe_fail_core">هسته شروع نشد</string>
     <string name="probe_fail_exit_ir">خروجی هنوز ایران بود</string>
     <string name="probe_fail_skipped">تست نشد (وقت تمام شد)</string>
+    <string name="probe_fail_known_bad">رد شد — روی این شبکه هی خراب می‌شه</string>
     <string name="probe_cancel">لغو</string>
     <string name="stage_awaiting_choice">یک روش برای اتصال انتخاب کن</string>
     <string name="notice_choice_timeout">روشی انتخاب نشد، سریع‌ترین روش خودکار وصل شد.</string>

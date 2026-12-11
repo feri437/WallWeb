@@ -267,6 +267,31 @@ object Prefs {
     }
 
     /**
+     * Failures/successes for one method on this network+location in
+     * the last [windowMs]. Ask-after-test uses this to skip methods
+     * that keep failing here (field log 2026-12-12: full ask probe
+     * ~4.5 min, h3 + OpenVPN burning ~2.5 min of it) instead of
+     * re-proving the same failure every connect.
+     */
+    fun recentOutcomes(
+        networkKey: String,
+        candidateId: String,
+        locationId: String,
+        windowMs: Long = 24L * 60 * 60 * 1000,
+    ): Pair<Int, Int> {
+        val now = System.currentTimeMillis()
+        val failures = failureHistory().count {
+            it.candidateId == candidateId && sameNetwork(it.networkKey, networkKey) &&
+                it.locationId == locationId && now - it.atMs <= windowMs
+        }
+        val successes = connectionHistory().count {
+            it.candidateId == candidateId && sameNetwork(it.networkKey, networkKey) &&
+                it.locationId == locationId && now - it.atMs <= windowMs
+        }
+        return failures to successes
+    }
+
+    /**
      * Order [candidateIds] for this network: learned fastest first, then
      * untried methods in their original order, then methods that keep
      * failing here. Manual mode/location filtering happens before this, so

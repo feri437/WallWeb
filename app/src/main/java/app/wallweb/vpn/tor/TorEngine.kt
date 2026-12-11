@@ -364,24 +364,58 @@ class TorEngine(private val context: Context) {
         return probe
     }
 
-    /** Real Tor exit country via SOCKS lookup; null on any failure. */
-    private fun lookupExitCountry(): String? = try {
+    /**
+     * Real Tor exit country via SOCKS lookup; null only when every
+     * provider fails. Field log 2026-12-12: single provider
+     * (ipapi.co, which rate-limits/blocks Tor exits) returned
+     * nothing, so exit showed null despite a working circuit.
+     * Providers are tried in order, each short-timeout, failures
+     * logged — never fabricate a country.
+     */
+    private fun lookupExitCountry(): String? {
         val proxy = java.net.Proxy(
             java.net.Proxy.Type.SOCKS,
             java.net.InetSocketAddress.createUnresolved(
                 "127.0.0.1", Config.TOR_SOCKS_PORT,
             ),
         )
-        val conn = java.net.URL("https://ipapi.co/country_code/")
-            .openConnection(proxy) as java.net.HttpURLConnection
-        conn.connectTimeout = 10_000
-        conn.readTimeout = 10_000
-        conn.setRequestProperty("User-Agent", "WallWeb-Android")
-        val body = conn.inputStream.bufferedReader().use { it.readText() }
-            .trim().uppercase()
-        body.takeIf { it.length == 2 && it.all { c -> c in 'A'..'Z' } }
-    } catch (_: Throwable) {
-        null
+        // (url, regex extracting the ISO code from the body)
+        val providers = listOf(
+            "https://api.country.is/" to
+                Regex(""""country"\s*:\s*"([A-Za-z]{2})""""),
+            "https://ipwho.is/" to
+                Regex(""""country_code"\s*:\s*"([A-Za-z]{2})""""),
+            "https://ipapi.co/country_code/" to
+                Regex("""^([A-Za-z]{2})$"""),
+        )
+        for ((url, regex) in providers) {
+            try {
+                val conn = java.net.URL(url)
+                    .openConnection(proxy) as java.net.HttpURLConnection
+                conn.connectTimeout = 8_000
+                conn.readTimeout = 8_000
+                conn.setRequestProperty("User-Agent", "WallWeb-Android")
+                val body = conn.inputStream.bufferedReader()
+                    .use { it.readText() }.trim()
+                val code = regex.find(body)?.groupValues?.getOrNull(1)
+                    ?.uppercase()
+                    ?.takeIf { it.length == 2 && it != "T1" }
+                if (code != null) {
+                    DiagLog.log("tor exit lookup ok", "via=$url exit=$code")
+                    return code
+                }
+                DiagLog.log(
+                    "tor exit lookup empty",
+                    "via=$url body=${body.take(60)}",
+                )
+            } catch (t: Throwable) {
+                DiagLog.log(
+                    "tor exit lookup failed",
+                    "via=$url error=${t.javaClass.simpleName}",
+                )
+            }
+        }
+        return null
     }
 
     /** Stop Tor + PT. Safe from any thread; never throws. */

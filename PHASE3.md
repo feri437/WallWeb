@@ -581,3 +581,43 @@ MD5 `c57fc61c800ad3a8eea95dfd0bcdf673`. Badging/native libs/assets
 Phone-only: SSTP handshake vs real SoftEther volunteers from Iran
 (cert pin, MS-CHAPv2, IPCP, traffic, exit country, ≥2 min stay),
 tile, always-on flow, Electro/Shecan on his operator.
+
+## v0.4.1 (2026-12-12, from Farham's v0.3.8 log 00:22-00:28)
+
+Log verdict: learning order correct (h2 first, scores persist),
+h2 9.8 s/191 ms, WG 26 s/606 ms, h3 still fails, OpenVPN
+AUTH_FAILED x2 + UDP timeouts x3 + JP TCP CONNECTED then
+DECRYPT_ERROR reconnect loop (tunIn/Out=0), Tor obfs4 ping
+1041 ms exit=null, ask-mode full probe ~4.5 min, feed fetch
+failing (https-ip read timeout, plain https to filtered
+10.10.34.35).
+
+- **OpenVPN DECRYPT_ERROR**: SoftEther does no NCP negotiation; it
+  speaks exactly the generated profile cipher/auth
+  (AES-128-CBC/SHA1). `prepareConfig` now reads the generated
+  cipher/auth, strips every cipher/data-ciphers/auth/compression
+  directive, and re-emits exactly one pinned set incl.
+  `data-ciphers-fallback` (stray comp-lzo stub also surfaces as
+  DECRYPT_ERROR). Core-log DECRYPT_ERROR is latched in
+  `OpenVpnRoute.decryptFailed`; service breaks stability/proof
+  loops fast, sinks the host 7 d like AUTH_FAILED, next server.
+- **Tor exit null**: single provider ipapi.co (blocks/rate-limits
+  Tor exits) replaced by api.country.is -> ipwho.is -> ipapi.co,
+  8 s each, failures logged, never fabricated.
+- **Ask-mode time**: per-kind ask caps (h3 45 s, OpenVPN/SSTP
+  60 s, Tor 180 s; auto/explicit keep full budgets) + skip
+  known-failing methods (>=3 fails, 0 wins, 24 h, this
+  network+location) with honest FA/EN label
+  `probe_fail_known_bad`; explicit single-route locations and
+  learned best never skipped; auto mode still tries them last.
+- **Feed**: tunnel-SOCKS attempts first (proven path in logs),
+  up to 3 DoH IPs (was 1), per-attempt failure reason logged,
+  direct timeouts 6/10 s so the ladder fits its deadline.
+  Seed snapshot unchanged (VM egress cannot fetch fresh feed).
+
+APK: `dist/WallWeb.apk` = `dist/wallweb-v0.4.1-debug.apk`, v0.4.1
+code 16, minSdk 29, targetSdk 35, debug-signed (apksigner OK),
+38,825,439 B, MD5 `22a476ad15ccc5392ad947d6112b7d8d`. Badging/
+native libs/assets verified; sim_test ALL PASS (extended).
+Phone-only: OpenVPN server actually carrying traffic post
+cipher pin, Tor exit country display, ask-mode total time.

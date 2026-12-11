@@ -51,6 +51,18 @@ class OpenVpnRoute(
     var authFailed: Boolean = false
         private set
 
+    /**
+     * Latched DECRYPT_ERROR from the core log (v0.4.1, field log
+     * 2026-12-12: CONNECTED -> "Session invalidated: DECRYPT_ERROR"
+     * -> RECONNECTING loop, no TUN bytes). The data channel cipher
+     * disagrees with the server; retrying the same host only loops.
+     * The service treats it like AUTH_FAILED: skip host fast,
+     * remember it bad, try the next server.
+     */
+    @Volatile
+    var decryptFailed: Boolean = false
+        private set
+
     /** When CONNECTED last arrived (0 = never this session). */
     @Volatile
     var lastConnectedAtMs: Long = 0
@@ -97,6 +109,7 @@ class OpenVpnRoute(
         everConnected.set(false)
         lastEvent = ""
         authFailed = false
+        decryptFailed = false
         val latch = CountDownLatch(1)
         connectedLatch.set(latch)
         val host = VpnServiceOpenVpnHost(
@@ -149,6 +162,19 @@ class OpenVpnRoute(
             onLog = { text ->
                 val line = text.trim()
                 if (line.isNotEmpty()) {
+                    if (gen == generation.get() &&
+                        ("DECRYPT_ERROR" in line || "decrypt error" in line.lowercase())
+                    ) {
+                        if (!decryptFailed) {
+                            decryptFailed = true
+                            isConnected = false
+                            DiagLog.log(
+                                "openvpn decrypt error",
+                                "server=${server.hostName} (data-channel cipher mismatch; skipping host)",
+                            )
+                        }
+                        connectedLatch.get()?.countDown()
+                    }
                     Log.i(TAG, line)
                     // Core reason lines into the diagnostic report:
                     // v0.3.6 RECONNECTING loop was undiagnosable

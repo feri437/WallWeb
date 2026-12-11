@@ -297,5 +297,50 @@ check("iranian dns iranOnly", dns.count("iranOnly = true") == 2)
 check("tunnel dns never iranOnly", "it.iranOnly" in svc and "dnsOnlyService" in svc)
 
 
+# --- v0.4.1 field-log fixes (2026-12-12 v0.3.8 log)
+def prepare_config41(text):
+    raw = text.replace("\r\n", "\n").splitlines()
+    def directive(name):
+        for l in raw:
+            t = l.strip()
+            if t.startswith(name + " "):
+                return t.split(None, 1)[1].strip()
+        return None
+    cipher = directive("cipher") or "AES-128-CBC"
+    auth = directive("auth") or "SHA1"
+    strip = ("auth-user-pass", "persist-tun", "persist-key", "resolv-retry",
+             "redirect-gateway", "ping ", "ping-restart", "keepalive",
+             "tun-mtu", "mssfix", "cipher ", "data-ciphers", "auth ",
+             "comp-lzo", "compress", "allow-compression")
+    lines = [l for l in raw
+             if not l.strip().lstrip("#; ").startswith(strip)]
+    at = next((i for i, l in enumerate(lines)
+               if l.strip().startswith(("<ca>", "<cert>"))), len(lines))
+    lines[at:at] = ["auth-user-pass", f"cipher {cipher}",
+                    f"data-ciphers {cipher}",
+                    f"data-ciphers-fallback {cipher}", f"auth {auth}",
+                    "redirect-gateway def1", "ping 10", "ping-restart 60",
+                    "tun-mtu 1380", "mssfix 1340"]
+    return "\n".join(lines).strip() + "\n"
+
+for row in rows[:20]:
+    cfg = base64.b64decode(row.split(",")[-1]).decode(errors="replace")
+    out = prepare_config41(cfg)
+    assert out.count("cipher AES-128-CBC") == 1
+    assert out.count("data-ciphers AES-128-CBC") == 1
+    assert out.count("data-ciphers-fallback AES-128-CBC") == 1
+    assert out.count("auth SHA1") == 1
+    assert "comp-lzo" not in out
+check("prepareConfig41: pinned cipher/auth + fallback, no comp", True)
+route = (ROOT / "app/src/main/java/app/wallweb/vpn/openvpn/OpenVpnRoute.kt").read_text()
+check("decrypt error latch", "decryptFailed" in route and "DECRYPT_ERROR" in route)
+check("decrypt host sinks in service", "openVpnRoute.decryptFailed" in svc)
+check("ask known-failing skip", "probe_fail_known_bad" in svc and "recentOutcomes" in prefs)
+check("ask budget caps", "askCapMs" in svc)
+check("tor exit multi-provider", "api.country.is" in tor and "ipwho.is" in tor)
+check("feed socks-first + 3 doh ips + attempt log",
+      feed.index('attempts += "https-socks') < feed.index('attempts += "https-ip')
+      and "ips.take(3)" in feed and "feed attempt failed" in feed)
+
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

@@ -781,6 +781,35 @@ class WallWebVpnService : VpnService() {
                     publish()
                     continue
                 }
+                // Ask mode speed (field log 2026-12-12: full probe
+                // ~4.5 min; h3 60 s + OpenVPN 90 s of known failure).
+                // A method with >=3 failures and no success on this
+                // network+location in 24 h is skipped with an honest
+                // label — unless it is the only route (explicit
+                // location) or the learned best. It re-enters after
+                // the window, and auto mode still tries it as a
+                // last resort when everything else fails.
+                if (askMode && ordered.size > 1 &&
+                    candidate.id != learnedBestId
+                ) {
+                    val (fails, wins) = Prefs.recentOutcomes(
+                        activeNetworkKey, candidate.id, locationId,
+                    )
+                    if (fails >= 3 && wins == 0) {
+                        DiagLog.log(
+                            "ask probe skipped known-failing",
+                            "method=${candidate.id} fails24h=$fails",
+                        )
+                        results += RouteProbeUi(
+                            candidateId = candidate.id,
+                            methodNameRes = candidate.plainNameRes,
+                            success = false,
+                            failureReasonRes = R.string.probe_fail_known_bad,
+                        )
+                        publish()
+                        continue
+                    }
+                }
                 val remaining = deadline - System.currentTimeMillis()
                 if (remaining < MIN_ROUTE_BUDGET_MS) {
                     results += RouteProbeUi(
@@ -804,9 +833,22 @@ class WallWebVpnService : VpnService() {
                 // Full per-method budget, never divided (v0.2.3 regression:
                 // fair-share division starved fallback routes to ~17 s).
                 // Remembered fastest gets at least its generous budget.
+                // Ask mode caps: testing everything must not take
+                // ~4.5 min. Slow/known-flaky methods get a shorter
+                // leash in ask mode only; auto/explicit keep full
+                // budgets (first success wins there anyway).
+                val askCapMs = if (!askMode) Long.MAX_VALUE else when (
+                    candidate.kind
+                ) {
+                    CandidateKind.MASQUE_H3 -> 45_000L
+                    CandidateKind.OPENVPN_VPNGATE,
+                    CandidateKind.SSTP_VPNGATE -> 60_000L
+                    CandidateKind.TOR -> 180_000L
+                    else -> candidate.budgetMs
+                }
                 val budget = minOf(
                     maxOf(
-                        candidate.budgetMs,
+                        minOf(candidate.budgetMs, askCapMs),
                         if (candidate.id == learnedBestId) {
                             AutoBestPolicy.REMEMBERED_BUDGET_MS
                         } else {
@@ -1287,6 +1329,7 @@ class WallWebVpnService : VpnService() {
                     System.currentTimeMillis() < stableDeadline
                 ) {
                     if (openVpnRoute.authFailed ||
+                        openVpnRoute.decryptFailed ||
                         !openVpnRoute.isRunning
                     ) break
                     if (openVpnRoute.isConnected &&
@@ -1317,6 +1360,7 @@ class WallWebVpnService : VpnService() {
                             p.exitCountry.equals("IR", ignoreCase = true))
                 }
                 while (!proofValid(probe) && tries < 3 && !stale(generation) &&
+                    !openVpnRoute.decryptFailed && !openVpnRoute.authFailed &&
                     System.currentTimeMillis() < deadline
                 ) {
                     Thread.sleep(1_000)
@@ -1352,11 +1396,15 @@ class WallWebVpnService : VpnService() {
                         "tunOut=${(statsAfter?.tunBytesOut ?: 0) - (statsBefore?.tunBytesOut ?: 0)}",
                 )
             }
-            val authFailed = openVpnRoute.authFailed
+            // DECRYPT_ERROR hosts sink like AUTH_FAILED (7 d): the
+            // cipher mismatch will not heal by retrying (v0.4.1).
+            val authFailed = openVpnRoute.authFailed ||
+                openVpnRoute.decryptFailed
             if (authFailed) {
                 DiagLog.log(
-                    "openvpn auth failed, skipping host",
-                    "host=${server.hostName} udp=${server.usesUdp}",
+                    "openvpn auth/decrypt failed, skipping host",
+                    "host=${server.hostName} udp=${server.usesUdp} " +
+                        "decrypt=${openVpnRoute.decryptFailed}",
                 )
             }
             Prefs.recordVpnGateResult(
