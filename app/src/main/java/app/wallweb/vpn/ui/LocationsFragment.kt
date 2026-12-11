@@ -234,7 +234,7 @@ class LocationsFragment : Fragment() {
                 // cached list (or a clear error + retry when there is none).
                 val fresh = withTimeoutOrNull(VpnGateFeed.FETCH_TIMEOUT_MS) {
                     withContext(Dispatchers.IO) {
-                        runCatching { VpnGateFeed.fetch(appContext) }.getOrNull()
+                        runCatching { VpnGateFeed.fetch(appContext, force = fetchFresh) }.getOrNull()
                     }
                 }
                 if (!isAdded) return@launch
@@ -263,7 +263,7 @@ class LocationsFragment : Fragment() {
         }
 
         refresh.setOnClickListener { load(fetchFresh = true) }
-        load(fetchFresh = true)
+        load(fetchFresh = false)
     }
 
     private class LocationAdapter(

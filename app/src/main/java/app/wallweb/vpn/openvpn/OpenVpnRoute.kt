@@ -45,6 +45,25 @@ class OpenVpnRoute(
     var lastEvent: String = ""
         private set
 
+    /** When CONNECTED last arrived (0 = never this session). */
+    @Volatile
+    var lastConnectedAtMs: Long = 0
+        private set
+
+    /**
+     * When the session last left CONNECTED (RECONNECTING/DISCONNECTED/
+     * fatal) after having connected; 0 while connected. The monitor
+     * uses this to give the core's internal reconnect a grace window
+     * instead of declaring the tunnel dead mid-renegotiation.
+     */
+    @Volatile
+    var disconnectedSinceMs: Long = 0
+        private set
+
+    /** True while the core is renegotiating/reconnecting internally. */
+    val isReconnecting: Boolean
+        get() = isRunning && !isConnected && everConnected.get()
+
     /** Server this session connected (or is connecting) to. */
     @Volatile
     var server: VpnGateServer? = null
@@ -61,6 +80,8 @@ class OpenVpnRoute(
         val gen = generation.incrementAndGet()
         this.server = server
         isConnected = false
+        lastConnectedAtMs = 0
+        disconnectedSinceMs = 0
         everConnected.set(false)
         lastEvent = ""
         val latch = CountDownLatch(1)
@@ -84,13 +105,27 @@ class OpenVpnRoute(
                     "CONNECTED" -> {
                         isConnected = true
                         everConnected.set(true)
+                        lastConnectedAtMs = System.currentTimeMillis()
+                        disconnectedSinceMs = 0
                         latch.countDown()
                     }
                     "DISCONNECTED" -> {
+                        if (isConnected || everConnected.get()) {
+                            disconnectedSinceMs = System.currentTimeMillis()
+                        }
                         isConnected = false
                         latch.countDown()
                     }
-                    else -> if (fatal) latch.countDown()
+                    // RECONNECTING and friends: the core is renegotiating
+                    // internally (tunPersist=false rebuilds the TUN).
+                    // Not death — the monitor waits out a grace window.
+                    else -> {
+                        if (everConnected.get() && disconnectedSinceMs == 0L) {
+                            disconnectedSinceMs = System.currentTimeMillis()
+                        }
+                        if (name == "RECONNECTING") isConnected = false
+                        if (fatal) latch.countDown()
+                    }
                 }
                 }
             },
@@ -112,7 +147,15 @@ class OpenVpnRoute(
             return false
         }
         engine = created
-        val connTimeoutSec = ((timeoutMs / 1000).toInt()).coerceIn(5, 30)
+        // connTimeoutSec MUST stay 0 (core default). Field log
+        // 2026-12-11 v0.3.4: passing the per-server probe budget
+        // (~14 s) made the core fire RECONNECTING ~14 s after connect
+        // START even though CONNECTED had arrived at 2 s — the timer
+        // is not cancelled by a successful connect. The session then
+        // re-authenticated against SoftEther, hit AUTH_FAILED, and
+        // died. Our own latch await below bounds the probe; on
+        // timeout the caller stop()s the core explicitly.
+        val connTimeoutSec = 0
         thread = Thread({
             var error: String? = null
             try {

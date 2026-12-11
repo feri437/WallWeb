@@ -315,6 +315,7 @@ class TorEngine(private val context: Context) {
         var probe = TunnelProber.probeOnce(
             timeoutMs = minOf(25_000L, remaining.coerceAtLeast(5_000)).toInt(),
             port = Config.TOR_SOCKS_PORT,
+            latencyAttempts = 4,
         )
         var tries = 0
         while (!probe.success && tries < 2 &&
@@ -325,6 +326,7 @@ class TorEngine(private val context: Context) {
             probe = TunnelProber.probeOnce(
                 timeoutMs = minOf(25_000L, left.coerceAtLeast(5_000)).toInt(),
                 port = Config.TOR_SOCKS_PORT,
+                latencyAttempts = 4,
             )
             tries++
         }

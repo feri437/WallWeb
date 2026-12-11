@@ -13,12 +13,12 @@
     <string name="connect">اتصال</string>
     <string name="disconnect">قطع اتصال</string>
     <string name="selected_location">لوکیشن</string>
-    <string name="phase1_note">همیشه رایگان — با هسته اتر/WARP.</string>
+    <string name="phase1_note">همیشه رایگان — وارپ، تور، VPN Gate و بیشتر.</string>
 
     <string name="loc_auto">خودکار (سریع‌ترین)</string>
     <string name="loc_warp">WARP (نزدیک‌ترین)</string>
     <string name="loc_auto_desc">سریع‌ترین مسیر رایگان را انتخاب می‌کند</string>
-    <string name="loc_warp_desc">اتر / MASQUE — سریع، خروجی نزدیک</string>
+    <string name="loc_warp_desc">سریع‌ترین خروجی نزدیک — برای بیشتر وقت‌ها همین خوبه</string>
     <string name="locations_note">همه مسیرها سرویس رایگان‌اند. کانفیگی برای افزودن یا وارد کردن نیست.</string>
 
     <string name="settings_language">زبان</string>
@@ -32,7 +32,7 @@
     <string name="settings_dns">DNS تحریم‌شکن</string>
     <string name="settings_dns_desc">پروفایل DNS برای دور زدن تحریم‌ها (به‌زودی)</string>
     <string name="settings_about">درباره</string>
-    <string name="about_text">وال‌وب %1$s — رایگان و متن‌باز (AGPL-3.0). فقط سرویس‌های رایگان، با هسته اتر (WARP).</string>
+    <string name="about_text">وال‌وب %1$s — رایگان و متن‌باز (AGPL-3.0). فقط سرویس‌های رایگان: وارپ، تور، VPN Gate و DNS.</string>
     <string name="vpn_permission_denied">اجازه وی‌پی‌ان داده نشد.</string>
     <string name="notif_channel_name">وضعیت وی‌پی‌ان</string>
     <string name="notif_connected">وال‌وب متصل است</string>
@@ -53,7 +53,7 @@
     <string name="loc_tor">تور</string>
     <string name="loc_soon_desc">به‌زودی</string>
     <string name="settings_mode">حالت اتصال</string>
-    <string name="settings_mode_desc">وارپ چطور وصل شود. خودکار اول ماسک را امتحان می‌کند، بعد وایرگارد.</string>
+    <string name="settings_mode_desc">وارپ چطور وصل شود. خودکار یعنی برنامه سریع‌ترین روش شبکه‌ات را خودش پیدا می‌کند — معمولاً همین را بگذار.</string>
     <string name="mode_auto">خودکار</string>
     <string name="mode_wg">وایرگارد</string>
     <string name="mode_masque">ماسک</string>
@@ -212,7 +212,7 @@
     <string name="error_tor_failed">تور روی این شبکه وصل نشد. بعداً دوباره تلاش کن یا عیب‌یابی را باز کن.</string>
     <string name="error_openvpn_failed">سرورهای VPN Gate وصل نشدند. کشور دیگری انتخاب کن یا بعداً دوباره تلاش کن.</string>
     <string name="psiphon_title">سایفون — هنوز فعال نیست</string>
-    <string name="psiphon_body">سایفون فقط با اجازهٔ شرکت سایفون قابل اضافه‌کردن است. این اجازه را هنوز نگرفته‌ایم، برای همین این مسیر غیرفعال است. تا آن موقع می‌توانید از برنامهٔ رسمی سایفون استفاده کنید.</string>
+    <string name="psiphon_body">سایفون فقط با اجازهٔ شرکت سایفون قابل اضافه‌کردن است. این اجازه رو هنوز نگرفتیم، برای همین این مسیر غیرفعاله. تا اون موقع می‌تونی از برنامهٔ رسمی سایفون استفاده کنی.</string>
     <string name="psiphon_get_official">دریافت برنامهٔ رسمی سایفون</string>
     <string name="diag_openvpn">هسته OpenVPN (VPN Gate)</string>
     <string name="diag_tor">تور (هسته، پل‌ها، اتصال)</string>

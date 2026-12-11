@@ -13,12 +13,12 @@
     <string name="connect">Connect</string>
     <string name="disconnect">Disconnect</string>
     <string name="selected_location">Location</string>
-    <string name="phase1_note">Free forever — powered by the Aether/WARP core.</string>
+    <string name="phase1_note">Free forever — WARP, Tor, VPN Gate and more.</string>
 
     <string name="loc_auto">Auto (fastest)</string>
     <string name="loc_warp">WARP (nearest)</string>
     <string name="loc_auto_desc">Picks the fastest free route</string>
-    <string name="loc_warp_desc">Aether / MASQUE — fast, nearest exit</string>
+    <string name="loc_warp_desc">Fastest nearest exit — right for most of the time</string>
     <string name="locations_note">Every route is a free service. No configs to add or import.</string>
 
     <string name="settings_language">Language</string>
@@ -32,7 +32,7 @@
     <string name="settings_dns">Anti-sanction DNS</string>
     <string name="settings_dns_desc">DNS profile that bypasses sanction blocks (coming soon)</string>
     <string name="settings_about">About</string>
-    <string name="about_text">WallWeb %1$s — free and open source (AGPL-3.0). Free services only, powered by the Aether core (WARP).</string>
+    <string name="about_text">WallWeb %1$s — free and open source (AGPL-3.0). Free services only: WARP, Tor, VPN Gate and DNS.</string>
     <string name="vpn_permission_denied">VPN permission was denied.</string>
     <string name="notif_channel_name">VPN status</string>
     <string name="notif_connected">WallWeb is connected</string>
@@ -53,7 +53,7 @@
     <string name="loc_tor">Tor</string>
     <string name="loc_soon_desc">Coming soon</string>
     <string name="settings_mode">Connection mode</string>
-    <string name="settings_mode_desc">How WARP connects. Auto tries MASQUE first, then WireGuard.</string>
+    <string name="settings_mode_desc">How WARP connects. Auto lets the app find the fastest method on your network — leave it on Auto.</string>
     <string name="mode_auto">Auto</string>
     <string name="mode_wg">WireGuard</string>
     <string name="mode_masque">MASQUE</string>

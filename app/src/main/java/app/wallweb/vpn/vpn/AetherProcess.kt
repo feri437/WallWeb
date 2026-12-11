@@ -140,6 +140,9 @@ class AetherProcess(private val context: Context) {
             } else if (cache.exists()) {
                 cache.copyTo(live, overwrite = true)
                 CrashLog.note("restored cached $carrier gateway, quick-reconnect")
+                DiagLog.log("aether gateway cache hit", "carrier=$carrier")
+            } else {
+                DiagLog.log("aether gateway cache miss", "carrier=$carrier (full scan)")
             }
         } catch (t: Throwable) {
             Log.w(TAG, "lastconn restore failed", t)
@@ -249,7 +252,11 @@ object TunnelProber {
         Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port))
 
     /** Single trace probe. Blocking — call on IO dispatcher. */
-    fun probeOnce(timeoutMs: Int = 12_000, port: Int = Config.AETHER_SOCKS_PORT): TunnelProbe {
+    fun probeOnce(
+        timeoutMs: Int = 12_000,
+        port: Int = Config.AETHER_SOCKS_PORT,
+        latencyAttempts: Int = 2,
+    ): TunnelProbe {
         val started = System.currentTimeMillis()
         return try {
             val conn = URL("https://www.cloudflare.com/cdn-cgi/trace")
@@ -263,7 +270,8 @@ object TunnelProber {
             // includes DNS + TLS + HTTP through the tunnel and read
             // 3758 ms in the field while the core reported 497 ms to
             // Cloudflare. TCP-connect RTT through the SOCKS is honest.
-            val latency = measureLatencyMs(port).takeIf { it > 0 } ?: httpsMs
+            val latency = measureLatencyMs(port, latencyAttempts)
+                .takeIf { it > 0 } ?: httpsMs
             val fields = body.lineSequence()
                 .mapNotNull { line ->
                     val idx = line.indexOf('=')
@@ -319,15 +327,25 @@ object TunnelProber {
      * Tunnel RTT: TCP connect through the SOCKS5 to 1.1.1.1:443,
      * best of 2. Returns -1 when measurement fails. Blocking — IO.
      */
-    fun measureLatencyMs(port: Int = Config.AETHER_SOCKS_PORT): Long {
+    fun measureLatencyMs(
+        port: Int = Config.AETHER_SOCKS_PORT,
+        attempts: Int = 2,
+    ): Long {
+        // Tor field log: ping showed 11881 ms — the first stream pays
+        // circuit building, so a cold connect is not RTT. With
+        // attempts > 2 the first connect only warms the circuit and
+        // is discarded; the best warm connect is the honest RTT.
         var best = Long.MAX_VALUE
-        repeat(2) {
+        repeat(attempts.coerceAtLeast(1)) { index ->
             val started = System.currentTimeMillis()
             try {
                 Socks5.connectTcp(
-                    "127.0.0.1", port, "1.1.1.1", 443, timeoutMs = 6_000,
+                    "127.0.0.1", port, "1.1.1.1", 443,
+                    timeoutMs = if (attempts > 2) 10_000 else 6_000,
                 ).use { }
-                best = minOf(best, System.currentTimeMillis() - started)
+                if (attempts <= 2 || index > 0) {
+                    best = minOf(best, System.currentTimeMillis() - started)
+                }
             } catch (_: Throwable) {
             }
         }
@@ -392,11 +410,11 @@ object TunnelProber {
             if (remaining <= 0) break
             if (!stillAlive()) break
             // Never let one probe overshoot the route budget.
-            last = probeOnce(timeoutMs = minOf(8_000L, remaining).toInt().coerceAtLeast(500))
+            last = probeOnce(timeoutMs = minOf(4_000L, remaining).toInt().coerceAtLeast(500))
             if (last.success) return@withContext last
             val left = deadline - System.currentTimeMillis()
             if (left <= 0) break
-            delay(minOf(1_500L, left))
+            delay(minOf(400L, left))
         }
         last
     }

@@ -304,3 +304,67 @@ without it — Wi-Fi networks currently share one learning bucket);
 update checker still points at placeholder repo `farham4371/wallweb`
 until Farham approves creating it; Psiphon still blocked on sponsor
 permission; MS-SSTP not done.
+
+## v0.3.5 — field-log fixes + reliability + user-eye pass (2026-12-11)
+
+Farham's v0.3.4 log (22:28–22:39): MASQUE h2 TUN traffic real
+(self-test ok, 280 TCP flows, 11 MB down, 0 fail), Tor obfs4
+connected, VPN Gate feed eventually fetched (98 servers), seed list
+works. Fixes:
+
+1. **OpenVPN instability — root cause found**: the per-server probe
+   budget (~14 s) was passed to the core as `connTimeout`; the core
+   fired RECONNECTING ~14 s after connect START even though
+   CONNECTED arrived at 2 s, re-authenticated against SoftEther,
+   hit AUTH_FAILED and died. Now `connTimeoutSec = 0` (core
+   default); our latch bounds probes and stop() is explicit.
+   Plus: monitor gives internal renegotiation a 90 s grace window
+   (probe failures don't accumulate); a died session tries the NEXT
+   VPN Gate servers in place (UI stays CONNECTED, dead host
+   excluded) before any full-ladder reconnect; winner restart tries
+   the just-proven server first instead of re-probing KR/RU before
+   JP; HTTPS proof only counts while core reports CONNECTED and
+   exit ≠ IR for a foreign server (log showed exit=IR for JP —
+   probe ran during RECONNECTING with TUN down); exit country falls
+   back to the server's country, never a stray IR reading.
+2. **Tor ping 11881 ms** was cold-circuit stream setup, not RTT.
+   Latency now discards the first (circuit-warming) connect and
+   takes best of the warm ones (probe + monitor). Tor self-test
+   timeout 20 s → 45 s and a failed synthetic test no longer
+   brands the tunnel broken when real traffic counters flow
+   (field: 33 TCP flows ok while self-test failed).
+3. **VPN Gate feed spam**: fetch is throttled + single-flight with
+   shared result — fresh cache (<12 h) returns quietly, failure
+   backoff 3 min / success interval 10 min when a usable list
+   exists; manual refresh + diagnostics force. Seed-list log once.
+4. **h3 ranking**: failure penalty 500 → 900; learned order +
+   per-method scores now logged every ladder (ask mode included)
+   so ordering is verifiable from logs. (22:33 log already showed
+   order=[masque_h2, masque_h3] after h2 successes.)
+5. **Reliability/speed** (Farham: «کلا رو سرورا و وصل شدن برنامه
+   کار کن»): per-server VPN Gate memory (proven first,
+   recently-failed sink, ≥2 recent UDP failures → TCP/443
+   preferred over UDP); parallel 2.5 s TCP reachability pre-check
+   of top-8 TCP candidates; OpenVPN attempts 3 → 4 servers × 15 s;
+   Aether readiness detection 8 s/1.5 s → 4 s/0.4 s probe cadence;
+   gateway cache hit/miss logged; per-route connectMs logged.
+   Log numbers to beat: h2 connect ~6–33 s ping 151–159 ms, WG
+   ~14–23 s ping 142–284 ms, Tor obfs4 bootstrap ~13 s,
+   OpenVPN JP CONNECTED in ~2 s once reached.
+6. **User-eye pass** (Farham: «خودت بعنوان یک کاربر نگاه کن»):
+   removed dead "coming soon" Settings card (per-app + stale
+   ByeDPI text duplicated the real ByeDPI switch); footer/about
+   no longer claim Aether/WARP-only; WARP location + connection
+   mode descriptions in plain words (Auto = app finds fastest,
+   leave it); FA informal consistency (Psiphon body شما → تو).
+   Kept: one-tap hero button, cancel via Disconnect while
+   connecting, stage text with attempt x/y, plain actionable
+   errors, diagnostics with shareable report.
+
+APK: `dist/WallWeb.apk` = `dist/wallweb-v0.3.5-debug.apk`, v0.3.5
+code 11, minSdk 29, targetSdk 35, debug-signed (apksigner OK),
+39,826,957 B, MD5 `b7154a12d2b144056759f057212bd75a`. Native libs +
+assets/geoip + assets/vpngate-seed.csv verified in APK;
+sim_test ALL PASS. Phone-only: OpenVPN stays connected ≥2 min
+with correct exit country, Tor ping in hundreds of ms, Auto
+connect + Telegram, feed fetch count in log.

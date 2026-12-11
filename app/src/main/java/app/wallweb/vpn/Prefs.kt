@@ -250,7 +250,7 @@ object Prefs {
         // while; the penalty decays as failures age out of the window.
         for (f in failures) {
             val ageHours = (now - f.atMs) / 3_600_000.0
-            score += 500.0 * exp(-ageHours / 6.0)
+            score += 900.0 * exp(-ageHours / 6.0)
         }
         return score
     }
@@ -305,6 +305,63 @@ object Prefs {
 
     /** Most recent successful connect anywhere (Home "last used"). */
     fun lastUsed(): ConnectionRecord? = connectionHistory().maxByOrNull { it.atMs }
+
+    // ------------------------------------------------- VPN Gate servers
+    // Per-server reachability memory: volunteer servers churn and UDP
+    // is often blocked from Iran, so feed ping alone misranks them.
+    // Proven servers go first; recently-failed ones sink; after
+    // repeated UDP failures TCP servers are preferred.
+
+    data class VpnGateServerMemory(
+        val okCount: Int, val failCount: Int, val lastOkMs: Long,
+        val lastFailMs: Long, val udp: Boolean,
+    )
+
+    fun vpnGateMemory(): Map<String, VpnGateServerMemory> = try {
+        val raw = prefs.getString("vpngate_servers", null) ?: return emptyMap()
+        val obj = JSONObject(raw)
+        obj.keys().asSequence().associateWith { host ->
+            val o = obj.optJSONObject(host) ?: JSONObject()
+            VpnGateServerMemory(
+                o.optInt("ok"), o.optInt("fail"),
+                o.optLong("lastOk"), o.optLong("lastFail"),
+                o.optBoolean("udp", true),
+            )
+        }
+    } catch (_: Throwable) {
+        emptyMap()
+    }
+
+    fun recordVpnGateResult(host: String, udp: Boolean, ok: Boolean) {
+        try {
+            val now = System.currentTimeMillis()
+            val obj = JSONObject(prefs.getString("vpngate_servers", null) ?: "{}")
+            val entry = obj.optJSONObject(host) ?: JSONObject()
+            if (ok) {
+                entry.put("ok", entry.optInt("ok") + 1).put("lastOk", now)
+            } else {
+                entry.put("fail", entry.optInt("fail") + 1).put("lastFail", now)
+            }
+            entry.put("udp", udp)
+            obj.put(host, entry)
+            // Cap: drop oldest-fail entries beyond 200 hosts.
+            if (obj.length() > 200) {
+                val hosts = obj.keys().asSequence().toList()
+                    .sortedBy { obj.optJSONObject(it)?.optLong("lastFail") ?: 0 }
+                hosts.take(obj.length() - 200).forEach { obj.remove(it) }
+            }
+            prefs.edit().putString("vpngate_servers", obj.toString()).apply()
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** Recent UDP failures (7 d): >=2 means prefer TCP on this network. */
+    fun vpnGateUdpFailures(): Int {
+        val cutoff = System.currentTimeMillis() - 7L * 24 * 3600 * 1000
+        return vpnGateMemory().values.count {
+            it.udp && it.lastFailMs > cutoff && it.lastFailMs > it.lastOkMs
+        }
+    }
 
     fun clearConnectionMemory() {
         val editor = prefs.edit()

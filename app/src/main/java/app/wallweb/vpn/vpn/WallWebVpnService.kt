@@ -110,6 +110,13 @@ class WallWebVpnService : VpnService() {
     @Volatile private var activeFellBack: Boolean = false
     /** True while Tor is up and proven (kept across probe -> winner). */
     private var torProven = false
+    /**
+     * Last OpenVPN server that proved CONNECTED + HTTPS. The ask-mode
+     * winner restart tries it FIRST instead of re-probing the pool
+     * from scratch (field log: JP worked in the probe, winner restart
+     * burned KR+RU failures before reaching JP again).
+     */
+    @Volatile private var lastOpenVpnHost: String? = null
     private var activeNetworkKey: String = "unknown"
     private var activeNetworkLabel: String = "—"
     private var connectGeneration = 0
@@ -674,12 +681,16 @@ class WallWebVpnService : VpnService() {
                 activeNetworkKey, locationId, ladder.map { it.id }
             )
             val ordered = rankedIds.mapNotNull { id -> ladder.firstOrNull { it.id == id } }
-            if (ordered != ladder) {
-                DiagLog.log(
-                    "learned route order",
-                    "network=$activeNetworkKey order=${ordered.map { it.id }}"
-                )
-            }
+            DiagLog.log(
+                "learned route order",
+                "network=$activeNetworkKey askMode=$askMode " +
+                    "order=${ordered.map { it.id }} scores=" +
+                    ordered.joinToString(",") {
+                        "${it.id}=" +
+                            (Prefs.candidateScore(activeNetworkKey, it.id, locationId)
+                                ?.toInt()?.toString() ?: "new")
+                    },
+            )
             val probed = mutableListOf<ProbeResult>()
             var anySuccess = results.any { it.success }
             for ((index, candidate) in ordered.withIndex()) {
@@ -755,6 +766,11 @@ class WallWebVpnService : VpnService() {
                     break
                 }
                 probed += result
+                DiagLog.log(
+                    "route ${candidate.id} result",
+                    "success=${result.success} ping=${result.latencyMs}ms " +
+                        "connectMs=${result.connectDurationMs} exit=${result.exitCountry}",
+                )
                 results += RouteProbeUi(
                     candidateId = candidate.id,
                     methodNameRes = candidate.plainNameRes,
@@ -1016,6 +1032,7 @@ class WallWebVpnService : VpnService() {
         budgetMs: Long,
         keepConnected: Boolean,
         generation: Int = connectGeneration,
+        excludeHost: String? = null,
     ): ProbeResult {
         val attemptStartedAt = System.currentTimeMillis()
         val deadline = attemptStartedAt + budgetMs
@@ -1067,7 +1084,80 @@ class WallWebVpnService : VpnService() {
                 connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
             )
         }
-        val attempts = pool.take(OPENVPN_MAX_SERVERS)
+        // Winner restart / in-place recovery: the server that just
+        // proved itself goes first (no re-probing from scratch);
+        // a server that just AUTH_FAILED is excluded entirely.
+        // Then per-server memory: proven first, recently-failed last;
+        // after repeated UDP failures from Iran, TCP (443 first)
+        // outranks UDP. Feed ping breaks remaining ties.
+        val memory = Prefs.vpnGateMemory()
+        val preferTcp = Prefs.vpnGateUdpFailures() >= 2
+        if (preferTcp) {
+            DiagLog.log("openvpn preferring TCP servers", "udpFailures>=2")
+        }
+        val nowMs = System.currentTimeMillis()
+        fun serverRank(s: app.wallweb.vpn.vpngate.VpnGateServer): Double {
+            val m = memory[s.hostName]
+            var rank = s.pingMs.coerceIn(0, 2_000).toDouble()
+            if (m != null) {
+                if (m.lastOkMs > m.lastFailMs) rank -= 1_500.0
+                if (nowMs - m.lastFailMs < 24L * 3600 * 1000 &&
+                    m.lastFailMs > m.lastOkMs
+                ) {
+                    rank += 1_500.0
+                }
+            }
+            if (preferTcp) {
+                if (s.isTcp443) rank -= 800.0
+                else if (!s.usesUdp) rank -= 400.0
+                else rank += 800.0
+            }
+            return rank
+        }
+        val ranked = pool
+            .filter { it.hostName != excludeHost }
+            .sortedWith(
+                compareByDescending<app.wallweb.vpn.vpngate.VpnGateServer> {
+                    it.hostName == lastOpenVpnHost
+                }.thenBy { serverRank(it) }
+            )
+        // Parallel reachability pre-check for TCP candidates: a
+        // 2.5 s socket connect to each of the top few, concurrently,
+        // so dead volunteer servers don't each burn a full attempt.
+        val head = ranked.take(8)
+        val reachable = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val tcpHead = head.filter { !it.usesUdp && it.remotePort > 0 }
+        if (tcpHead.size > 1) {
+            val latch = java.util.concurrent.CountDownLatch(tcpHead.size)
+            tcpHead.forEach { s ->
+                Thread({
+                    try {
+                        java.net.Socket().use { socket ->
+                            socket.connect(
+                                java.net.InetSocketAddress(s.ip, s.remotePort),
+                                2_500,
+                            )
+                        }
+                        reachable += s.hostName
+                    } catch (_: Throwable) {
+                    } finally {
+                        latch.countDown()
+                    }
+                }, "vpngate-reach").apply { isDaemon = true }.start()
+            }
+            try {
+                latch.await(3, java.util.concurrent.TimeUnit.SECONDS)
+            } catch (_: InterruptedException) {
+            }
+            DiagLog.log(
+                "openvpn tcp reachability",
+                "reachable=${reachable.size}/${tcpHead.size}",
+            )
+        }
+        val orderedPool = if (reachable.isEmpty()) ranked else {
+            ranked.sortedByDescending { it.hostName in reachable }
+        }
+        val attempts = orderedPool.take(OPENVPN_MAX_SERVERS)
         for ((index, server) in attempts.withIndex()) {
             if (stale(generation)) break
             val remaining = deadline - System.currentTimeMillis()
@@ -1088,32 +1178,54 @@ class WallWebVpnService : VpnService() {
             }
             if (connected && !stale(generation)) {
                 // HTTPS proof through the tunnel; routes/DNS may need a
-                // moment to settle after CONNECTED.
+                // moment to settle after CONNECTED. The proof only
+                // counts while the core still reports CONNECTED and
+                // the exit is not Iran for a foreign server — field
+                // log showed exit=IR for a JP server because the probe
+                // ran during a core RECONNECTING window with the TUN
+                // down, i.e. it measured the real connection.
                 var probe = TunnelProber.probeDirect(timeoutMs = 8_000)
                 var tries = 0
-                while (!probe.success && tries < 2 && !stale(generation) &&
+                fun proofValid(p: TunnelProbe): Boolean =
+                    p.success && openVpnRoute.isConnected &&
+                        !(server.countryShort != "IR" &&
+                            p.exitCountry.equals("IR", ignoreCase = true))
+                while (!proofValid(probe) && tries < 3 && !stale(generation) &&
                     System.currentTimeMillis() < deadline
                 ) {
                     Thread.sleep(1_000)
                     probe = TunnelProber.probeDirect(timeoutMs = 8_000)
                     tries++
                 }
-                if (probe.success) {
+                if (proofValid(probe)) {
+                    lastOpenVpnHost = server.hostName
+                    Prefs.recordVpnGateResult(server.hostName, server.usesUdp, ok = true)
+                    // Exit country from the tunnel trace; fall back to
+                    // the server's country, never a stray IR reading.
+                    val exit = probe.exitCountry
+                        ?.takeUnless {
+                            it.equals("IR", true) && server.countryShort != "IR"
+                        } ?: server.countryShort
                     DiagLog.log(
                         "openvpn connected",
-                        "host=${server.hostName} ping=${probe.latencyMs}ms exit=${probe.exitCountry}",
+                        "host=${server.hostName} ping=${probe.latencyMs}ms exit=$exit",
                     )
                     if (!keepConnected) openVpnRoute.stop(waitMs = 3_000)
                     return ProbeResult(
                         candidate = candidate,
                         success = true,
                         latencyMs = probe.latencyMs,
-                        exitCountry = probe.exitCountry ?: server.countryShort,
+                        exitCountry = exit,
                         connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
                     )
                 }
-                DiagLog.log("openvpn connected but HTTPS proof failed", "host=${server.hostName}")
+                DiagLog.log(
+                    "openvpn connected but HTTPS proof failed",
+                    "host=${server.hostName} exit=${probe.exitCountry} " +
+                        "coreConnected=${openVpnRoute.isConnected}",
+                )
             }
+            Prefs.recordVpnGateResult(server.hostName, server.usesUdp, ok = false)
             openVpnRoute.stop(waitMs = 3_000)
         }
         return ProbeResult(
@@ -1307,6 +1419,9 @@ class WallWebVpnService : VpnService() {
     private fun runForwarderSelfTestAsync(proxyPort: Int, torMode: Boolean = false) {
         val generationAtStart = connectGeneration
         scope.launch {
+            // Tor circuits are slow: the 20 s default self-test failed
+            // in the field while real traffic flowed (33 TCP flows ok).
+            val selfTestTimeout = if (torMode) 45_000L else 20_000L
             val result = withContext(Dispatchers.IO) {
                 var attempt = ForwarderSelfTest.run(
                     proxyPort = proxyPort,
@@ -1314,6 +1429,7 @@ class WallWebVpnService : VpnService() {
                         else dnsService().dohUrl
                             ?: "https://cloudflare-dns.com/dns-query",
                     dnsUdpPort = if (torMode) Config.TOR_DNS_PORT else null,
+                    timeoutMs = selfTestTimeout,
                 )
                 if (!attempt.ok && !cancelled.get()) {
                     delay(3_000)
@@ -1323,6 +1439,7 @@ class WallWebVpnService : VpnService() {
                             else dnsService().dohUrl
                                 ?: "https://cloudflare-dns.com/dns-query",
                         dnsUdpPort = if (torMode) Config.TOR_DNS_PORT else null,
+                        timeoutMs = selfTestTimeout,
                     )
                 }
                 attempt
@@ -1330,7 +1447,10 @@ class WallWebVpnService : VpnService() {
             if (cancelled.get() || generationAtStart != connectGeneration) {
                 return@launch
             }
-            if (!result.ok &&
+            // Real app traffic already flowing beats a slow synthetic
+            // test — never brand a working (Tor) tunnel as broken.
+            val trafficFlowing = (tun2Socks?.bytesDown?.get() ?: 0L) > 0L
+            if (!result.ok && !trafficFlowing &&
                 VpnState.state.value == ConnectionState.CONNECTED
             ) {
                 DiagLog.log(
@@ -1364,6 +1484,7 @@ class WallWebVpnService : VpnService() {
                     when (activeKind) {
                         CandidateKind.TOR -> TunnelProber.probeOnce(
                             timeoutMs = 15_000, port = Config.TOR_SOCKS_PORT,
+                            latencyAttempts = 4,
                         )
                         CandidateKind.OPENVPN_VPNGATE -> TunnelProber.probeDirect(
                             timeoutMs = if (constrained) 6_000 else 10_000,
@@ -1410,6 +1531,25 @@ class WallWebVpnService : VpnService() {
                     else -> if (activeByeDpi) byeDpi?.isRunning != true
                         else !aether.isRunning
                 }
+                // OpenVPN renegotiation grace: RECONNECTING inside the
+                // core (tunPersist=false rebuilds the TUN) is not a
+                // dead tunnel. Field log v0.3.4: CONNECTED, then
+                // RECONNECTING 12 s later, AUTH_FAILED, degraded
+                // switch tore everything down. Give the core up to
+                // 90 s to come back before counting it dead; probe
+                // failures during that window don't accumulate.
+                if (activeKind == CandidateKind.OPENVPN_VPNGATE &&
+                    openVpnRoute.isReconnecting
+                ) {
+                    val since = openVpnRoute.disconnectedSinceMs
+                    if (since > 0 &&
+                        System.currentTimeMillis() - since < OPENVPN_RECONNECT_GRACE_MS
+                    ) {
+                        failures = 0
+                        badSamples = 0
+                        continue
+                    }
+                }
                 val tunnelDead = coreDied || failures >= 2
                 val degraded = badSamples >= AutoBestPolicy.FAILOVER_SAMPLES
                 if (!tunnelDead && !degraded) continue
@@ -1443,6 +1583,44 @@ class WallWebVpnService : VpnService() {
                         reconnectedNoticeRes = R.string.notice_quality_switched,
                     )
                     break
+                }
+                if (active != null &&
+                    active.kind == CandidateKind.OPENVPN_VPNGATE && tunnelDead
+                ) {
+                    // Session died (e.g. AUTH_FAILED on renegotiation):
+                    // try the NEXT VPN Gate servers in place first —
+                    // same route, UI stays CONNECTED, no full ladder
+                    // re-probe. Only if that fails do we reconnect.
+                    val deadHost = lastOpenVpnHost
+                    DiagLog.log(
+                        "openvpn session died, trying next servers in place",
+                        "deadHost=$deadHost lastEvent=${openVpnRoute.lastEvent}",
+                    )
+                    val recovered = withContext(Dispatchers.IO) {
+                        probeOpenVpn(
+                            active, active.budgetMs, keepConnected = true,
+                            excludeHost = deadHost,
+                        )
+                    }
+                    if (recovered.success && !cancelled.get()) {
+                        lastSwitchAtMs = System.currentTimeMillis()
+                        failures = 0
+                        badSamples = 0
+                        VpnState.updateInfo {
+                            it.copy(
+                                pingMs = recovered.latencyMs,
+                                exitCountry = recovered.exitCountry
+                                    ?: it.exitCountry,
+                                noticeRes = R.string.notice_quality_switched,
+                            )
+                        }
+                        DiagLog.log(
+                            "openvpn recovered on next server",
+                            "host=$lastOpenVpnHost ping=${recovered.latencyMs}ms",
+                        )
+                        continue
+                    }
+                    if (cancelled.get()) break
                 }
                 if (active != null && !active.kind.isAether) {
                     // OpenVPN/Tor own/rebuild their TUN: full reconnect
@@ -1824,7 +2002,8 @@ class WallWebVpnService : VpnService() {
         private const val CHOICE_TIMEOUT_MS = 90_000L
         private const val RESTART_BUDGET_MS = 45_000L
         private const val MIN_ROUTE_BUDGET_MS = 8_000L
-        private const val OPENVPN_MAX_SERVERS = 3
-        private const val OPENVPN_PER_SERVER_MS = 20_000L
+        private const val OPENVPN_RECONNECT_GRACE_MS = 90_000L
+        private const val OPENVPN_MAX_SERVERS = 4
+        private const val OPENVPN_PER_SERVER_MS = 15_000L
     }
 }

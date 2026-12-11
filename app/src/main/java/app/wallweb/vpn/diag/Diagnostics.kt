@@ -308,7 +308,7 @@ object Diagnostics {
         //    list alone still counts as usable, with a plain note.
         onStep(DiagStep(R.string.diag_vpngate, DiagStep.Status.RUNNING))
         val feedServers = try {
-            VpnGateFeed.fetch(app)
+            VpnGateFeed.fetch(app, force = true)
         } catch (t: Throwable) {
             DiagLog.log("VPN Gate feed check failed", t.toString())
             emptyList()

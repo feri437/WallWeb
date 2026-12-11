@@ -56,6 +56,16 @@ data class VpnGateServer(
             it.trim().startsWith("proto udp", ignoreCase = true)
         }
     }
+
+    /** Remote port from the profile (443/TCP survives DPI best). */
+    val remotePort: Int by lazy {
+        configText.lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("remote ", ignoreCase = true) }
+            ?.split(Regex("\\s+"))?.getOrNull(2)?.toIntOrNull() ?: 0
+    }
+
+    val isTcp443: Boolean get() = !usesUdp && remotePort == 443
 }
 
 data class VpnGateCountry(
@@ -124,11 +134,47 @@ object VpnGateFeed {
      * Throws only when every strategy fails.
      */
     private val fetchLock = Any()
+    @Volatile private var seedLogged = false
 
-    fun fetch(context: Context): List<VpnGateServer> =
-        // Serialize fetches (UI + service + diagnostics) so cache
-        // writes never race; bounded by an overall deadline below.
-        synchronized(fetchLock) { fetchLocked(context) }
+    // Throttle state (field log v0.3.4: resolver races + full fetch
+    // ladders repeated during one connect — Locations load, OpenVPN
+    // probe, diagnostics each re-ran a 50 s ladder while the cache
+    // was still empty). One real fetch per window; everyone else
+    // gets the cache/seed quietly.
+    @Volatile private var lastFetchAttemptMs = 0L
+    @Volatile private var lastFetchOkMs = 0L
+    private const val FETCH_MIN_INTERVAL_MS = 10L * 60 * 1000
+    private const val FETCH_FAIL_BACKOFF_MS = 3L * 60 * 1000
+
+    /**
+     * Fetch fresh feed unless throttled. [force] (manual refresh,
+     * diagnostics) bypasses the fresh-cache shortcut but still
+     * respects the failure backoff when a usable list exists, so a
+     * filtered network cannot spam 50 s ladders. Callers queued on
+     * the lock re-check inside it — single-flight with shared result.
+     */
+    fun fetch(context: Context, force: Boolean = false): List<VpnGateServer> =
+        synchronized(fetchLock) {
+            val now = System.currentTimeMillis()
+            val age = cacheAgeMs(context)
+            if (!force && age in 0 until CACHE_STALE_MS) {
+                return@synchronized cached(context)
+            }
+            val sinceAttempt = now - lastFetchAttemptMs
+            val backoff = if (lastFetchOkMs >= lastFetchAttemptMs) {
+                FETCH_MIN_INTERVAL_MS
+            } else {
+                FETCH_FAIL_BACKOFF_MS
+            }
+            if (lastFetchAttemptMs > 0 && sinceAttempt < backoff) {
+                val saved = cached(context)
+                if (saved.isNotEmpty()) return@synchronized saved
+            }
+            lastFetchAttemptMs = now
+            val fresh = fetchLocked(context)
+            lastFetchOkMs = System.currentTimeMillis()
+            fresh
+        }
 
     private fun fetchLocked(context: Context): List<VpnGateServer> {
         val deadline = System.currentTimeMillis() + 50_000
@@ -298,7 +344,10 @@ object VpnGateFeed {
             val seed = context.assets.open("vpngate-seed.csv")
                 .bufferedReader().use { it.readText() }
             parse(seed).also {
-                DiagLog.log("vpngate seed list", "servers=${it.size}")
+                if (!seedLogged) {
+                    seedLogged = true
+                    DiagLog.log("vpngate seed list", "servers=${it.size}")
+                }
             }
         } catch (e: Exception) {
             Log.w(TAG, "seed read failed", e)
