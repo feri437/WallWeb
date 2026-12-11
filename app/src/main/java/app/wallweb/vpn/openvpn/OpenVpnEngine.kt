@@ -169,15 +169,15 @@ class OpenVpnEngine(private val host: Host) {
             // AEAD-first negotiation works, with ChaCha20-Poly1305
             // avoiding a SoftEther AES-GCM bug. So: strip every
             // cipher/auth/compression directive and advertise
-            // CHACHA20-POLY1305 first, GCM next, CBC last (auth SHA1
-            // kept for the CBC fallback). Compression directives
-            // stripped too (SoftEther sends none).
+            // CHACHA20-POLY1305 first, GCM next, CBC last; auth line
+            // dropped (AEAD digest NONE) and tun-mtu/mssfix removed
+            // (OCC deviation from the generated profile). Compression
+            // directives stripped too (SoftEther sends none).
             val rawLines = configText.replace("\r\n", "\n").lines()
             fun directive(name: String): String? = rawLines
                 .map { it.trim() }
                 .firstOrNull { it.startsWith("$name ") }
                 ?.substringAfter(' ')?.trim()?.takeIf { it.isNotEmpty() }
-            val auth = directive("auth") ?: "SHA1"
             val strip = listOf(
                 "auth-user-pass", "persist-tun", "persist-key",
                 "resolv-retry", "redirect-gateway", "ping ",
@@ -200,12 +200,9 @@ class OpenVpnEngine(private val host: Host) {
                     "auth-user-pass",
                     "cipher CHACHA20-POLY1305",
                     "data-ciphers CHACHA20-POLY1305:AES-256-GCM:AES-128-GCM:AES-128-CBC",
-                    "auth $auth",
                     "redirect-gateway def1",
                     "ping 10",
                     "ping-restart 60",
-                    "tun-mtu 1380",
-                    "mssfix 1340",
                 ),
             )
             return out.joinToString("\n").trimEnd() + "\n"

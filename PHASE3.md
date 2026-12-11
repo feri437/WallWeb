@@ -753,4 +753,4 @@ From Farham's v0.5.0 log + orders 01:28.
   only; issued config required). Ready behind flag in
   psiphon/PsiphonRoute.kt; draft email docs/psiphon-sponsor-email-draft.md
   NOT sent — needs Farham approval + public repo.
-- APK dist/WallWeb.apk 53,216,879 B MD5 1ca09c47f8e23703c1f1c5e60677fd99.
+- APK dist/WallWeb.apk 53,216,879 B MD5 32918b98d242345d57724447e24a4383.
