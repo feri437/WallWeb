@@ -232,7 +232,11 @@ class OpenVpnEngine(private val host: Host) {
                     listOf(
                         "auth-user-pass",
                         "cipher CHACHA20-POLY1305",
-                        "data-ciphers CHACHA20-POLY1305:AES-256-GCM:AES-128-GCM:AES-128-CBC",
+                        // No CBC in the AEAD profile (audit D-10): a CBC
+                        // fallback without an auth digest decrypt-fails
+                        // on SoftEther; the classic profile covers CBC
+                        // with SHA1 when AEAD fails.
+                        "data-ciphers CHACHA20-POLY1305:AES-256-GCM:AES-128-GCM",
                         "redirect-gateway def1",
                         "ping 10",
                         "ping-restart 60",

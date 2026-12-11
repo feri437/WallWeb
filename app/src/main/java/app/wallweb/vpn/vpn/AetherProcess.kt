@@ -52,6 +52,7 @@ class AetherProcess(private val context: Context) {
      * Start the core with [modeArgs] (e.g. --masque --h3). Returns false if the
      * binary is missing/not executable. Does not wait for tunnel readiness.
      */
+    @Synchronized
     fun start(
         modeArgs: List<String>,
         exitLoc: String? = null,
@@ -190,6 +191,7 @@ class AetherProcess(private val context: Context) {
 
     /** Capture the current process now, stop it on a daemon thread.
      *  Safe against an immediate reconnect starting a new core. */
+    @Synchronized
     fun stopAsync() {
         snapshotLastConn()
         val current = process ?: return
@@ -201,6 +203,7 @@ class AetherProcess(private val context: Context) {
             .apply { isDaemon = true }.start()
     }
 
+    @Synchronized
     fun stop() {
         snapshotLastConn()
         val current = process ?: return

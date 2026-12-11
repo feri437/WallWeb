@@ -397,9 +397,17 @@ object XrayConfigBuilder {
                                 config.verifyPeerCertByName,
                             )
                         }
+                        // h3 ALPN on a non-QUIC transport (ws/tcp/
+                        // grpc/httpupgrade/kcp) breaks the TLS
+                        // handshake / config load; only xhttp can
+                        // legitimately negotiate h3 (audit).
                         val alpn = config.alpn.split(",")
                             .map { it.trim() }
                             .filter { it.isNotEmpty() }
+                            .filter {
+                                network == "xhttp" ||
+                                    !it.equals("h3", ignoreCase = true)
+                            }
                         if (alpn.isNotEmpty()) {
                             put("alpn", JSONArray(alpn))
                         }

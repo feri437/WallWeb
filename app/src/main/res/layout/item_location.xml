@@ -37,15 +37,15 @@
             android:layout_height="wrap_content"
             android:textColor="@color/ww_text_dim"
             android:textSize="12sp" />
-    </LinearLayout>
 
-    <TextView
-        android:id="@+id/loc_ping"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="—"
-        android:textColor="@color/ww_text_dim"
-        android:textSize="13sp" />
+        <TextView
+            android:id="@+id/loc_status"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:textColor="@color/ww_text_dim"
+            android:textSize="12sp" />
+    </LinearLayout>
 
     <ImageView
         android:id="@+id/loc_check"

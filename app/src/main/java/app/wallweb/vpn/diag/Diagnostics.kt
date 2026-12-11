@@ -212,9 +212,15 @@ object Diagnostics {
                             "VPN state changed to ${stateNow()} before core start",
                         )
                     }
+                    // Same flags as the real routes (audit: the
+                    // probe used bare --wg/--masque --h3, which can
+                    // fail where the real fragmented route works).
                     val args = when (Prefs.warpMode) {
-                        "wg" -> listOf("--wg")
-                        else -> listOf("--masque", "--h3")
+                        "wg" -> listOf("--wg", "--fragment")
+                        else -> listOf(
+                            "--masque", "--h3", "--fragment",
+                            "--enable-ech-grease",
+                        )
                     }
                     startedHere = aether.start(args)
                     if (!startedHere) {
@@ -381,14 +387,18 @@ object Diagnostics {
                 R.string.diag_vpngate,
                 when {
                     feedServers.isNotEmpty() -> DiagStep.Status.PASS
-                    cachedServers.isNotEmpty() -> DiagStep.Status.PASS
+                    // Seed/cache only is NOT a live pass (audit):
+                    // label it honestly as skipped/live-unverified.
+                    cachedServers.isNotEmpty() -> DiagStep.Status.SKIP
                     else -> DiagStep.Status.FAIL
                 },
                 detail = when {
                     feedServers.isNotEmpty() ->
                         app.getString(R.string.diag_vpngate_ok, feedServers.size)
                     cachedServers.isNotEmpty() ->
-                        app.getString(R.string.diag_fix_vpngate)
+                        app.getString(
+                            R.string.diag_vpngate_cached, cachedServers.size,
+                        )
                     else -> app.getString(R.string.diag_fix_vpngate)
                 },
                 techDetail = "fresh=${feedServers.size} cached=${cachedServers.size} " +
@@ -516,7 +526,7 @@ object Diagnostics {
                                 fetched.map { "${it.transport}/${it.source}x${it.lines.size}" },
                         )
                     )
-                    cached != null -> onStep(
+                    cached != null && ptPort > 0 -> onStep(
                         DiagStep(
                             R.string.diag_tor, DiagStep.Status.PASS,
                             detail = app.getString(
@@ -556,10 +566,14 @@ object Diagnostics {
                 )
             )
         } else {
+            // Distinct localized method names, same as the
+            // connect ladder (audit/Farham methods list).
             val methodArgs = listOf(
-                "MASQUE h2" to listOf("--masque", "--h2", "--fragment"),
-                "WireGuard" to listOf("--wg", "--fragment"),
-                "MASQUE h3" to listOf(
+                app.getString(R.string.method_masque_h2) to
+                    listOf("--masque", "--h2", "--fragment"),
+                app.getString(R.string.method_wg) to
+                    listOf("--wg", "--fragment"),
+                app.getString(R.string.method_masque_h3) to listOf(
                     "--masque", "--h3", "--fragment", "--enable-ech-grease",
                 ),
             )

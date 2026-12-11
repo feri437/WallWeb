@@ -66,6 +66,8 @@ object Prefs {
         val connectDurationMs: Long,
         val atMs: Long,
         val timeBucket: Int,
+        /** Exit country code at connect time; null in old records. */
+        val exitCountry: String? = null,
     )
 
     data class FailureRecord(
@@ -112,6 +114,7 @@ object Prefs {
         locationId: String,
         pingMs: Long,
         connectDurationMs: Long,
+        exitCountry: String? = null,
     ) {
         synchronized(memoryLock) {
             val now = System.currentTimeMillis()
@@ -119,6 +122,7 @@ object Prefs {
                 networkKey, networkLabel, candidateId, locationId,
                 pingMs.coerceAtLeast(1), connectDurationMs.coerceAtLeast(0),
                 now, NetworkIdentity.timeBucket(now),
+                exitCountry?.uppercase()?.takeIf { it.length == 2 },
             )
             val all = (connectionHistory() + record)
                 .filter { now - it.atMs <= HISTORY_RETENTION_MS }
@@ -151,6 +155,7 @@ object Prefs {
         locationId: String,
         pingMs: Long,
         connectDurationMs: Long,
+        exitCountry: String? = null,
     ) {
         synchronized(memoryLock) {
             val now = System.currentTimeMillis()
@@ -158,6 +163,7 @@ object Prefs {
                 networkKey, networkLabel, candidateId, locationId,
                 pingMs.coerceAtLeast(1), connectDurationMs.coerceAtLeast(0),
                 now, NetworkIdentity.timeBucket(now),
+                exitCountry?.uppercase()?.takeIf { it.length == 2 },
             )
             val all = (connectionHistory() + record)
                 .filter { now - it.atMs <= HISTORY_RETENTION_MS }
@@ -177,6 +183,8 @@ object Prefs {
                     o.optString("net"), o.optString("label"), o.optString("cand"),
                     o.optString("loc"), o.optLong("ping", Long.MAX_VALUE),
                     o.optLong("dur", 0), o.optLong("at", 0), o.optInt("bucket", -1),
+                    // Backward-compatible: old records have no exit.
+                    o.optString("exit").ifEmpty { null },
                 ).takeIf { it.candidateId.isNotEmpty() && it.atMs > 0 }
             }
         } catch (_: Throwable) {
@@ -214,7 +222,8 @@ object Prefs {
                 .put("net", r.networkKey).put("label", r.networkLabel)
                 .put("cand", r.candidateId).put("loc", r.locationId)
                 .put("ping", r.pingMs).put("dur", r.connectDurationMs)
-                .put("at", r.atMs).put("bucket", r.timeBucket))
+                .put("at", r.atMs).put("bucket", r.timeBucket)
+                .put("exit", r.exitCountry ?: ""))
         }
         val raw = array.toString()
         prefs.edit().putString(KEY_HISTORY, raw).commit()
@@ -381,6 +390,45 @@ object Prefs {
         return records.map { it.networkKey }.distinct()
             .mapNotNull { bestForNetwork(it) }
             .sortedByDescending { it.record.atMs }
+    }
+
+    /** Per-method status on one network (Locations cards). */
+    data class MethodStatus(
+        val lastPingMs: Long?,
+        val lastAtMs: Long?,
+        val successes: Int,
+        val failures: Int,
+    )
+
+    /**
+     * Status of [candidateIds] on [networkKey] from existing
+     * records: last ping + when + success count, or failure count
+     * when it never succeeded here. Location-agnostic (a method is
+     * a method); retention window applies.
+     */
+    fun methodStatus(
+        networkKey: String,
+        candidateIds: List<String>,
+    ): Map<String, MethodStatus> {
+        val now = System.currentTimeMillis()
+        val successes = connectionHistory().filter {
+            sameNetwork(it.networkKey, networkKey) &&
+                now - it.atMs <= HISTORY_RETENTION_MS
+        }
+        val failures = failureHistory().filter {
+            sameNetwork(it.networkKey, networkKey) &&
+                now - it.atMs <= HISTORY_RETENTION_MS
+        }
+        return candidateIds.associateWith { id ->
+            val mine = successes.filter { it.candidateId == id }
+            val last = mine.maxByOrNull { it.atMs }
+            MethodStatus(
+                lastPingMs = last?.pingMs,
+                lastAtMs = last?.atMs,
+                successes = mine.size,
+                failures = failures.count { it.candidateId == id },
+            )
+        }
     }
 
     /** Most recent successful connect anywhere (Home "last used"). */

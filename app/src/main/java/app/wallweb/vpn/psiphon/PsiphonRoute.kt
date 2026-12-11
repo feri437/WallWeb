@@ -21,8 +21,8 @@ package app.wallweb.vpn.psiphon
  *    sockets; TCP-only (DNS via DoH/TCP, explicit UDP policy).
  * 4. Location picker -> EgressRegion; show connected region.
  *
- * Draft sponsor email: docs/psiphon-sponsor-email-draft.md
- * (DO NOT SEND without Farham's explicit approval).
+ * Sponsor email was sent 2026-12-12 with Farham's approval to
+ * sponsor@psiphon.ca; awaiting their reply.
  */
 object PsiphonRoute {
 

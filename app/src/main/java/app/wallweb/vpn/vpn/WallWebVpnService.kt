@@ -137,6 +137,12 @@ class WallWebVpnService : VpnService() {
     private var activeNetworkKey: String = "unknown"
     private var activeNetworkLabel: String = "—"
     @Volatile private var connectGeneration = 0
+    /** Teardown threads still stopping cores (audit P0): the start
+     *  gate must treat this as busy, or a disconnect + immediate
+     *  reconnect lets the old teardown kill the new session's
+     *  cores through the shared route objects. */
+    private val teardownInFlight =
+        java.util.concurrent.atomic.AtomicInteger(0)
     /** True when a probe from [generation] must stop: user cancelled
      *  or a newer connect superseded it (audit X1 — the shared
      *  cancelled flag alone is reset by the next startTunnel, letting
@@ -296,6 +302,16 @@ class WallWebVpnService : VpnService() {
                     updateReconnectNotification(attempt + 1, backoffsMs.size)
                     delay(backoff)
                     if (userStopped.get() || epoch != reconnectEpoch) return@launch
+                    // Internal starts bypass the gate: never start
+                    // over a teardown still stopping old cores.
+                    var teardownWaitMs = 0L
+                    while (teardownInFlight.get() > 0 &&
+                        teardownWaitMs < SWITCH_WAIT_MS
+                    ) {
+                        delay(150)
+                        teardownWaitMs += 150
+                    }
+                    if (userStopped.get() || epoch != reconnectEpoch) return@launch
                     DiagLog.log(
                         "auto-reconnect attempt",
                         "attempt=${attempt + 1}/${backoffsMs.size}",
@@ -440,6 +456,7 @@ class WallWebVpnService : VpnService() {
      */
     private fun gateSwitch(starter: () -> Unit): Boolean {
         val busy = VpnState.state.value != ConnectionState.DISCONNECTED ||
+            teardownInFlight.get() > 0 ||
             connectJob?.isActive == true ||
             reconnectJob?.isActive == true ||
             switchJob?.isActive == true ||
@@ -563,8 +580,12 @@ class WallWebVpnService : VpnService() {
             // ByeDPI does not change the IP: it must never hijack an
             // explicit Foreign/WARP location with an Iranian exit
             // (v0.3.8 audit P0). Auto location only.
+            // ByeDPI only on Auto location AND Auto mode (v0.6.3):
+            // a manual WG/MASQUE mode choice must not be pre-empted
+            // by light mode either.
             val byeDpiApplies = Prefs.byeDpiEnabled &&
-                location.kind == LocationKind.AUTO
+                location.kind == LocationKind.AUTO &&
+                mode == app.wallweb.vpn.WarpMode.AUTO
             if (byeDpiApplies) {
                 DiagLog.log("ByeDPI probing strategies")
                 VpnState.updateInfo { it.copy(stage = ConnectStage.BYEDPI_PROBING) }
@@ -604,6 +625,7 @@ class WallWebVpnService : VpnService() {
                             Prefs.recordProbeSuccess(
                                 activeNetworkKey, activeNetworkLabel,
                                 "byedpi", location.id, byeProbe.latencyMs, 0,
+                                byeProbe.exitCountry,
                             )
                         }
                     } else {
@@ -622,6 +644,7 @@ class WallWebVpnService : VpnService() {
                         Prefs.recordSuccess(
                             activeNetworkKey, activeNetworkLabel, "byedpi",
                             location.id, byeProbe.latencyMs, 0,
+                            byeProbe.exitCountry,
                         )
                         VpnState.setInfo(
                             ConnectionInfo(
@@ -678,6 +701,7 @@ class WallWebVpnService : VpnService() {
                     Prefs.recordSuccess(
                         activeNetworkKey, activeNetworkLabel, "byedpi",
                         location.id, byeProbe.latencyMs, 0,
+                        byeProbe.exitCountry,
                     )
                 }
                 VpnState.updateInfo {
@@ -741,6 +765,7 @@ class WallWebVpnService : VpnService() {
                     activeNetworkKey, activeNetworkLabel, winner.candidate.id,
                     if (winner.fellBack) "warp" else location.id,
                     winner.latencyMs, winner.connectDurationMs,
+                    winner.exitCountry,
                 )
             }
             VpnState.updateInfo {
@@ -980,18 +1005,26 @@ class WallWebVpnService : VpnService() {
                 // WG 21 s, Tor 30 s); OpenVPN/SSTP now fail fast via
                 // reachability + silent-server abort. Auto/explicit
                 // keep full budgets.
-                val askCapMs = if (!askMode) Long.MAX_VALUE else when (
-                    candidate.kind
-                ) {
-                    CandidateKind.MASQUE_H3 -> 35_000L
-                    CandidateKind.MASQUE_H2,
-                    CandidateKind.WIREGUARD -> 50_000L
-                    CandidateKind.GOOL_FOREIGN,
-                    CandidateKind.MIM_FOREIGN -> 75_000L
-                    CandidateKind.OPENVPN_VPNGATE,
-                    CandidateKind.SSTP_VPNGATE -> 45_000L
-                    CandidateKind.TOR -> 120_000L
-                    CandidateKind.XRAY_CONFIG -> 30_000L
+                // v0.6.3 ask caps: foreign Aether 45 s, OpenVPN/SSTP
+                // 40 s, Tor 90 s in Foreign/Auto. Explicit Tor
+                // location is exempt (full 300 s — the user picked
+                // Tor and ask-testing its single route must not
+                // starve bootstrap).
+                val askCapMs = when {
+                    !askMode -> Long.MAX_VALUE
+                    locationKind == LocationKind.TOR &&
+                        candidate.kind == CandidateKind.TOR ->
+                        Long.MAX_VALUE
+                    candidate.id in setOf(
+                        "masque_foreign", "mim", "gool", "gool_classic",
+                    ) -> 45_000L
+                    candidate.kind == CandidateKind.OPENVPN_VPNGATE ||
+                        candidate.kind == CandidateKind.SSTP_VPNGATE ->
+                        40_000L
+                    candidate.kind == CandidateKind.TOR -> 90_000L
+                    candidate.kind == CandidateKind.MASQUE_H3 -> 35_000L
+                    candidate.kind == CandidateKind.XRAY_CONFIG -> 30_000L
+                    else -> 50_000L
                 }
                 val budget = minOf(
                     maxOf(
@@ -1045,6 +1078,7 @@ class WallWebVpnService : VpnService() {
                     if (askMode) Prefs.recordProbeSuccess(
                         activeNetworkKey, activeNetworkLabel, candidate.id,
                         locationId, result.latencyMs, result.connectDurationMs,
+                        result.exitCountry,
                     )
                     if (!askMode) {
                         // Auto: connect NOW with this process. No probing
@@ -1280,7 +1314,15 @@ class WallWebVpnService : VpnService() {
             )
             return ProbeResult(
                 candidate, success = false,
-                failureReasonRes = R.string.probe_fail_exit_ir,
+                // "Exit was still Iran" only for an actual IR exit;
+                // unknown/unlisted exit is "not verified" (audit).
+                failureReasonRes = when {
+                    candidate.foreignExit && exit == "IR" ->
+                        R.string.probe_fail_exit_ir
+                    candidate.foreignExit ->
+                        R.string.probe_fail_exit_unverified
+                    else -> R.string.probe_fail_core
+                },
                 connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
             )
         }
@@ -1534,13 +1576,22 @@ class WallWebVpnService : VpnService() {
             }, "vpngate-refresh").apply { isDaemon = true }.start()
         }
         val countryCode = Prefs.vpnGateCountry
-        val pool = if (countryCode != null) {
+        val poolRaw = if (countryCode != null) {
             VpnGateFeed.countries(servers)
                 .firstOrNull { it.countryShort.equals(countryCode, ignoreCase = true) }
                 ?.sortedServers ?: emptyList()
         } else {
             // Best overall: same UDP/ping/speed order across all countries.
             app.wallweb.vpn.vpngate.VpnGateCountry("", "", servers).sortedServers
+        }
+        // Foreign/Auto ladders must not use IR volunteers (v0.6.3);
+        // explicit VPN Gate copies carry foreignExit=false.
+        val pool = if (candidate.foreignExit) {
+            poolRaw.filterNot {
+                it.countryShort.equals("IR", ignoreCase = true)
+            }
+        } else {
+            poolRaw
         }
         if (pool.isEmpty()) {
             DiagLog.log("openvpn: no servers", "country=${countryCode ?: "any"} feed=${servers.size}")
@@ -1598,7 +1649,17 @@ class WallWebVpnService : VpnService() {
                 .sortedByDescending { it.hostName in reachable }
         }
         val attempts = orderedPool.take(OPENVPN_MAX_SERVERS)
-        for ((index, server) in attempts.withIndex()) {
+        // Queue so an AEAD CONNECTED -> DECRYPT_ERROR in stability/
+        // proof can re-queue the SAME host with the classic profile
+        // (audit D-9; connect() only retries pre-CONNECTED decrypt).
+        val attemptQueue = ArrayDeque<Pair<app.wallweb.vpn.vpngate.VpnGateServer, Boolean>>()
+        attempts.forEach { attemptQueue.addLast(it to false) }
+        val classicRetried = mutableSetOf<String>()
+        var attemptIndex = 0
+        var lastExitFailureRes: Int? = null
+        while (attemptQueue.isNotEmpty()) {
+            val (server, classic) = attemptQueue.removeFirst()
+            attemptIndex++
             if (stale(generation)) break
             val remaining = deadline - System.currentTimeMillis()
             if (remaining < MIN_ROUTE_BUDGET_MS) break
@@ -1611,10 +1672,12 @@ class WallWebVpnService : VpnService() {
             DiagLog.log(
                 "openvpn trying server",
                 "host=${server.hostName} country=${server.countryShort} " +
-                    "udp=${server.usesUdp} attempt=${index + 1}/${attempts.size} budget=${perServerMs}ms",
+                    "udp=${server.usesUdp} attempt=$attemptIndex/${attempts.size} classic=$classic budget=${perServerMs}ms",
             )
             val connected = try {
-                openVpnRoute.connect(server, perServerMs)
+                openVpnRoute.connect(
+                    server, perServerMs, forceClassic = classic,
+                )
             } catch (t: Throwable) {
                 Log.e(TAG, "openvpn connect threw", t)
                 CrashLog.record("probeOpenVpn", t)
@@ -1665,6 +1728,8 @@ class WallWebVpnService : VpnService() {
                     return p.success && openVpnRoute.isConnected && moved &&
                         p.exitCountry != null &&
                         !(server.countryShort != "IR" &&
+                            p.exitCountry.equals("IR", ignoreCase = true)) &&
+                        !(candidate.foreignExit &&
                             p.exitCountry.equals("IR", ignoreCase = true))
                 }
                 while (!proofValid(probe) && tries < 3 && !stale(generation) &&
@@ -1696,6 +1761,17 @@ class WallWebVpnService : VpnService() {
                         connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
                     )
                 }
+                if (probe.success && candidate.foreignExit) {
+                    lastExitFailureRes = if (
+                        probe.exitCountry.equals("IR", ignoreCase = true)
+                    ) {
+                        R.string.probe_fail_exit_ir
+                    } else if (probe.exitCountry == null) {
+                        R.string.probe_fail_exit_unverified
+                    } else {
+                        lastExitFailureRes
+                    }
+                }
                 val statsAfter = openVpnRoute.stats()
                 DiagLog.log(
                     "openvpn connected but HTTPS proof failed",
@@ -1705,6 +1781,22 @@ class WallWebVpnService : VpnService() {
                         "tunIn=${((statsAfter?.tunBytesIn ?: 0) - (statsBefore?.tunBytesIn ?: 0)).coerceAtLeast(0)} " +
                         "tunOut=${((statsAfter?.tunBytesOut ?: 0) - (statsBefore?.tunBytesOut ?: 0)).coerceAtLeast(0)}",
                 )
+            }
+            // AEAD connected, then DECRYPT_ERROR in stability/proof:
+            // one classic-profile retry on the same host before
+            // sinking it (audit D-9).
+            if (connected && !classic && openVpnRoute.decryptFailed &&
+                server.hostName !in classicRetried && !stale(generation) &&
+                deadline - System.currentTimeMillis() >= MIN_ROUTE_BUDGET_MS
+            ) {
+                classicRetried += server.hostName
+                DiagLog.log(
+                    "openvpn classic profile retry after CONNECTED",
+                    "host=${server.hostName}",
+                )
+                openVpnRoute.stop(waitMs = 1_500)
+                attemptQueue.addFirst(server to true)
+                continue
             }
             // DECRYPT_ERROR hosts sink like AUTH_FAILED (7 d): the
             // cipher mismatch will not heal by retrying (v0.4.1).
@@ -1729,7 +1821,8 @@ class WallWebVpnService : VpnService() {
         }
         return ProbeResult(
             candidate, success = false,
-            failureReasonRes = R.string.probe_fail_timeout,
+            failureReasonRes = lastExitFailureRes
+                ?: R.string.probe_fail_timeout,
             connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
         )
     }
@@ -1774,13 +1867,21 @@ class WallWebVpnService : VpnService() {
             }, "vpngate-refresh").apply { isDaemon = true }.start()
         }
         val countryCode = Prefs.vpnGateCountry
-        val pool = if (countryCode != null) {
+        val poolRaw = if (countryCode != null) {
             VpnGateFeed.countries(servers)
                 .firstOrNull { it.countryShort.equals(countryCode, ignoreCase = true) }
                 ?.servers ?: emptyList()
         } else {
             servers
         }
+        val pool = if (candidate.foreignExit) {
+            poolRaw.filterNot {
+                it.countryShort.equals("IR", ignoreCase = true)
+            }
+        } else {
+            poolRaw
+        }
+        var lastExitFailureRes: Int? = null
         if (pool.isEmpty()) {
             DiagLog.log("sstp: no servers", "country=${countryCode ?: "any"} feed=${servers.size}")
             return ProbeResult(
@@ -1862,6 +1963,8 @@ class WallWebVpnService : VpnService() {
                     return pr.success && sstpRoute.isConnected && moved &&
                         pr.exitCountry != null &&
                         !(server.countryShort != "IR" &&
+                            pr.exitCountry.equals("IR", ignoreCase = true)) &&
+                        !(candidate.foreignExit &&
                             pr.exitCountry.equals("IR", ignoreCase = true))
                 }
                 while (!proofValid(probe) && tries < 3 && !stale(generation) &&
@@ -1889,6 +1992,17 @@ class WallWebVpnService : VpnService() {
                         connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
                     )
                 }
+                if (probe.success && candidate.foreignExit) {
+                    lastExitFailureRes = if (
+                        probe.exitCountry.equals("IR", ignoreCase = true)
+                    ) {
+                        R.string.probe_fail_exit_ir
+                    } else if (probe.exitCountry == null) {
+                        R.string.probe_fail_exit_unverified
+                    } else {
+                        lastExitFailureRes
+                    }
+                }
                 val statsAfter = sstpRoute.stats()
                 DiagLog.log(
                     "sstp connected but HTTPS proof failed",
@@ -1911,7 +2025,8 @@ class WallWebVpnService : VpnService() {
         }
         return ProbeResult(
             candidate, success = false,
-            failureReasonRes = R.string.probe_fail_timeout,
+            failureReasonRes = lastExitFailureRes
+                ?: R.string.probe_fail_timeout,
             connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
         )
     }
@@ -1944,7 +2059,13 @@ class WallWebVpnService : VpnService() {
                 )
             }
         }
-        torProven = probe.success && torEngine.isAlive && !stale(generation)
+        // Foreign/Auto Tor must prove a non-IR exit (v0.6.3);
+        // explicit Tor copies carry foreignExit=false.
+        val torExitOk = !candidate.foreignExit ||
+            (probe.exitCountry != null &&
+                !probe.exitCountry.equals("IR", ignoreCase = true))
+        torProven = probe.success && torExitOk &&
+            torEngine.isAlive && !stale(generation)
         return if (torProven) {
             ProbeResult(
                 candidate = candidate,
@@ -1956,10 +2077,15 @@ class WallWebVpnService : VpnService() {
         } else {
             ProbeResult(
                 candidate, success = false,
-                failureReasonRes = if (torEngine.corePresent()) {
-                    R.string.probe_fail_timeout
-                } else {
-                    R.string.probe_fail_core
+                failureReasonRes = when {
+                    probe.success && candidate.foreignExit &&
+                        probe.exitCountry.equals("IR", ignoreCase = true) ->
+                        R.string.probe_fail_exit_ir
+                    probe.success && candidate.foreignExit &&
+                        probe.exitCountry == null ->
+                        R.string.probe_fail_exit_unverified
+                    torEngine.corePresent() -> R.string.probe_fail_timeout
+                    else -> R.string.probe_fail_core
                 },
                 connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
             )
@@ -2035,7 +2161,12 @@ class WallWebVpnService : VpnService() {
             // Exclude ourselves: Aether child + probes must not loop into TUN.
             builder.addDisallowedApplication(packageName)
         } catch (e: PackageManager.NameNotFoundException) {
+            // Without the exclusion our own core/probe traffic loops
+            // into the TUN: fail the establish instead of building a
+            // broken tunnel (audit).
             Log.w(TAG, "addDisallowedApplication failed", e)
+            CrashLog.record("establishTun addDisallowedApplication", e)
+            return false
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false)
@@ -2086,7 +2217,10 @@ class WallWebVpnService : VpnService() {
         try {
             builder.addDisallowedApplication(packageName)
         } catch (e: PackageManager.NameNotFoundException) {
+            // Tor/PT traffic would loop into its own TUN: fail.
             Log.w(TAG, "addDisallowedApplication failed", e)
+            CrashLog.record("establishTunTor addDisallowedApplication", e)
+            return false
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false)
@@ -2533,6 +2667,7 @@ class WallWebVpnService : VpnService() {
             activeNetworkKey, activeNetworkLabel, winner.candidate.id,
             if (winner.candidate.foreignExit) "foreign" else Prefs.selectedLocationId,
             winner.latencyMs, winner.connectDurationMs,
+            winner.exitCountry,
         )
         DiagLog.log("switched route", "method=${winner.candidate.id} ping=${winner.latencyMs}ms")
         VpnState.updateInfo {
@@ -2662,7 +2797,8 @@ class WallWebVpnService : VpnService() {
      * stays alive so a network-change reconnect can start immediately.
      */
     private fun teardownConnection(stopService: Boolean) {
-        connectGeneration++
+        val teardownGen = ++connectGeneration
+        teardownInFlight.incrementAndGet()
         cancelled.set(true)
         try { choiceDeferred?.cancel() } catch (_: Throwable) {}
         choiceDeferred = null
@@ -2682,15 +2818,42 @@ class WallWebVpnService : VpnService() {
         // Core stops can block (process wait, Tor control SHUTDOWN) and
         // teardown may run on the main thread: stop cores async. TUN is
         // already closed above, so user traffic stops immediately.
+        // Capture instances + generation (audit P0): the async
+        // teardown must stop only THIS session's cores. Tor/OpenVPN/
+        // SSTP/Xray are shared route objects a new session reuses,
+        // so each stop is generation-checked — if a newer session
+        // already started, its own start path owns stopping/
+        // replacing that core. ByeDPI/Aether capture process
+        // identity, so they are safe to stop unconditionally.
         val byeToStop = byeDpi
         byeDpi = null
+        val torToStop = if (::torEngine.isInitialized) torEngine else null
+        val openVpnToStop =
+            if (::openVpnRoute.isInitialized) openVpnRoute else null
+        val sstpToStop = if (::sstpRoute.isInitialized) sstpRoute else null
+        val xrayToStop =
+            if (::xrayProcess.isInitialized) xrayProcess else null
         if (::aether.isInitialized) aether.stopAsync()
         Thread({
-            try { if (::torEngine.isInitialized) torEngine.stop() } catch (_: Throwable) {}
-            try { if (::openVpnRoute.isInitialized) openVpnRoute.stop(waitMs = 3_000) } catch (_: Throwable) {}
-            try { if (::sstpRoute.isInitialized) sstpRoute.stop() } catch (_: Throwable) {}
-            try { if (::xrayProcess.isInitialized) xrayProcess.stop() } catch (_: Throwable) {}
-            try { byeToStop?.stop() } catch (_: Throwable) {}
+            try {
+                if (connectGeneration == teardownGen) {
+                    try { torToStop?.stop() } catch (_: Throwable) {}
+                }
+                if (connectGeneration == teardownGen) {
+                    try {
+                        openVpnToStop?.stop(waitMs = 3_000)
+                    } catch (_: Throwable) {}
+                }
+                if (connectGeneration == teardownGen) {
+                    try { sstpToStop?.stop() } catch (_: Throwable) {}
+                }
+                if (connectGeneration == teardownGen) {
+                    try { xrayToStop?.stop() } catch (_: Throwable) {}
+                }
+                try { byeToStop?.stop() } catch (_: Throwable) {}
+            } finally {
+                teardownInFlight.decrementAndGet()
+            }
         }, "wallweb-teardown").apply { isDaemon = true }.start()
         activeCandidate = null
         if (stopService) activeConfig = null
@@ -2879,7 +3042,7 @@ class WallWebVpnService : VpnService() {
                 activeFellBack = false
                 Prefs.recordSuccess(
                     activeNetworkKey, activeNetworkLabel, "xray_config",
-                    "configs", probe.latencyMs, 0,
+                    "configs", probe.latencyMs, 0, probe.exitCountry,
                 )
                 VpnState.updateInfo {
                     it.copy(
@@ -2938,6 +3101,14 @@ class WallWebVpnService : VpnService() {
                     updateReconnectNotification(attempt + 1, backoffsMs.size)
                     delay(backoff)
                     if (userStopped.get() || epoch != reconnectEpoch) return@launch
+                    var teardownWaitMs = 0L
+                    while (teardownInFlight.get() > 0 &&
+                        teardownWaitMs < SWITCH_WAIT_MS
+                    ) {
+                        delay(150)
+                        teardownWaitMs += 150
+                    }
+                    if (userStopped.get() || epoch != reconnectEpoch) return@launch
                     DiagLog.log(
                         "config auto-reconnect attempt",
                         "attempt=${attempt + 1}/${backoffsMs.size} name=${config.name}",
@@ -2991,7 +3162,7 @@ class WallWebVpnService : VpnService() {
         userStopped.set(false)
         activeConfig = null
         activeCandidate = null
-        connectGeneration++
+        val generation = ++connectGeneration
         val snapshot = NetworkIdentity.snapshot(this)
         if (snapshot.key == "none" || !snapshot.hasInternetCapability) {
             VpnState.updateInfo { it.copy(errorRes = R.string.error_no_internet) }
@@ -3021,7 +3192,13 @@ class WallWebVpnService : VpnService() {
         try {
             builder.addDisallowedApplication(packageName)
         } catch (e: PackageManager.NameNotFoundException) {
+            // Our resolver sockets would loop into the DNS TUN: fail.
             Log.w(TAG, "addDisallowedApplication failed", e)
+            CrashLog.record("startDnsOnly addDisallowedApplication", e)
+            VpnState.updateInfo { it.copy(errorRes = R.string.error_tun_failed) }
+            VpnState.set(ConnectionState.DISCONNECTED)
+            stopSelf()
+            return
         }
         val fd = try {
             builder.establish()
@@ -3037,8 +3214,8 @@ class WallWebVpnService : VpnService() {
             return
         }
         tunFd = fd
-        try {
-            dnsForwarder = DnsOnlyForwarder(fd, service.primary, service.secondary, service.dohUrl).also { it.start() }
+        val forwarder = try {
+            DnsOnlyForwarder(fd, service.primary, service.secondary, service.dohUrl).also { it.start() }
         } catch (t: Throwable) {
             Log.e(TAG, "DNS-only forwarder failed", t)
             CrashLog.record("startDnsOnly forwarder", t)
@@ -3046,17 +3223,42 @@ class WallWebVpnService : VpnService() {
             stopTunnel(userInitiated = false)
             return
         }
-        VpnState.setInfo(
-            ConnectionInfo(
-                methodNameRes = R.string.method_dns,
-                dnsOnly = true,
-                dnsServiceName = service.name,
-                connectedSinceMs = System.currentTimeMillis(),
+        dnsForwarder = forwarder
+        // Validated probe before CONNECTED (audit: DNS-only claimed
+        // connected with a dead/filtered resolver). Async so the
+        // main thread never blocks on resolver timeouts; state
+        // stays CONNECTING until the probe answers.
+        connectJob = scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                try {
+                    forwarder.probe()
+                } catch (_: Throwable) {
+                    false
+                }
+            }
+            if (generation != connectGeneration || cancelled.get()) {
+                return@launch
+            }
+            if (!ok) {
+                DiagLog.log("DNS-only probe failed", "service=${service.name}")
+                VpnState.updateInfo {
+                    it.copy(errorRes = R.string.error_dns_only_failed)
+                }
+                stopTunnel(userInitiated = false)
+                return@launch
+            }
+            VpnState.setInfo(
+                ConnectionInfo(
+                    methodNameRes = R.string.method_dns,
+                    dnsOnly = true,
+                    dnsServiceName = service.name,
+                    connectedSinceMs = System.currentTimeMillis(),
+                )
             )
-        )
-        VpnState.set(ConnectionState.CONNECTED)
-        DiagLog.log("DNS-only on", "service=${service.name}")
-        startForegroundSafe(connected = true, dnsOnly = true)
+            VpnState.set(ConnectionState.CONNECTED)
+            DiagLog.log("DNS-only on", "service=${service.name} probe=ok")
+            startForegroundSafe(connected = true, dnsOnly = true)
+        }
     }
 
     override fun onRevoke() {

@@ -13,6 +13,9 @@ import android.net.Uri
 import androidx.appcompat.app.AlertDialog
 import app.wallweb.vpn.ConnectionState
 import app.wallweb.vpn.LocationKind
+import app.wallweb.vpn.MainActivity
+import app.wallweb.vpn.NetworkIdentity
+import app.wallweb.vpn.engine.Candidates
 import app.wallweb.vpn.Locations
 import app.wallweb.vpn.Prefs
 import app.wallweb.vpn.R
@@ -67,18 +70,104 @@ class LocationsFragment : Fragment() {
         val list = view.findViewById<RecyclerView>(R.id.locations_list)
         list.layoutManager = LinearLayoutManager(requireContext())
         list.adapter = LocationAdapter(
-            Locations.all,
+            statusFor = { candidateIds -> methodStatusText(candidateIds) },
             onSelect = { location ->
                 Prefs.selectedLocationId = location.id
                 list.adapter?.notifyDataSetChanged()
+                updateSections(view)
                 hintAppliesNextConnect()
             },
             onUnavailable = { location ->
                 if (location.kind == LocationKind.PSIPHON) showPsiphonDialog()
             },
+            onToggleByeDpi = {
+                Prefs.byeDpiEnabled = !Prefs.byeDpiEnabled
+                list.adapter?.notifyDataSetChanged()
+                hintAppliesNextConnect()
+            },
+            onOpenDns = {
+                (activity as? MainActivity)?.openSettings()
+            },
         )
         setupVpnGate(view, list)
         setupTorExit(view, list)
+        updateSections(view)
+    }
+
+
+    /** Country/exit lists expand only when their card is selected. */
+    private fun updateSections(view: View) {
+        val vpnGateVisible = Prefs.selectedLocationId == "vpngate"
+        val torVisible = Prefs.selectedLocationId == "tor"
+        listOf(
+            R.id.vpngate_title, R.id.vpngate_subtitle,
+            R.id.vpngate_refresh, R.id.vpngate_list, R.id.vpngate_note,
+        ).forEach { id ->
+            view.findViewById<View>(id)?.visibility =
+                if (vpnGateVisible) View.VISIBLE else View.GONE
+        }
+        // Status line keeps its own show/hide logic when expanded.
+        if (!vpnGateVisible) {
+            view.findViewById<View>(R.id.vpngate_status)?.visibility =
+                View.GONE
+        }
+        listOf(R.id.tor_title, R.id.tor_subtitle, R.id.tor_exit_list)
+            .forEach { id ->
+                view.findViewById<View>(id)?.visibility =
+                    if (torVisible) View.VISIBLE else View.GONE
+            }
+    }
+
+    /**
+     * Honest per-method status on this network from existing Prefs
+     * records (v0.6.3): last ping + age + success count of the most
+     * recently successful method, else failure count, else
+     * "not tested on this network yet" — never a dead dash.
+     */
+    private fun methodStatusText(candidateIds: List<String>): String {
+        val ctx = context ?: return ""
+        val key = NetworkIdentity.snapshot(ctx).key
+        val statuses = Prefs.methodStatus(key, candidateIds)
+        val best = candidateIds
+            .mapNotNull { id -> statuses[id]?.let { id to it } }
+            .filter { it.second.successes > 0 }
+            .maxByOrNull { it.second.lastAtMs ?: 0L }
+        if (best != null) {
+            val (id, status) = best
+            val name = Candidates.byId(id)?.plainNameRes?.let {
+                getString(it)
+            } ?: getString(R.string.method_byedpi)
+            return name + ": " + getString(
+                R.string.method_status_success,
+                (status.lastPingMs ?: 0L).toInt(),
+                ageText(status.lastAtMs ?: 0L),
+                status.successes,
+            )
+        }
+        val failures = statuses.values.sumOf { it.failures }
+        return if (failures > 0) {
+            getString(R.string.method_status_failures, failures)
+        } else {
+            getString(R.string.method_status_not_tested)
+        }
+    }
+
+    private fun ageText(atMs: Long): String {
+        val ageMs = (System.currentTimeMillis() - atMs).coerceAtLeast(0)
+        val minutes = ageMs / 60_000
+        return when {
+            minutes < 1 -> getString(R.string.method_status_age_now)
+            minutes < 60 -> getString(
+                R.string.method_status_age_minutes, minutes.toInt(),
+            )
+            minutes < 60 * 24 -> getString(
+                R.string.method_status_age_hours, (minutes / 60).toInt(),
+            )
+            else -> getString(
+                R.string.method_status_age_days,
+                (minutes / (60 * 24)).toInt(),
+            )
+        }
     }
 
     /**
@@ -198,8 +287,12 @@ class LocationsFragment : Fragment() {
             countries.take(30).forEach { country ->
                 val selected = Prefs.vpnGateCountry == country.countryShort &&
                     Prefs.selectedLocationId == "vpngate"
+                // Feed ping, labeled as list ping — it is not a
+                // measured ping from this phone (audit).
                 val ping = if (country.bestPingMs == Long.MAX_VALUE) "—"
-                else "${country.bestPingMs}ms"
+                else getString(
+                    R.string.vpngate_list_ping, country.bestPingMs.toInt(),
+                )
                 val row = TextView(requireContext()).apply {
                     text = (if (selected) "✓ " else "") +
                         "${country.flag} ${country.countryLong} • " +
@@ -281,6 +374,7 @@ class LocationsFragment : Fragment() {
                     }
                 }
                 refresh.isEnabled = true
+                updateSections(view)
             }
         }
 
@@ -288,45 +382,146 @@ class LocationsFragment : Fragment() {
         load(fetchFresh = false)
     }
 
+    private sealed class Row {
+        data class Header(val titleRes: Int) : Row()
+        data class Location(val location: VpnLocation) : Row()
+        object ByeDpi : Row()
+        object DnsOnly : Row()
+    }
+
     private class LocationAdapter(
-        private val items: List<VpnLocation>,
+        private val statusFor: (List<String>) -> String,
         private val onSelect: (VpnLocation) -> Unit,
         private val onUnavailable: (VpnLocation) -> Unit = {},
-    ) : RecyclerView.Adapter<LocationAdapter.Holder>() {
+        private val onToggleByeDpi: () -> Unit = {},
+        private val onOpenDns: () -> Unit = {},
+    ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+
+        // Grouped methods list (Farham v0.6.3): Recommended /
+        // Foreign exit / Light (IP unchanged), Psiphon disabled
+        // at the bottom.
+        private val rows: List<Row> = buildList {
+            fun loc(id: String) =
+                Locations.all.first { it.id == id }
+            add(Row.Header(R.string.loc_group_recommended))
+            add(Row.Location(loc("auto")))
+            add(Row.Location(loc("warp")))
+            add(Row.Header(R.string.loc_group_foreign))
+            add(Row.Location(loc("foreign")))
+            add(Row.Location(loc("vpngate")))
+            add(Row.Location(loc("tor")))
+            add(Row.Header(R.string.loc_group_light))
+            add(Row.ByeDpi)
+            add(Row.DnsOnly)
+            add(Row.Location(loc("psiphon")))
+        }
+
+        class HeaderHolder(view: View) : RecyclerView.ViewHolder(view) {
+            val title: TextView = view.findViewById(R.id.loc_header)
+        }
 
         class Holder(view: View) : RecyclerView.ViewHolder(view) {
             val icon: android.widget.ImageView = view.findViewById(R.id.loc_icon)
             val name: TextView = view.findViewById(R.id.loc_name)
             val desc: TextView = view.findViewById(R.id.loc_desc)
-            val ping: TextView = view.findViewById(R.id.loc_ping)
+            val status: TextView = view.findViewById(R.id.loc_status)
             val check: android.widget.ImageView = view.findViewById(R.id.loc_check)
         }
 
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
-            val view = LayoutInflater.from(parent.context)
-                .inflate(R.layout.item_location, parent, false)
-            return Holder(view)
+        override fun getItemViewType(position: Int): Int =
+            if (rows[position] is Row.Header) 0 else 1
+
+        override fun onCreateViewHolder(
+            parent: ViewGroup,
+            viewType: Int,
+        ): RecyclerView.ViewHolder {
+            val inflater = LayoutInflater.from(parent.context)
+            return if (viewType == 0) {
+                HeaderHolder(
+                    inflater.inflate(
+                        R.layout.item_location_header, parent, false,
+                    ),
+                )
+            } else {
+                Holder(
+                    inflater.inflate(R.layout.item_location, parent, false),
+                )
+            }
         }
 
-        override fun getItemCount(): Int = items.size
+        override fun getItemCount(): Int = rows.size
 
-        override fun onBindViewHolder(holder: Holder, position: Int) {
-            val location = items[position]
+        override fun onBindViewHolder(
+            holder: RecyclerView.ViewHolder,
+            position: Int,
+        ) {
+            when (val row = rows[position]) {
+                is Row.Header -> (holder as HeaderHolder).title
+                    .setText(row.titleRes)
+                is Row.Location -> bindLocation(holder as Holder, row.location)
+                Row.ByeDpi -> bindByeDpi(holder as Holder)
+                Row.DnsOnly -> bindDnsOnly(holder as Holder)
+            }
+        }
+
+        private fun bindLocation(holder: Holder, location: VpnLocation) {
             holder.icon.setImageResource(location.iconRes)
             val selected = location.id == Prefs.selectedLocationId
             holder.itemView.setBackgroundResource(
-                if (selected) R.drawable.bg_card_selected else R.drawable.bg_card_clickable
+                if (selected) R.drawable.bg_card_selected
+                else R.drawable.bg_card_clickable
             )
             holder.name.setText(location.nameRes)
             holder.desc.setText(location.descRes)
-            // Ping is measured on the active route (Home); list stays clean.
-            holder.ping.text = "—"
+            if (location.available) {
+                val ids = Candidates.forSelection(
+                    location.kind, Prefs.warpModeEnum,
+                ).map { it.id }
+                holder.status.text = statusFor(ids)
+                holder.status.visibility = View.VISIBLE
+            } else {
+                holder.status.visibility = View.GONE
+            }
             holder.check.visibility =
                 if (selected) View.VISIBLE else View.GONE
             holder.itemView.alpha = if (location.available) 1f else 0.45f
             holder.itemView.setOnClickListener {
-                if (location.available) onSelect(location) else onUnavailable(location)
+                if (location.available) {
+                    onSelect(location)
+                } else {
+                    onUnavailable(location)
+                }
             }
+        }
+
+        private fun bindByeDpi(holder: Holder) {
+            holder.icon.setImageResource(R.drawable.ic_waves)
+            val enabled = Prefs.byeDpiEnabled
+            holder.itemView.setBackgroundResource(
+                if (enabled) R.drawable.bg_card_selected
+                else R.drawable.bg_card_clickable
+            )
+            holder.name.setText(R.string.settings_byedpi)
+            holder.desc.setText(R.string.settings_byedpi_desc)
+            holder.status.text = statusFor(listOf("byedpi"))
+            holder.status.visibility = View.VISIBLE
+            holder.check.visibility =
+                if (enabled) View.VISIBLE else View.GONE
+            holder.itemView.alpha = 1f
+            holder.itemView.setOnClickListener { onToggleByeDpi() }
+        }
+
+        private fun bindDnsOnly(holder: Holder) {
+            holder.icon.setImageResource(R.drawable.ic_shield)
+            holder.itemView.setBackgroundResource(
+                R.drawable.bg_card_clickable
+            )
+            holder.name.setText(R.string.method_dns)
+            holder.desc.setText(R.string.dns_only_desc)
+            holder.status.visibility = View.GONE
+            holder.check.visibility = View.GONE
+            holder.itemView.alpha = 1f
+            holder.itemView.setOnClickListener { onOpenDns() }
         }
     }
 }

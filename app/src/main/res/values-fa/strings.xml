@@ -15,22 +15,17 @@
     <string name="selected_location">لوکیشن</string>
     <string name="phase1_note">همیشه رایگان — وارپ، تور، VPN Gate و بیشتر.</string>
 
-    <string name="loc_auto">خودکار (سریع‌ترین)</string>
-    <string name="loc_warp">WARP (نزدیک‌ترین)</string>
-    <string name="loc_auto_desc">سریع‌ترین مسیر رایگان را انتخاب می‌کند</string>
-    <string name="loc_warp_desc">سریع‌ترین خروجی نزدیک — برای بیشتر وقت‌ها همین خوبه</string>
+    <string name="loc_auto">خودکار — سریع‌ترین اتصال</string>
+    <string name="loc_warp">وارپ نزدیک — خروجی ایران</string>
+    <string name="loc_auto_desc">اول نزدیک‌ترین خروجی (معمولاً ایران) را امتحان می‌کند؛ اگر نشد سراغ سرور خارجی و تور می‌رود</string>
+    <string name="loc_warp_desc">سریع‌ترین روش؛ برای سایت‌های تحریمی ممکن است جواب ندهد</string>
     <string name="locations_note">همه مسیرهای اینجا سرویس رایگان‌اند. کانفیگ‌های عمومی V2Ray در تب «کانفیگ‌ها» هستند.</string>
 
     <string name="settings_language">زبان</string>
     <string name="language_system">پیش‌فرض سیستم</string>
     <string name="language_fa">فارسی</string>
     <string name="language_en">English</string>
-    <string name="settings_per_app">پروکسی هر برنامه</string>
-    <string name="settings_per_app_desc">انتخاب برنامه‌هایی که از وی‌پی‌ان رد شوند (به‌زودی)</string>
-    <string name="settings_bye_dpi">حالت ByeDPI</string>
-    <string name="settings_bye_dpi_desc">ترفندهای ضد فیلترینگ برای شبکه‌های سخت‌گیر (به‌زودی)</string>
     <string name="settings_dns">DNS تحریم‌شکن</string>
-    <string name="settings_dns_desc">پروفایل DNS برای دور زدن تحریم‌ها (به‌زودی)</string>
     <string name="settings_about">درباره</string>
     <string name="about_text">وال‌وب %1$s — رایگان و متن‌باز (AGPL-3.0). سرویس‌های رایگان: وارپ، تور، VPN Gate و DNS — به‌همراه بخش کانفیگ‌های عمومی V2Ray.</string>
     <string name="vpn_permission_denied">اجازه وی‌پی‌ان داده نشد.</string>
@@ -47,20 +42,17 @@
     <string name="update_available">نسخه جدید %1$s آماده است</string>
     <string name="update_download">دانلود</string>
     <string name="update_failed">بررسی آپدیت ممکن نشد. بعداً دوباره تلاش کن.</string>
-    <string name="loc_foreign">خارج از ایران</string>
-    <string name="loc_foreign_desc">خروجی خارجی اتر — آی‌پی غیرایرانی</string>
+    <string name="loc_foreign">خارج از ایران — IP خارجی</string>
+    <string name="loc_foreign_desc">فقط وقتی وصل می‌شود که خروجی واقعاً خارجی باشد؛ وگرنه با اطلاع خودت به خروجی نزدیک برمی‌گردد</string>
     <string name="loc_psiphon">سایفون</string>
     <string name="loc_tor">تور</string>
-    <string name="loc_soon_desc">به‌زودی</string>
     <string name="settings_mode">حالت اتصال</string>
-    <string name="settings_mode_desc">وارپ چطور وصل شود. خودکار یعنی برنامه سریع‌ترین روش شبکه‌ات را خودش پیدا می‌کند — معمولاً همین را بگذار.</string>
+    <string name="settings_mode_desc">روش اتر را محدود می‌کند؛ روی «خودکار» بگذار مگر دلیل خاصی داری</string>
     <string name="mode_auto">خودکار</string>
     <string name="mode_wg">وایرگارد</string>
     <string name="mode_masque">ماسک</string>
     <string name="finding_best">در حال پیدا کردن بهترین اتصال…</string>
-    <string name="method_masque">ماسک</string>
     <string name="method_wg">وایرگارد</string>
-    <string name="method_foreign">خروجی خارجی</string>
     <string name="method_byedpi">ByeDPI</string>
     <string name="current_method">روش اتصال: %1$s</string>
 
@@ -75,7 +67,7 @@
     <string name="dns_purpose_anti_sanction">تحریم‌شکن</string>
     <string name="dns_purpose_ads">ضد تبلیغات</string>
     <string name="dns_purpose_security">امنیتی</string>
-    <string name="settings_dns_desc2">سرویس‌های DNS رایگان. داخل تونل وی‌پی‌ان هم استفاده می‌شود.</string>
+    <string name="settings_dns_desc2">سرویس‌های DNS رایگان. الکتر و شکن فقط در حالت «فقط DNS» کار می‌کنند؛ داخل تونل، Cloudflare استفاده می‌شود</string>
     <string name="dns_auto">خودکار (سریع‌ترین)</string>
     <string name="dns_ping_test">تست پینگ</string>
     <string name="dns_pinging">در حال تست…</string>
@@ -91,13 +83,12 @@
     <string name="vpngate_refresh">به‌روزرسانی لیست</string>
     <string name="vpngate_loading">در حال گرفتن لیست سرورها…</string>
     <string name="vpngate_failed">لیست سرورها گرفته نشد. آخرین لیست ذخیره‌شده نمایش داده می‌شود.</string>
-    <string name="vpngate_core_soon">هسته OpenVPN در نسخه بعدی می‌آید — لیست آماده است.</string>
-    <string name="method_openvpn">OpenVPN (VPN Gate)</string>
+    <string name="method_openvpn">OpenVPN — سرور داوطلبانه</string>
 
     <string name="settings_smart_routing">مسیریابی هوشمند (سایت‌های ایرانی مستقیم)</string>
     <string name="settings_smart_routing_desc">ترافیک داخلی مستقیم می‌رود — سریع‌تر است و سایت‌های بانکی و دولتی کار می‌کنند. ترافیک خارجی از تونل می‌رود.</string>
     <string name="settings_byedpi">حالت سبک ByeDPI</string>
-    <string name="settings_byedpi_desc">حالت سبک و فرصت‌طلبانه: سعی می‌کند بدون تغییر IP از فیلترینگ رد شود. مسیر اصلی نیست — اگر جواب ندهد، Aether وصل می‌شود.</string>
+    <string name="settings_byedpi_desc">فقط روی مسیر «خودکار» اول امتحان می‌شود؛ IP عوض نمی‌شود. اگر جواب ندهد، اتصال عادی ادامه پیدا می‌کند</string>
     <string name="byedpi_probing">در حال تست استراتژی‌های ByeDPI روی شبکه شما…</string>
 
     <string name="settings_error_log">گزارش خطا</string>
@@ -151,9 +142,9 @@
     <string name="vpngate_saved_list_failed">به‌روزرسانی نشد — آخرین لیست ذخیره‌شده نمایش داده می‌شود.</string>
     <string name="vpngate_saved_list_age">به‌روزرسانی نشد — لیست ذخیره‌شده %1$d ساعت پیش نمایش داده می‌شود.</string>
 
-    <string name="suggestion_fastest">سریع‌ترین روش قبلی روی این شبکه: %1$s — پینگ %2$d. بزن تا همونو بذارم</string>
+    <string name="suggestion_fastest">سریع‌ترین روش قبلی روی این شبکه: %1$s — پینگ %2$d میلی‌ثانیه. بزن تا همونو بذارم</string>
     <string name="suggestion_applied">سریع‌ترین روش انتخاب شد ✓</string>
-    <string name="last_used">آخرین اتصال: %1$s — پینگ %2$d</string>
+    <string name="last_used">آخرین اتصال: %1$s — پینگ %2$d میلی‌ثانیه</string>
     <string name="quality_excellent">کیفیت اتصال: عالی</string>
     <string name="quality_good">کیفیت اتصال: خوب</string>
     <string name="quality_weak">کیفیت اتصال: ضعیف</string>
@@ -164,7 +155,7 @@
     <string name="settings_battery_aware">صرفه‌جویی باتری (بررسی سبک‌تر وقتی باتری کم است)</string>
     <string name="settings_memory">حافظه اتصال</string>
     <string name="settings_memory_empty">هنوز چیزی یاد نگرفته. یک بار وصل شو تا سریع‌ترین روش آن شبکه اینجا به یاد بماند.</string>
-    <string name="settings_memory_line">%1$s: %2$s — پینگ %3$d، اتصال در %4$d ثانیه (%5$d بار)</string>
+    <string name="settings_memory_line">%1$s: %2$s — پینگ %3$d میلی‌ثانیه، اتصال در %4$d ثانیه (%5$d بار)</string>
     <string name="settings_clear_memory">پاک کردن حافظه اتصال</string>
     <string name="settings_memory_cleared">حافظه اتصال پاک شد ✓</string>
     <string name="error_captive_portal">این وای‌فای اول ورود می‌خواهد (صفحه هتل/کافه). مرورگر را باز کن، ورود وای‌فای را کامل کن و بعد دوباره وصل شو.</string>
@@ -178,14 +169,14 @@
     <string name="notice_switched_to">روش رو خودکار عوض کردم: %1$s</string>
 
     <string name="settings_ask_after_test">انتخاب روش بعد از تست با خودم باشد</string>
-    <string name="settings_ask_after_test_desc">خاموش: برنامه با اولین روشی که جواب بدهد وصل می‌شود (سریع‌ترین روش قبلی اول). روشن: همه روش‌ها را تست می‌کند، نشان می‌دهد کدام‌ها با چه پینگی وصل شدند و تو روی هر کدام خواستی می‌زنی.</string>
+    <string name="settings_ask_after_test_desc">روشن: روش‌های همین مسیر را یکی‌یکی تست می‌کند و پینگشان را نشان می‌دهد تا خودت انتخاب کنی. روش‌هایی که روی این شبکه مدام خراب شده‌اند رد می‌شوند</string>
     <string name="probe_results_title">روش‌های تست‌شده</string>
     <string name="probe_choose_title">با کدام روش وصل شوم؟</string>
     <string name="probe_choose_desc">این روش‌ها روی شبکه تو تست شدند. روی هر کدام خواستی بزن تا با همان وصل شوم.</string>
     <string name="probe_recommended">پیشنهادی</string>
     <string name="probe_winner">انتخاب‌شده</string>
-    <string name="probe_ping_exit">پینگ %1$d • خروجی %2$s</string>
-    <string name="probe_ping_only">پینگ %1$d</string>
+    <string name="probe_ping_exit">پینگ %1$d میلی‌ثانیه • خروجی %2$s</string>
+    <string name="probe_ping_only">پینگ %1$d میلی‌ثانیه</string>
     <string name="probe_failed">وصل نشد</string>
     <string name="probe_fail_timeout">در زمان مقرر جواب نداد</string>
     <string name="probe_fail_core">هسته شروع نشد</string>
@@ -197,8 +188,8 @@
     <string name="notice_choice_timeout">روشی انتخاب نشد، سریع‌ترین روش خودکار وصل شد.</string>
 
     <string name="loc_vpngate">کشورهای VPN Gate</string>
-    <string name="loc_vpngate_desc">سرورهای داوطلبانه (OpenVPN و SSTP) — پایین یک کشور انتخاب کن</string>
-    <string name="loc_tor_desc">کند و خصوصی — پل‌ها خودکار گرفته می‌شوند</string>
+    <string name="loc_vpngate_desc">سرور داوطلبانه خارجی (OpenVPN و SSTP) — سرعت و پایداری متغیر است</string>
+    <string name="loc_tor_desc">کند و خصوصی — تماس، بازی و UDP کار نمی‌کند</string>
     <string name="loc_psiphon_desc">هنوز فعال نیست — از شرکت سایفون اجازه خواستیم و منتظر جوابشان هستیم</string>
     <string name="tile_connected">متصل</string>
     <string name="tile_connecting">در حال اتصال…</string>
@@ -206,8 +197,8 @@
     <string name="settings_always_on">VPN همیشه‌روشن (کیل‌سوییچ)</string>
     <string name="settings_always_on_desc">اندروید می‌تواند WallWeb را همیشه روشن نگه دارد و وقتی VPN قطع است ترافیک را ببندد — کیل‌سوییچ واقعی همین است. در تنظیمات VPN سیستم روشنش کن: WallWeb را انتخاب کن، «VPN همیشه‌روشن» و «مسدود کردن اتصال بدون VPN» را فعال کن. توجه: اگر موقع مسدود بودن، اتصال دوباره ناموفق باشد گوشی تا وصل شدن آفلاین می‌ماند.</string>
     <string name="settings_always_on_button">باز کردن تنظیمات VPN</string>
-    <string name="method_sstp">SSTP — سرور خارجی</string>
-    <string name="method_tor">تور</string>
+    <string name="method_sstp">SSTP — سرور داوطلبانه</string>
+    <string name="method_tor">تور (کند، خصوصی)</string>
     <string name="vpngate_best_any">بهترین سرور (هر کشوری)</string>
     <string name="vpngate_selected">%1$s انتخاب شد — در خانه «اتصال» را بزن</string>
     <string name="vpngate_no_smart_routing">نکته: مسیریابی هوشمند (سایت‌های ایرانی مستقیم) روی VPN Gate اعمال نمی‌شود — همه ترافیک از سرور داوطلبانه می‌رود.</string>
@@ -308,4 +299,25 @@
     <string name="config_already_busy">یک اتصال از قبل فعال است یا در حال وصل‌شدن است — اول قطع کن، بعد روی این کانفیگ بزن</string>
     <string name="configs_busy">صبر کن — یک چک در حال اجراست</string>
     <string name="version_unknown">نامعلوم</string>
+    <string name="method_masque_h2">ماسک TCP (سریع)</string>
+    <string name="method_masque_h3">ماسک QUIC</string>
+    <string name="method_masque_foreign">وارپ خارجی (ماسک)</string>
+    <string name="method_mim">خروجی خارجی ۱ (ماسک تو در تو)</string>
+    <string name="method_gool">خروجی خارجی ۲ (ماسک تو در تو)</string>
+    <string name="method_gool_classic">خروجی خارجی (وایرگارد تو در تو)</string>
+    <string name="probe_fail_exit_unverified">خروجی تأیید نشد</string>
+    <string name="diag_vpngate_cached">فقط فهرست ذخیره‌شده (%1$d سرور) — فهرست زنده گرفته نشد</string>
+    <string name="loc_group_recommended">پیشنهادی</string>
+    <string name="loc_group_foreign">خروجی خارجی</string>
+    <string name="loc_group_light">سبک — IP عوض نمی‌شود</string>
+    <string name="method_status_not_tested">هنوز روی این شبکه تست نشده</string>
+    <string name="method_status_success">آخرین پینگ %1$d میلی‌ثانیه • %2$s • %3$d بار وصل شده روی این شبکه</string>
+    <string name="method_status_failures">%1$d بار روی این شبکه وصل نشده</string>
+    <string name="method_status_age_now">همین حالا</string>
+    <string name="method_status_age_minutes">%1$d دقیقه پیش</string>
+    <string name="method_status_age_hours">%1$d ساعت پیش</string>
+    <string name="method_status_age_days">%1$d روز پیش</string>
+    <string name="vpngate_list_ping">پینگ فهرست %1$d میلی‌ثانیه</string>
+    <string name="config_udp_real_ping">UDP — پینگ واقعی مشخص می‌کند</string>
+    <string name="error_dns_only_failed">حالت فقط DNS به سرویس DNS نرسید. اینترنت را چک کن یا در تنظیمات یک سرویس DNS دیگر انتخاب کن.</string>
 </resources>

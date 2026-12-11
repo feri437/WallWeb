@@ -15,22 +15,17 @@
     <string name="selected_location">Location</string>
     <string name="phase1_note">Free forever — WARP, Tor, VPN Gate and more.</string>
 
-    <string name="loc_auto">Auto (fastest)</string>
-    <string name="loc_warp">WARP (nearest)</string>
-    <string name="loc_auto_desc">Picks the fastest free route</string>
-    <string name="loc_warp_desc">Fastest nearest exit — right for most of the time</string>
+    <string name="loc_auto">Auto — fastest connection</string>
+    <string name="loc_warp">Nearest WARP — Iran exit</string>
+    <string name="loc_auto_desc">Tries the nearest exit first (usually Iran); if that fails, it moves to a foreign server and Tor</string>
+    <string name="loc_warp_desc">The fastest method; may not work for sanction-blocked sites</string>
     <string name="locations_note">Every route here is a free service. Public V2Ray configs live in the Configs tab.</string>
 
     <string name="settings_language">Language</string>
     <string name="language_system">System default</string>
     <string name="language_fa">فارسی</string>
     <string name="language_en">English</string>
-    <string name="settings_per_app">Per-app proxy</string>
-    <string name="settings_per_app_desc">Choose which apps use the VPN (coming soon)</string>
-    <string name="settings_bye_dpi">ByeDPI mode</string>
-    <string name="settings_bye_dpi_desc">Anti-DPI tricks for strict networks (coming soon)</string>
     <string name="settings_dns">Anti-sanction DNS</string>
-    <string name="settings_dns_desc">DNS profile that bypasses sanction blocks (coming soon)</string>
     <string name="settings_about">About</string>
     <string name="about_text">WallWeb %1$s — free and open source (AGPL-3.0). Free services: WARP, Tor, VPN Gate, DNS — plus a public V2Ray configs section.</string>
     <string name="vpn_permission_denied">VPN permission was denied.</string>
@@ -47,20 +42,17 @@
     <string name="update_available">New version %1$s is available</string>
     <string name="update_download">Download</string>
     <string name="update_failed">Could not check for updates. Try again later.</string>
-    <string name="loc_foreign">Outside Iran</string>
-    <string name="loc_foreign_desc">Aether nested exit — foreign IP</string>
+    <string name="loc_foreign">Outside Iran — foreign IP</string>
+    <string name="loc_foreign_desc">Connects only when the exit is really foreign; otherwise it falls back to the nearest exit and tells you</string>
     <string name="loc_psiphon">Psiphon</string>
     <string name="loc_tor">Tor</string>
-    <string name="loc_soon_desc">Coming soon</string>
     <string name="settings_mode">Connection mode</string>
-    <string name="settings_mode_desc">How WARP connects. Auto lets the app find the fastest method on your network — leave it on Auto.</string>
+    <string name="settings_mode_desc">Limits the Aether method; leave it on Auto unless you have a specific reason</string>
     <string name="mode_auto">Auto</string>
     <string name="mode_wg">WireGuard</string>
     <string name="mode_masque">MASQUE</string>
     <string name="finding_best">Finding the best connection…</string>
-    <string name="method_masque">MASQUE</string>
     <string name="method_wg">WireGuard</string>
-    <string name="method_foreign">Foreign exit</string>
     <string name="method_byedpi">ByeDPI</string>
     <string name="current_method">Method: %1$s</string>
 
@@ -75,7 +67,7 @@
     <string name="dns_purpose_anti_sanction">Anti-sanction</string>
     <string name="dns_purpose_ads">Ad-blocking</string>
     <string name="dns_purpose_security">Security</string>
-    <string name="settings_dns_desc2">Free DNS services. Used inside the VPN tunnel too.</string>
+    <string name="settings_dns_desc2">Free DNS services. Electro and Shecan only work in DNS-only mode; inside the tunnel, Cloudflare is used</string>
     <string name="dns_auto">Auto (fastest)</string>
     <string name="dns_ping_test">Test ping</string>
     <string name="dns_pinging">Testing…</string>
@@ -91,13 +83,12 @@
     <string name="vpngate_refresh">Refresh list</string>
     <string name="vpngate_loading">Loading server list…</string>
     <string name="vpngate_failed">Could not load the server list. Showing the last saved list.</string>
-    <string name="vpngate_core_soon">OpenVPN core arrives in the next version — list is ready.</string>
-    <string name="method_openvpn">OpenVPN (VPN Gate)</string>
+    <string name="method_openvpn">OpenVPN — volunteer server</string>
 
     <string name="settings_smart_routing">Smart routing (Iranian sites direct)</string>
     <string name="settings_smart_routing_desc">Domestic traffic goes direct — faster, banking and government sites keep working. Foreign traffic uses the tunnel.</string>
     <string name="settings_byedpi">ByeDPI light mode</string>
-    <string name="settings_byedpi_desc">Light/opportunistic mode: tries to pass DPI without changing your IP. Not the main route — if it fails, Aether takes over.</string>
+    <string name="settings_byedpi_desc">Tried first only on the Auto route; your IP does not change. If it does not work, the normal connection continues</string>
     <string name="byedpi_probing">Testing ByeDPI strategies on your network…</string>
 
     <string name="settings_error_log">Error log</string>
@@ -178,7 +169,7 @@
     <string name="notice_switched_to">Switched method automatically: %1$s</string>
 
     <string name="settings_ask_after_test">Ask me to pick the method after testing</string>
-    <string name="settings_ask_after_test_desc">Off: the app connects with the first method that works (remembered fastest first). On: it tests every method, shows which connected with their pings, and you tap the one you want.</string>
+    <string name="settings_ask_after_test_desc">On: tests the methods of this route one by one and shows their pings so you can pick. Methods that keep failing on this network are skipped</string>
     <string name="probe_results_title">Tested methods</string>
     <string name="probe_choose_title">Which method should connect?</string>
     <string name="probe_choose_desc">These methods were tested on your network. Tap one to connect with it.</string>
@@ -197,8 +188,8 @@
     <string name="notice_choice_timeout">No method was picked, so the fastest one connected automatically.</string>
 
     <string name="loc_vpngate">VPN Gate countries</string>
-    <string name="loc_vpngate_desc">Volunteer servers (OpenVPN + SSTP) — pick a country below</string>
-    <string name="loc_tor_desc">Slow, private — bridges fetched automatically</string>
+    <string name="loc_vpngate_desc">Foreign volunteer servers (OpenVPN and SSTP) — speed and stability vary</string>
+    <string name="loc_tor_desc">Slow and private — calls, games and UDP do not work</string>
     <string name="loc_psiphon_desc">Not yet available — permission requested from Psiphon Inc., waiting for their reply</string>
     <string name="tile_connected">Connected</string>
     <string name="tile_connecting">Connecting…</string>
@@ -206,8 +197,8 @@
     <string name="settings_always_on">Always-on VPN (kill switch)</string>
     <string name="settings_always_on_desc">Android can keep WallWeb always on and block traffic when the VPN is off — the real kill switch. Turn it on in system VPN settings: choose WallWeb, enable Always-on VPN and Block connections without VPN. Note: if reconnecting fails while blocking is on, the phone stays offline until it reconnects.</string>
     <string name="settings_always_on_button">Open VPN settings</string>
-    <string name="method_sstp">SSTP — foreign server</string>
-    <string name="method_tor">Tor</string>
+    <string name="method_sstp">SSTP — volunteer server</string>
+    <string name="method_tor">Tor (slow, private)</string>
     <string name="vpngate_best_any">Best server (any country)</string>
     <string name="vpngate_selected">%1$s selected — tap Connect on Home</string>
     <string name="vpngate_no_smart_routing">Note: smart routing (Iranian sites direct) does not apply on VPN Gate — all traffic uses the volunteer server.</string>
@@ -308,4 +299,25 @@
     <string name="config_already_busy">A connection is already active or connecting — disconnect first, then tap this config</string>
     <string name="configs_busy">Wait — a check is already running</string>
     <string name="version_unknown">unknown</string>
+    <string name="method_masque_h2">MASQUE TCP (fast)</string>
+    <string name="method_masque_h3">MASQUE QUIC</string>
+    <string name="method_masque_foreign">Foreign WARP (MASQUE)</string>
+    <string name="method_mim">Foreign exit 1 (nested MASQUE)</string>
+    <string name="method_gool">Foreign exit 2 (nested MASQUE)</string>
+    <string name="method_gool_classic">Foreign exit (nested WireGuard)</string>
+    <string name="probe_fail_exit_unverified">Exit not verified</string>
+    <string name="diag_vpngate_cached">Saved list only (%1$d servers) — the live list could not be fetched</string>
+    <string name="loc_group_recommended">Recommended</string>
+    <string name="loc_group_foreign">Foreign exit</string>
+    <string name="loc_group_light">Light — IP unchanged</string>
+    <string name="method_status_not_tested">Not tested on this network yet</string>
+    <string name="method_status_success">Last ping %1$d ms • %2$s • %3$d successes on this network</string>
+    <string name="method_status_failures">%1$d failures on this network</string>
+    <string name="method_status_age_now">just now</string>
+    <string name="method_status_age_minutes">%1$d min ago</string>
+    <string name="method_status_age_hours">%1$d h ago</string>
+    <string name="method_status_age_days">%1$d d ago</string>
+    <string name="vpngate_list_ping">list ping %1$d ms</string>
+    <string name="config_udp_real_ping">UDP — real ping decides</string>
+    <string name="error_dns_only_failed">DNS-only could not reach the resolver. Check your internet or pick another DNS service in Settings.</string>
 </resources>

@@ -63,14 +63,14 @@ data class Candidate(
 
 object Candidates {
     val masqueH3 = Candidate(
-        "masque_h3", CandidateKind.MASQUE_H3, R.string.method_masque,
+        "masque_h3", CandidateKind.MASQUE_H3, R.string.method_masque_h3,
         // No --ech auto: fail-closed when its UDP ECH lookup is
         // filtered (core refuses to start). GREASE + fragment instead.
         listOf("--masque", "--h3", "--fragment", "--enable-ech-grease"),
         budgetMs = 75_000,
     )
     val masqueH2 = Candidate(
-        "masque_h2", CandidateKind.MASQUE_H2, R.string.method_masque,
+        "masque_h2", CandidateKind.MASQUE_H2, R.string.method_masque_h2,
         listOf("--masque", "--h2", "--fragment"), budgetMs = 75_000,
     )
     val wireGuard = Candidate(
@@ -85,14 +85,14 @@ object Candidates {
     // Both now run their outer hop over h2/TCP with ClientHello
     // fragmentation, the exact carrier proven on his network.
     val mimForeign = Candidate(
-        "mim", CandidateKind.MIM_FOREIGN, R.string.method_foreign,
+        "mim", CandidateKind.MIM_FOREIGN, R.string.method_mim,
         listOf("--mim", "--h2", "--fragment"), exitLoc = "!IR",
-        budgetMs = 120_000, foreignExit = true, scanMode = "verified",
+        budgetMs = 90_000, foreignExit = true, scanMode = "verified",
     )
     val goolForeign = Candidate(
-        "gool", CandidateKind.GOOL_FOREIGN, R.string.method_foreign,
+        "gool", CandidateKind.GOOL_FOREIGN, R.string.method_gool,
         listOf("--gool", "--h2", "--fragment"), exitLoc = "!IR",
-        budgetMs = 120_000, foreignExit = true, scanMode = "verified",
+        budgetMs = 90_000, foreignExit = true, scanMode = "verified",
     )
     /**
      * Plain MASQUE h2 with a foreign-exit allowlist: the core checks
@@ -102,15 +102,15 @@ object Candidates {
      * no nesting, full speed when it lands.
      */
     val masqueForeign = Candidate(
-        "masque_foreign", CandidateKind.MASQUE_H2, R.string.method_foreign,
+        "masque_foreign", CandidateKind.MASQUE_H2, R.string.method_masque_foreign,
         listOf("--masque", "--h2", "--fragment"),
         exitLoc = "DE,NL,GB,FR,SE,FI,PL,CZ,AT,CH,BE,DK,NO,IE,ES,IT,PT,GR,HU,RO,BG,HR,SK,SI,EE,LV,LT,LU,IS,CA,US,JP,KR,SG,AU",
-        budgetMs = 150_000, foreignExit = true, scanMode = "verified",
+        budgetMs = 120_000, foreignExit = true, scanMode = "verified",
     )
     /** WireGuard-in-WireGuard nested route (WG carrier proven). */
     val goolClassicForeign = Candidate(
-        "gool_classic", CandidateKind.GOOL_FOREIGN, R.string.method_foreign,
-        listOf("--gool-classic", "--fragment"), exitLoc = "!IR", budgetMs = 120_000,
+        "gool_classic", CandidateKind.GOOL_FOREIGN, R.string.method_gool_classic,
+        listOf("--gool-classic", "--fragment"), exitLoc = "!IR", budgetMs = 90_000,
         foreignExit = true, scanMode = "verified",
     )
     // NOTE: masqueForeign is a bounded gateway hunt (75 s, verified
@@ -128,7 +128,7 @@ object Candidates {
      */
     val openVpnGate = Candidate(
         "openvpn_vpngate", CandidateKind.OPENVPN_VPNGATE, R.string.method_openvpn,
-        emptyList(), budgetMs = 90_000,
+        emptyList(), budgetMs = 90_000, foreignExit = true,
     )
 
     /**
@@ -154,7 +154,7 @@ object Candidates {
         // 150 s budget split three ways. Explicit Tor choice deserves
         // real patience per transport; stall-abort (45 s flat) keeps
         // dead bridge sets from eating it all.
-        emptyList(), budgetMs = 300_000,
+        emptyList(), budgetMs = 300_000, foreignExit = true,
     )
 
     /**
@@ -168,47 +168,69 @@ object Candidates {
     )
 
     val all: List<Candidate> =
-        listOf(masqueH2, wireGuard, masqueH3, mimForeign, goolForeign, masqueForeign, goolClassicForeign, openVpnGate, sstpGate, tor)
+        listOf(masqueH2, wireGuard, masqueH3, masqueForeign, mimForeign, goolForeign, goolClassicForeign, openVpnGate, sstpGate, tor)
 
     fun byId(id: String?): Candidate? = all.firstOrNull { it.id == id }
 
-    /** Ordered candidate list for a location + manual mode selection. */
+    /**
+     * Ordered candidate list for a location + manual mode (v0.6.3,
+     * Farham's methods-list order). Mode filters the Aether part
+     * only; OpenVPN/SSTP/Tor stay in Auto/Foreign ladders whatever
+     * the mode. WARP location is nearest-only (never OpenVPN/SSTP/
+     * Tor). Foreign order: foreign WARP hunt, nested exits, then
+     * volunteer servers, then Tor — with tighter Foreign budgets
+     * (OpenVPN/SSTP 60 s, Tor 180 s) than explicit locations
+     * (90 s / 300 s). Explicit VPN Gate/Tor copies carry
+     * foreignExit=false: the user picked that route/country, so an
+     * IR volunteer/exit there is their choice, while Auto/Foreign
+     * copies must prove a foreign exit.
+     */
     fun forSelection(location: LocationKind, mode: WarpMode): List<Candidate> {
-        when (location) {
-            // Foreign exit is the priority: every genuinely-foreign
-            // route is in the primary ladder (nested WARP over the
-            // proven h2 carrier, foreign-gateway hunt, VPN Gate
-            // volunteer server abroad, Tor). Nearest WARP (Iranian
-            // exit) is only the fallback after all of these fail.
-            LocationKind.FOREIGN -> return when (mode) {
-                WarpMode.WIREGUARD ->
-                    listOf(goolClassicForeign, openVpnGate, sstpGate, tor)
-                WarpMode.MASQUE ->
-                    listOf(mimForeign, goolForeign, masqueForeign, openVpnGate, sstpGate, tor)
+        val foreignOpenVpn = openVpnGate.copy(budgetMs = 60_000)
+        val foreignSstp = sstpGate.copy(budgetMs = 60_000)
+        val foreignTor = tor.copy(budgetMs = 180_000)
+        return when (location) {
+            LocationKind.FOREIGN -> when (mode) {
+                WarpMode.WIREGUARD -> listOf(
+                    goolClassicForeign, foreignOpenVpn, foreignSstp, foreignTor,
+                )
+                WarpMode.MASQUE -> listOf(
+                    masqueForeign, mimForeign, goolForeign,
+                    foreignOpenVpn, foreignSstp, foreignTor,
+                )
                 WarpMode.AUTO -> listOf(
-                    mimForeign, goolForeign, masqueForeign,
-                    goolClassicForeign, openVpnGate, sstpGate, tor,
+                    masqueForeign, mimForeign, goolForeign,
+                    goolClassicForeign, foreignOpenVpn, foreignSstp, foreignTor,
                 )
             }
             // Explicit route locations ignore the WARP mode setting.
-            LocationKind.VPNGATE -> return listOf(openVpnGate, sstpGate)
-            LocationKind.TOR -> return listOf(tor)
-            else -> Unit
-        }
-        return when (mode) {
-            WarpMode.WIREGUARD -> listOf(wireGuard)
-            // h2 first: QUIC/h3 scans repeatedly find no gateway on
-            // Iranian mobile networks while h2 connects in seconds
-            // (field logs 2026-12-11). h3 stays as a later chance;
-            // learning reorders once real results exist.
-            WarpMode.MASQUE -> listOf(masqueH2, masqueH3)
-            // Auto location + Auto mode: Aether routes, then OpenVPN
-            // (VPN Gate), then Tor last. Manual WARP mode restricts the
-            // ladder to WARP only, as before.
-            // Auto mode never dead-ends at WARP: OpenVPN then Tor are
-            // always in the ladder (gated: only probed when faster
-            // routes fail), whatever location was picked.
-            WarpMode.AUTO -> listOf(masqueH2, wireGuard, masqueH3, openVpnGate, sstpGate, tor)
+            LocationKind.VPNGATE -> listOf(
+                openVpnGate.copy(foreignExit = false),
+                sstpGate.copy(foreignExit = false),
+            )
+            LocationKind.TOR -> listOf(tor.copy(foreignExit = false))
+            LocationKind.WARP -> when (mode) {
+                WarpMode.WIREGUARD -> listOf(wireGuard)
+                WarpMode.MASQUE -> listOf(masqueH2, masqueH3)
+                // h2 first: QUIC/h3 scans repeatedly find no gateway
+                // on Iranian mobile networks while h2 connects in
+                // seconds (field logs 2026-12-11).
+                WarpMode.AUTO -> listOf(masqueH2, wireGuard, masqueH3)
+            }
+            LocationKind.AUTO -> when (mode) {
+                WarpMode.WIREGUARD -> listOf(
+                    wireGuard, openVpnGate, sstpGate, tor,
+                )
+                WarpMode.MASQUE -> listOf(
+                    masqueH2, masqueH3, masqueForeign,
+                    openVpnGate, sstpGate, tor,
+                )
+                WarpMode.AUTO -> listOf(
+                    masqueH2, wireGuard, masqueH3, masqueForeign,
+                    openVpnGate, sstpGate, tor,
+                )
+            }
+            LocationKind.PSIPHON -> emptyList()
         }
     }
 

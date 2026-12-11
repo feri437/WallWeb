@@ -25,7 +25,12 @@ class ByeDpiProcess(private val context: Context) {
     /** Identity of the current core, for proof re-checks (audit). */
     val processToken: Any? get() = process
 
+    @Synchronized
     fun start(strategy: String, port: Int = Config.BYEDPI_SOCKS_PORT): Boolean {
+        if (!ByeDpiStrategies.isAllowedStrategy(strategy)) {
+            Log.w(TAG, "ciadpi strategy rejected by allowlist")
+            return false
+        }
         stop()
         if (isRunning) {
             // Previous ciadpi survived the stop: a second core on
@@ -65,6 +70,7 @@ class ByeDpiProcess(private val context: Context) {
         }
     }
 
+    @Synchronized
     fun stop() {
         val current = process ?: return
         try {

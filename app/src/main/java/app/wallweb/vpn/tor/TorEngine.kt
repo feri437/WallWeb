@@ -117,14 +117,23 @@ class TorEngine(private val context: Context) {
                 // Cached bridges may be dead/blocked: refetch once if the
                 // budget still allows a real second attempt.
                 val remaining = deadline - System.currentTimeMillis()
-                if (refetched || remaining < REFETCH_MIN_REMAINING_MS) return probe
+                // Refetch only if, after the fetch budget, at least
+                // one minimum transport attempt still fits (audit).
+                if (refetched ||
+                    remaining < REFETCH_MIN_REMAINING_MS + MIN_ATTEMPT_MS
+                ) {
+                    return probe
+                }
                 refetched = true
                 DiagLog.log("tor: all transports failed, refetching bridges")
                 MoatFetcher.invalidateCache(context)
                 progress.onProgress(R.string.stage_tor_bridges, null)
                 val fresh = MoatFetcher.fetch(
                     context,
-                    minOf(MOAT_FETCH_BUDGET_MS, remaining / 3),
+                    minOf(
+                        MOAT_FETCH_BUDGET_MS,
+                        minOf(remaining / 3, remaining - MIN_ATTEMPT_MS),
+                    ),
                 )
                 if (fresh.isNullOrEmpty()) return probe
                 options = fresh
@@ -176,14 +185,33 @@ class TorEngine(private val context: Context) {
             if (cancelled.get()) break
             val remaining = deadlineMs - System.currentTimeMillis()
             if (remaining < MIN_ATTEMPT_MS) break
-            // First transport gets the largest share; later ones split rest.
-            val share = if (index == 0 && attempts.size > 1) {
+            // First transport gets the largest share; later ones split
+            // rest — but never below MIN_ATTEMPT_MS while the deadline
+            // allows, and never so much that later transports are
+            // starved below one minimum attempt each when at least
+            // two attempts fit the budget (audit: ask-mode Tor got
+            // one transport only because share division dropped the
+            // rest under MIN_ATTEMPT_MS).
+            val transportsLeft = attempts.size - index
+            val rawShare = if (index == 0 && attempts.size > 1) {
                 // v0.6.0: obfs4 was progressing (64%) when its half
                 // share expired; proven transport gets 2/3.
                 maxOf(remaining * 2 / 3, MIN_ATTEMPT_MS)
             } else {
-                remaining / (attempts.size - index)
+                remaining / transportsLeft
             }
+            val reserveForLater = if (transportsLeft > 1 &&
+                remaining >= MIN_ATTEMPT_MS * 2
+            ) {
+                // Keep at least one minimum attempt for the next
+                // transport; beyond that, later ones split what's
+                // left when their turn comes.
+                MIN_ATTEMPT_MS
+            } else {
+                0L
+            }
+            val share = maxOf(rawShare, MIN_ATTEMPT_MS)
+                .coerceAtMost(maxOf(MIN_ATTEMPT_MS, remaining - reserveForLater))
             val attemptDeadline = minOf(deadlineMs, System.currentTimeMillis() + share)
             DiagLog.log(
                 "tor trying transport",
@@ -625,7 +653,7 @@ class TorEngine(private val context: Context) {
     companion object {
         private const val TAG = "TorEngine"
         private const val MOAT_FETCH_BUDGET_MS = 45_000L
-        private const val MAX_TRANSPORT_ATTEMPTS = 3
+        private const val MAX_TRANSPORT_ATTEMPTS = 4
         private const val MIN_ATTEMPT_MS = 45_000L
         private const val BOOTSTRAP_STALL_MS = 45_000L
         // assets/geoip size (tor-android 0.4.9.18.1); update on Tor bump.

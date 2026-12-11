@@ -31,6 +31,7 @@ import app.wallweb.vpn.R
 import app.wallweb.vpn.RouteProbeUi
 import app.wallweb.vpn.VpnState
 import app.wallweb.vpn.engine.Candidates
+import app.wallweb.vpn.vpngate.VpnGateCountry
 import app.wallweb.vpn.vpn.WallWebVpnService
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import kotlinx.coroutines.launch
@@ -65,6 +66,26 @@ class HomeFragment : Fragment() {
                 Toast.makeText(it, R.string.vpn_permission_denied, Toast.LENGTH_LONG).show()
             }
         }
+    }
+
+    /** Localized flag + country exit label, like the notification
+     *  (never a bare code, never Tor's T1). */
+    private fun exitLabel(code: String?): String? {
+        val cc = code?.uppercase()?.takeUnless {
+            it == "T1" || it.length != 2
+        } ?: return null
+        val locale = try {
+            resources.configuration.locales[0]
+        } catch (_: Throwable) {
+            java.util.Locale.getDefault()
+        }
+        val name = try {
+            java.util.Locale("", cc).getDisplayCountry(locale)
+                .ifBlank { cc }
+        } catch (_: Throwable) {
+            cc
+        }
+        return "${VpnGateCountry.flagEmoji(cc)} $name"
     }
 
     override fun onCreateView(
@@ -131,7 +152,11 @@ class HomeFragment : Fragment() {
                 text = if (result.success) {
                     val ping = (result.pingMs ?: 0).toInt()
                     if (result.exitCountry != null) {
-                        getString(R.string.probe_ping_exit, ping, result.exitCountry)
+                        getString(
+                            R.string.probe_ping_exit, ping,
+                            exitLabel(result.exitCountry)
+                                ?: result.exitCountry,
+                        )
                     } else {
                         getString(R.string.probe_ping_only, ping)
                     }
@@ -427,7 +452,8 @@ class HomeFragment : Fragment() {
                             methodText.text = getString(
                                 R.string.current_method, getString(res)
                             ) + (info.pingMs?.let { " • ${it}ms" } ?: "") +
-                                (info.exitCountry?.let { " • $it" } ?: "")
+                                (exitLabel(info.exitCountry)
+                                    ?.let { " • $it" } ?: "")
                         } else {
                             methodText.visibility = View.GONE
                         }

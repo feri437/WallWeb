@@ -42,7 +42,7 @@ import javax.net.ssl.X509TrustManager
  * that is what we dial (server IP from the feed, SNI = opengw hostname).
  *
  * Implementation: compact in-app client (TLS + SSTP control + PPP
- * LCP/MS-CHAPv2-or-PAP/IPCP + TUN pump). Protocol behaviour and the
+ * LCP/MS-CHAPv2/IPCP + TUN pump). Protocol behaviour and the
  * MS-CHAPv2/MD4/HLAK/crypto-binding derivations are adapted from
  * Open SSTP Client by KOBAYASHI Ittoku (MIT — see
  * assets/licenses/sstp/Open-SSTP-Client-MIT.txt).
@@ -153,7 +153,7 @@ class SstpRoute(
                     "host=${server.hostName} pinned=${pinned.take(16)}… seen=${fingerprint.take(16)}…",
                 )
                 lastEvent = "CERT_CHANGED"
-                stop()
+                stopIfCurrent(gen)
                 return false
             }
             if (pinned == null) Prefs.pinSstpCert(server.hostName, fingerprint)
@@ -178,7 +178,7 @@ class SstpRoute(
             if (!httpResponse.contains(" 200")) {
                 DiagLog.log("sstp http rejected", httpResponse.lineSequence().firstOrNull() ?: "")
                 lastEvent = "HTTP_REJECTED"
-                stop()
+                stopIfCurrent(gen)
                 return false
             }
 
@@ -188,10 +188,10 @@ class SstpRoute(
             if (!session.handshake()) {
                 lastEvent = session.failure ?: "HANDSHAKE_FAILED"
                 authFailed = session.authFailed
-                stop()
+                stopIfCurrent(gen)
                 return false
             }
-            if (gen != generation) { stop(); return false }
+            if (gen != generation) { stopIfCurrent(gen); return false }
 
             // --- TUN ---
             val dns = session.dnsServers.ifEmpty {
@@ -213,7 +213,14 @@ class SstpRoute(
             if (fd == null) {
                 DiagLog.log("sstp tun establish failed", "host=${server.hostName}")
                 lastEvent = "TUN_FAILED"
-                stop()
+                stopIfCurrent(gen)
+                return false
+            }
+            if (gen != generation) {
+                // Stopped/replaced while establish() blocked: close
+                // our own fd and never publish tunFd/running/
+                // isConnected over the new session (audit P0).
+                try { fd.close() } catch (_: Throwable) {}
                 return false
             }
             tunFd = fd
@@ -234,9 +241,16 @@ class SstpRoute(
             DiagLog.log("sstp connect failed", "host=${server.hostName} error=$t")
             Log.w(TAG, "sstp connect failed", t)
             lastEvent = "ERROR"
-            stop()
+            stopIfCurrent(gen)
             return false
         }
+    }
+
+    /** Stop only if [gen] is still the current session: a stale
+     *  connect thread failing late must not tear down the new
+     *  session that replaced it (audit). */
+    private fun stopIfCurrent(gen: Int) {
+        if (gen == generation) stop()
     }
 
     fun stop() {
@@ -286,20 +300,24 @@ class SstpRoute(
         sock: Socket,
         gen: Int,
     ) {
-        if (gen != generation) return
-        isConnected = false
-        running.set(false)
-        disconnectedSinceMs = System.currentTimeMillis()
-        lastEvent = "DISCONNECTED"
+        // Flags only for the current session, but ALWAYS close our
+        // own fd/socket (identity-checked field cleanup): a stale
+        // pump returning early leaked its TUN/socket (audit).
+        if (gen == generation) {
+            isConnected = false
+            running.set(false)
+            disconnectedSinceMs = System.currentTimeMillis()
+            lastEvent = "DISCONNECTED"
+        }
         if (socket === sock) {
             socket = null
             tlsOut = null
-            try { sock.close() } catch (_: Throwable) {}
         }
+        try { sock.close() } catch (_: Throwable) {}
         if (tunFd === fd) {
             tunFd = null
-            try { fd.close() } catch (_: Throwable) {}
         }
+        try { fd.close() } catch (_: Throwable) {}
     }
 
     // ------------------------------------------------------------ pumps
@@ -411,8 +429,6 @@ class SstpRoute(
         private var frameId = 0
         private val magic = SecureRandom().nextInt()
         private var chap: MsChapV2? = null
-        private var papRequested = false
-        private var papSent = false
         private var lastLcpRequestAt = 0L
         private var lastIpcpRequestAt = 0L
         private var lcpId = 0
@@ -433,12 +449,14 @@ class SstpRoute(
                         // Crypto Binding Request attr: id 4, len 40,
                         // 3 reserved + bitmask + 32-byte server nonce.
                         val body = packet.payload
+                        var sawCryptoBinding = false
                         var offset = 0
                         while (offset + 4 <= body.size) {
                             val id = body[offset + 1].toInt()
                             val len = u16(body, offset + 2)
                             if (len < 4 || offset + len > body.size) break
                             if (id == 4 && len >= 40) {
+                                sawCryptoBinding = true
                                 val bitmask = body[offset + 7].toInt()
                                 hashProtocol = when {
                                     bitmask and 2 != 0 -> 2
@@ -448,6 +466,14 @@ class SstpRoute(
                                 nonce = body.copyOfRange(offset + 8, offset + 40)
                             }
                             offset += len
+                        }
+                        if (!sawCryptoBinding) {
+                            // No crypto-binding attribute: the PPP
+                            // auth cannot be bound to this TLS
+                            // session — fail instead of proceeding
+                            // with a zero nonce (audit).
+                            failure = "NO_CRYPTO_BINDING"
+                            return false
                         }
                         acked = true
                     }
@@ -466,10 +492,6 @@ class SstpRoute(
                 ) {
                     DiagLog.log("sstp ppp up", "host=${server.hostName}")
                     return true
-                }
-                if (papRequested && !papSent && lcpClientAcked && lcpServerAcked) {
-                    papSent = true
-                    maybeSendPap()
                 }
                 // Retransmit our Configure-Requests if unanswered.
                 val now = System.currentTimeMillis()
@@ -526,13 +548,15 @@ class SstpRoute(
                         sendPpp(PPP_LCP, configFrame(4, id, joinOptions(unknown)))
                         return
                     }
-                    // Auth option: accept MS-CHAPv2 / PAP, else Nak CHAP.
+                    // Auth option: MS-CHAPv2 only. PAP would send
+                    // the password in cleartext and gives no HLAK
+                    // for crypto binding — Nak it, never downgrade
+                    // (audit).
                     val auth = parsed.firstOrNull { it.first == 3 }
                     if (auth != null) {
                         val proto = if (auth.second.size >= 4) u16(auth.second, 2) else 0
                         val chapAlg = if (auth.second.size >= 5) auth.second[4].toInt() and 0xFF else -1
-                        val ok = (proto == PPP_CHAP && chapAlg == 0x81) || proto == PPP_PAP
-                        if (proto == PPP_PAP) papRequested = true
+                        val ok = proto == PPP_CHAP && chapAlg == 0x81
                         if (!ok) {
                             val nakAuth = byteArrayOf(3, 5, (PPP_CHAP ushr 8).toByte(), PPP_CHAP.toByte(), 0x81.toByte())
                             sendPpp(PPP_LCP, configFrame(3, id, nakAuth))
@@ -602,19 +626,11 @@ class SstpRoute(
         }
 
         private fun handlePap(payload: ByteArray) {
-            if (payload.size < 4) return
-            when (payload[0].toInt() and 0xFF) {
-                2 -> { hlak = ByteArray(32); onAuthDone() } // Ack
-                3 -> { authFailed = true; failure = "AUTH_FAILED" } // Nak
-            }
-        }
-
-        /** Server asked PAP in LCP: we must initiate. Called from LCP ack path via check. */
-        fun maybeSendPap() {
-            val body = ByteBuffer.allocate(1 + 3 + 1 + 3)
-                .put(3).put("vpn".toByteArray(Charsets.US_ASCII))
-                .put(3).put("vpn".toByteArray(Charsets.US_ASCII)).array()
-            sendPpp(PPP_PAP, configFrame(1, ++frameId, body))
+            // PAP is never accepted (see LCP auth): a server that
+            // insists on it after our CHAP Nak fails the handshake
+            // instead of getting a cleartext password.
+            authFailed = true
+            failure = "PAP_REJECTED"
         }
 
         private fun onAuthDone() {

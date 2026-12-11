@@ -70,21 +70,76 @@ object ByeDpiStrategies {
         }
     }
 
+    // Desync-only allowlist for remote strategies (audit): the old
+    // denylist only blocked -i/-p, leaving daemon (-D), pidfile
+    // (-w), cache-dump file (-y), hosts/ipset/fake-data files
+    // (-H/-j/-l), transparent mode (-E) and every other ciadpi
+    // flag reachable from a compromised/mirrored strategy list.
+    // Only desync flags (and their plain values) may pass; listen,
+    // daemon, file and connection flags are all rejected.
+    private val allowedLong = setOf(
+        "split", "disorder", "oob", "disoob", "fake", "ttl", "tlsrec",
+        "auto", "auto-mode", "cache-ttl", "timeout", "proto", "pf",
+        "round", "md5sig", "fake-offset", "oob-data", "fake-sni",
+        "fake-tls-mod", "mod-http", "tlsminor", "udp-fake",
+        "drop-sack", "def-ttl",
+    )
+    private val allowedShort = setOf(
+        's', 'd', 'o', 'q', 'f', 't', 'r', 'A', 'L', 'u', 'T', 'K',
+        'V', 'R', 'S', 'O', 'e', 'n', 'Q', 'M', 'm', 'a', 'Y', 'g',
+    )
+    // Short flags that take no value; the next token must be a flag.
+    private val noValueShort = setOf('S', 'Y')
+    private val noValueLong = setOf("md5sig", "drop-sack")
+
+    /** True only for a pure desync strategy (see allowlist above). */
+    fun isAllowedStrategy(strategy: String): Boolean {
+        if (strategy.isBlank() || strategy.length > 200) return false
+        val tokens = argv(strategy)
+        if (tokens.isEmpty()) return false
+        var expectValue = false
+        for (token in tokens) {
+            if (expectValue) {
+                // Plain value only: no paths, no flag smuggling.
+                // A leading '-' is allowed only for negative numbers
+                // (e.g. --fake -1).
+                if (token.contains('/') || token.contains('\\')) {
+                    return false
+                }
+                if (token.startsWith("-") &&
+                    token.drop(1).toDoubleOrNull() == null
+                ) {
+                    return false
+                }
+                expectValue = false
+                continue
+            }
+            when {
+                token.startsWith("--") -> {
+                    val name = token.substring(2).substringBefore('=')
+                    if (name !in allowedLong) return false
+                    expectValue = '=' !in token && name !in noValueLong
+                }
+                token.startsWith("-") && token.length >= 2 -> {
+                    val flag = token[1]
+                    if (flag !in allowedShort) return false
+                    // Attached value (-s1, -Ar) or separate next token.
+                    expectValue = token.length == 2 &&
+                        flag !in noValueShort
+                    if (token.contains('/')) return false
+                }
+                else -> return false
+            }
+        }
+        return !expectValue
+    }
+
     private fun parse(json: String): List<String> {
         val array = JSONArray(json)
-        // Remote list is untrusted input: cap count/length and reject
-        // listen-address/port overrides (-i/-p/--ip/--port) that could
-        // expose the SOCKS listener on the LAN (v0.3.8 audit).
+        // Remote list is untrusted input: cap count and keep only
+        // allowlisted desync strategies (see isAllowedStrategy).
         return (0 until minOf(array.length(), 24)).mapNotNull { i ->
-            array.optString(i).takeIf { s ->
-                s.isNotBlank() && s.length <= 200 &&
-                    argv(s).none {
-                        it == "-i" || it == "-p" ||
-                            it.startsWith("--ip") || it.startsWith("--port") ||
-                            it.startsWith("-i") && it.length > 2 ||
-                            it.startsWith("-p") && it.length > 2
-                    }
-            }
+            array.optString(i).takeIf { isAllowedStrategy(it) }
         }
     }
 

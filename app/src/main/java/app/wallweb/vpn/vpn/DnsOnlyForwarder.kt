@@ -55,6 +55,39 @@ class DnsOnlyForwarder(
         executor.shutdownNow()
     }
 
+    /**
+     * Validated probe query through the same paths real queries
+     * take (DoH first, then primary/secondary resolver): true only
+     * when a response echoes the query id, is a response, has
+     * rcode 0 and at least one answer. DNS-only must prove this
+     * before claiming CONNECTED (audit: fake-connected DNS).
+     * Blocking — IO dispatcher.
+     */
+    fun probe(): Boolean {
+        // example.com A query, RD set.
+        val query = byteArrayOf(
+            0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00,
+            7, 'e'.code.toByte(), 'x'.code.toByte(), 'a'.code.toByte(),
+            'm'.code.toByte(), 'p'.code.toByte(), 'l'.code.toByte(),
+            'e'.code.toByte(),
+            3, 'c'.code.toByte(), 'o'.code.toByte(), 'm'.code.toByte(),
+            0, 0x00, 0x01, 0x00, 0x01,
+        )
+        fun valid(response: ByteArray?): Boolean {
+            if (response == null || !validResponse(query, response)) {
+                return false
+            }
+            val rcode = response[3].toInt() and 0x0F
+            val answers = ((response[6].toInt() and 0xFF) shl 8) or
+                (response[7].toInt() and 0xFF)
+            return rcode == 0 && answers > 0
+        }
+        return valid(queryViaDoh(query)) ||
+            valid(queryResolver(resolverPrimary, query)) ||
+            valid(queryResolver(resolverSecondary, query))
+    }
+
     private fun readerLoop() {
         val buffer = ByteArray(32767)
         while (running.get()) {

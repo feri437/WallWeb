@@ -55,6 +55,21 @@ class XrayProcess(private val context: Context) {
             synchronized(logLines) { logLines.clear() }
             val dir = File(context.filesDir, "xray").apply { mkdirs() }
             val safeTag = tag.replace(Regex("[^A-Za-z0-9_-]"), "_")
+            // Clean stale config files (they carry credentials and
+            // persist after a crash — audit): same-tag leftovers
+            // always, any config-*.json older than 10 min. A fresh
+            // file from a concurrent test instance is left alone
+            // (it may not have been read by its core yet).
+            val staleBefore = System.currentTimeMillis() - 600_000
+            dir.listFiles()?.forEach { stale ->
+                if (stale.name.startsWith("config-") &&
+                    stale.name.endsWith(".json") &&
+                    (stale.name.startsWith("config-$safeTag-") ||
+                        stale.lastModified() < staleBefore)
+                ) {
+                    runCatching { stale.delete() }
+                }
+            }
             val file = File(
                 dir,
                 "config-$safeTag-$gen-${System.nanoTime()}.json",
@@ -132,11 +147,6 @@ class XrayProcess(private val context: Context) {
         }
         configFile?.let { runCatching { it.delete() } }
         configFile = null
-    }
-
-    fun stopAsync() {
-        Thread({ stop() }, "wallweb-xray-stop")
-            .apply { isDaemon = true }.start()
     }
 
     fun logTail(): List<String> = synchronized(logLines) { logLines.toList() }

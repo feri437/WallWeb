@@ -468,7 +468,7 @@ class ConfigsFragment : Fragment() {
                 appendLine("ASN: ${info?.asn ?: "?"} ${info?.org ?: ""}")
                 appendLine(
                     "${ctx.getString(R.string.ip_risk_score)}: " +
-                        "${info?.riskScore ?: "?"} — ${riskLabel(ctx, info)}",
+                        "${info?.riskScore?.takeIf { it >= 0 } ?: "?"} — ${riskLabel(ctx, info)}",
                 )
                 currentDelay?.let { delay ->
                     appendLine(
@@ -479,13 +479,14 @@ class ConfigsFragment : Fragment() {
                 }
             }
             // Unknown risk: empty neutral bar, never a green "0".
-            riskBar.progress = info?.riskScore ?: 0
+            riskBar.progress = info?.riskScore?.coerceAtLeast(0) ?: 0
             riskBar.progressTintList = android.content.res.ColorStateList
                 .valueOf(
                     ContextCompat.getColor(
                         ctx,
                         when {
-                            info == null -> R.color.ww_text_dim
+                            info == null || info.riskScore < 0 ->
+                                R.color.ww_text_dim
                             info.riskScore < 34 -> R.color.ww_green
                             info.riskScore <= 66 -> R.color.ww_orange
                             else -> R.color.ww_red
@@ -585,7 +586,7 @@ class ConfigsFragment : Fragment() {
 
     private fun riskLabel(ctx: Context, info: IpInfo?): String = ctx.getString(
         when {
-            info == null -> R.string.ip_risk_unknown
+            info == null || info.riskScore < 0 -> R.string.ip_risk_unknown
             info.riskScore < 34 -> R.string.ip_risk_low
             info.riskScore <= 66 -> R.string.ip_risk_medium
             else -> R.string.ip_risk_high
@@ -750,11 +751,16 @@ class ConfigsFragment : Fragment() {
             val info = item.ipInfo
             if (info != null) {
                 riskView.text = "${typeLabel(ctx, info.typeBadge)} • " +
-                    "${riskLabel(ctx, info)} ${info.riskScore}"
+                    if (info.riskScore < 0) {
+                        riskLabel(ctx, info)
+                    } else {
+                        "${riskLabel(ctx, info)} ${info.riskScore}"
+                    }
                 riskView.setTextColor(
                     ContextCompat.getColor(
                         ctx,
                         when {
+                            info.riskScore < 0 -> R.color.ww_text_dim
                             info.riskScore < 34 -> R.color.ww_green
                             info.riskScore <= 66 -> R.color.ww_orange
                             else -> R.color.ww_red
@@ -786,6 +792,13 @@ class ConfigsFragment : Fragment() {
                     pingView.text = "${item.tcpPingMs} ms"
                     pingView.setTextColor(
                         ContextCompat.getColor(ctx, R.color.ww_green),
+                    )
+                }
+                item.config.network == "kcp" && item.pingable -> {
+                    pingView.text =
+                        ctx.getString(R.string.config_udp_real_ping)
+                    pingView.setTextColor(
+                        ContextCompat.getColor(ctx, R.color.ww_orange),
                     )
                 }
                 else -> {

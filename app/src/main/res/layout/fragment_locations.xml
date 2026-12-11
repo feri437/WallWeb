@@ -34,6 +34,7 @@
 
     <!-- VPN Gate volunteer OpenVPN servers by country (Farham-approved exception) -->
     <TextView
+        android:id="@+id/vpngate_title"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="24dp"
@@ -43,6 +44,7 @@
         android:textStyle="bold" />
 
     <TextView
+        android:id="@+id/vpngate_subtitle"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
@@ -76,6 +78,7 @@
         android:orientation="vertical" />
 
     <TextView
+        android:id="@+id/vpngate_note"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
@@ -85,6 +88,7 @@
 
     <!-- Tor exit country (Auto + curated list) -->
     <TextView
+        android:id="@+id/tor_title"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="24dp"
@@ -94,6 +98,7 @@
         android:textStyle="bold" />
 
     <TextView
+        android:id="@+id/tor_subtitle"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"

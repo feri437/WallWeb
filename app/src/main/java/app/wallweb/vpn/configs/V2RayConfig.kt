@@ -110,6 +110,11 @@ data class V2RayConfig(
                     return "reality sid malformed"
                 }
             }
+            if (spiderX.isNotEmpty() && !spiderX.startsWith("/")) {
+                // spiderX must be a path; anything else is load-fatal
+                // in Xray v26 (audit).
+                return "spiderX not a path"
+            }
             if (allowInsecure && pinnedPeerCertSha256.isBlank()) {
                 // allowInsecure was removed in v26; without a pcs pin
                 // there is no loadable equivalent.
@@ -202,17 +207,31 @@ data class V2RayConfig(
             fp.trim().lowercase().takeIf { it in KNOWN_FINGERPRINTS } ?: ""
 
         /**
-         * mlkem768x25519plus.<native|xorpub|random>.<0rtt|1rtt>.<client>
-         * where client is base64url of 1184 bytes (xray mlkem768).
-         * Anything else is load-fatal — a short client panics v26.
+         * mlkem768x25519plus.<native|xorpub|random>.<0rtt|1rtt>.<...>
+         * Xray 26.11.9 forms (audit: 6 live Alirewa configs were
+         * dropped by the old exactly-4-segments rule): after mode/rtt
+         * there may be several segments — a short segment (<20 chars)
+         * is padding (e.g. a length range), a long segment must
+         * decode to 32 bytes (x25519) or 1184 bytes (mlkem768), and
+         * at least one key segment must be present. Anything else is
+         * load-fatal — a short/garbled key panics v26.
          */
         fun isValidPqEncryption(encryption: String): Boolean {
             val parts = encryption.trim().split(".")
-            if (parts.size != 4) return false
+            if (parts.size < 4) return false
             if (parts[0] != "mlkem768x25519plus") return false
             if (parts[1] !in setOf("native", "xorpub", "random")) return false
             if (parts[2] !in setOf("0rtt", "1rtt")) return false
-            return base64DecodedLength(parts[3]) == 1184
+            var keySegments = 0
+            for (segment in parts.drop(3)) {
+                if (segment.isEmpty()) return false
+                if (segment.length < 20) continue // padding segment
+                if (base64DecodedLength(segment) !in setOf(32, 1184)) {
+                    return false
+                }
+                keySegments++
+            }
+            return keySegments >= 1
         }
 
         fun base64DecodedLength(value: String): Int {
@@ -246,10 +265,17 @@ object V2RayConfigParser {
         // HTML-escaped bodies (aggregator pages) carry &amp; in query
         // strings; unescape before splitting params or every param
         // after the first is lost.
-        val unescaped = text
-            .replace("&amp;", "&")
-            .replace("&#38;", "&")
-            .replace("&#x26;", "&")
+        // Double-escaped bodies (&amp;amp;) need unescaping until
+        // stable; each pass strictly shrinks the text, so this ends.
+        var unescaped = text
+        while (true) {
+            val next = unescaped
+                .replace("&amp;", "&")
+                .replace("&#38;", "&")
+                .replace("&#x26;", "&")
+            if (next == unescaped) break
+            unescaped = next
+        }
         val decoded = maybeBase64Decode(unescaped)
         return linkRegex.findAll(decoded)
             .mapNotNull { parse(it.value.trim().trimEnd(',', ';'), source) }

@@ -31,7 +31,18 @@ data class CheckedConfig(
      * transport, no TLS, bad cipher…) is never counted alive and
      * never offered as connectable, however fast its TCP connect is.
      */
-    val alive: Boolean get() = tcpPingMs != null && config.isUsable
+    /**
+     * KCP is UDP: a TCP connect ping says nothing about it, so it
+     * is never TCP-pinged. Resolved + usable = pingable (included
+     * in the real-delay batch); the real delay decides alive/dead.
+     */
+    val pingable: Boolean
+        get() = config.isUsable && serverIp != null &&
+            (tcpPingMs != null || config.network == "kcp")
+
+    val alive: Boolean
+        get() = pingable &&
+            !(config.network == "kcp" && realDelayFailed)
     val countryCode: String? get() = ipInfo?.countryCode
 }
 
@@ -118,6 +129,11 @@ object ConfigChecker {
         val ip = resolvedIp ?: return CheckedConfig(config)
         if (!config.isUsable) {
             // Keep the IP for country/risk display; no ping, never alive.
+            return CheckedConfig(config, serverIp = ip)
+        }
+        if (config.network == "kcp") {
+            // UDP transport: skip the meaningless TCP ping; resolved
+            // + usable is pingable and real delay decides (audit).
             return CheckedConfig(config, serverIp = ip)
         }
         val started = System.currentTimeMillis()

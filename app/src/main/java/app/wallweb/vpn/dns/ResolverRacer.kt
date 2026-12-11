@@ -186,7 +186,7 @@ object ResolverRacer {
                     it.expiresAtMs > System.currentTimeMillis()
                 }?.let { return it.ips }
                 // v0.6.1: DoH JSON by IP literal first. 1.1.1.1 /
-                // 8.8.8.8 / 9.9.9.9 serve valid certs for their IPs,
+                // 8.8.8.8 serve valid certs for their IPs,
                 // so no SNI/hostname is exposed and no wire-format
                 // parsing is involved; field log shows Cloudflare
                 // DoH answering from Iran while most wire endpoints
@@ -221,12 +221,19 @@ object ResolverRacer {
      * or NXDOMAIN. Blocking — IO.
      */
     private fun dohJsonResolve(hostname: String): List<String> {
-        val endpoints = listOf("1.1.1.1", "1.0.0.1", "8.8.8.8", "9.9.9.9")
-        val futures = endpoints.map { ip ->
+        // Cloudflare pair serves dns-json on /dns-query; Google
+        // 8.8.8.8 serves it on /resolve only. 9.9.9.9 has no JSON
+        // API at all (audit) — dropped instead of always failing.
+        val endpoints = listOf(
+            "1.1.1.1" to "/dns-query",
+            "1.0.0.1" to "/dns-query",
+            "8.8.8.8" to "/resolve",
+        )
+        val futures = endpoints.map { (ip, path) ->
             pool.submit(Callable {
                 try {
                     val url = URL(
-                        "https://$ip/dns-query?name=" +
+                        "https://$ip$path?name=" +
                             java.net.URLEncoder.encode(hostname, "UTF-8") +
                             "&type=A",
                     )

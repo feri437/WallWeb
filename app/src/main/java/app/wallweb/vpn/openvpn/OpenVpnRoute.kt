@@ -7,7 +7,6 @@ import app.wallweb.vpn.vpngate.VpnGateServer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 
 /**
  * One OpenVPN (VPN Gate) session: owns the engine + its blocking connect
@@ -32,7 +31,6 @@ class OpenVpnRoute(
     // Session generation: stale threads/events from a previous session
     // must not corrupt the new session's state (audit V5).
     private val generation = java.util.concurrent.atomic.AtomicInteger(0)
-    private val connectedLatch = AtomicReference<CountDownLatch?>(null)
     private val everConnected = AtomicBoolean(false)
 
     /** True after the core reported CONNECTED and before final teardown. */
@@ -113,9 +111,16 @@ class OpenVpnRoute(
      * Returns true if CONNECTED arrived in time. On false the caller
      * should [stop] before trying the next server.
      */
-    fun connect(server: VpnGateServer, timeoutMs: Long): Boolean {
+    fun connect(
+        server: VpnGateServer,
+        timeoutMs: Long,
+        forceClassic: Boolean = false,
+    ): Boolean {
         val startedAt = System.currentTimeMillis()
-        val first = connectOnce(server, timeoutMs, classicProfile = false)
+        val first = connectOnce(
+            server, timeoutMs, classicProfile = forceClassic,
+        )
+        if (forceClassic) return first
         if (first || !decryptFailed) return first
         // AEAD profile decrypt-failed on this server: one classic
         // (AES-128-CBC/SHA1, no NCP) retry on the SAME host before
@@ -162,7 +167,6 @@ class OpenVpnRoute(
         pollTimedOut = false
         sawConnecting = false
         val latch = CountDownLatch(1)
-        connectedLatch.set(latch)
         val host = VpnServiceOpenVpnHost(
             service = service,
             fallbackDns = try {
@@ -229,7 +233,10 @@ class OpenVpnRoute(
                                 "server=${server.hostName} (data-channel cipher mismatch; skipping host)",
                             )
                         }
-                        connectedLatch.get()?.countDown()
+                        // Captured latch, inside the generation
+                        // check: a stale session's DECRYPT_ERROR must
+                        // not release the new session's wait (audit).
+                        latch.countDown()
                     }
                     Log.i(TAG, line)
                     // Core reason lines into the diagnostic report:
@@ -283,7 +290,7 @@ class OpenVpnRoute(
             } finally {
                 if (gen == generation.get()) {
                     isConnected = false
-                    connectedLatch.get()?.countDown()
+                    latch.countDown()
                 }
                 DiagLog.log(
                     "openvpn connect returned",

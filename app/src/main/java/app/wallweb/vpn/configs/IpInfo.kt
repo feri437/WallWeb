@@ -52,8 +52,10 @@ data class IpInfo(
     /** True if a full lookup was attempted (vs batch partial). */
     val lookupAttempted: Boolean = false,
 ) {
+    /** riskScore -1 = unknown (flag source missing, audit). */
     val riskLabel: String
         get() = when {
+            riskScore < 0 -> "Unknown Risk"
             riskScore < 34 -> "Low Risk"
             riskScore <= 66 -> "Medium Risk"
             else -> "High Risk"
@@ -160,10 +162,14 @@ object IpInfoLookup {
             "https://stat.ripe.net/data/network-info/data.json" +
                 "?resource=$ip&sourceapp=wallweb",
         )
+        // ip-api answers HTTP 200 with status=fail for private/
+        // reserved IPs; only status=success carries real flags.
+        // Treating a fail body as flags made hosting/proxy/mobile
+        // all false -> fake "Residential / Low Risk" (audit).
         val ipApi = getJson(
             "http://ip-api.com/json/$ip?fields=status,country,countryCode," +
                 "regionName,city,isp,org,as,asname,mobile,proxy,hosting,query",
-        )
+        )?.takeIf { it.optString("status") == "success" }
         if (ip2 == null && ripe == null && ipApi == null) {
             DiagLog.log("ip info lookup failed", "ip=$ip")
             return cachedInfo
@@ -211,8 +217,14 @@ object IpInfoLookup {
             networkRange = ripe?.optJSONObject("data")
                 ?.optString("prefix")?.ifEmpty { null }
                 ?: cachedInfo?.networkRange,
-            nativeLabel = if (native) "Likely Native" else "Likely Non-native",
-            riskScore = riskScore(
+            // No flag source: native/risk are unknown, never
+            // "Likely Native" / Low by default (audit).
+            nativeLabel = when {
+                ipApi == null -> "Unknown"
+                native -> "Likely Native"
+                else -> "Likely Non-native"
+            },
+            riskScore = if (ipApi == null) -1 else riskScore(
                 proxy = proxyFlag,
                 hosting = hosting,
                 openProxy = openProxy,

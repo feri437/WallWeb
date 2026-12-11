@@ -438,7 +438,8 @@ class Tun2Socks(
                 }
             }
             if (payloadLength == 0 && ack == flow.lastAckSeen &&
-                flow.unacked.isNotEmpty() && flags and FLAG_FIN == 0
+                synchronized(flow.unacked) { flow.unacked.isNotEmpty() } &&
+                flags and FLAG_FIN == 0
             ) {
                 flow.dupAckCount++
                 if (flow.dupAckCount >= 3) {
@@ -828,7 +829,12 @@ class Tun2Socks(
             flow = UdpFlow(key)
             udpFlows[key] = flow
             val newFlow = flow
-            safeExecute(udpPool) { openUdpFlow(newFlow, payload) }
+            if (!safeExecute(udpPool) { openUdpFlow(newFlow, payload) }) {
+                // Pool rejected (same handling as TCP): remove the
+                // flow instead of blackholing it in udpFlows forever
+                // — the next packet creates a fresh flow (audit).
+                udpFlows.remove(key, newFlow)
+            }
             return
         }
         flow.lastActivityMs = System.currentTimeMillis()

@@ -239,7 +239,7 @@ check("prepareConfig37: redirect-gateway, no persist-tun", True)
 check("foreign ladder h2 carriers", '"--mim", "--h2"' in eng and '"--gool", "--h2"' in eng)
 check("masque foreign allowlist candidate", "masque_foreign" in eng)
 check("foreign ladder includes openvpn+tor",
-      "goolClassicForeign, openVpnGate, sstpGate, tor" in eng)
+      "goolClassicForeign, foreignOpenVpn, foreignSstp, foreignTor" in eng)
 check("h2 before h3 in auto ladder",
       "listOf(masqueH2, wireGuard, masqueH3" in eng)
 net = (ROOT / "app/src/main/java/app/wallweb/vpn/NetworkIdentity.kt").read_text()
@@ -256,7 +256,7 @@ check("feed throttle persisted", "vpngate_fetch_attempt" in feed)
 # --- v0.3.8 method-by-method audit mirrors
 check("h3 no fail-closed ech auto", '"--ech", "auto"' not in eng)
 check("h3/wg/gool_classic fragment", eng.count('"--fragment"') >= 5)
-check("foreign budgets raised", "budgetMs = 120_000" in eng and "budgetMs = 150_000" in eng)
+check("foreign budgets v0.6.3", "budgetMs = 120_000" in eng and "budgetMs = 90_000" in eng and "budgetMs = 150_000" not in eng)
 check("byedpi auto-location only", "location.kind == LocationKind.AUTO" in svc)
 check("foreign proof warpOn+exit", "probe.warpOn" in svc and "allowlist" in svc)
 check("failover exit class by flag", "current?.foreignExit != true || it.foreignExit" in svc)
@@ -353,8 +353,8 @@ check("dead host + subnet memory",
       and "rankedVpnGatePool" in svc)
 check("openvpn silent-server fast abort",
       "pollTimedOut" in route and "silentLimitMs" in route)
-check("ask caps trimmed v0.4.2",
-      "CandidateKind.TOR -> 120_000L" in svc
+check("ask caps v0.6.3",
+      "candidate.kind == CandidateKind.TOR -> 90_000L" in svc
       and "CandidateKind.MASQUE_H3 -> 35_000L" in svc)
 check("tor exit ipapi first",
       tor.index("ipapi.co/country_code") < tor.index("api.country.is"))
@@ -526,6 +526,379 @@ check("psiphon permission-requested wording",
 check("fa chain not China", "چین با اتر" not in _fa)
 _prefs = (ROOT / "app/src/main/java/app/wallweb/vpn/Prefs.kt").read_text()
 check("unknown score above proven", "UNKNOWN_SCORE = 2400" in _prefs or "UNKNOWN_SCORE=2400" in _prefs or "2400" in _prefs)
+
+# --- v0.6.3 deep-test A-E fix round + methods list (Farham order)
+def _read(rel):
+    return (ROOT / rel).read_text()
+
+_svc63 = _read("app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt")
+_eng63 = _read("app/src/main/java/app/wallweb/vpn/engine/AutoBestEngine.kt")
+_parser63 = _read("app/src/main/java/app/wallweb/vpn/configs/V2RayConfig.kt")
+_builder63 = _read("app/src/main/java/app/wallweb/vpn/configs/XrayConfigBuilder.kt")
+_checker63 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigChecker.kt")
+_ip63 = _read("app/src/main/java/app/wallweb/vpn/configs/IpInfo.kt")
+_racer63 = _read("app/src/main/java/app/wallweb/vpn/dns/ResolverRacer.kt")
+_ovpn_r63 = _read("app/src/main/java/app/wallweb/vpn/openvpn/OpenVpnRoute.kt")
+_ovpn_e63 = _read("app/src/main/java/app/wallweb/vpn/openvpn/OpenVpnEngine.kt")
+_sstp63 = _read("app/src/main/java/app/wallweb/vpn/sstp/SstpRoute.kt")
+_tor63 = _read("app/src/main/java/app/wallweb/vpn/tor/TorEngine.kt")
+_bye_s63 = _read("app/src/main/java/app/wallweb/vpn/byedpi/ByeDpiStrategies.kt")
+_bye_p63 = _read("app/src/main/java/app/wallweb/vpn/byedpi/ByeDpiProcess.kt")
+_tun63 = _read("app/src/main/java/app/wallweb/vpn/vpn/Tun2Socks.kt")
+_diag63 = _read("app/src/main/java/app/wallweb/vpn/diag/Diagnostics.kt")
+_aether63 = _read("app/src/main/java/app/wallweb/vpn/vpn/AetherProcess.kt")
+_xray63 = _read("app/src/main/java/app/wallweb/vpn/configs/XrayProcess.kt")
+_prefs63 = _read("app/src/main/java/app/wallweb/vpn/Prefs.kt")
+_loc63 = _read("app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt")
+_home63 = _read("app/src/main/java/app/wallweb/vpn/ui/HomeFragment.kt")
+_en63 = _read("app/src/main/res/values/strings.xml")
+_fa63 = _read("app/src/main/res/values-fa/strings.xml")
+
+# 1 teardown race: captured instances+generation, gate busy
+check("1 teardown generation-guarded stops",
+      "teardownGen" in _svc63 and "teardownInFlight" in _svc63
+      and _svc63.count("connectGeneration == teardownGen") >= 4
+      and "torToStop" in _svc63 and "xrayToStop" in _svc63)
+check("1 gate busy includes teardown",
+      "teardownInFlight.get() > 0" in _svc63)
+
+# 2 PQ validator mirror (xray 26.11.9 forms)
+def _b64_len(v):
+    try:
+        return len(base64.urlsafe_b64decode(v + "=" * (-len(v) % 4)))
+    except Exception:
+        return -1
+
+def _pq_ok(enc):
+    parts = enc.strip().split(".")
+    if len(parts) < 4 or parts[0] != "mlkem768x25519plus":
+        return False
+    if parts[1] not in ("native", "xorpub", "random"):
+        return False
+    if parts[2] not in ("0rtt", "1rtt"):
+        return False
+    keys = 0
+    for seg in parts[3:]:
+        if not seg:
+            return False
+        if len(seg) < 20:
+            continue
+        if _b64_len(seg) not in (32, 1184):
+            return False
+        keys += 1
+    return keys >= 1
+
+_k1184 = base64.urlsafe_b64encode(b"\x01" * 1184).decode().rstrip("=")
+_k32 = base64.urlsafe_b64encode(b"\x02" * 32).decode().rstrip("=")
+check("2 PQ classic 1184 form", _pq_ok(f"mlkem768x25519plus.native.0rtt.{_k1184}"))
+check("2 PQ padding+32+1184 form",
+      _pq_ok(f"mlkem768x25519plus.xorpub.1rtt.100-500.{_k32}.{_k1184}"))
+check("2 PQ padding only rejected",
+      not _pq_ok("mlkem768x25519plus.native.0rtt.100-500"))
+check("2 PQ garbled key rejected",
+      not _pq_ok("mlkem768x25519plus.native.0rtt." + "A" * 100))
+check("2 PQ validator in source",
+      "keySegments" in _parser63 and "segment.length < 20" in _parser63
+      and "setOf(32, 1184)" in _parser63)
+
+# 3 spiderX
+check("3 spiderX path validation",
+      'spiderX.isNotEmpty() && !spiderX.startsWith("/")' in _parser63)
+
+# 4 IpInfo status + unknown risk
+check("4 ip-api status success required",
+      'optString("status") == "success"' in _ip63)
+check("4 missing flags = unknown risk/native",
+      "riskScore = if (ipApi == null) -1" in _ip63
+      and '"Unknown"' in _ip63 and "Unknown Risk" in _ip63)
+
+# 5 DoH-JSON endpoints
+check("5 doh json google /resolve, no 9.9.9.9",
+      '"8.8.8.8" to "/resolve"' in _racer63
+      and '"9.9.9.9" to' not in _racer63
+      and '"1.1.1.1" to "/dns-query"' in _racer63
+      and '"1.0.0.1" to "/dns-query"' in _racer63)
+
+# 6 double-&amp; until stable (mirror)
+def _unescape(text):
+    while True:
+        nxt = (text.replace("&amp;", "&").replace("&#38;", "&")
+               .replace("&#x26;", "&"))
+        if nxt == text:
+            return text
+        text = nxt
+
+check("6 double amp unescape mirror",
+      _unescape("a=1&amp;amp;b=2&amp;amp;amp;c=3") == "a=1&b=2&c=3")
+check("6 unescape loop in source", "while (true)" in _parser63
+      and "next == unescaped" in _parser63)
+
+# 7 alpn h3 filtered for non-QUIC
+check("7 alpn h3 filter", 'network == "xhttp"' in _builder63
+      and 'equals("h3", ignoreCase = true)' in _builder63)
+
+# 8 KCP pingable, no TCP ping
+check("8 kcp pingable + skip tcp ping",
+      "val pingable" in _checker63
+      and 'config.network == "kcp"' in _checker63
+      and "realDelayFailed" in _checker63)
+
+# 9 OpenVPN latch/classic/CBC
+check("9 latch captured inside generation check",
+      _ovpn_r63.count("latch.countDown()") >= 3
+      and "connectedLatch" not in _ovpn_r63)
+check("9 classic retry after CONNECTED decrypt",
+      "classic profile retry after CONNECTED" in _svc63
+      and "forceClassic" in _ovpn_r63 and "attemptQueue" in _svc63)
+check("9 AEAD profile drops CBC",
+      "AES-128-GCM:AES-128-CBC" not in _ovpn_e63
+      and "data-ciphers AES-128-CBC" in _ovpn_e63)
+
+# 10 SSTP
+check("10 sstp gen recheck after establish",
+      "gen != generation" in _sstp63 and "fd.close()" in _sstp63
+      and "stopIfCurrent" in _sstp63)
+check("10 sstp pump death closes own fd/sock",
+      "ALWAYS close our" in _sstp63)
+check("10 sstp crypto binding required",
+      "NO_CRYPTO_BINDING" in _sstp63 and "sawCryptoBinding" in _sstp63)
+check("10 sstp PAP rejected",
+      "PAP_REJECTED" in _sstp63 and "maybeSendPap" not in _sstp63
+      and "proto == PPP_PAP" not in _sstp63)
+
+# 11 Tor attempts/budget/ask exemption
+check("11 tor 4 transports", "MAX_TRANSPORT_ATTEMPTS = 4" in _tor63)
+def _tor_share(remaining, index, attempts, min_attempt=45_000):
+    left = attempts - index
+    raw = max(remaining * 2 // 3, min_attempt) if index == 0 and attempts > 1 \
+        else remaining // left
+    reserve = min_attempt if left > 1 and remaining >= min_attempt * 2 else 0
+    return min(max(raw, min_attempt), max(min_attempt, remaining - reserve))
+
+check("11 tor ask 90s tries >=2 transports",
+      _tor_share(90_000, 0, 4) == 45_000
+      and 90_000 - _tor_share(90_000, 0, 4) >= 45_000)
+check("11 tor share fix in source",
+      "reserveForLater" in _tor63
+      and "REFETCH_MIN_REMAINING_MS + MIN_ATTEMPT_MS" in _tor63)
+check("11 explicit tor ask exempt",
+      "LocationKind.TOR" in _svc63 and "Long.MAX_VALUE" in _svc63)
+
+# 12 ByeDPI allowlist mirror
+_allowed_long = {"split", "disorder", "oob", "disoob", "fake", "ttl",
+                 "tlsrec", "auto", "auto-mode", "cache-ttl", "timeout",
+                 "proto", "pf", "round", "md5sig", "fake-offset",
+                 "oob-data", "fake-sni", "fake-tls-mod", "mod-http",
+                 "tlsminor", "udp-fake", "drop-sack", "def-ttl"}
+_allowed_short = set("sdoqft rALuTKVRSenQMmaYg".replace(" ", ""))
+_no_value_short = set("SY")
+_no_value_long = {"md5sig", "drop-sack"}
+
+def _bye_ok(strategy):
+    if not strategy.strip() or len(strategy) > 200:
+        return False
+    expect = False
+    for tok in strategy.split():
+        if expect:
+            if "/" in tok or "\\" in tok:
+                return False
+            if tok.startswith("-"):
+                try:
+                    float(tok[1:])
+                except ValueError:
+                    return False
+            expect = False
+            continue
+        if tok.startswith("--"):
+            name = tok[2:].split("=")[0]
+            if name not in _allowed_long:
+                return False
+            expect = "=" not in tok and name not in _no_value_long
+        elif tok.startswith("-") and len(tok) >= 2:
+            if tok[1] not in _allowed_short or "/" in tok:
+                return False
+            expect = len(tok) == 2 and tok[1] not in _no_value_short
+        else:
+            return False
+    return not expect
+
+_bundled = [
+    "-s0 -o1 -Ar -o5 -At -f-1 -r1+s -As",
+    "--disorder 1 --auto=torst --tlsrec 1+s",
+    "-f-1 -t7 -r1+s -As",
+]
+check("12 byedpi bundled strategies allowed",
+      all(_bye_ok(s) for s in _bundled))
+check("12 byedpi daemon/file/listen blocked",
+      not any(_bye_ok(s) for s in [
+          "-D", "-w /tmp/pid", "-y cache.txt", "-H hosts.txt",
+          "-j ipset.txt", "-l fake.bin", "-E", "-i 0.0.0.0",
+          "-p 1080", "--daemon", "--pidfile x", "-s1 -D",
+          "--hosts :example.com", "-s1 /etc/passwd",
+      ]))
+check("12 byedpi allowlist in source",
+      "isAllowedStrategy" in _bye_s63 and "allowedLong" in _bye_s63
+      and "isAllowedStrategy(strategy)" in _bye_p63)
+
+# 13 Tun2Socks UDP rejection + unacked sync
+check("13 udp pool rejection removes flow",
+      "udpFlows.remove(key, newFlow)" in _tun63)
+check("13 unacked access synchronized",
+      "synchronized(flow.unacked) { flow.unacked.isNotEmpty() }" in _tun63)
+
+# 14 addDisallowedApplication failure fails establish
+check("14 addDisallowed failure returns false",
+      _svc63.count("addDisallowedApplication") >= 3
+      and "establishTun addDisallowedApplication" in _svc63
+      and "establishTunTor addDisallowedApplication" in _svc63)
+
+# 15 DNS-only validated probe
+_dns63 = _read("app/src/main/java/app/wallweb/vpn/vpn/DnsOnlyForwarder.kt")
+check("15 dns-only probe before CONNECTED",
+      "fun probe()" in _dns63 and "forwarder.probe()" in _svc63
+      and "error_dns_only_failed" in _svc63)
+
+# 16 Diagnostics honesty
+check("16 diag aether real flags",
+      '"--wg", "--fragment"' in _diag63
+      and '"--enable-ech-grease"' in _diag63)
+check("16 diag tor PASS requires ptPort",
+      "cached != null && ptPort > 0" in _diag63)
+check("16 diag vpngate cache not live PASS",
+      "diag_vpngate_cached" in _diag63
+      and "cachedServers.isNotEmpty() -> DiagStep.Status.SKIP" in _diag63)
+check("16 diag distinct localized method names",
+      "R.string.method_masque_h2" in _diag63
+      and "R.string.method_masque_h3" in _diag63)
+
+# 17 Psiphon comment
+_ps63 = _read("app/src/main/java/app/wallweb/vpn/psiphon/PsiphonRoute.kt")
+check("17 psiphon sponsor email sent comment",
+      "sent 2026-12-12" in _ps63 and "sponsor@psiphon.ca" in _ps63
+      and "DO NOT SEND" not in _ps63)
+
+# 18 Vazirmatn license in assets
+_lic = ROOT / "app/src/main/assets/licenses/Vazirmatn-OFL.txt"
+check("18 vazirmatn OFL in assets",
+      _lic.exists() and "SIL Open Font License" in _lic.read_text())
+
+# 19 Xray stale config cleanup
+check("19 xray stale config cleanup",
+      "staleBefore" in _xray63 and 'startsWith("config-")' in _xray63)
+
+# 20 synchronized cores, no xray stopAsync
+check("20 aether/byedpi synchronized, xray stopAsync gone",
+      _aether63.count("@Synchronized") >= 3
+      and _bye_p63.count("@Synchronized") >= 2
+      and "fun stopAsync" not in _xray63)
+
+# 21 distinct method names FA+EN
+for _key, _fa_text, _en_text in [
+    ("method_masque_h2", "ماسک TCP (سریع)", "MASQUE TCP (fast)"),
+    ("method_masque_h3", "ماسک QUIC", "MASQUE QUIC"),
+    ("method_wg", "وایرگارد", "WireGuard"),
+    ("method_masque_foreign", "وارپ خارجی (ماسک)", "Foreign WARP (MASQUE)"),
+    ("method_mim", "خروجی خارجی ۱ (ماسک تو در تو)",
+     "Foreign exit 1 (nested MASQUE)"),
+    ("method_gool", "خروجی خارجی ۲ (ماسک تو در تو)",
+     "Foreign exit 2 (nested MASQUE)"),
+    ("method_gool_classic", "خروجی خارجی (وایرگارد تو در تو)",
+     "Foreign exit (nested WireGuard)"),
+    ("method_openvpn", "OpenVPN — سرور داوطلبانه",
+     "OpenVPN — volunteer server"),
+    ("method_sstp", "SSTP — سرور داوطلبانه", "SSTP — volunteer server"),
+    ("method_tor", "تور (کند، خصوصی)", "Tor (slow, private)"),
+]:
+    check(f"21 name {_key}",
+          _fa_text in _fa63 and _en_text in _en63
+          and f"R.string.{_key}" in _eng63)
+
+# 22 honest labels/descriptions + list ping + FA ping units
+check("22 honest card strings FA",
+      "خودکار — سریع‌ترین اتصال" in _fa63
+      and "وارپ نزدیک — خروجی ایران" in _fa63
+      and "خارج از ایران — IP خارجی" in _fa63
+      and "سرور داوطلبانه خارجی (OpenVPN و SSTP)" in _fa63
+      and "کند و خصوصی — تماس، بازی و UDP کار نمی‌کند" in _fa63
+      and "روش اتر را محدود می‌کند" in _fa63
+      and "پینگ فهرست" in _fa63)
+check("22 honest card strings EN",
+      "Auto — fastest connection" in _en63
+      and "Nearest WARP — Iran exit" in _en63
+      and "Outside Iran — foreign IP" in _en63
+      and "list ping" in _en63)
+check("22 fa ping units",
+      _fa63.count("میلی‌ثانیه") >= 8
+      and "پینگ %1$d •" not in _fa63 and "پینگ %2$d." not in _fa63)
+
+# 23 ladders/budgets/ask caps/foreignExit/byedpi gate
+check("23 warp nearest only",
+      "LocationKind.WARP" in _eng63
+      and "WarpMode.AUTO -> listOf(masqueH2, wireGuard, masqueH3)" in _eng63)
+check("23 auto ladder order",
+      "masqueH2, wireGuard, masqueH3, masqueForeign,\n                    openVpnGate, sstpGate, tor" in _eng63)
+check("23 foreign ladder order+budgets",
+      "masqueForeign, mimForeign, goolForeign," in _eng63
+      and "foreignOpenVpn = openVpnGate.copy(budgetMs = 60_000)" in _eng63
+      and "foreignTor = tor.copy(budgetMs = 180_000)" in _eng63)
+check("23 mode filters aether only",
+      "wireGuard, openVpnGate, sstpGate, tor" in _eng63
+      and "masqueH2, masqueH3, masqueForeign," in _eng63)
+check("23 ask caps foreign",
+      '"masque_foreign", "mim", "gool", "gool_classic"' in _svc63
+      and "-> 45_000L" in _svc63 and "40_000L" in _svc63)
+check("23 foreignExit openvpn+tor, IR excluded",
+      _eng63.count("foreignExit = true") >= 6
+      and 'it.countryShort.equals("IR", ignoreCase = true)' in _svc63)
+check("23 exit unverified vs IR strings",
+      "probe_fail_exit_unverified" in _svc63
+      and "خروجی تأیید نشد" in _fa63
+      and "Exit not verified" in _en63)
+check("23 byedpi auto location+mode only",
+      "location.kind == LocationKind.AUTO &&" in _svc63
+      and "WarpMode.AUTO" in _svc63)
+
+# 24 locations grouping + collapsible + light cards
+check("24 locations grouping headers",
+      "loc_group_recommended" in _loc63
+      and "loc_group_foreign" in _loc63
+      and "loc_group_light" in _loc63
+      and "Row.ByeDpi" in _loc63 and "Row.DnsOnly" in _loc63)
+check("24 country/exit lists collapsible",
+      "updateSections" in _loc63
+      and 'Prefs.selectedLocationId == "vpngate"' in _loc63
+      and 'Prefs.selectedLocationId == "tor"' in _loc63)
+check("24 psiphon disabled at bottom",
+      _loc63.index('add(Row.Location(loc("psiphon")))') >
+      _loc63.index("add(Row.DnsOnly)"))
+
+# 25 status per method, home exit label, exitCountry record
+check("25 method status from prefs records",
+      "fun methodStatus" in _prefs63
+      and "methodStatusText" in _loc63
+      and "هنوز روی این شبکه تست نشده" in _fa63
+      and '"—"' not in _loc63.split("holder.status")[0][-200:])
+check("25 home exit flag+country",
+      "exitLabel(info.exitCountry)" in _home63
+      and "flagEmoji" in _home63)
+check("25 exitCountry in connection record",
+      "val exitCountry: String? = null" in _prefs63
+      and 'o.optString("exit")' in _prefs63
+      and "winner.exitCountry" in _svc63)
+
+# 26 dead strings deleted, parity kept (parity checked above)
+check("26 dead strings gone",
+      all(k not in _en63 and k not in _fa63 for k in [
+          'name="settings_per_app"', 'name="settings_bye_dpi"',
+          'name="loc_soon_desc"', 'name="vpngate_core_soon"',
+          'name="method_masque"', 'name="method_foreign"',
+      ]))
+
+# version bump
+_gradle63 = _read("app/build.gradle.kts")
+check("version 0.6.3 code 22",
+      'versionName = "0.6.3"' in _gradle63
+      and "versionCode = 22" in _gradle63)
 
 # Xray JSON shapes validated by the real core when a host binary
 # is available (built from third_party/xray-core): plain + chain
