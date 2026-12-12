@@ -7239,8 +7239,9 @@ class WallWebVpnService : VpnService() {
                 try { getString(it) } catch (_: Throwable) { null }
             }
             val exit = exitLabel(info.exitCountry)
+            // System header already names the app; the
+            // title carries status + exit only.
             val title = listOfNotNull(
-                getString(R.string.app_name),
                 getString(R.string.status_connected), exit,
             ).joinToString(" • ")
             // Same PingState as home; freshMs() expires a
@@ -7283,7 +7284,6 @@ class WallWebVpnService : VpnService() {
                 buildNotification(
                     connected = true, titleOverride = title,
                     textOverride = text, bigText = big,
-                    subText = getString(R.string.status_connected),
                     sinceMs = info.connectedSinceMs,
                 ),
             )
@@ -7309,7 +7309,6 @@ class WallWebVpnService : VpnService() {
                 NOTIF_ID,
                 buildNotification(
                     connected = false, textOverride = text,
-                    subText = getString(R.string.notif_reconnecting),
                     progress = true,
                 ),
             )
@@ -7356,11 +7355,9 @@ class WallWebVpnService : VpnService() {
         val info = VpnState.info.value
         val defaultTitle = when {
             connected && dnsOnly -> listOfNotNull(
-                getString(R.string.app_name),
                 getString(R.string.method_dns), info.dnsServiceName,
             ).joinToString(" • ")
             connected -> listOfNotNull(
-                getString(R.string.app_name),
                 getString(R.string.status_connected),
                 exitLabel(info.exitCountry),
             ).joinToString(" • ")
@@ -7385,7 +7382,9 @@ class WallWebVpnService : VpnService() {
             .setColor(0xFFFF7A00.toInt())
             .setSmallIcon(R.drawable.ic_power)
             .setContentIntent(openIntent)
-            .addAction(0, getString(R.string.notif_open), openIntent)
+            // No Open action: tapping the notification
+            // opens the app, and a third action truncated
+            // Disconnect/Reconnect labels in FA.
             .addAction(
                 0,
                 getString(

@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 
 /**
  * Alert notifications (v0.7.25): degraded / failover / update /
@@ -62,8 +63,17 @@ object Notifications {
                 .setContentText(text)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(text))
                 .setSmallIcon(R.drawable.ic_power)
-                .setColor(0xFFFF7A00.toInt())
+                .setColor(
+                    ContextCompat.getColor(context, R.color.ww_orange),
+                )
+                .setCategory(NotificationCompat.CATEGORY_STATUS)
+                // No sensitive content: readable on the
+                // lock screen instead of a redacted stub.
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setContentIntent(open)
+                .addAction(
+                    0, context.getString(R.string.notif_open), open,
+                )
                 .setAutoCancel(true)
                 .setSilent(true)
                 .setOnlyAlertOnce(true)

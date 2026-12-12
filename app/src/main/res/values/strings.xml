@@ -2,8 +2,9 @@
 <resources>
     <string name="app_name">WallWeb</string>
     <string name="online_count">Online: %1$d</string>
+    <string name="home_globe_exit">Exit: %1$s</string>
     <string name="settings_presence">Online count</string>
-    <string name="settings_presence_desc">People in the app now. Sends a random hashed id every 30 s on Home; kept 90 s. Off = sends nothing.</string>
+    <string name="settings_presence_desc">Anonymous count on Home. Random hashed id every 30 s, kept 90 s. Off sends nothing.</string>
     <string name="tagline">Free VPN</string>
 
     <string name="nav_home">Home</string>
@@ -90,7 +91,7 @@
     <string name="dns_purpose_security">Security</string>
     <string name="dns_purpose_encrypted">Encrypted DNS</string>
     <string name="dns_purpose_anon">Encrypted, resolver can\'t see your IP</string>
-    <string name="settings_dns_desc2">Some DNS work DNS-only only. In tunnel: Cloudflare.</string>
+    <string name="settings_dns_desc2">Some work in DNS-only mode. In tunnel: Cloudflare.</string>
     <string name="dns_auto">Auto (fastest)</string>
     <string name="dns_ping_test">Test DNS ping</string>
     <string name="dns_pinging">Testing…</string>
@@ -101,7 +102,7 @@
     <string name="notif_dns_connected">WallWeb DNS is on</string>
 
     <string name="vpngate_title">VPN Gate countries</string>
-    <string name="vpngate_volunteer">Volunteer servers — speed varies</string>
+    <string name="vpngate_volunteer">Volunteer (OpenVPN/SSTP/SoftEther) — speed varies</string>
     <string name="vpngate_servers_count">%1$d servers</string>
     <string name="vpngate_refresh">Refresh</string>
     <string name="vpngate_loading">Loading server list…</string>
@@ -111,7 +112,7 @@
     <string name="settings_smart_routing">Smart routing</string>
     <string name="settings_smart_routing_desc">Iranian sites direct; foreign via tunnel.</string>
     <string name="settings_byedpi">ByeDPI light mode</string>
-    <string name="settings_byedpi_desc">Auto route only, tried first; IP unchanged</string>
+    <string name="settings_byedpi_desc">Auto route only, tried first; IP unchanged.</string>
     <string name="byedpi_probing">Testing ByeDPI strategies on your network…</string>
 
     <string name="settings_error_log">Error log</string>
@@ -126,7 +127,7 @@
 
     <string name="settings_diagnostics">Troubleshooting</string>
     <string name="settings_diagnostics_desc">Step-by-step connection tests.</string>
-    <string name="diag_intro">Tap start. Tap a step for detail.</string>
+    <string name="diag_intro">Start, then tap a step for detail.</string>
     <string name="diag_run">Start tests</string>
     <string name="diag_run_again">Run tests again</string>
     <string name="diag_running">Testing…</string>
@@ -222,14 +223,14 @@
     <string name="notice_choice_timeout">No method was picked, so the fastest one connected automatically.</string>
 
     <string name="loc_vpngate">VPN Gate countries</string>
-    <string name="loc_vpngate_desc">Volunteer server — operator unknown, can see sites you visit; not for sensitive use</string>
-    <string name="loc_tor_desc">Slow. Exit relay can see destination; no calls/games/UDP</string>
+    <string name="loc_vpngate_desc">Volunteer server — operator can see sites; not for sensitive use</string>
+    <string name="loc_tor_desc">Slow; exit can see destination — no calls/games/UDP</string>
     <string name="loc_psiphon_desc">Not yet available</string>
     <string name="tile_connected">Connected</string>
     <string name="tile_connecting">Connecting…</string>
     <string name="tile_disconnected">Tap to connect</string>
     <string name="settings_always_on">Always-on VPN</string>
-    <string name="settings_always_on_desc">Enable in Android VPN settings: Always-on + Block without VPN. If reconnect fails, phone stays offline.</string>
+    <string name="settings_always_on_desc">Android VPN settings: Always-on + Block without VPN. If reconnect fails, phone stays offline.</string>
     <string name="settings_always_on_button">Open VPN settings</string>
     <string name="method_sstp">SSTP — volunteer server</string>
     <string name="method_softether">SoftEther — volunteer server</string>
@@ -293,7 +294,7 @@
     <string name="config_connect">Connect</string>
     <string name="config_ir_no_connect">Iran exit — no connect</string>
     <string name="config_detail">IP details</string>
-    <string name="config_real_delay">Real delay test</string>
+    <string name="config_real_delay">Real delay</string>
     <string name="config_real_delay_running">Testing…</string>
     <string name="config_real_delay_result">Real delay: %1$d ms</string>
     <string name="config_real_delay_failed">Failed — no traffic through this config.</string>
@@ -306,7 +307,7 @@
     <string name="ip_risk_medium">Medium Risk</string>
     <string name="ip_risk_high">High Risk</string>
     <string name="ip_risk_score">Risk Score</string>
-    <string name="ip_cleanliness_row">%1$d%% clean • %2$s</string>
+    <string name="ip_cleanliness_row">%1$d%% • %2$s</string>
     <string name="ip_cleanliness_detail">Cleanliness: %1$d%% • %2$s (risk %3$d)</string>
     <string name="ip_cleanliness_unknown">Cleanliness: ?</string>
     <string name="ip_location">Location</string>
@@ -370,9 +371,9 @@
     <string name="error_dns_helper_missing">Encrypted DNS core missing. Pick another DNS.</string>
     <string name="error_dns_only_failed">DNS unreachable. Check internet or pick another DNS.</string>
     <string name="loc_chain">Proxy chain</string>
-    <string name="loc_chain_desc">Aether first, then public config — operator can see sites; not for sensitive use</string>
+    <string name="loc_chain_desc">Aether, then public config — operator can see sites</string>
     <string name="loc_config">Config connection</string>
-    <string name="loc_config_desc">Best public config — operator unknown, can see sites; not for sensitive use</string>
+    <string name="loc_config_desc">Public config — operator can see sites</string>
     <string name="loc_vpnbook">VPNBook — free server</string>
     <string name="loc_vpnbook_desc">Anonymous operator, logs IP and connection time; not for sensitive use. Manual only</string>
     <string name="method_config_chain">Proxy chain</string>

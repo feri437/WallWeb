@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Home backdrop: same warm radial glow as bg_hero but full-bleed.
+     bg_hero is an inset card (rounded corners + outline stroke);
+     on the full-screen home root that drew a frame line around the
+     screen edge and cut the corners. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <gradient android:type="radial" android:gradientRadius="420dp"
+        android:centerX="0.5" android:centerY="0.35"
+        android:startColor="@color/ww_primary_container"
+        android:endColor="@color/ww_bg"/>
+</shape>

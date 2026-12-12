@@ -149,6 +149,18 @@ class ConfigsFragment : Fragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         appContext = view.context.applicationContext
+        // Wide/landscape: cap the column at 640dp centered
+        // instead of stretching rows edge to edge (the ping
+        // pill drifted a screen away from the name).
+        val widthDp = resources.configuration.screenWidthDp
+        if (widthDp > 640) {
+            val density = resources.displayMetrics.density
+            val pad = ((widthDp - 640) / 2 + 12) * density
+            view.setPadding(
+                pad.toInt(), view.paddingTop,
+                pad.toInt(), view.paddingBottom,
+            )
+        }
         // Restore a pending permission config across recreation
         // (process death keeps only the key; the item is re-found in
         // the retained list when it still exists).
@@ -197,6 +209,51 @@ class ConfigsFragment : Fragment() {
             R.id.configs_search,
         )
         searchBox.setText(searchQuery)
+        searchBox.setSelection(searchQuery.length)
+        // Clear (x) end drawable, only while text exists;
+        // the tap zone is the last 48dp at the end side
+        // (left in RTL, right in LTR).
+        fun paintSearchClear() {
+            searchBox.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                R.drawable.ic_configs_search, 0,
+                if (searchBox.text.isNullOrEmpty()) {
+                    0
+                } else {
+                    R.drawable.ic_configs_clear
+                },
+                0,
+            )
+        }
+        paintSearchClear()
+        searchBox.setOnTouchListener { v, event ->
+            val density = resources.displayMetrics.density
+            val rtl = v.layoutDirection ==
+                View.LAYOUT_DIRECTION_RTL
+            val inClearZone = if (rtl) {
+                event.x <= 48 * density
+            } else {
+                event.x >= v.width - 48 * density
+            }
+            if (event.action ==
+                android.view.MotionEvent.ACTION_UP &&
+                inClearZone &&
+                !searchBox.text.isNullOrEmpty()
+            ) {
+                searchBox.setText("")
+                true
+            } else {
+                false
+            }
+        }
+        // Filtering is live; the IME search key just
+        // dismisses the keyboard instead of doing nothing.
+        searchBox.setOnEditorActionListener { v, _, _ ->
+            val imm = v.context.getSystemService(
+                android.view.inputmethod.InputMethodManager::class.java,
+            )
+            imm?.hideSoftInputFromWindow(v.windowToken, 0)
+            true
+        }
         searchBox.addTextChangedListener(
             object : android.text.TextWatcher {
                 override fun beforeTextChanged(
@@ -206,7 +263,11 @@ class ConfigsFragment : Fragment() {
                     s: CharSequence?, a: Int, b: Int, c: Int,
                 ) {
                     searchQuery = s?.toString().orEmpty()
+                    paintSearchClear()
                     render(view)
+                    // New filter = new list: start at its
+                    // top, not deep in the previous scroll.
+                    list.scrollToPosition(0)
                 }
                 override fun afterTextChanged(
                     s: android.text.Editable?,
@@ -549,7 +610,12 @@ class ConfigsFragment : Fragment() {
             loading || pinging -> status.text.ifBlank {
                 getString(R.string.configs_loading)
             }
-            checked.isEmpty() -> getString(R.string.configs_empty)
+            // Counts stay in the pill; the empty-state row
+            // below carries "No configs. Tap Refresh." —
+            // the same sentence in both places was noise.
+            checked.isEmpty() -> getString(
+                R.string.configs_counter_line_capped, 0, 0,
+            )
             else -> run {
                 // Alive-only, like the country count beside
                 // it (v0.7.9): dead/unchecked unknowns made
@@ -670,15 +736,21 @@ class ConfigsFragment : Fragment() {
             rows += ConfigRow.Header("$flag $name", items.size)
             rows += items.map { ConfigRow.Item(it) }
         }
-        if (visible.isEmpty() && checked.isNotEmpty() &&
-            !loading && !pinging
-        ) {
-            // Search/country filter matched nothing: a
-            // blank list under the total counts read as
-            // a broken tab.
-            status.text = getString(R.string.configs_no_results)
+        if (visible.isEmpty() && !loading && !pinging) {
+            // Empty state row: a blank list under the
+            // counts read as a broken tab, and the sources
+            // footer alone under the chips read as a result.
+            rows += ConfigRow.Empty(
+                if (checked.isEmpty()) {
+                    R.string.configs_empty
+                } else {
+                    R.string.configs_no_results
+                },
+            )
         }
-        rows += ConfigRow.Footer(retainedSourcesExpanded)
+        if (visible.isNotEmpty()) {
+            rows += ConfigRow.Footer(retainedSourcesExpanded)
+        }
         // Single adapter, rows swapped in place, scroll preserved.
         val list = view.findViewById<RecyclerView>(R.id.configs_list)
         val current = adapter ?: return
@@ -714,6 +786,10 @@ class ConfigsFragment : Fragment() {
         // tapping a far chip does not jump the row home.
         val chipScroll = container.parent as? View
         val chipScrollX = chipScroll?.scrollX ?: 0
+        // Fresh view (tab entry): the retained selection
+        // may sit far down the chip row, invisible.
+        val freshChips = container.childCount == 0
+        var selectedChip: Button? = null
         container.removeAllViews()
         fun chip(label: String, code: String?) {
             val button = Button(
@@ -775,8 +851,13 @@ class ConfigsFragment : Fragment() {
                             code
                         }
                     render(view)
+                    // New filter = new list, from its top.
+                    view.findViewById<RecyclerView>(
+                        R.id.configs_list,
+                    ).scrollToPosition(0)
                 }
             }
+            if (selectedCountry == code) selectedChip = button
             container.addView(button)
         }
         val aliveTotal = countries.sumOf { it.value }
@@ -814,6 +895,19 @@ class ConfigsFragment : Fragment() {
         }
         if (chipScrollX > 0) {
             chipScroll?.post { chipScroll.scrollTo(chipScrollX, 0) }
+        } else if (freshChips && selectedCountry != null) {
+            // Bring the retained selection on screen
+            // (requestRectangleOnScreen is RTL-aware).
+            selectedChip?.let { chip ->
+                chip.post {
+                    chip.requestRectangleOnScreen(
+                        android.graphics.Rect(
+                            0, 0, chip.width, chip.height,
+                        ),
+                        false,
+                    )
+                }
+            }
         }
     }
 
@@ -843,6 +937,12 @@ class ConfigsFragment : Fragment() {
                 (8 * density).toInt(),
             ).apply { topMargin = (10 * density).toInt() }
         }
+        riskBar.progressBackgroundTintList =
+            android.content.res.ColorStateList.valueOf(
+                ContextCompat.getColor(
+                    ctx, R.color.ww_surface_variant,
+                ),
+            )
         container.addView(riskBar)
         val note = TextView(ctx).apply {
             text = getString(R.string.ip_risk_note)
@@ -884,14 +984,16 @@ class ConfigsFragment : Fragment() {
                         item.config.source,
                 )
                 appendLine("IP: ${item.serverIp ?: "?"}")
-                appendLine(typeLabel(ctx, info?.typeBadge))
                 appendLine("${ctx.getString(R.string.ip_location)}: $flag $location")
                 appendLine(
                     "${ctx.getString(R.string.ip_network_range)}: " +
                         "${info?.networkRange ?: "?"}",
                 )
+                // One IP-type line (badge + native), not an
+                // orphan "Data Center" line above it.
                 appendLine(
                     "${ctx.getString(R.string.ip_type_label)}: " +
+                        typeLabel(ctx, info?.typeBadge) + " • " +
                         nativeLabel(ctx, info?.nativeLabel),
                 )
                 appendLine("ASN: ${info?.asn ?: "?"} ${info?.org ?: ""}")
@@ -929,6 +1031,24 @@ class ConfigsFragment : Fragment() {
                     )
                 }
             }
+            // Name line bold + a step larger than the
+            // detail lines under it.
+            val raw = body.text.toString()
+            val nameEnd = raw.indexOf('\n').coerceAtLeast(0)
+            body.text = android.text.SpannableString(raw).apply {
+                setSpan(
+                    android.text.style.StyleSpan(
+                        android.graphics.Typeface.BOLD,
+                    ),
+                    0, nameEnd,
+                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                )
+                setSpan(
+                    android.text.style.RelativeSizeSpan(1.15f),
+                    0, nameEnd,
+                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                )
+            }
             // Bar shows cleanliness (full = clean);
             // unknown: empty neutral bar, never green.
             riskBar.progress = info?.cleanlinessPercent ?: 0
@@ -950,7 +1070,13 @@ class ConfigsFragment : Fragment() {
 
         val dialog = AlertDialog.Builder(ctx)
             .setTitle(R.string.config_detail)
-            .setView(container)
+            // Scrollable: on a short/landscape screen the
+            // fixed column clipped the note + bar.
+            .setView(
+                android.widget.ScrollView(ctx).apply {
+                    addView(container)
+                },
+            )
             .setPositiveButton(R.string.config_connect) { _, _ ->
                 if (isIrExit()) {
                     Toast.makeText(
@@ -1220,6 +1346,7 @@ class ConfigsFragment : Fragment() {
         data class Header(val title: String, val count: Int) : ConfigRow()
         data class Item(val checked: CheckedConfig) : ConfigRow()
         data class Footer(val expanded: Boolean) : ConfigRow()
+        data class Empty(val textRes: Int) : ConfigRow()
     }
 
     private inner class ConfigAdapter(
@@ -1255,6 +1382,8 @@ class ConfigsFragment : Fragment() {
                                         new.checked.config.dedupeKey
                                 old is ConfigRow.Footer &&
                                     new is ConfigRow.Footer -> true
+                                old is ConfigRow.Empty &&
+                                    new is ConfigRow.Empty -> true
                                 else -> false
                             }
                         }
@@ -1286,6 +1415,7 @@ class ConfigsFragment : Fragment() {
                 is ConfigRow.Header -> 0
                 is ConfigRow.Item -> 1
                 is ConfigRow.Footer -> 2
+                is ConfigRow.Empty -> 3
             }
 
         override fun onCreateViewHolder(
@@ -1295,6 +1425,7 @@ class ConfigsFragment : Fragment() {
             val layoutRes = when (viewType) {
                 0 -> R.layout.item_country_header
                 2 -> R.layout.item_configs_footer
+                3 -> R.layout.item_configs_empty
                 else -> R.layout.item_config
             }
             val view = inflater.inflate(layoutRes, parent, false)
@@ -1317,6 +1448,10 @@ class ConfigsFragment : Fragment() {
                 }
                 is ConfigRow.Item -> bindItem(holder.itemView, row.checked)
                 is ConfigRow.Footer -> bindFooter(holder, row)
+                is ConfigRow.Empty -> holder.itemView
+                    .findViewById<TextView>(
+                        R.id.configs_empty_text,
+                    ).setText(row.textRes)
             }
         }
 
@@ -1392,8 +1527,20 @@ class ConfigsFragment : Fragment() {
             // from the cached IpInfo only — rendering a
             // row never touches the network. Type badge
             // lives in the detail sheet.
-            riskView.contentDescription =
-                ctx.getString(R.string.ip_risk_note)
+            riskView.contentDescription = if (info != null) {
+                val cleanliness = info.cleanlinessPercent
+                if (cleanliness != null) {
+                    ctx.getString(
+                        R.string.ip_cleanliness_detail,
+                        cleanliness, riskLabel(ctx, info),
+                        info.riskScore,
+                    )
+                } else {
+                    ctx.getString(R.string.ip_cleanliness_unknown)
+                }
+            } else {
+                ctx.getString(R.string.ip_cleanliness_unknown)
+            }
             if (info != null) {
                 val cleanliness = info.cleanlinessPercent
                 riskView.text = if (cleanliness != null) {
@@ -1433,6 +1580,11 @@ class ConfigsFragment : Fragment() {
                         ContextCompat.getColor(
                             ctx,
                             when {
+                                // IR exit cannot connect:
+                                // never paint its ping green.
+                                item.groupCountryCode.equals(
+                                    "IR", ignoreCase = true,
+                                ) -> R.color.ww_text_dim
                                 item.freshRealDelayMs() == null ->
                                     R.color.ww_text_dim
                                 item.realDelayMs < 400 ->
@@ -1581,8 +1733,12 @@ class ConfigsFragment : Fragment() {
                 if (pos > firstPos &&
                     configAdapter.isHeader(pos)
                 ) {
-                    if (child.top < headerHeight) {
-                        translateY = child.top - headerHeight
+                    // +6dp: the in-flow bar sits below its
+                    // top margin; without it the pinned bar
+                    // overlapped the arriving bar by 6dp.
+                    val barTop = child.top + 6f * density
+                    if (barTop < headerHeight) {
+                        translateY = barTop - headerHeight
                     }
                     break
                 }

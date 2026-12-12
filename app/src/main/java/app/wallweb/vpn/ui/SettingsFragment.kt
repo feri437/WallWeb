@@ -301,7 +301,8 @@ class SettingsFragment : Fragment() {
         // before and does not double-toggle (child consumes it).
         for (id in listOf(
             R.id.smart_routing_switch, R.id.kill_switch_switch,
-            R.id.byedpi_switch, R.id.ask_after_test_switch,
+            R.id.presence_switch, R.id.byedpi_switch,
+            R.id.ask_after_test_switch,
             R.id.smart_auto_switch_switch, R.id.smart_network_switch,
             R.id.battery_aware_switch,
         )) {
@@ -453,7 +454,7 @@ class SettingsFragment : Fragment() {
             AlertDialog.Builder(requireContext())
                 .setTitle(R.string.settings_clear_memory)
                 .setMessage(R.string.settings_clear_memory_confirm)
-                .setPositiveButton(R.string.settings_clear_memory) { _, _ ->
+                .setPositiveButton(R.string.error_log_clear) { _, _ ->
                     Prefs.clearConnectionMemory()
                     renderMemory()
                     Toast.makeText(
@@ -507,7 +508,10 @@ class SettingsFragment : Fragment() {
                 val row = TextView(requireContext()).apply {
                     text = label
                     textSize = 14f
-                    maxLines = 2
+                    // Name + purpose + ping + age: 2 lines
+                    // ellipsised the ping away at 320dp / FA.
+                    maxLines = 3
+                    setLineSpacing(0f, 1.15f)
                     ellipsize = android.text.TextUtils.TruncateAt.END
                     minHeight = (52 * resources.displayMetrics.density).toInt()
                     gravity = android.view.Gravity.CENTER_VERTICAL
@@ -549,7 +553,8 @@ class SettingsFragment : Fragment() {
                     isClickable = true
                     isFocusable = true
                     isSelected = selected
-                    contentDescription = label
+                    contentDescription =
+                        if (selected) "✓ $label" else label
                     setOnClickListener {
                         Prefs.dnsServiceId = id
                         renderDnsList()
@@ -716,8 +721,16 @@ class SettingsFragment : Fragment() {
                 text = log
                 textSize = 12f
                 setTextIsSelectable(true)
+                setTextColor(
+                    ContextCompat.getColor(ctx, R.color.ww_text),
+                )
+                setLineSpacing(0f, 1.2f)
+                // Log lines are LTR technical text; in FA
+                // (RTL) they bidi-scrambled without this.
+                textDirection = View.TEXT_DIRECTION_LTR
+                textAlignment = View.TEXT_ALIGNMENT_TEXT_START
                 val pad = (16 * resources.displayMetrics.density).toInt()
-                setPadding(pad, pad, pad, pad)
+                setPaddingRelative(pad, pad, pad, pad)
             }
             val scroll = android.widget.ScrollView(ctx).apply { addView(textView) }
             AlertDialog.Builder(ctx)

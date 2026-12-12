@@ -38,7 +38,7 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:ellipsize="end"
-                android:maxLines="1"
+                android:maxLines="2"
                 android:text="@string/settings_diagnostics"
                 android:textSize="22sp" />
         </LinearLayout>
@@ -89,7 +89,9 @@
                 style="@style/TextAppearance.WallWeb.Caption"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:lineSpacingMultiplier="1.2"
+                android:lineSpacingMultiplier="1.25"
+                android:textAlignment="textStart"
+                android:textDirection="ltr"
                 android:textIsSelectable="true" />
         </LinearLayout>
 
@@ -106,6 +108,8 @@
                 android:layout_height="wrap_content"
                 android:layout_marginEnd="8dp"
                 android:layout_weight="1"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
                 android:text="@string/diag_copy_report" />
 
             <Button
@@ -114,6 +118,8 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
                 android:text="@string/diag_share_report" />
         </LinearLayout>
 

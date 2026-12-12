@@ -201,6 +201,7 @@
         <item name="android:textSize">15sp</item>
         <item name="android:textAllCaps">false</item>
         <item name="android:maxLines">2</item>
+        <item name="android:ellipsize">end</item>
         <item name="cornerRadius">12dp</item>
         <item name="android:textColor">@color/btn_dialog_text</item>
         <item name="rippleColor">@color/ww_ripple</item>
@@ -307,7 +308,9 @@
 
     <!-- AppCompat AlertDialog (what the code builds today). -->
     <style name="ThemeOverlay.WallWeb.Dialog" parent="ThemeOverlay.AppCompat.Dialog.Alert">
+        <item name="android:fontFamily">@font/vazirmatn</item>
         <item name="android:windowBackground">@drawable/bg_dialog</item>
+        <item name="android:textColorHighlight">@color/ww_ripple</item>
         <item name="android:textColorPrimary">@color/ww_text</item>
         <item name="android:textColorSecondary">@color/ww_text_dim</item>
         <item name="colorAccent">@color/ww_orange</item>
@@ -318,6 +321,7 @@
 
     <!-- MaterialAlertDialog, if/when code migrates to it. -->
     <style name="ThemeOverlay.WallWeb.MaterialDialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="android:fontFamily">@font/vazirmatn</item>
         <item name="colorSurfaceContainerHigh">@color/ww_surface</item>
         <item name="shapeAppearanceLargeComponent">@style/ShapeAppearance.WallWeb.Dialog</item>
         <item name="buttonBarPositiveButtonStyle">@style/Widget.WallWeb.Button.Dialog.Positive</item>
@@ -331,6 +335,10 @@
     </style>
 
     <style name="ThemeOverlay.WallWeb.BottomSheet" parent="ThemeOverlay.Material3.BottomSheetDialog">
+        <item name="android:fontFamily">@font/vazirmatn</item>
+        <!-- Country-picker search: keyboard resizes the
+             sheet instead of covering the field/rows. -->
+        <item name="android:windowSoftInputMode">adjustResize</item>
         <item name="bottomSheetStyle">@style/Widget.WallWeb.BottomSheet</item>
     </style>
 

@@ -132,6 +132,9 @@ class HomeFragment : Fragment() {
             R.id.probe_results_button,
         )
         val globe = view.findViewById<GlobeView>(R.id.home_globe)
+        // Tint is set per state below; mutate so it cannot leak
+        // into a recreated view through the shared drawable state.
+        statusDot.background = statusDot.background?.mutate()
 
         fun probeRow(result: RouteProbeUi, clickable: Boolean): View {
             val ctx = requireContext()
@@ -142,7 +145,7 @@ class HomeFragment : Fragment() {
                 val pad = (8 * resources.displayMetrics.density).toInt()
                 setPadding(pad, pad, pad, pad)
                 if (result.winner) setBackgroundResource(R.drawable.bg_card_selected)
-                alpha = if (result.success) 1f else 0.68f
+                alpha = if (result.success) 1f else 0.8f
             }
             val texts = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
@@ -217,6 +220,7 @@ class HomeFragment : Fragment() {
                     gravity = android.view.Gravity.END
                 }
                 pingCol.addView(TextView(ctx).apply {
+                    maxLines = 1
                     text = shownPing?.let {
                         getString(R.string.ping_real_ms, it.toInt())
                     } ?: "—"
@@ -235,6 +239,8 @@ class HomeFragment : Fragment() {
                     )
                 })
                 pingCol.addView(TextView(ctx).apply {
+                    maxLines = 2
+                    ellipsize = android.text.TextUtils.TruncateAt.END
                     text = if (live) {
                         getString(R.string.probe_ping_live)
                     } else {
@@ -297,6 +303,13 @@ class HomeFragment : Fragment() {
             val maxRowsH = minOf(
                 (resources.displayMetrics.heightPixels * 0.55).toInt(),
                 (results.size * 72 * resources.displayMetrics.density).toInt(),
+                // Landscape: title + note + close must stay
+                // on-screen, rows scroll in what is left.
+                (resources.displayMetrics.heightPixels -
+                    230 * resources.displayMetrics.density).toInt()
+                    .coerceAtLeast(
+                        (120 * resources.displayMetrics.density).toInt(),
+                    ),
             )
             content.addView(
                 android.widget.ScrollView(ctx).apply {
@@ -394,6 +407,12 @@ class HomeFragment : Fragment() {
                     val maxRowsH = minOf(
                         (resources.displayMetrics.heightPixels * 0.55).toInt(),
                         (results.size * 72 * resources.displayMetrics.density).toInt(),
+                        (resources.displayMetrics.heightPixels -
+                            230 * resources.displayMetrics.density).toInt()
+                            .coerceAtLeast(
+                                (120 * resources.displayMetrics.density)
+                                    .toInt(),
+                            ),
                     )
                     content.addView(
                         android.widget.ScrollView(ctx).apply {
@@ -726,19 +745,101 @@ class HomeFragment : Fragment() {
         // Anonymous online count: heartbeat only while home is
         // visible, every 30 s; silent/hidden on any failure.
         val onlineText = view.findViewById<TextView>(R.id.online_text)
+        // One-page fit on short screens (visual audit): the fixed
+        // rows alone exceed a short portrait height once optional
+        // rows (notice/probe/error/suggestion) appear, which used
+        // to cut the bottom cards off-screen (globe weight cannot
+        // go below zero). Shrink the connect cluster first, then
+        // drop the tagline/protocol caption and the reserved
+        // session/ping-label lines. Landscape has its own layout;
+        // only a very short/large-font landscape shrinks further.
+        var sessionReserve = true
+        var homeSizeTier = -1
+        fun applyHomeSize() {
+            if (view.width == 0 || view.height == 0) return
+            val density = resources.displayMetrics.density
+            val heightDp = view.height / density
+            val widthDp = view.width / density
+            val fontScale = resources.configuration.fontScale
+            val effective = heightDp -
+                ((fontScale - 1f) * 220f).coerceAtLeast(0f)
+            val landscape = widthDp > heightDp
+            val tier = when {
+                landscape && effective < 250f -> 3
+                landscape -> 2
+                effective >= 620f -> 0
+                effective >= 540f -> 1
+                else -> 4
+            }
+            if (tier == homeSizeTier) return
+            homeSizeTier = tier
+            val (frameDp, buttonDp, ringDp, progressDp) = when (tier) {
+                0 -> listOf(176, 148, 168, 160)
+                1 -> listOf(152, 128, 144, 136)
+                2 -> listOf(104, 92, 96, 92)
+                3 -> listOf(92, 84, 88, 84)
+                else -> listOf(128, 108, 120, 112)
+            }
+            fun resize(id: Int, sizeDp: Int) {
+                val child = view.findViewById<View>(id)
+                child.layoutParams = child.layoutParams.apply {
+                    width = (sizeDp * density).toInt()
+                    height = (sizeDp * density).toInt()
+                }
+            }
+            val frame = view.findViewById<View>(R.id.connect_frame)
+            frame.layoutParams = frame.layoutParams.apply {
+                height = (frameDp * density).toInt()
+            }
+            resize(R.id.connect_button, buttonDp)
+            resize(R.id.connect_ring, ringDp)
+            resize(R.id.connect_progress, progressDp)
+            (progress as? com.google.android.material.progressindicator
+                .CircularProgressIndicator)?.indicatorSize =
+                (progressDp * density).toInt()
+            if (!landscape) {
+                val compact = tier == 4
+                view.findViewById<View>(R.id.home_tagline).visibility =
+                    if (compact) View.GONE else View.VISIBLE
+                view.findViewById<View>(R.id.location_caption)
+                    .visibility =
+                    if (compact) View.GONE else View.VISIBLE
+                view.findViewById<TextView>(R.id.home_title)
+                    .textSize = if (compact) 22f else 26f
+                statPingLabel.minLines = if (compact) 1 else 2
+                sessionReserve = !compact
+                if (compact &&
+                    statSession.visibility == View.INVISIBLE
+                ) {
+                    statSession.visibility = View.GONE
+                }
+                val pad = ((if (compact) 6 else 10) * density).toInt()
+                view.setPadding(
+                    view.paddingLeft, pad, view.paddingRight, pad,
+                )
+            }
+        }
+        view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            applyHomeSize()
+        }
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                var onlineMisses = 0
                 while (true) {
                     val online = kotlinx.coroutines.withContext(
                         kotlinx.coroutines.Dispatchers.IO,
                     ) { Presence.heartbeat() }
                     // INVISIBLE (not GONE): reserve the row
                     // height so the globe never resizes on flap.
+                    // One failed heartbeat must not blink the
+                    // count off: hide only after 3 misses (90 s,
+                    // matching the server-side presence window).
                     if (online != null && online > 0) {
+                        onlineMisses = 0
                         onlineText.visibility = View.VISIBLE
                         onlineText.text =
                             getString(R.string.online_count, online)
-                    } else {
+                    } else if (++onlineMisses >= 3) {
                         onlineText.visibility = View.INVISIBLE
                     }
                     kotlinx.coroutines.delay(Presence.HEARTBEAT_MS)
@@ -782,7 +883,9 @@ class HomeFragment : Fragment() {
                         } else {
                             null
                         }
-                        globe.contentDescription = exit
+                        globe.contentDescription = exit?.let {
+                            getString(R.string.home_globe_exit, it)
+                        }
                         statPing.text = info.pingMs?.let {
                             getString(R.string.ping_ms, it.toInt())
                         } ?: "—"
@@ -844,7 +947,14 @@ class HomeFragment : Fragment() {
                                 formatBytes(info.bytesUp),
                             )
                         } else {
-                            statSession.visibility = View.GONE
+                            // Reserved (INVISIBLE) on normal
+                            // heights so connecting does not grow
+                            // the stats card and jump the globe.
+                            statSession.visibility = if (sessionReserve) {
+                                View.INVISIBLE
+                            } else {
+                                View.GONE
+                            }
                         }
                         if (info.noticeRes != null) {
                             noticeText.text = if (info.noticeArgRes != null) {

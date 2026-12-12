@@ -87,9 +87,12 @@ class GlobeView @JvmOverloads constructor(
         val w = width.toFloat(); val h = height.toFloat()
         if (w <= 0 || h <= 0) return
         val cx = w / 2f; val cy = h / 2f
-        // Orbit rings extend past the sphere; keep them on-canvas
-        // in the compact one-page home (height is the budget).
-        val r = min(w, h) * 0.42f
+        // Orbit rings extend past the sphere: the rotated outer
+        // ellipse reaches 1.373r horizontally and the atmosphere
+        // 1.18r vertically, so cap r by both sides or the rings
+        // clip at the view edges when width limits (visual audit).
+        val r = min(w * 0.36f, h * 0.42f)
+        val dp = resources.displayMetrics.density
         val orange = ContextCompat.getColor(context, R.color.ww_orange)
         val (lon0, lat0) = centre()
 
@@ -102,7 +105,7 @@ class GlobeView @JvmOverloads constructor(
                 paint.color = Color.argb(rnd.nextInt(50, 170), 255, 255, 255)
                 canvas.drawCircle(
                     rnd.nextFloat() * w, rnd.nextFloat() * h,
-                    rnd.nextFloat() * 1.6f + 0.4f, paint,
+                    (rnd.nextFloat() * 0.9f + 0.3f) * dp, paint,
                 )
             }
         }
@@ -141,7 +144,7 @@ class GlobeView @JvmOverloads constructor(
 
         // Lat/long graticule (under the land).
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 1f
+        paint.strokeWidth = 0.7f * dp
         paint.color = Color.argb(if (night) 46 else 70, 255, 255, 255)
         for (lat in -60..60 step 30) {
             drawGeoLine(canvas, cx, cy, r, lon0, lat0) { t ->
@@ -168,7 +171,7 @@ class GlobeView @JvmOverloads constructor(
             paint.color = if (night) land.nightColor else land.dayColor
             canvas.drawPath(path, paint)
             paint.style = Paint.Style.STROKE
-            paint.strokeWidth = (r * 0.008f).coerceAtLeast(1f)
+            paint.strokeWidth = (r * 0.008f).coerceAtLeast(0.8f * dp)
             paint.color = if (night) 0xFF2C4A34.toInt() else 0xFF3E6B45.toInt()
             paint.alpha = 170
             canvas.drawPath(path, paint)
@@ -189,7 +192,12 @@ class GlobeView @JvmOverloads constructor(
         canvas.drawCircle(cx, cy, r, paint)
         paint.shader = null
 
-        // Route arc Iran -> exit + pins (connected only).
+        canvas.restore()
+
+        // Route arc Iran -> exit + pins (connected only), drawn
+        // OUTSIDE the sphere clip: the arc lifts 10% off the
+        // surface and exit pins sit near the limb for far exits
+        // (US, NZ), so clipping cut the arc ends and half the pin.
         val exit = CountryCentroids.of(exitCountry)
         if (exit != null && exitCountry != "IR") {
             drawArc(canvas, cx, cy, r, lon0, lat0, exit, orange)
@@ -203,11 +211,10 @@ class GlobeView @JvmOverloads constructor(
             drawPin(canvas, cx, cy, r, lon0, lat0, exit, orange,
                 home = false, big = true)
         }
-        canvas.restore()
 
         // Rim light + front orbit arc + glowing nodes.
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 2f
+        paint.strokeWidth = 1.2f * dp
         paint.color = orange; paint.alpha = 150
         canvas.drawCircle(cx, cy, r, paint)
         paint.alpha = 255
@@ -219,7 +226,7 @@ class GlobeView @JvmOverloads constructor(
             canvas.drawCircle(
                 cx + (cos(a) * r * 1.39f).toFloat(),
                 cy + (sin(a) * r * 0.48f).toFloat() - (cos(a) * r * 0.17f).toFloat(),
-                3.5f, paint,
+                2f * dp, paint,
             )
         }
     }
@@ -325,10 +332,10 @@ class GlobeView @JvmOverloads constructor(
         paint.strokeCap = Paint.Cap.ROUND
         // Glow pass, then bright dashed core.
         paint.pathEffect = null
-        paint.strokeWidth = (r * 0.045f).coerceAtLeast(3f)
+        paint.strokeWidth = (r * 0.045f).coerceAtLeast(2f * resources.displayMetrics.density)
         paint.color = color; paint.alpha = 70
         canvas.drawPath(path, paint)
-        paint.strokeWidth = (r * 0.018f).coerceAtLeast(1.8f)
+        paint.strokeWidth = (r * 0.018f).coerceAtLeast(1.2f * resources.displayMetrics.density)
         paint.alpha = 255
         paint.pathEffect = DashPathEffect(
             floatArrayOf(r * 0.07f, r * 0.045f), 0f,
@@ -361,17 +368,17 @@ class GlobeView @JvmOverloads constructor(
             canvas.drawCircle(px, py, r * 0.22f, paint)
             paint.shader = null
             paint.style = Paint.Style.STROKE
-            paint.strokeWidth = (r * 0.016f).coerceAtLeast(1.6f)
+            paint.strokeWidth = (r * 0.016f).coerceAtLeast(1.1f * resources.displayMetrics.density)
             paint.color = color
-            canvas.drawCircle(px, py, r * 0.075f, paint)
+            canvas.drawCircle(px, py, (r * 0.075f).coerceAtLeast(4f * resources.displayMetrics.density), paint)
             paint.style = Paint.Style.FILL
-            canvas.drawCircle(px, py, r * 0.038f, paint)
+            canvas.drawCircle(px, py, (r * 0.038f).coerceAtLeast(2.2f * resources.displayMetrics.density), paint)
             paint.color = Color.WHITE
             canvas.drawCircle(px, py, r * 0.016f, paint)
         } else {
             // Home (Iran) dot: small, white core with orange ring.
             paint.color = color
-            canvas.drawCircle(px, py, r * 0.030f, paint)
+            canvas.drawCircle(px, py, (r * 0.030f).coerceAtLeast(2f * resources.displayMetrics.density), paint)
             paint.color = Color.WHITE
             canvas.drawCircle(px, py, r * 0.014f, paint)
         }
@@ -383,7 +390,7 @@ class GlobeView @JvmOverloads constructor(
         angle: Float, color: Int, alpha: Int, frontOnly: Boolean = false,
     ) {
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 2.2f
+        paint.strokeWidth = 1.3f * resources.displayMetrics.density
         paint.color = color; paint.alpha = alpha
         canvas.save()
         canvas.rotate(angle, cx, cy)
@@ -590,7 +597,7 @@ class OrbitRingView @JvmOverloads constructor(
         rings.forEachIndexed { idx, (fx, fy, angle) ->
             val rx = base * fx; val ry = base * fy
             paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 2.4f
+            paint.strokeWidth = 1.4f * resources.displayMetrics.density
             paint.color = color
             paint.alpha = if (mode == MODE_IDLE) 90 else 190
             canvas.save()
@@ -605,9 +612,10 @@ class OrbitRingView @JvmOverloads constructor(
             val y = cy + (lx * sin(rad) + ly * cos(rad)).toFloat()
             paint.style = Paint.Style.FILL
             paint.alpha = 255
-            canvas.drawCircle(x, y, 5f, paint)
+            val dp = resources.displayMetrics.density
+            canvas.drawCircle(x, y, 2.8f * dp, paint)
             paint.alpha = 70
-            canvas.drawCircle(x, y, 11f, paint)
+            canvas.drawCircle(x, y, 6f * dp, paint)
             paint.alpha = 255
         }
     }

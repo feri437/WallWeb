@@ -230,6 +230,9 @@ class DiagnosticsFragment : Fragment() {
         val title = TextView(ctx).apply {
             text = getString(step.titleRes)
             textSize = 15f
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            tag = "title"
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setTextColor(ContextCompat.getColor(ctx, R.color.ww_text))
             layoutParams = LinearLayout.LayoutParams(
@@ -238,6 +241,7 @@ class DiagnosticsFragment : Fragment() {
         }
         val detail = TextView(ctx).apply {
             textSize = 13f
+            setLineSpacing(0f, 1.15f)
             setTextColor(ContextCompat.getColor(ctx, R.color.ww_text_dim))
             tag = "detail"
         }
@@ -258,12 +262,21 @@ class DiagnosticsFragment : Fragment() {
 
         val tech = TextView(ctx).apply {
             textSize = 12f
+            setLineSpacing(0f, 1.2f)
+            // IPs / URLs / stage names are LTR; keep them
+            // readable inside the FA (RTL) screen.
+            textDirection = View.TEXT_DIRECTION_LTR
+            textAlignment = View.TEXT_ALIGNMENT_TEXT_START
             setTextIsSelectable(true)
             setTextColor(ContextCompat.getColor(ctx, R.color.ww_text_dim))
             visibility = View.GONE
             tag = "tech"
             val top = (8 * density).toInt()
             setPadding(0, top, 0, 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { marginStart = (34 * density).toInt() }
         }
         row.addView(tech)
         row.isFocusable = true
@@ -320,5 +333,11 @@ class DiagnosticsFragment : Fragment() {
             }
         }
         tech.text = step.techDetail
+        // One TalkBack target per step, status included.
+        val title = row.findViewWithTag<TextView>("title")
+        row.contentDescription = listOf(
+            title?.text, detail.text,
+        ).filter { !it.isNullOrBlank() }
+            .joinToString(" — ")
     }
 }

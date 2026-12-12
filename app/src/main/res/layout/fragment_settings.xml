@@ -54,7 +54,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:ellipsize="end"
-                    android:maxLines="1"
+                    android:maxLines="2"
                     android:text="@string/nav_settings"
                     android:textSize="22sp" />
 
@@ -499,8 +499,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="12dp"
-                    android:contentDescription="@string/settings_byedpi"
-                    android:minHeight="0dp" />
+                    android:contentDescription="@string/settings_byedpi" />
             </LinearLayout>
         </LinearLayout>
         <LinearLayout
@@ -576,8 +575,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="12dp"
-                    android:contentDescription="@string/settings_smart_routing"
-                    android:minHeight="0dp" />
+                    android:contentDescription="@string/settings_smart_routing" />
             </LinearLayout>
             <View
                 android:layout_width="match_parent"
@@ -622,8 +620,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="12dp"
-                    android:contentDescription="@string/settings_kill_switch"
-                    android:minHeight="0dp" />
+                    android:contentDescription="@string/settings_kill_switch" />
             </LinearLayout>
             <View
                 android:layout_width="match_parent"
@@ -665,8 +662,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="12dp"
-                    android:contentDescription="@string/settings_presence"
-                    android:minHeight="0dp" />
+                    android:contentDescription="@string/settings_presence" />
             </LinearLayout>
             <View
                 android:layout_width="match_parent"
@@ -810,8 +806,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="12dp"
-                    android:contentDescription="@string/settings_ask_after_test"
-                    android:minHeight="0dp" />
+                    android:contentDescription="@string/settings_ask_after_test" />
             </LinearLayout>
             <View
                 android:layout_width="match_parent"
@@ -849,8 +844,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="12dp"
-                    android:contentDescription="@string/settings_smart_auto_switch"
-                    android:minHeight="0dp" />
+                    android:contentDescription="@string/settings_smart_auto_switch" />
             </LinearLayout>
             <View
                 android:layout_width="match_parent"
@@ -888,8 +882,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="12dp"
-                    android:contentDescription="@string/settings_smart_network"
-                    android:minHeight="0dp" />
+                    android:contentDescription="@string/settings_smart_network" />
             </LinearLayout>
             <View
                 android:layout_width="match_parent"
@@ -927,8 +920,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="12dp"
-                    android:contentDescription="@string/settings_battery_aware"
-                    android:minHeight="0dp" />
+                    android:contentDescription="@string/settings_battery_aware" />
             </LinearLayout>
             <View
                 android:layout_width="match_parent"
@@ -961,7 +953,6 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:minHeight="@dimen/ww_touch_min"
                 android:text="@string/settings_clear_memory"
                 android:textSize="14sp"
                 app:icon="@drawable/ic_settings_trash"
@@ -1022,7 +1013,6 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:minHeight="@dimen/ww_touch_min"
                 android:text="@string/dns_ping_test"
                 android:textSize="14sp"
                 app:icon="@drawable/ic_bolt"
@@ -1045,7 +1035,6 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:minHeight="@dimen/ww_touch_min"
                 android:text="@string/dns_only_enable"
                 android:textSize="14sp"
                 app:icon="@drawable/ic_power"
@@ -1220,7 +1209,6 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:minHeight="@dimen/ww_touch_min"
                 android:text="@string/check_update"
                 android:textSize="14sp"
                 app:icon="@drawable/ic_configs_refresh"
@@ -1232,14 +1220,14 @@
                 android:ellipsize="end"
                 android:maxLines="2"
                 android:layout_marginTop="10dp"
-                android:background="@drawable/bg_status_pill"
+                android:background="@drawable/bg_settings_inset"
                 android:gravity="center"
-                android:minHeight="36dp"
+                android:minHeight="44dp"
                 android:paddingStart="12dp"
                 android:paddingEnd="12dp"
                 android:paddingTop="7dp"
                 android:paddingBottom="7dp"
-                android:textColor="@color/ww_text_dim"
+                android:textColor="@color/ww_text"
                 android:textSize="13sp"
                 android:visibility="gone" />
             <View

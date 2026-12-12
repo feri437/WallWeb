@@ -24,6 +24,7 @@ import app.wallweb.vpn.R
 import app.wallweb.vpn.VpnLocation
 import app.wallweb.vpn.VpnState
 import app.wallweb.vpn.configs.ConfigCatalog
+import app.wallweb.vpn.dns.DnsServices
 import app.wallweb.vpn.tor.TorEngine
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import app.wallweb.vpn.vpngate.VpnGateCountry
@@ -88,6 +89,20 @@ class LocationsFragment : Fragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        // Wide/landscape: cap the column at 640dp centered
+        // instead of stretching cards edge to edge.
+        val widthDp = view.resources.configuration.screenWidthDp
+        if (widthDp > 640) {
+            val density = view.resources.displayMetrics.density
+            val pad = ((widthDp - 640) / 2 + 12) * density
+            val content = view.findViewById<View>(
+                R.id.protocols_content,
+            )
+            content?.setPadding(
+                pad.toInt(), content.paddingTop,
+                pad.toInt(), content.paddingBottom,
+            )
+        }
         val list = view.findViewById<RecyclerView>(R.id.locations_list)
         list.layoutManager = LinearLayoutManager(view.context)
         list.adapter = LocationAdapter(
@@ -459,6 +474,7 @@ class LocationsFragment : Fragment() {
             textSize = 14f
             minHeight = dp(ctx, 48)
             setBackgroundResource(R.drawable.bg_configs_search)
+            compoundDrawablePadding = dp(ctx, 8)
             setPadding(dp(ctx, 14), 0, dp(ctx, 14), 0)
             setTextColor(
                 ContextCompat.getColor(ctx, R.color.ww_text),
@@ -470,6 +486,44 @@ class LocationsFragment : Fragment() {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(ctx, 10) }
+        }
+        fun paintSearchClear() {
+            search.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                R.drawable.ic_configs_search, 0,
+                if (search.text.isNullOrEmpty()) {
+                    0
+                } else {
+                    R.drawable.ic_configs_clear
+                },
+                0,
+            )
+        }
+        paintSearchClear()
+        search.setOnTouchListener { v, event ->
+            val density = ctx.resources.displayMetrics.density
+            val rtl = v.layoutDirection ==
+                View.LAYOUT_DIRECTION_RTL
+            val inClearZone = if (rtl) {
+                event.x <= 48 * density
+            } else {
+                event.x >= v.width - 48 * density
+            }
+            if (event.action ==
+                android.view.MotionEvent.ACTION_UP &&
+                inClearZone && !search.text.isNullOrEmpty()
+            ) {
+                search.setText("")
+                true
+            } else {
+                false
+            }
+        }
+        search.setOnEditorActionListener { v, _, _ ->
+            val imm = v.context.getSystemService(
+                android.view.inputmethod.InputMethodManager::class.java,
+            )
+            imm?.hideSoftInputFromWindow(v.windowToken, 0)
+            true
         }
         content.addView(search)
         val rowsContainer = LinearLayout(ctx).apply {
@@ -503,7 +557,14 @@ class LocationsFragment : Fragment() {
             }
         }
         content.addView(refresh)
-        sheet.setContentView(content)
+        // Whole sheet scrolls on short/landscape screens:
+        // header+status+search+list+refresh overflowed a
+        // 320dp-high landscape phone and clipped Refresh.
+        sheet.setContentView(
+            androidx.core.widget.NestedScrollView(ctx).apply {
+                addView(content)
+            },
+        )
 
         fun selectedCountry(): String? =
             if (chain) Prefs.chainCountry else Prefs.configCountry
@@ -828,6 +889,7 @@ class LocationsFragment : Fragment() {
                 override fun afterTextChanged(
                     s: android.text.Editable?,
                 ) {
+                    paintSearchClear()
                     val q = s?.toString()?.trim()
                         ?.lowercase().orEmpty()
                     for ((key, rowView) in rowViews) {
@@ -933,6 +995,8 @@ class LocationsFragment : Fragment() {
             container.addView(TextView(ctx).apply {
                 setText(R.string.vpnbook_wg_desc)
                 textSize = 13f
+                setLineSpacing(0f, 1.15f)
+                setPadding(0, dp(ctx, 4), 0, dp(ctx, 10))
                 setTextColor(
                     ContextCompat.getColor(
                         ctx, R.color.ww_text_dim,
@@ -1523,6 +1587,12 @@ class LocationsFragment : Fragment() {
                 else R.drawable.bg_card_clickable
             )
             holder.name.setText(location.nameRes)
+            // Selection is check + stroke + bold, never
+            // color alone (the card comment promised bold).
+            holder.name.setTypeface(
+                null,
+                if (selected) Typeface.BOLD else Typeface.NORMAL,
+            )
             // Non-arm64 honesty (core audit P1): Chain/
             // Config/Tor/WARP cards dim with the
             // core-missing subtitle when their binary did
@@ -1565,6 +1635,16 @@ class LocationsFragment : Fragment() {
                 ).map { it.id }
                 holder.status.text = statusFor(ids)
                 holder.status.visibility = View.VISIBLE
+                // Selected card fill is surface_variant —
+                // the same fill as bg_badge, so the pill
+                // vanished into the card. Surface pill there.
+                holder.status.setBackgroundResource(
+                    if (selected) {
+                        R.drawable.bg_status_pill
+                    } else {
+                        R.drawable.bg_badge
+                    },
+                )
             } else {
                 holder.status.visibility = View.GONE
             }
@@ -1589,6 +1669,14 @@ class LocationsFragment : Fragment() {
                 location.kind == LocationKind.PSIPHON
             ) {
                 holder.badge.setText(R.string.protocols_soon)
+                holder.badge.setBackgroundResource(
+                    R.drawable.bg_configs_count_pill,
+                )
+                holder.badge.setTextColor(
+                    ContextCompat.getColor(
+                        holder.itemView.context, R.color.ww_orange,
+                    ),
+                )
                 holder.badge.visibility = View.VISIBLE
             } else {
                 holder.badge.visibility = View.GONE
@@ -1644,9 +1732,20 @@ class LocationsFragment : Fragment() {
                 else R.drawable.bg_card_clickable
             )
             holder.name.setText(R.string.settings_byedpi)
+            holder.name.setTypeface(
+                null,
+                if (enabled) Typeface.BOLD else Typeface.NORMAL,
+            )
             holder.desc.setText(R.string.settings_byedpi_desc)
             holder.status.text = statusFor(listOf("byedpi"))
             holder.status.visibility = View.VISIBLE
+            holder.status.setBackgroundResource(
+                if (enabled) {
+                    R.drawable.bg_status_pill
+                } else {
+                    R.drawable.bg_badge
+                },
+            )
             holder.check.visibility = View.GONE
             holder.chevron.visibility = View.GONE
             holder.badge.setText(
@@ -1655,6 +1754,25 @@ class LocationsFragment : Fragment() {
                 } else {
                     R.string.protocols_off
                 },
+            )
+            // Off wore the same orange pill as On and read
+            // as enabled; off is the quiet badge.
+            holder.badge.setBackgroundResource(
+                if (enabled) {
+                    R.drawable.bg_configs_count_pill
+                } else {
+                    R.drawable.bg_badge
+                },
+            )
+            holder.badge.setTextColor(
+                ContextCompat.getColor(
+                    holder.itemView.context,
+                    if (enabled) {
+                        R.color.ww_orange
+                    } else {
+                        R.color.ww_text_dim
+                    },
+                ),
             )
             holder.badge.visibility = View.VISIBLE
             holder.name.setTextColor(
@@ -1680,8 +1798,17 @@ class LocationsFragment : Fragment() {
                 R.drawable.bg_card_clickable
             )
             holder.name.setText(R.string.method_dns)
+            holder.name.setTypeface(null, Typeface.NORMAL)
             holder.desc.setText(R.string.dns_only_desc)
-            holder.status.visibility = View.GONE
+            // Real status like every other card (the chosen
+            // DNS service); a missing pill made this card
+            // visibly shorter than its group neighbours.
+            val dnsCtx = holder.itemView.context
+            holder.status.text =
+                DnsServices.byId(Prefs.dnsServiceId)?.name
+                    ?: dnsCtx.getString(R.string.dns_auto)
+            holder.status.setBackgroundResource(R.drawable.bg_badge)
+            holder.status.visibility = View.VISIBLE
             holder.check.visibility = View.GONE
             holder.badge.visibility = View.GONE
             // Tap opens Settings (DNS choice lives there).

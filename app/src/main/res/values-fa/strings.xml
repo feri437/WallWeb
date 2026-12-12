@@ -2,8 +2,9 @@
 <resources>
     <string name="app_name">وال‌وب</string>
     <string name="online_count">آنلاین: %1$d</string>
+    <string name="home_globe_exit">خروجی: %1$s</string>
     <string name="settings_presence">تعداد آنلاین</string>
-    <string name="settings_presence_desc">چند نفر الان تو برنامه‌ان. هر ۳۰ ثانیه یه شناسه هش‌شده، نگه‌داری ۹۰ ثانیه. خاموش = هیچی فرستاده نمی‌شه.</string>
+    <string name="settings_presence_desc">شمارش ناشناس در خانه. شناسه هش‌شده تصادفی هر ۳۰ ثانیه، نگه‌داری ۹۰ ثانیه. خاموش = هیچی فرستاده نمی‌شود.</string>
     <string name="tagline">وی‌پی‌ان رایگان</string>
 
     <string name="nav_home">خانه</string>
@@ -90,7 +91,7 @@
     <string name="dns_purpose_security">امنیتی</string>
     <string name="dns_purpose_encrypted">DNS رمزنگاری‌شده</string>
     <string name="dns_purpose_anon">رمزنگاری‌شده، رزولور IP تو را نمی‌بیند</string>
-    <string name="settings_dns_desc2">بعضی DNSها فقط در حالت فقط-DNS. داخل تونل: Cloudflare.</string>
+    <string name="settings_dns_desc2">بعضی‌ها فقط در حالت فقط-DNS کار می‌کنند. داخل تونل: Cloudflare.</string>
     <string name="dns_auto">خودکار (سریع‌ترین)</string>
     <string name="dns_ping_test">تست پینگ DNS</string>
     <string name="dns_pinging">در حال تست…</string>
@@ -101,7 +102,7 @@
     <string name="notif_dns_connected">DNS وال‌وب روشن است</string>
 
     <string name="vpngate_title">کشورهای VPN Gate</string>
-    <string name="vpngate_volunteer">سرور داوطلبانه — سرعت متغیر</string>
+    <string name="vpngate_volunteer">داوطلبانه (OpenVPN/SSTP/SoftEther) — سرعت متغیر</string>
     <string name="vpngate_servers_count">%1$d سرور</string>
     <string name="vpngate_refresh">به‌روزرسانی</string>
     <string name="vpngate_loading">در حال گرفتن لیست سرورها…</string>
@@ -111,7 +112,7 @@
     <string name="settings_smart_routing">مسیریابی هوشمند</string>
     <string name="settings_smart_routing_desc">سایت ایرانی مستقیم؛ خارجی از تونل.</string>
     <string name="settings_byedpi">حالت سبک ByeDPI</string>
-    <string name="settings_byedpi_desc">فقط مسیر خودکار، اول امتحان می‌شود؛ IP عوض نمی‌شود</string>
+    <string name="settings_byedpi_desc">فقط مسیر خودکار، اول امتحان می‌شود؛ IP عوض نمی‌شود.</string>
     <string name="byedpi_probing">در حال تست استراتژی‌های ByeDPI روی شبکه شما…</string>
 
     <string name="settings_error_log">گزارش خطا</string>
@@ -126,7 +127,7 @@
 
     <string name="settings_diagnostics">عیب‌یابی</string>
     <string name="settings_diagnostics_desc">تست قدم‌به‌قدم اتصال.</string>
-    <string name="diag_intro">شروع را بزن. برای جزئیات روی هر قدم بزن.</string>
+    <string name="diag_intro">شروع کن؛ برای جزئیات روی هر قدم بزن.</string>
     <string name="diag_run">شروع تست‌ها</string>
     <string name="diag_run_again">تست دوباره</string>
     <string name="diag_running">در حال تست…</string>
@@ -222,14 +223,14 @@
     <string name="notice_choice_timeout">روشی انتخاب نشد، سریع‌ترین روش خودکار وصل شد.</string>
 
     <string name="loc_vpngate">کشورهای VPN Gate</string>
-    <string name="loc_vpngate_desc">سرور داوطلبانه خارجی (OpenVPN و SSTP و SoftEther) — گرداننده ناشناس، سایت‌ها را می‌بیند؛ برای کار حساس نه</string>
-    <string name="loc_tor_desc">کند است؛ رله خروجی مقصد را می‌بیند — تماس، بازی و UDP نه</string>
+    <string name="loc_vpngate_desc">سرور داوطلبانه — گرداننده سایت‌ها را می‌بیند؛ برای کار حساس نه</string>
+    <string name="loc_tor_desc">کند؛ رله خروجی مقصد را می‌بیند — تماس/بازی/UDP نه</string>
     <string name="loc_psiphon_desc">هنوز فعال نیست</string>
     <string name="tile_connected">متصل</string>
     <string name="tile_connecting">در حال اتصال…</string>
     <string name="tile_disconnected">برای اتصال بزن</string>
     <string name="settings_always_on">VPN همیشه‌روشن</string>
-    <string name="settings_always_on_desc">در تنظیمات VPN اندروید: Always-on و مسدود کردن بدون VPN را روشن کن. اگر اتصال دوباره نشد، گوشی آفلاین می‌ماند.</string>
+    <string name="settings_always_on_desc">تنظیمات VPN اندروید: Always-on و مسدود کردن بدون VPN. اگر اتصال دوباره نشد، گوشی آفلاین می‌ماند.</string>
     <string name="settings_always_on_button">باز کردن تنظیمات VPN</string>
     <string name="method_sstp">SSTP — سرور داوطلبانه</string>
     <string name="method_softether">SoftEther — سرور داوطلبانه</string>
@@ -293,7 +294,7 @@
     <string name="config_connect">اتصال</string>
     <string name="config_ir_no_connect">خروجی ایران — بدون اتصال</string>
     <string name="config_detail">جزئیات IP</string>
-    <string name="config_real_delay">تست تأخیر واقعی</string>
+    <string name="config_real_delay">تأخیر واقعی</string>
     <string name="config_real_delay_running">در حال تست…</string>
     <string name="config_real_delay_result">تأخیر واقعی: %1$d میلی‌ثانیه</string>
     <string name="config_real_delay_failed">ناموفق — این کانفیگ ترافیک رد نمی‌کند.</string>
@@ -302,11 +303,11 @@
     <string name="ip_type_residential">خانگی</string>
     <string name="ip_type_mobile">موبایل</string>
     <string name="ip_type_unknown">نوع نامعلوم</string>
-    <string name="ip_risk_low">کم‌ریسک (تمیز)</string>
+    <string name="ip_risk_low">کم‌ریسک</string>
     <string name="ip_risk_medium">ریسک متوسط</string>
     <string name="ip_risk_high">پرریسک</string>
     <string name="ip_risk_score">امتیاز ریسک</string>
-    <string name="ip_cleanliness_row">%1$d٪ تمیز • %2$s</string>
+    <string name="ip_cleanliness_row">%1$d٪ • %2$s</string>
     <string name="ip_cleanliness_detail">تمیزی: %1$d٪ • %2$s (ریسک %3$d)</string>
     <string name="ip_cleanliness_unknown">تمیزی: ؟</string>
     <string name="ip_location">موقعیت</string>
@@ -359,20 +360,20 @@
     <string name="loc_group_foreign">خروجی خارجی</string>
     <string name="loc_group_light">سبک — IP عوض نمی‌شود</string>
     <string name="method_status_not_tested">هنوز روی این شبکه تست نشده</string>
-    <string name="method_status_success">پینگ واقعی %1$d میلی‌ثانیه • %2$s • ×%3$d</string>
+    <string name="method_status_success">پینگ واقعی %1$d ms • %2$s • ×%3$d</string>
     <string name="method_status_failures">%1$d بار روی این شبکه وصل نشده</string>
     <string name="method_status_age_now">همین حالا</string>
     <string name="method_status_age_minutes">%1$d دقیقه پیش</string>
     <string name="method_status_age_hours">%1$d ساعت پیش</string>
     <string name="method_status_age_days">%1$d روز پیش</string>
-    <string name="vpngate_list_ping">پینگ فهرست (سنجیده‌نشده) %1$d میلی‌ثانیه</string>
+    <string name="vpngate_list_ping">پینگ فهرست (سنجیده‌نشده) %1$d ms</string>
     <string name="config_udp_real_ping">UDP — پینگ واقعی مشخص می‌کند</string>
     <string name="error_dns_helper_missing">هسته DNS رمزنگاری‌شده نیست. DNS دیگری انتخاب کن.</string>
     <string name="error_dns_only_failed">DNS در دسترس نیست. اینترنت یا DNS دیگری را چک کن.</string>
     <string name="loc_chain">پروکسی زنجیره‌ای</string>
-    <string name="loc_chain_desc">اول اتر، بعد کانفیگ عمومی — صاحبش سایت‌ها را می‌بیند؛ برای کار حساس نه</string>
+    <string name="loc_chain_desc">اتر، بعد کانفیگ عمومی — صاحبش سایت‌ها را می‌بیند</string>
     <string name="loc_config">اتصال کانفیگ</string>
-    <string name="loc_config_desc">بهترین کانفیگ عمومی — صاحبش معلوم نیست و سایت‌ها را می‌بیند؛ برای کار حساس نه</string>
+    <string name="loc_config_desc">کانفیگ عمومی — صاحبش سایت‌ها را می‌بیند</string>
     <string name="loc_vpnbook">VPNBook — سرور رایگان</string>
     <string name="loc_vpnbook_desc">اپراتور ناشناس، آی‌پی و زمان اتصال را ثبت می‌کند؛ برای کار حساس نه. فقط دستی</string>
     <string name="method_config_chain">پروکسی زنجیره‌ای</string>
@@ -473,8 +474,8 @@
     <string name="diag_tor_connected2">متصل از راه %1$s — خروجی %2$s</string>
     <string name="diag_cached_label">نتیجه ذخیره‌شده — تست تازه نیست</string>
     <string name="dns_fallback_cloudflare_notice">داخل این تونل DNS کلودفلر استفاده می‌شود</string>
-    <string name="ping_real_ms">واقعی %1$d میلی‌ثانیه</string>
-    <string name="ping_tcp_ms">TCP ‏%1$d میلی‌ثانیه</string>
+    <string name="ping_real_ms">واقعی %1$d ms</string>
+    <string name="ping_tcp_ms">TCP %1$d ms</string>
     <string name="notif_alerts_channel">هشدارهای اتصال</string>
     <string name="notif_alerts_desc">هشدار افت کیفیت، جابه‌جایی مسیر، آپدیت و رفرش</string>
     <string name="notif_degraded">کیفیت اتصال افت کرد</string>
@@ -483,7 +484,7 @@
     <string name="notif_configs_refreshed">کانفیگ‌ها تازه شدند: %1$d زنده در %2$d کشور</string>
     <string name="notif_reconnect">اتصال دوباره</string>
     <string name="smart_learning_note">فقط روی همین گوشی — چیزی فرستاده نمی‌شود.</string>
-    <string name="tor_transport">روش انتقال Tor</string>
+    <string name="tor_transport">انتقال Tor</string>
     <string name="tor_transport_auto">خودکار (پیشنهادی)</string>
     <string name="settings_subtitle">ظاهر، اتصال و حریم خصوصی — همه در یک جا</string>
     <string name="settings_appearance">ظاهر برنامه</string>

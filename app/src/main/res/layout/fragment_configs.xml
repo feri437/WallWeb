@@ -9,6 +9,7 @@
      All padding/margins use start/end so FA (RTL) mirrors EN. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/configs_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
@@ -82,7 +83,7 @@
                 android:layout_marginStart="7dp"
                 android:layout_weight="1"
                 android:ellipsize="end"
-                android:maxLines="1"
+                android:maxLines="2"
                 android:text="@string/configs_warning_short"
                 android:textColor="@color/ww_on_primary_container"
                 android:textSize="12sp"
@@ -158,14 +159,14 @@
                 android:id="@+id/configs_chain_cell"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
-                android:layout_weight="1"
+                android:layout_weight="1.15"
                 android:background="@drawable/bg_configs_toggle_cell"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
-                android:paddingStart="10dp"
-                android:paddingEnd="6dp">
+                android:paddingStart="8dp"
+                android:paddingEnd="4dp">
 
                 <TextView
                     android:layout_width="0dp"
@@ -192,7 +193,7 @@
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
                 android:layout_marginStart="8dp"
-                android:layout_weight="1.35"
+                android:layout_weight="1.2"
                 android:background="@drawable/bg_status_pill"
                 android:ellipsize="end"
                 android:gravity="center"
