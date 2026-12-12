@@ -539,6 +539,18 @@ class WallWebVpnService : VpnService() {
 
     private fun captureSessionSnapshot() {
         sessionLocationId = Prefs.selectedLocationId
+        // Stored selection whose core did not ship for this ABI
+        // (armv7/x86, restored backup): UI already shows Auto,
+        // so connect must BE Auto, not a core-missing error.
+        if (!app.wallweb.vpn.CoreAvailability.locationAvailable(
+                this, Locations.byId(sessionLocationId).kind,
+            )
+        ) {
+            DiagLog.log("stored location core missing, using auto",
+                "location=$sessionLocationId")
+            sessionLocationId = "auto"
+            Prefs.selectedLocationId = "auto"
+        }
         sessionChainCountry = Prefs.chainCountry
         sessionConfigCountry = Prefs.configCountry
         // Country pins apply only to their own location

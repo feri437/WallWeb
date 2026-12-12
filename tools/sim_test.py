@@ -2400,7 +2400,7 @@ check("73 P2 ipinfo batch deadline through fetchText/getJson",
 # read ONLY in capture; ranking/failover/recovery/
 # records/probes read session fields; recovery reuses.
 check("73 P2 session location/country snapshot",
-      _svc73.count("Prefs.selectedLocationId") == 1
+      _svc73.count("Prefs.selectedLocationId") == 2
       and _svc73.count("Prefs.chainCountry") == 1
       and _svc73.count("Prefs.configCountry") == 1
       and _svc73.count("Prefs.vpnGateCountry") == 1
