@@ -26,6 +26,23 @@ func TestCatalogHonest(t *testing.T) {
 	if err != nil || p.Tier != TierProven {
 		t.Fatal("matching proof rejected")
 	}
+	// WallCore is not config-based: catalog may only contain our
+	// own exit servers (deployable/proven) and planned targets.
+	for _, l := range cat {
+		if !OwnProviders[l.Provider] {
+			t.Fatalf("borrowed/config location in catalog %+v", l)
+		}
+		if l.Tier == TierPlanned && (l.Host != "" || l.ProvenExit != "") {
+			t.Fatalf("planned target claims an exit %+v", l)
+		}
+	}
+	// A config/other-method provider must be rejected outright.
+	if err := Validate([]Location{{Country: "JP", Provider: "V2Ray configs", Tier: TierDeployable}}); err == nil {
+		t.Fatal("config-based location accepted")
+	}
+	if err := Validate([]Location{{Country: "US", Provider: "VPN Gate", Tier: TierDeployable}}); err == nil {
+		t.Fatal("borrowed location accepted")
+	}
 }
 
 func TestWSRoundTrip(t *testing.T) {

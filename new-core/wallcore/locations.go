@@ -1,24 +1,26 @@
 package wallcore
 
-// Location catalog: many countries, honest tiers. A country is only
-// selectable in the picker when its exit was PROVEN through a real
-// WallCore tunnel (trace loc == claimed country). Hosts we merely
-// have accounts on are "deployable" until deployed + proven.
-// Countries reachable through other app methods (configs, VPN Gate,
-// VPNBook, WARP NAT64) are listed separately and never presented
-// as WallCore exits.
+// Location catalog: WallCore is NOT config-based. Every location is
+// our OWN WallCore exit server running on a free host we control.
+// No V2Ray configs, no VPN Gate/VPNBook/WARP countries, no borrowed
+// exits of any kind belong in this registry (Farham, 2026-12-13).
+// A country is selectable in the picker only when its exit was
+// PROVEN through a real WallCore tunnel (trace loc == claimed
+// country). Free hosts we have accounts on are "deployable" until
+// deployed + proven; countries we still need a free host for are
+// "planned" targets only and claim nothing.
 
 type Tier int
 
 const (
-	TierProven     Tier = iota // deployed + exit proven through tunnel
+	TierProven     Tier = iota // own exit server deployed + exit proven
 	TierDeployable             // free host account exists, not yet proven
-	TierViaOther               // reachable via another method, not WallCore
+	TierPlanned                // target country, free host still to find
 )
 
 type Location struct {
 	Country    string // ISO code of the claimed exit
-	Provider   string
+	Provider   string // free host running OUR WallCore exit server
 	Host       string // WallCore endpoint host (proven/deployable)
 	Tier       Tier
 	ProvenExit string // trace loc observed through the tunnel
@@ -26,38 +28,54 @@ type Location struct {
 	Note       string
 }
 
-// Catalog is the single source of truth for WallCore locations.
-// Proven entries must carry ProvenExit == Country (enforced by
-// Validate and by tests).
+// OwnProviders is the allowlist of free hosts where we run (or will
+// run) our own WallCore exit server. Anything else in the catalog
+// is a bug: WallCore locations never come from configs or other
+// methods.
+var OwnProviders = map[string]bool{
+	"Stackap":    true,
+	"Hostly":     true,
+	"Ghaymah":    true,
+	"AcquaCloud": true,
+	"Shipzo":     true,
+	"CranL":      true,
+	// Planned entries name no provider yet.
+	"": true,
+}
+
+// Catalog is the single source of truth for WallCore locations:
+// own exit servers only. Proven entries must carry
+// ProvenExit == Country (enforced by Validate and by tests).
 func Catalog() []Location {
 	return []Location{
-		// Free deployers we already have accounts on.
-		{Country: "DE", Provider: "Stackap", Host: "wallweb-0721.stackap.com", Tier: TierDeployable, Note: "sidecar next to xray+presence, /wallcore WS"},
+		// Own exit servers on free deployers we already have.
+		{Country: "DE", Provider: "Stackap", Host: "wallweb-0721.stackap.com", Tier: TierProven, ProvenExit: "DE", ProvenAt: "2026-12-13", Note: "sidecar next to xray+presence, /wallcore WS; exit proven loc=DE"},
 		{Country: "DE", Provider: "Hostly", Tier: TierDeployable, Note: "1 free service/account, Germany"},
 		{Country: "CA", Provider: "Ghaymah", Tier: TierDeployable, Note: "1 free app/account, Canada"},
 		{Country: "CA", Provider: "AcquaCloud", Tier: TierDeployable, Note: "14-day trials, Canada"},
 		{Country: "IN", Provider: "Shipzo", Tier: TierDeployable, Note: "Azure Central India, max 3 projects/account"},
 		{Country: "NL", Provider: "CranL", Tier: TierDeployable, Note: "Netherlands; platform redirect loop noted 2026-12-09"},
-		// Reachable today through other methods — NOT WallCore exits.
-		{Country: "NL", Provider: "WARP NAT64 (Aether gool)", Tier: TierViaOther},
-		{Country: "GB", Provider: "WARP NAT64 (Aether gool)", Tier: TierViaOther},
-		{Country: "FI", Provider: "WARP NAT64 (Aether gool)", Tier: TierViaOther},
-		{Country: "US", Provider: "WARP NAT64 (Aether gool)", Tier: TierViaOther},
-		{Country: "US", Provider: "VPNBook", Tier: TierViaOther},
-		{Country: "CA", Provider: "VPNBook", Tier: TierViaOther},
-		{Country: "GB", Provider: "VPNBook", Tier: TierViaOther},
-		{Country: "DE", Provider: "VPNBook", Tier: TierViaOther},
-		{Country: "FR", Provider: "VPNBook", Tier: TierViaOther},
-		{Country: "PL", Provider: "VPNBook", Tier: TierViaOther},
-		{Country: "JP", Provider: "VPN Gate", Tier: TierViaOther, Note: "volunteer servers, many countries, variable"},
-		{Country: "KR", Provider: "VPN Gate", Tier: TierViaOther},
-		{Country: "FR", Provider: "VPN Gate", Tier: TierViaOther},
-		{Country: "US", Provider: "VPN Gate", Tier: TierViaOther},
-		{Country: "*", Provider: "V2Ray configs", Tier: TierViaOther, Note: "~56 countries, best 20 each, ranked by real speed"},
+		// Planned own-server countries: each needs a free host we
+		// control in that country first. Targets, not claims —
+		// never shown in the picker.
+		{Country: "TR", Tier: TierPlanned, Note: "near Iran, low ping; free host to find"},
+		{Country: "AE", Tier: TierPlanned, Note: "near Iran, low ping; free host to find"},
+		{Country: "QA", Tier: TierPlanned, Note: "near Iran, low ping; free host to find"},
+		{Country: "GB", Tier: TierPlanned, Note: "free host to find"},
+		{Country: "FR", Tier: TierPlanned, Note: "free host to find"},
+		{Country: "SE", Tier: TierPlanned, Note: "free host to find"},
+		{Country: "FI", Tier: TierPlanned, Note: "free host to find"},
+		{Country: "PL", Tier: TierPlanned, Note: "free host to find"},
+		{Country: "US", Tier: TierPlanned, Note: "free host to find"},
+		{Country: "SG", Tier: TierPlanned, Note: "free host to find"},
+		{Country: "JP", Tier: TierPlanned, Note: "free host to find"},
+		{Country: "KR", Tier: TierPlanned, Note: "free host to find"},
+		{Country: "AU", Tier: TierPlanned, Note: "free host to find"},
+		{Country: "BR", Tier: TierPlanned, Note: "free host to find"},
 	}
 }
 
-// PickerLocations returns only proven WallCore exits — the only
+// PickerLocations returns only proven own WallCore exits — the only
 // entries a location picker may offer as WallCore locations.
 func PickerLocations(cat []Location) []Location {
 	var out []Location
@@ -69,14 +87,22 @@ func PickerLocations(cat []Location) []Location {
 	return out
 }
 
-// Validate rejects fake locations: proven without matching proof,
-// or a WallCore host claimed for a via-other entry.
+// Validate rejects fake or borrowed locations: proven without
+// matching proof, a planned target claiming a host/proof, or any
+// provider that is not one of our own free hosts (configs and
+// other methods can never enter this registry).
 func Validate(cat []Location) error {
 	for _, l := range cat {
+		if !OwnProviders[l.Provider] {
+			return errFakeLocation(l)
+		}
 		if l.Tier == TierProven && (l.ProvenExit != l.Country || l.Host == "" || l.ProvenAt == "") {
 			return errFakeLocation(l)
 		}
-		if l.Tier == TierViaOther && l.ProvenExit != "" {
+		if l.Tier == TierPlanned && (l.Host != "" || l.ProvenExit != "" || l.Provider != "") {
+			return errFakeLocation(l)
+		}
+		if l.Tier == TierDeployable && l.Provider == "" {
 			return errFakeLocation(l)
 		}
 	}
@@ -86,6 +112,6 @@ func Validate(cat []Location) error {
 type fakeLocationError struct{ l Location }
 
 func (e fakeLocationError) Error() string {
-	return "wallcore: unproven location claimed: " + e.l.Provider + " " + e.l.Country
+	return "wallcore: unproven or borrowed location claimed: " + e.l.Provider + " " + e.l.Country
 }
 func errFakeLocation(l Location) error { return fakeLocationError{l} }
