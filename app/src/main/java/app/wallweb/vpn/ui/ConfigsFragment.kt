@@ -520,17 +520,24 @@ class ConfigsFragment : Fragment() {
                 // on orange was invisible. Clear tint, use
                 // container surface; selected gets primary
                 // container + bold.
-                backgroundTintList =
-                    android.content.res.ColorStateList.valueOf(
-                        ContextCompat.getColor(
-                            ctx,
-                            if (selectedCountry == code) {
-                                R.color.ww_primary_container
-                            } else {
-                                R.color.ww_surface_variant
-                            },
-                        ),
-                    )
+                // v0.7.20 audit: use designed chip drawables
+                // (pressed/focused states + pill shape)
+                // instead of a flat tint that killed states.
+                backgroundTintList = null
+                setBackgroundResource(
+                    if (selectedCountry == code) {
+                        R.drawable.bg_chip_selected
+                    } else {
+                        R.drawable.bg_chip
+                    },
+                )
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    marginEnd =
+                        (8 * resources.displayMetrics.density).toInt()
+                }
                 if (selectedCountry == code) {
                     setTypeface(
                         typeface, android.graphics.Typeface.BOLD,

@@ -62,7 +62,7 @@
     <string name="route_path">Route: Phone → %1$s → %2$s</string>
 
     <string name="settings_kill_switch">Kill switch (block traffic while reconnecting)</string>
-    <string name="settings_kill_switch_desc">While reconnecting or switching, traffic is blocked instead of going direct. Turn off only if an app must stay online during reconnects.</string>
+    <string name="settings_kill_switch_desc">While reconnecting or switching, traffic is blocked instead of going direct. The first connect and server tests can still go direct; Android Always-on below is the full lockdown. Turn off only if an app must stay online during reconnects.</string>
     <string name="notice_kill_switch_blocking">Reconnecting — traffic is blocked until the tunnel is back. Tap Disconnect to go direct.</string>
     <string name="notice_reconnect_unprotected">Reconnecting — traffic may go direct until the tunnel is back.</string>
     <string name="notice_private_dns">Android Private DNS is on: it can bypass the chosen DNS in DNS-only mode. Turn it off in Android network settings for the chosen service to apply everywhere.</string>
@@ -70,7 +70,7 @@
     <string name="error_tun_failed">Could not start the VPN tunnel on this device.</string>
     <string name="notif_connecting">WallWeb is connecting…</string>
     <string name="settings_licenses">Open-source licenses</string>
-    <string name="licenses_body">WallWeb is free and open source under AGPL-3.0.\n\nConnection core: Aether (CluvexStudio), AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nLight mode: ByeDPI ciadpi (hufrea), MIT — https://github.com/hufrea/byedpi\n\nVolunteer servers: VPN Gate (University of Tsukuba) — https://www.vpngate.net\nOpenVPN3 core (MPL-2.0) with mbedTLS (Apache-2.0), Asio (Boost-1.0), fmt (MIT), lz4 (BSD-2-Clause). SSTP client adapted from Open SSTP Client (KOBAYASHI Ittoku, MIT). SoftEther client is an original WallWeb implementation of the SoftEther SSL-VPN protocol (SoftEtherVPN project, Apache-2.0).\n\nTor (BSD-3-Clause) via tor-android/jtorctl (Guardian Project, BSD-3-Clause); pluggable transports via IPtProxy (MIT) — Lyrebird (GPL-3.0), Snowflake (BSD-3-Clause), DNSTT. Bridges are fetched from the Tor Project Moat service at runtime, never bundled.\n\nAndroidX, Kotlin, Material and coroutines: Apache-2.0.\n\nFont: Vazirmatn, SIL Open Font License 1.1.\n\nFull license texts are included in the app package (assets/licenses). WallWeb source: https://github.com/farham4371/wallweb\n\nEncrypted DNS helper: quic-go (MIT), golang.org/x/crypto (BSD-3-Clause).\n\nConfig section: Xray-core (XTLS, MPL-2.0) — https://github.com/XTLS/Xray-core. Public config lists fetched at runtime from 0xRadikal, Alirewa, morpheusadam, Mahdi0024, lagzian, mahdibland, free18, 4n0nymou3 and V2RayRoot (GitHub), never bundled. IP data: IP2Location.io, RIPE NCC (RIPEstat), ip-api.com.\n\ntealth WARP: AmneziaWG (am</string>
+    <string name="licenses_body">WallWeb is free and open source under AGPL-3.0.\n\nConnection core: Aether (CluvexStudio), AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nLight mode: ByeDPI ciadpi (hufrea), MIT — https://github.com/hufrea/byedpi\n\nVolunteer servers: VPN Gate (University of Tsukuba) — https://www.vpngate.net\nOpenVPN3 core (MPL-2.0) with mbedTLS (Apache-2.0), Asio (Boost-1.0), fmt (MIT), lz4 (BSD-2-Clause). SSTP client adapted from Open SSTP Client (KOBAYASHI Ittoku, MIT). SoftEther client is an original WallWeb implementation of the SoftEther SSL-VPN protocol (SoftEtherVPN project, Apache-2.0).\n\nTor (BSD-3-Clause) via tor-android/jtorctl (Guardian Project, BSD-3-Clause); pluggable transports via IPtProxy (MIT) — Lyrebird (GPL-3.0), Snowflake (BSD-3-Clause), DNSTT. Bridges are fetched from the Tor Project Moat service at runtime, never bundled.\n\nAndroidX, Kotlin, Material and coroutines: Apache-2.0.\n\nFont: Vazirmatn, SIL Open Font License 1.1.\n\nFull license texts are included in the app package (assets/licenses). WallWeb source: https://github.com/farham4371/wallweb\n\nEncrypted DNS helper: quic-go (MIT), golang.org/x/crypto (BSD-3-Clause).\n\nConfig section: Xray-core (XTLS, MPL-2.0) — https://github.com/XTLS/Xray-core. Public config lists fetched at runtime from 0xRadikal, Alirewa, morpheusadam, Mahdi0024, lagzian, mahdibland, free18, 4n0nymou3 and V2RayRoot (GitHub), never bundled. IP data: IP2Location.io, RIPE NCC (RIPEstat), ip-api.com.\n\nStealth WARP: AmneziaWG (amnezia-vpn/amneziawg-go), MIT — https://github.com/amnezia-vpn/amneziawg-go</string>
 
     <string name="dns_purpose_public">Public</string>
     <string name="dns_purpose_gaming">Gaming</string>
@@ -205,7 +205,7 @@
     <string name="notice_choice_timeout">No method was picked, so the fastest one connected automatically.</string>
 
     <string name="loc_vpngate">VPN Gate countries</string>
-    <string name="loc_vpngate_desc">Foreign volunteer servers (OpenVPN and SSTP) — speed and stability vary</string>
+    <string name="loc_vpngate_desc">Foreign volunteer servers (OpenVPN, SSTP, SoftEther) — operator unknown, speed and stability vary</string>
     <string name="loc_tor_desc">Slow and private — calls, games and UDP do not work</string>
     <string name="loc_psiphon_desc">Not yet available — permission requested from Psiphon Inc., waiting for their reply</string>
     <string name="tile_connected">Connected</string>

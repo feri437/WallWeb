@@ -651,16 +651,14 @@ class SoftEtherRoute(
         var partialMessage = false
             private set
 
-        // Locally-administered MAC, stable per host so a
-        // reconnect keeps its L2 identity (DHCP lease) without
-        // exposing any device identifier to the volunteer.
+        // v0.7.20 audit: random per-session locally-
+        // administered MAC. The old host-derived MAC was
+        // identical for every WallWeb user on a volunteer
+        // (DHCP/L2 collisions + correlation).
         private val clientMac: ByteArray = run {
-            val hash = MessageDigest.getInstance("SHA-256")
-                .digest(("wallweb-softether:" + server.hostName)
-                    .toByteArray(Charsets.UTF_8))
-            byteArrayOf(
-                0x02, hash[0], hash[1], hash[2], hash[3], hash[4],
-            )
+            val rnd = ByteArray(5)
+            SecureRandom().nextBytes(rnd)
+            byteArrayOf(0x02, rnd[0], rnd[1], rnd[2], rnd[3], rnd[4])
         }
         @Volatile private var gatewayMac: ByteArray? = null
         private var dhcpServerIp = ByteArray(4)
@@ -1078,8 +1076,11 @@ class SoftEtherRoute(
             val senderMac = arp.copyOfRange(8, 14)
             val senderIp = arp.copyOfRange(14, 18)
             val targetIp = arp.copyOfRange(24, 28)
+            // v0.7.20: pin gateway MAC after first resolve;
+            // later claims are ARP-poisoning attempts.
             if (senderIp.contentEquals(gatewayIp) &&
-                senderMac.any { it != 0.toByte() }
+                senderMac.any { it != 0.toByte() } &&
+                gatewayMac == null
             ) {
                 gatewayMac = senderMac
             }

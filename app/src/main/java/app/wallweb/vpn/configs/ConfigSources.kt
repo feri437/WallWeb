@@ -363,6 +363,18 @@ object ConfigSources {
                     )
                 }
                 return futures.map { (source, future) ->
+                    // v0.7.20 audit: completed work is never
+                    // discarded because an earlier source hung.
+                    if (future.isDone) {
+                        return@map try {
+                            future.get()
+                        } catch (_: Throwable) {
+                            SourceOutcome(
+                                source, emptyList(), 0, 0,
+                                "deadline",
+                            )
+                        }
+                    }
                     val remaining = deadline -
                         System.currentTimeMillis()
                     if (remaining <= 0) {
@@ -735,8 +747,10 @@ object ConfigSources {
         }
         val urls = listOf(
             "https://raw.githubusercontent.com/${source.repoPath}",
-            "https://cdn.jsdelivr.net/gh/${jsDelivrPath(source.repoPath)}",
+            // v0.7.20: fastly before cdn — cdn branch cache
+            // is up to 12h stale (live-verified).
             "https://fastly.jsdelivr.net/gh/${jsDelivrPath(source.repoPath)}",
+            "https://cdn.jsdelivr.net/gh/${jsDelivrPath(source.repoPath)}",
             "https://gcore.jsdelivr.net/gh/${jsDelivrPath(source.repoPath)}",
         )
         for (url in urls) {

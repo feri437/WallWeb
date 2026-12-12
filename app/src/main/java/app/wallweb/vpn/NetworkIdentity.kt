@@ -67,7 +67,17 @@ object NetworkIdentity {
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> {
                     val ssid = wifiSsid(context, caps)
                     if (ssid != null) {
-                        Snapshot("wifi:$ssid", "Wi-Fi • $ssid", "wifi", internet, validated, captive)
+                        Snapshot(
+                            // v0.7.20: SSID hashed in key and
+                            // never in label/log (shareable
+                            // diagnostic report privacy).
+                            "wifi:" + java.security.MessageDigest
+                                .getInstance("SHA-256")
+                                .digest(ssid.toByteArray())
+                                .joinToString("") { "%02x".format(it) }
+                                .take(12),
+                            "Wi-Fi", "wifi", internet, validated, captive,
+                        )
                     } else {
                         Snapshot("wifi", "Wi-Fi", "wifi", internet, validated, captive)
                     }

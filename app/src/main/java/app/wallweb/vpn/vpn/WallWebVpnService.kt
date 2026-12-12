@@ -1206,14 +1206,22 @@ class WallWebVpnService : VpnService() {
                     pingMs = winner.latencyMs,
                     stage = ConnectStage.NONE,
                     exitCountry = winner.exitCountry,
+                    // v0.7.20 audit: trust warnings win over
+                    // fallback/timeout notices; VPN Gate
+                    // volunteer gets a notice too.
                     noticeRes = when {
-                        winner.fellBack -> R.string.notice_fell_back_nearest
-                        outcome.choiceTimedOut -> R.string.notice_choice_timeout
                         winner.candidate.kind.isXrayConfig ->
                             R.string.notice_config_public
                         winner.candidate.kind ==
                             CandidateKind.OPENVPN_VPNBOOK ->
                             R.string.notice_vpnbook_trust
+                        winner.candidate.kind in setOf(
+                            CandidateKind.OPENVPN_VPNGATE,
+                            CandidateKind.SSTP_VPNGATE,
+                            CandidateKind.SOFTETHER_VPNGATE,
+                        ) -> R.string.notice_config_public
+                        winner.fellBack -> R.string.notice_fell_back_nearest
+                        outcome.choiceTimedOut -> R.string.notice_choice_timeout
                         else -> noticeRes
                     },
                     awaitingChoice = false,
@@ -4466,6 +4474,13 @@ class WallWebVpnService : VpnService() {
         teardownConnection(
             stopService = userInitiated || !reconnectLoopActive,
         )
+        if (userInitiated) {
+            // v0.7.20 audit: DNS helper (DoQ keepalive
+            // 15s) must not idle forever after disconnect.
+            try {
+                app.wallweb.vpn.dns.DnsHelperProcess.stop()
+            } catch (_: Throwable) {}
+        }
     }
 
     /**

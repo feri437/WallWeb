@@ -399,7 +399,11 @@ object ConfigCatalog {
             val fresh = if (cached != null &&
                 !cached.staleCacheVersion &&
                 !cached.truncated &&
-                cached.failures.isEmpty() &&
+                // v0.7.20: tolerate <=2 dead sources when the
+                // merged catalog is large; one dead source
+                // must not refetch 3.4MB on every connect.
+                (cached.failures.size <= 2 &&
+                    cached.configs.size >= 1000) &&
                 ConfigSources.cacheAgeMs(context) <
                 3 * 60 * 60 * 1000L
             ) {
@@ -428,6 +432,8 @@ object ConfigCatalog {
                     // fetch is incomplete too (v0.6.9):
                     // fresh carries the persisted flags.
                     truncated = fresh.truncated ||
+                        (fresh.failures.size > 2 ||
+                            fresh.configs.size < 1000) &&
                         fresh.failures.isNotEmpty(),
                 )
                 if (fresh.configs.isEmpty()) {
@@ -453,6 +459,8 @@ object ConfigCatalog {
             // (v0.6.8): fetch flag, unchecked check rows,
             // batch flag — any one blocks loadComplete.
             var truncated = fresh.truncated ||
+                (fresh.failures.size > 2 ||
+                    fresh.configs.size < 1000) &&
                 fresh.failures.isNotEmpty()
             // Progressive: partial checked rows first (no
             // country yet), then country chunks merge in.

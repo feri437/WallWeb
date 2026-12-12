@@ -37,14 +37,14 @@
     <string name="stat_session">این اتصال: ↓ %1$s · ↑ %2$s</string>
     <string name="settings_update">به‌روزرسانی</string>
     <string name="current_version">نسخه فعلی: %1$s</string>
-    <string name="check_update">بررسی آپدیت</string>
+    <string name="check_update">بررسی به‌روزرسانی</string>
     <string name="checking_update">در حال بررسی…</string>
     <string name="up_to_date">آخرین نسخه را داری ✓</string>
     <string name="update_available">نسخه جدید %1$s آماده است</string>
     <string name="update_download">دانلود</string>
-    <string name="update_failed">بررسی آپدیت ممکن نشد. بعداً دوباره تلاش کن.</string>
+    <string name="update_failed">بررسی به‌روزرسانی ممکن نشد. بعداً دوباره تلاش کن.</string>
     <string name="loc_foreign">خارج از ایران — IP خارجی</string>
-    <string name="loc_foreign_desc">فقط وقتی وصل می‌شود که خروجی واقعاً خارجی باشد؛ وگرنه با اطلاع خودت به خروجی نزدیک برمی‌گردد</string>
+    <string name="loc_foreign_desc">فقط وقتی وصل می‌شود که خروجی واقعاً خارجی باشد؛ وگرنه به خروجی نزدیک برمی‌گردد و به تو خبر می‌دهد</string>
     <string name="loc_psiphon">سایفون</string>
     <string name="loc_tor">تور</string>
     <string name="settings_mode">حالت اتصال</string>
@@ -62,15 +62,15 @@
     <string name="route_path">مسیر: گوشی ← %1$s ← %2$s</string>
 
     <string name="settings_kill_switch">کیل‌سوییچ (مسدود کردن ترافیک هنگام اتصال دوباره)</string>
-    <string name="settings_kill_switch_desc">هنگام اتصال دوباره یا جابه‌جایی، ترافیک به‌جای مستقیم رفتن مسدود می‌شود. فقط وقتی خاموشش کن که برنامه‌ای باید در این فاصله آنلاین بماند.</string>
+    <string name="settings_kill_switch_desc">هنگام اتصال دوباره یا جابه‌جایی، ترافیک به‌جای مستقیم رفتن مسدود می‌شود. اتصال اول و تست سرورها ممکن است مستقیم بروند؛ قفل کامل همان Always-on اندروید در پایین است. فقط وقتی خاموشش کن که برنامه‌ای باید در این فاصله آنلاین بماند.</string>
     <string name="notice_kill_switch_blocking">در حال اتصال دوباره — تا برگشتن تونل ترافیک مسدود است. برای مستقیم شدن «قطع اتصال» را بزن.</string>
     <string name="notice_reconnect_unprotected">در حال اتصال دوباره — تا برگشتن تونل ممکن است ترافیک مستقیم برود.</string>
-    <string name="notice_private_dns">DNS خصوصی اندروید روشن است: در حالت فقط-DNS می‌تواند از DNS انتخابی رد شود. برای اعمال کامل سرویس انتخابی، در تنظیمات شبکه اندروید خاموشش کن.</string>
+    <string name="notice_private_dns">DNS خصوصی اندروید روشن است: در حالت فقط-DNS می‌تواند DNS انتخابی را دور بزند. برای اعمال کامل سرویس انتخابی، در تنظیمات شبکه اندروید خاموشش کن.</string>
     <string name="error_connect_failed">اتصال ممکن نشد. اینترنتت را چک کن و دوباره تلاش کن.</string>
     <string name="error_tun_failed">تونل وی‌پی‌ان روی این گوشی شروع نشد.</string>
     <string name="notif_connecting">وال‌وب در حال اتصال است…</string>
     <string name="settings_licenses">مجوزهای متن‌باز</string>
-    <string name="licenses_body">وال‌وب رایگان و متن‌باز است (AGPL-3.0).\n\nهسته اتصال: اتر (CluvexStudio) با مجوز AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nحالت سبک: ByeDPI ciadpi (hufrea) با مجوز MIT — https://github.com/hufrea/byedpi\n\nسرورهای داوطلبانه: VPN Gate (دانشگاه تسوکوبا) — https://www.vpngate.net\nهسته OpenVPN3 با مجوز MPL-2.0 و mbedTLS (Apache-2.0)، Asio (Boost-1.0)، fmt (MIT)، lz4 (BSD-2-Clause). کلاینت SSTP اقتباس از Open SSTP Client (KOBAYASHI Ittoku، MIT). کلاینت SoftEther پیاده‌سازی خود وال‌وب از پروتکل SoftEther SSL-VPN است (پروژه SoftEtherVPN، Apache-2.0).\n\nتور (BSD-3-Clause) با tor-android/jtorctl (Guardian Project)؛ انتقال‌های پل با IPtProxy (MIT) — Lyrebird (GPL-3.0)، Snowflake (BSD-3-Clause)، DNSTT. پل‌ها هنگام استفاده از سرویس Moat پروژه تور گرفته می‌شوند و داخل برنامه نیستند.\n\nAndroidX و Kotlin و Material و coroutines با مجوز Apache-2.0.\n\nفونت: وزیرمتن، مجوز SIL Open Font 1.1.\n\nمتن کامل مجوزها داخل برنامه (assets/licenses) هست. سورس وال‌وب: https://github.com/farham4371/wallweb\n\nکمک‌برنامه DNS رمزنگاری‌شده: quic-go (MIT)، golang.org/x/crypto (BSD-3-Clause).\n\nبخش کانفیگ‌ها: هسته Xray (XTLS، MPL-2.0) — https://github.com/XTLS/Xray-core. لیست‌های عمومی کانفیگ هنگام استفاده از 0xRadikal و Alirewa و morpheusadam و Mahdi0024 و lagzian و mahdibland و free18 و 4n0nymou3 و V2RayRoot + آینه‌ها (گیت‌هاب) گرفته می‌شوند و داخل برنامه نیستند. داده IP: IP2Location.io، RIPE NCC (RIPEstat)، ip-api.com.\n\nارپ استتاری: AmneziaWG (am</string>
+    <string name="licenses_body">وال‌وب رایگان و متن‌باز است (AGPL-3.0).\n\nهسته اتصال: اتر (CluvexStudio) با مجوز AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nحالت سبک: ByeDPI ciadpi (hufrea) با مجوز MIT — https://github.com/hufrea/byedpi\n\nسرورهای داوطلبانه: VPN Gate (دانشگاه تسوکوبا) — https://www.vpngate.net\nهسته OpenVPN3 با مجوز MPL-2.0 و mbedTLS (Apache-2.0)، Asio (Boost-1.0)، fmt (MIT)، lz4 (BSD-2-Clause). کلاینت SSTP اقتباس از Open SSTP Client (KOBAYASHI Ittoku، MIT). کلاینت SoftEther پیاده‌سازی خود وال‌وب از پروتکل SoftEther SSL-VPN است (پروژه SoftEtherVPN، Apache-2.0).\n\nتور (BSD-3-Clause) با tor-android/jtorctl (Guardian Project)؛ انتقال‌های پل با IPtProxy (MIT) — Lyrebird (GPL-3.0)، Snowflake (BSD-3-Clause)، DNSTT. پل‌ها هنگام استفاده از سرویس Moat پروژه تور گرفته می‌شوند و داخل برنامه نیستند.\n\nAndroidX و Kotlin و Material و coroutines با مجوز Apache-2.0.\n\nفونت: وزیرمتن، مجوز SIL Open Font 1.1.\n\nمتن کامل مجوزها داخل برنامه (assets/licenses) هست. سورس وال‌وب: https://github.com/farham4371/wallweb\n\nکمک‌برنامه DNS رمزنگاری‌شده: quic-go (MIT)، golang.org/x/crypto (BSD-3-Clause).\n\nبخش کانفیگ‌ها: هسته Xray (XTLS، MPL-2.0) — https://github.com/XTLS/Xray-core. لیست‌های عمومی کانفیگ هنگام استفاده از 0xRadikal و Alirewa و morpheusadam و Mahdi0024 و lagzian و mahdibland و free18 و 4n0nymou3 و V2RayRoot + آینه‌ها (گیت‌هاب) گرفته می‌شوند و داخل برنامه نیستند. داده IP: IP2Location.io، RIPE NCC (RIPEstat)، ip-api.com.\n\nوارپ استتاری: AmneziaWG (amnezia-vpn/amneziawg-go) با مجوز MIT — https://github.com/amnezia-vpn/amneziawg-go</string>
 
     <string name="dns_purpose_public">عمومی</string>
     <string name="dns_purpose_gaming">بازی</string>
@@ -83,8 +83,8 @@
     <string name="dns_auto">خودکار (سریع‌ترین)</string>
     <string name="dns_ping_test">تست پینگ</string>
     <string name="dns_pinging">در حال تست…</string>
-    <string name="dns_only_enable">فعال‌کردن فقط DNS</string>
-    <string name="dns_only_disable">خاموش‌کردن فقط DNS</string>
+    <string name="dns_only_enable">روشن‌کردن حالت فقط DNS</string>
+    <string name="dns_only_disable">خاموش‌کردن حالت فقط DNS</string>
     <string name="dns_only_desc">سبک: فقط DNS عوض می‌شود، تونل کامل نیست و آی‌پی تو عوض نمی‌شود. برای بازی خوب است.</string>
     <string name="method_dns">فقط DNS</string>
     <string name="notif_dns_connected">DNS وال‌وب روشن است</string>
@@ -184,7 +184,7 @@
     <string name="notice_quality_switched">خودکار به روش بهتر تعویض شد.</string>
     <string name="notice_switched_to">روش رو خودکار عوض کردم: %1$s</string>
 
-    <string name="settings_ask_after_test">انتخاب روش بعد از تست با خودم باشد</string>
+    <string name="settings_ask_after_test">بعد از تست، خودم روش را انتخاب کنم</string>
     <string name="settings_ask_after_test_desc">روشن: روش‌های همین مسیر را یکی‌یکی تست می‌کند و پینگشان را نشان می‌دهد تا خودت انتخاب کنی. روش‌هایی که روی این شبکه مدام خراب شده‌اند رد می‌شوند</string>
     <string name="probe_results_title">روش‌های تست‌شده</string>
     <string name="probe_choose_title">با کدام روش وصل شوم؟</string>
@@ -195,7 +195,7 @@
     <string name="probe_ping_only">پینگ %1$d میلی‌ثانیه</string>
     <string name="probe_failed">وصل نشد</string>
     <string name="probe_fail_timeout">در زمان مقرر جواب نداد</string>
-    <string name="probe_fail_dns_resolve">نام سرور کانفیگ امن حل نشد</string>
+    <string name="probe_fail_dns_resolve">نام سرور کانفیگ به‌صورت امن پیدا نشد</string>
     <string name="probe_fail_core">هسته شروع نشد</string>
     <string name="probe_fail_exit_ir">خروجی هنوز ایران بود</string>
     <string name="probe_fail_skipped">تست نشد (وقت تمام شد)</string>
@@ -205,7 +205,7 @@
     <string name="notice_choice_timeout">روشی انتخاب نشد، سریع‌ترین روش خودکار وصل شد.</string>
 
     <string name="loc_vpngate">کشورهای VPN Gate</string>
-    <string name="loc_vpngate_desc">سرور داوطلبانه خارجی (OpenVPN و SSTP) — سرعت و پایداری متغیر است</string>
+    <string name="loc_vpngate_desc">سرور داوطلبانه خارجی (OpenVPN و SSTP و SoftEther) — گرداننده ناشناس است و سرعت و پایداری متغیر است</string>
     <string name="loc_tor_desc">کند و خصوصی — تماس، بازی و UDP کار نمی‌کند</string>
     <string name="loc_psiphon_desc">هنوز فعال نیست — از شرکت سایفون اجازه خواستیم و منتظر جوابشان هستیم</string>
     <string name="tile_connected">متصل</string>

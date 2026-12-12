@@ -165,7 +165,10 @@ object IpInfoLookup {
 
     private fun cleanCountryCode(value: String?): String? =
         cleanField(value)?.uppercase()
-            ?.takeIf { it.length == 2 && it.all { c -> c.isLetter() } }
+            ?.takeIf {
+                it.length == 2 && it.all { c -> c.isLetter() } &&
+                    it != "XX" && it != "EU" && it != "T1"
+            }
 
     /**
      * No name/region/city without a valid code (v0.7.0):
@@ -788,7 +791,18 @@ object IpInfoLookup {
             if (cachedInfo?.countryCode == null) missing += ip
         }
         if (result.isNotEmpty()) onProgress(result.toMap())
-        for (chunk in missing.chunked(100)) {
+        for ((chunkIndex, chunk) in missing.chunked(100).withIndex()) {
+            // v0.7.20 audit: ip-api free batch allows
+            // 15/min/IP; cap3000 needs ~24 chunks. Pace
+            // chunks instead of 429-ing into fallback storm.
+            if (chunkIndex > 0) {
+                val paceMs = 4_300L
+                if (System.currentTimeMillis() + paceMs >= deadlineMs) {
+                    truncated = true
+                    break
+                }
+                try { Thread.sleep(paceMs) } catch (_: InterruptedException) { break }
+            }
             if (System.currentTimeMillis() >= deadlineMs) {
                 truncated = true
                 break

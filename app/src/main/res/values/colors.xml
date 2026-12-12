@@ -4,7 +4,7 @@
     <color name="ww_bg">#FAF6F0</color>
     <color name="ww_surface">#FFFFFF</color>
     <color name="ww_surface_variant">#F3EADF</color>
-    <color name="ww_orange">#C24E00</color>
+    <color name="ww_orange">#A84300</color>
     <color name="ww_orange_dark">#BF4300</color>
     <color name="ww_text">#1C1917</color>
     <color name="ww_text_dim">#6B6259</color>
@@ -18,10 +18,10 @@
     <color name="ww_surface_container_high">#EFE3D2</color>
     <color name="ww_ripple">#33C24E00</color>
     <color name="ww_ring">#55C24E00</color>
-    <color name="ww_gradient_start">#FF8A1E</color>
-    <color name="ww_gradient_end">#C24E00</color>
+    <color name="ww_gradient_start">#C85A00</color>
+    <color name="ww_gradient_end">#A84300</color>
     <color name="ww_primary_container_pressed">#FFD2A8</color>
     <color name="ww_disabled_container">#E9E2D8</color>
-    <color name="ww_on_disabled">#8A8178</color>
+    <color name="ww_on_disabled">#6E655C</color>
     <color name="ww_outline_strong">#CBBFA9</color>
 </resources>

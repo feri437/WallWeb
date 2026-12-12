@@ -135,6 +135,20 @@ object ByeDpiStrategies {
                     val flag = token[1]
                     if (flag !in allowedShort) return false
                     // Attached value (-s1, -Ar) or separate next token.
+                    // v0.7.20 audit: ciadpi getopt clusters short
+                    // flags (-SD = -S -D daemon); reject clustered
+                    // no-value flags and non-numeric attached
+                    // values so disallowed flags cannot smuggle.
+                    if (flag in noValueShort && token.length > 2) {
+                        return false
+                    }
+                    if (token.length > 2) {
+                        val attached = token.substring(2)
+                        val okAttached = attached.matches(
+                            Regex("-?\\d+(\\+\\w)?|[rts]"),
+                        )
+                        if (!okAttached) return false
+                    }
                     expectValue = token.length == 2 &&
                         flag !in noValueShort
                     if (token.contains('/')) return false

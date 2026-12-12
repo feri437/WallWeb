@@ -171,8 +171,17 @@ class DiagnosticsFragment : Fragment() {
         header.addView(icon)
         header.addView(spinner)
         header.addView(title)
-        header.addView(detail)
         row.addView(header)
+        // v0.7.20 audit: detail full-width below title,
+        // not squeezed into the header row.
+        detail.layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply {
+            marginStart = (34 * density).toInt()
+            topMargin = (4 * density).toInt()
+        }
+        row.addView(detail)
 
         val tech = TextView(ctx).apply {
             textSize = 12f
@@ -184,6 +193,13 @@ class DiagnosticsFragment : Fragment() {
             setPadding(0, top, 0, 0)
         }
         row.addView(tech)
+        row.isFocusable = true
+        row.foreground = android.util.TypedValue().let { tv ->
+            ctx.theme.resolveAttribute(
+                android.R.attr.selectableItemBackground, tv, true,
+            )
+            ContextCompat.getDrawable(ctx, tv.resourceId)
+        }
         row.setOnClickListener {
             if (tech.text.isNotBlank()) {
                 tech.visibility = if (tech.visibility == View.VISIBLE) View.GONE else View.VISIBLE
@@ -198,6 +214,9 @@ class DiagnosticsFragment : Fragment() {
         val spinner = row.findViewWithTag<ProgressBar>("spinner")
         val detail = row.findViewWithTag<TextView>("detail")
         val tech = row.findViewWithTag<TextView>("tech")
+        detail.setTextColor(
+            ContextCompat.getColor(ctx, R.color.ww_text_dim),
+        )
         when (step.status) {
             DiagStep.Status.RUNNING -> {
                 spinner.visibility = View.VISIBLE

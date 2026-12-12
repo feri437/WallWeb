@@ -617,7 +617,7 @@ class LocationsFragment : Fragment() {
             row(getString(R.string.vpnbook_best_any), null)
             for (code in countries) {
                 val name = app.wallweb.vpn.CountryNames
-                    .shortName(code, Locale.getDefault())
+                    .shortName(code, resources.configuration.locales[0])
                 row(
                     "${VpnGateCountry.flagEmoji(code)} $name",
                     code,
@@ -745,7 +745,7 @@ class LocationsFragment : Fragment() {
         row(getString(R.string.tor_exit_auto), null)
         TorEngine.EXIT_COUNTRIES.forEach { code ->
             val name = app.wallweb.vpn.CountryNames
-                .shortName(code, Locale.getDefault())
+                .shortName(code, resources.configuration.locales[0])
             row("${VpnGateCountry.flagEmoji(code)} $name", code)
         }
     }
@@ -804,7 +804,7 @@ class LocationsFragment : Fragment() {
                 )
                 val row = TextView(requireContext()).apply {
                     text = (if (selected) "✓ " else "") +
-                        "${country.flag} ${country.countryLong} • " +
+                        "${country.flag} " + app.wallweb.vpn.CountryNames.shortName(country.countryShort, resources.configuration.locales[0]) + " • " +
                         getString(R.string.vpngate_servers_count, country.servers.size) +
                         " • $ping"
                     textSize = 15f
@@ -826,7 +826,7 @@ class LocationsFragment : Fragment() {
                             requireContext(),
                             getString(
                                 R.string.vpngate_selected,
-                                "${country.flag} ${country.countryLong}",
+                                "${country.flag} " + app.wallweb.vpn.CountryNames.shortName(country.countryShort, resources.configuration.locales[0]),
                             ) + appliesNextConnectSuffix(),
                             Toast.LENGTH_LONG,
                         ).show()
@@ -1049,7 +1049,7 @@ class LocationsFragment : Fragment() {
                             app.wallweb.vpn.CountryNames
                                 .shortName(
                                     picked,
-                                    java.util.Locale.getDefault(),
+                                    ctx.resources.configuration.locales[0],
                                 ) +
                             " • " + ctx.getString(
                                 R.string.home_country_pick_hint,
