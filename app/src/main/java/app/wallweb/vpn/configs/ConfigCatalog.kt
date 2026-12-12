@@ -482,6 +482,10 @@ object ConfigCatalog {
         forceFetch: Boolean,
         deadlineMs: Long = System.currentTimeMillis() + 240_000,
         clearCaches: Boolean = forceFetch,
+        // v0.7.22: diagnostics passes allowFetch=false —
+        // it reuses memory/disk/cached sources and NEVER
+        // downloads the 12 sources (manual-refresh-only).
+        allowFetch: Boolean = true,
     ): List<CheckedConfig> {
         // Lock wait is bounded by the caller's deadline
         // (v0.6.6): a stuck in-flight load must not park a
@@ -505,6 +509,7 @@ object ConfigCatalog {
         try {
             return loadBlockingLocked(
                 context, forceFetch, deadlineMs, clearCaches,
+                allowFetch,
             )
         } finally {
             loadLock.unlock()
@@ -516,6 +521,7 @@ object ConfigCatalog {
         forceFetch: Boolean,
         deadlineMs: Long,
         clearCaches: Boolean = forceFetch,
+        allowFetch: Boolean = true,
     ): List<CheckedConfig> {
         val (generation, loadingToken) = synchronized(lock) {
             loadComplete = false
@@ -533,6 +539,18 @@ object ConfigCatalog {
             if (!forceFetch && checked.isEmpty() &&
                 restoreFromDisk(context)
             ) {
+                return checked
+            }
+            if (!allowFetch && checked.isNotEmpty()) {
+                // Diagnostics reuse (v0.7.22): memory list
+                // as-is; the old path fell through to the
+                // age check and refetched all sources when
+                // the source cache was >3 h old.
+                DiagLog.log(
+                    "config catalog reuse, no fetch",
+                    "checked=${checked.size} " +
+                        "complete=$loadComplete",
+                )
                 return checked
             }
             val cached = if (forceFetch) {
@@ -564,6 +582,20 @@ object ConfigCatalog {
                 ConfigSources.cacheAgeMs(context) <
                 3 * 60 * 60 * 1000L
             ) {
+                cached
+            } else if (!allowFetch) {
+                // Diagnostics, no catalog anywhere: check
+                // the cached sources if any, else empty —
+                // never a network fetch (v0.7.22).
+                if (cached == null ||
+                    cached.configs.isEmpty()
+                ) {
+                    DiagLog.log(
+                        "config catalog no fetch, empty",
+                        "diagnostics reuse only",
+                    )
+                    return emptyList()
+                }
                 cached
             } else {
                 ConfigSources.fetch(context, deadlineMs)
@@ -1178,20 +1210,43 @@ object ConfigCatalog {
         // attempts all proof-failed on country=null rows):
         // verified-country + real-ping-known first, then
         // verified untested, then hint-only, failed last.
-        return pool.sortedWith(
-            compareBy<CheckedConfig> {
-                when {
-                    it.countryCode != null &&
+        // v0.7.22: proof-failed endpoints (24 h memory,
+        // survives restart) are skipped outright unless
+        // every candidate is proof-failed (last resort for
+        // a thin pinned country), and the ranked pool is
+        // deduped by endpoint so the same IP:port is never
+        // tried twice under different credentials. Real
+        // in-tunnel delay outranks TCP ping within a tier:
+        // TCP-alive proof-dead rows (tcpPing 45 ms,
+        // realPing=null) must not lead.
+        val proofFailed = try {
+            app.wallweb.vpn.Prefs.proofFailedEndpoints()
+        } catch (_: Throwable) {
+            emptySet()
+        }
+        val fresh = pool.filter {
+            it.endpointKey !in proofFailed
+        }
+        val ranked = (if (fresh.isNotEmpty()) fresh else pool)
+            .sortedWith(
+                compareBy<CheckedConfig> {
+                    when {
                         it.realDelayMs != null -> 0
-                    it.countryCode != null &&
-                        !it.realDelayFailed -> 1
-                    it.countryCode == null &&
-                        !it.realDelayFailed -> 2
-                    else -> 3
-                }
-            }.thenBy {
-                it.realDelayMs ?: it.tcpPingMs ?: Long.MAX_VALUE
-            },
-        )
+                        it.countryCode != null &&
+                            !it.realDelayFailed -> 1
+                        it.countryCode == null &&
+                            !it.realDelayFailed -> 2
+                        else -> 3
+                    }
+                }.thenBy {
+                    it.realDelayMs ?: Long.MAX_VALUE
+                }.thenBy {
+                    it.tcpPingMs ?: Long.MAX_VALUE
+                },
+            )
+        val seenEndpoints = mutableSetOf<String>()
+        return ranked.filter {
+            seenEndpoints.add(it.endpointKey)
+        }
     }
 }

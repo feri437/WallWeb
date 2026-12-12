@@ -4996,15 +4996,36 @@ class WallWebVpnService : VpnService() {
         // running catalog load join the queue (SG had 2
         // alive at tap time and both proof-failed).
         val maxTries = 10
-        val triedKeys = mutableSetOf<String>()
+        // v0.7.22: dedupe tries by ENDPOINT (IP+port+
+        // protocol), not full outbound — attempts 1-2 on
+        // the phone were the same endpoint. Direct tries
+        // are capped at 45 s total so proof-dead candidates
+        // cannot burn ~70 s; chain keeps its budget (hop
+        // startup is part of it).
+        val triedEndpoints = mutableSetOf<String>()
+        val triesStartedAt = System.currentTimeMillis()
+        val triesCapMs = if (chain) Long.MAX_VALUE else 45_000L
         var attemptCount = 0
         while (attemptCount < maxTries) {
             if (stale(generation)) break
             if (System.currentTimeMillis() >= deadline) break
+            if (System.currentTimeMillis() - triesStartedAt >=
+                triesCapMs
+            ) {
+                DiagLog.log(
+                    "config method tries cap",
+                    "method=${candidate.id} tries=$attemptCount " +
+                        "elapsedMs=" +
+                        "${System.currentTimeMillis() - triesStartedAt}",
+                )
+                break
+            }
             val item = ConfigCatalog.candidatesFor(country)
-                .firstOrNull { it.config.dedupeKey !in triedKeys }
+                .firstOrNull {
+                    it.endpointKey !in triedEndpoints
+                }
                 ?: break
-            triedKeys += item.config.dedupeKey
+            triedEndpoints += item.endpointKey
             val index = attemptCount
             attemptCount++
             DiagLog.log(
@@ -5032,6 +5053,7 @@ class WallWebVpnService : VpnService() {
             if (probe != null && probe.success &&
                 !stale(generation)
             ) {
+                Prefs.clearProofFailedEndpoint(item.endpointKey)
                 activeConfig = item.config
                 activeConfigChain = chain
                 activeConfigCountry = country
@@ -5051,6 +5073,15 @@ class WallWebVpnService : VpnService() {
                 )
             }
             lastFailure = outcome.failureReasonRes ?: lastFailure
+            // Remember the proof-dead endpoint for 24 h
+            // (v0.7.22) so retry/reopen skips it. A stale
+            // generation (user disconnect/switch) is not
+            // evidence against the endpoint.
+            if (!stale(generation)) {
+                Prefs.recordProofFailedEndpoint(
+                    item.endpointKey,
+                )
+            }
             // Hop died with the config: next try rebuilds it.
             if (chain && !aether.isRunning) hopUp = false
         }
@@ -5502,6 +5533,11 @@ class WallWebVpnService : VpnService() {
                     return@launch
                 }
                 if (probe == null || !probe.success) {
+                    // Manual tap proof failure also feeds
+                    // the 24 h endpoint memory (v0.7.22).
+                    Prefs.recordProofFailedEndpoint(
+                        config.endpointKey,
+                    )
                     DiagLog.log(
                         "config connect failed",
                         "name=${config.name} tail=${xrayProcess.logTail().takeLast(3)}",
@@ -5514,6 +5550,9 @@ class WallWebVpnService : VpnService() {
                     stopTunnel(userInitiated = false)
                     return@launch
                 }
+                Prefs.clearProofFailedEndpoint(
+                    config.endpointKey,
+                )
                 if (!establishTun(Config.XRAY_SOCKS_PORT)) {
                     VpnState.updateInfo {
                         it.copy(errorRes = R.string.error_tun_failed)

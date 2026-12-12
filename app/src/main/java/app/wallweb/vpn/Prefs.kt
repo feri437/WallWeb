@@ -602,6 +602,69 @@ object Prefs {
         }
     }
 
+    // Proof-failed config endpoints (v0.7.22): an endpoint
+    // whose in-tunnel proof failed is skipped by direct/
+    // chain candidate selection for 24 h, across restarts
+    // (phone log: 7 TCP-alive proof-dead tries, same
+    // endpoint twice). Success clears the endpoint.
+    fun proofFailedEndpoints(): Set<String> = try {
+        val now = System.currentTimeMillis()
+        val obj = JSONObject(
+            prefs.getString(KEY_PROOF_FAILED, null) ?: "{}",
+        )
+        obj.keys().asSequence().filter { key ->
+            now - obj.optLong(key) in 0..PROOF_FAILED_TTL_MS
+        }.toSet()
+    } catch (_: Throwable) {
+        emptySet()
+    }
+
+    fun recordProofFailedEndpoint(endpointKey: String) {
+        synchronized(memoryLock) {
+            try {
+                val now = System.currentTimeMillis()
+                val obj = JSONObject(
+                    prefs.getString(KEY_PROOF_FAILED, null)
+                        ?: "{}",
+                )
+                obj.put(endpointKey, now)
+                val stale = obj.keys().asSequence().filter {
+                    now - obj.optLong(it) !in
+                        0..PROOF_FAILED_TTL_MS
+                }.toList()
+                stale.forEach { obj.remove(it) }
+                if (obj.length() > 500) {
+                    obj.keys().asSequence().toList()
+                        .sortedBy { obj.optLong(it) }
+                        .take(obj.length() - 500)
+                        .forEach { obj.remove(it) }
+                }
+                prefs.edit().putString(
+                    KEY_PROOF_FAILED, obj.toString(),
+                ).apply()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun clearProofFailedEndpoint(endpointKey: String) {
+        synchronized(memoryLock) {
+            try {
+                val obj = JSONObject(
+                    prefs.getString(KEY_PROOF_FAILED, null)
+                        ?: return,
+                )
+                if (obj.has(endpointKey)) {
+                    obj.remove(endpointKey)
+                    prefs.edit().putString(
+                        KEY_PROOF_FAILED, obj.toString(),
+                    ).apply()
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     fun clearConnectionMemory() {
         synchronized(memoryLock) {
         cachedHistoryRaw = null
@@ -609,6 +672,7 @@ object Prefs {
         val editor = prefs.edit()
         editor.remove(KEY_HISTORY).remove(KEY_FAILURES)
             .remove("vpngate_servers").remove("dns_auto_picked")
+            .remove(KEY_PROOF_FAILED)
         prefs.all.keys
             .filter { it.startsWith("best:") || it.startsWith("byedpi_best_") || it.startsWith("sstp_cert_") || it.startsWith("softether_cert_") }
             .forEach { editor.remove(it) }
@@ -920,6 +984,9 @@ object Prefs {
         }
     }
 
+    private const val KEY_PROOF_FAILED = "proof_failed_endpoints"
+    private const val PROOF_FAILED_TTL_MS =
+        24L * 60 * 60 * 1000
     private const val KEY_PERSISTED_SESSION = "persisted_session"
     private const val KEY_PENDING_CONFIG = "pending_config"
 }

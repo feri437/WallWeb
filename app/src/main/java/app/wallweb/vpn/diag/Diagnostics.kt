@@ -1075,6 +1075,7 @@ object Diagnostics {
             // sources). Disk/memory catalog, light check.
             ConfigCatalog.loadBlocking(
                 app, forceFetch = false, clearCaches = false,
+                allowFetch = false,
             )
         } catch (e: CancellationException) {
             throw e

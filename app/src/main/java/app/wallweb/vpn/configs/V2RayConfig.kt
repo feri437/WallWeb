@@ -111,6 +111,18 @@ data class V2RayConfig(
             portHopping, unsupportedHint,
         ).joinToString("\u001F")
 
+    /**
+     * Endpoint identity (v0.7.22): protocol + server + port.
+     * Two links to the same endpoint with different
+     * credentials/params share it — phone log attempts 1-2
+     * were the same IP:port and both proof-failed, burning
+     * ~18 s. Connect tries dedupe/remember by endpoint,
+     * never by full outbound (dedupeKey).
+     */
+    val endpointKey: String
+        get() = protocol.lowercase() + "|" +
+            server.lowercase() + "|" + port
+
     val isIpServer: Boolean
         get() = server.matches(Regex("""\d{1,3}(\.\d{1,3}){3}""")) ||
             server.contains(":")

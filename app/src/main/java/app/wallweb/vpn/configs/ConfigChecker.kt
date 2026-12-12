@@ -51,6 +51,12 @@ data class CheckedConfig(
             !(config.isUdpTransport && realDelayFailed)
     val countryCode: String? get() = ipInfo?.countryCode
 
+    /** Endpoint by resolved IP when known (v0.7.22). */
+    val endpointKey: String
+        get() = config.protocol.lowercase() + "|" +
+            (serverIp ?: config.server.lowercase()) +
+            "|" + config.port
+
     /** Flag-hint country from the config name (provisional). */
     val hintCountryCode: String?
         get() = ConfigSources.hintCountry(config.name)
