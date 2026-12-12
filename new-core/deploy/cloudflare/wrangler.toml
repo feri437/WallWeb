@@ -1,0 +1,8 @@
+name = "wallcore"
+main = "worker.js"
+compatibility_date = "2024-11-01"
+# Account: V2c.onfiglab dotted Atomic account (test/public endpoint).
+# NOT Setareha/personal, NOT panel live/test accounts.
+account_id = "5126a335ff857b65dadca0644f0dcf70"
+workers_dev = true
+# Secret (never in repo): wrangler secret put WALLCORE_SECRET

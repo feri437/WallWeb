@@ -166,7 +166,7 @@ func DialWS(host, sni, path string) (net.Conn, error) {
 	var kb [16]byte
 	rand.Read(kb[:])
 	key := base64.StdEncoding.EncodeToString(kb[:])
-	fmt.Fprintf(raw, "GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n", path, host, key)
+	fmt.Fprintf(raw, "GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\nUser-Agent: Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36\r\n\r\n", path, host, key)
 	br := bufio.NewReader(raw)
 	resp, err := http.ReadResponse(br, &http.Request{Method: "GET"})
 	if err != nil {
@@ -225,7 +225,7 @@ func upgradeWS(raw net.Conn, host, path string) (net.Conn, error) {
 	var kb [16]byte
 	rand.Read(kb[:])
 	key := base64.StdEncoding.EncodeToString(kb[:])
-	fmt.Fprintf(raw, "GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n", path, host, key)
+	fmt.Fprintf(raw, "GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\nUser-Agent: Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36\r\n\r\n", path, host, key)
 	br := bufio.NewReader(raw)
 	resp, err := http.ReadResponse(br, &http.Request{Method: "GET"})
 	if err != nil {

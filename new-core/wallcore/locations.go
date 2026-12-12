@@ -33,7 +33,10 @@ type Location struct {
 // is a bug: WallCore locations never come from configs or other
 // methods.
 var OwnProviders = map[string]bool{
-	"Stackap":    true,
+	// Primary route (Farham 2026-12-13): special public permanent
+	// server = our WallCore Worker on Cloudflare (anycast, free).
+	"Cloudflare Workers": true,
+	"Stackap":            true,
 	"Hostly":     true,
 	"Ghaymah":    true,
 	"AcquaCloud": true,
@@ -48,7 +51,13 @@ var OwnProviders = map[string]bool{
 // ProvenExit == Country (enforced by Validate and by tests).
 func Catalog() []Location {
 	return []Location{
-		// Own exit servers on free deployers we already have.
+		// Primary: public permanent anycast endpoint. Exit country
+		// is measured per connection, never claimed; deployed
+		// 2026-12-13, WS proof from VM egress blocked (CF edge 403
+		// on upgrade from this IP), phone proof still owed.
+		{Country: "ANY", Provider: "Cloudflare Workers", Host: "wallcore.wallwebqwvg27.workers.dev", Tier: TierDeployable, Note: "public permanent anycast /wallcore WS; exit country measured, not claimed"},
+		// Own exit servers on free deployers (fallback, not the
+		// route Farham chose 2026-12-13).
 		{Country: "DE", Provider: "Stackap", Host: "wallweb-0721.stackap.com", Tier: TierProven, ProvenExit: "DE", ProvenAt: "2026-12-13", Note: "sidecar next to xray+presence, /wallcore WS; exit proven loc=DE"},
 		{Country: "DE", Provider: "Hostly", Tier: TierDeployable, Note: "1 free service/account, Germany"},
 		{Country: "CA", Provider: "Ghaymah", Tier: TierDeployable, Note: "1 free app/account, Canada"},
