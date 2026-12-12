@@ -6,6 +6,7 @@ import app.wallweb.vpn.Config
 import app.wallweb.vpn.CrashLog
 import app.wallweb.vpn.DiagLog
 import app.wallweb.vpn.HttpBody
+import app.wallweb.vpn.Prefs
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
@@ -154,11 +155,14 @@ class ByeDpiProcess(private val context: Context) {
         // wikipedia pass direct on many networks, so a
         // useless strategy "won". youtube/telegram are
         // actually filtered in Iran.
-        private val TEST_URLS = listOf(
-            "https://www.youtube.com/generate_204",
-            "https://web.telegram.org/",
-            "https://www.google.com/generate_204",
-        )
+        // Per-service probe targets (v0.7.38): judged
+        // profiles (YouTube/Telegram/general) decide the
+        // strategy; Cloudflare is probed for honesty but
+        // tunnel-only — its failure never fails a
+        // strategy (fragmenting CF breaks it).
+        private val TEST_PROFILES =
+            ServiceProfiles.judgedProfiles +
+                ServiceProfiles.Profile.CLOUDFLARE
 
         /**
          * Detailed probe outcome (v0.7.10): [process]/[strategy]
@@ -181,6 +185,11 @@ class ByeDpiProcess(private val context: Context) {
             // ago (PART B): not a fresh failure, callers
             // must not record it as one again.
             val skippedRecentFailure: Boolean = false,
+            // Per-service probe verdicts of the winning
+            // strategy (v0.7.38); empty when none passed.
+            val serviceResults:
+                Map<ServiceProfiles.Profile, Boolean> =
+                emptyMap(),
         )
 
         // Full-probe failure cache (PART B residual):
@@ -249,10 +258,44 @@ class ByeDpiProcess(private val context: Context) {
                 )
             }
             val deadline = System.currentTimeMillis() + budgetMs
-            val ordered = if (cachedWinner != null && cachedWinner in strategies) {
-                listOf(cachedWinner) + (strategies - cachedWinner)
-            } else {
-                strategies
+            // Diversity learning (v0.7.38): with a network
+            // key, order by Thompson sampling with niche
+            // round-robin, cap the search, and when the
+            // champion is fresh re-prove it alone — search
+            // only on degradation. Diagnostics (no key)
+            // keeps the plain full list.
+            val learnerStats = networkKey?.let {
+                ByeDpiLearner.decode(Prefs.byeDpiStatsJson(it))
+            }
+            val ordered = when {
+                learnerStats != null &&
+                    !ByeDpiLearner.needsSearch(
+                        strategies, learnerStats,
+                        System.currentTimeMillis(),
+                    ) -> listOfNotNull(
+                    ByeDpiLearner.champion(
+                        strategies, learnerStats,
+                    ) ?: cachedWinner,
+                )
+                learnerStats != null -> ByeDpiLearner.order(
+                    strategies, learnerStats,
+                    preferredNiches =
+                        ServiceProfiles.searchNiches(),
+                )
+                cachedWinner != null &&
+                    cachedWinner in strategies ->
+                    listOf(cachedWinner) +
+                        (strategies - cachedWinner)
+                else -> strategies
+            }
+            if (learnerStats != null) {
+                DiagLog.log(
+                    "ByeDPI learner order",
+                    "probes=${ordered.size} " +
+                        "niches=${ordered.map {
+                            ByeDpiLearner.nicheOf(it)
+                        }.distinct()}",
+                )
             }
             val runner = ByeDpiProcess(context)
             val tried = mutableListOf<String>()
@@ -307,9 +350,22 @@ class ByeDpiProcess(private val context: Context) {
                     deadline,
                     System.currentTimeMillis() + sliceMs,
                 )
-                if (testThroughSocks(
-                        strategyDeadline, cancelled,
-                    ) &&
+                val serviceResults = testThroughSocks(
+                    strategyDeadline, cancelled,
+                )
+                val passed = ServiceProfiles
+                    .strategyPasses(serviceResults)
+                if (learnerStats != null && networkKey != null) {
+                    ByeDpiLearner.record(
+                        learnerStats, strategy, passed,
+                        System.currentTimeMillis(),
+                    )
+                    Prefs.saveByeDpiStatsJson(
+                        networkKey,
+                        ByeDpiLearner.encode(learnerStats),
+                    )
+                }
+                if (passed &&
                     runner.isRunning &&
                     runner.processToken === token
                 ) {
@@ -319,6 +375,7 @@ class ByeDpiProcess(private val context: Context) {
                     return ProbeOutcome(
                         runner, strategy, tried.toList(),
                         budgetExpired = false,
+                        serviceResults = serviceResults,
                     )
                 }
                 // A failure landing at/past the deadline may
@@ -352,25 +409,31 @@ class ByeDpiProcess(private val context: Context) {
         private fun testThroughSocks(
             deadlineMs: Long,
             cancelled: java.util.concurrent.atomic.AtomicBoolean?,
-        ): Boolean {
+        ): Map<ServiceProfiles.Profile, Boolean> {
+            val results = mutableMapOf<
+                ServiceProfiles.Profile, Boolean,
+            >()
             val proxy = Proxy(
                 Proxy.Type.SOCKS,
                 InetSocketAddress("127.0.0.1", Config.BYEDPI_SOCKS_PORT)
             )
-            for ((index, url) in TEST_URLS.withIndex()) {
-                // Cancellation checked between the two
-                // probes too (v0.7.8), not only between
-                // strategies.
-                if (cancelled?.get() == true) return false
+            for ((index, profile) in
+                TEST_PROFILES.withIndex()) {
+                val url = profile.probeUrl ?: continue
+                // Cancellation checked between probes too
+                // (v0.7.8), not only between strategies.
+                if (cancelled?.get() == true) return results
                 val remaining = deadlineMs -
                     System.currentTimeMillis()
-                if (remaining < 300) return false
+                if (remaining < 300) return results
                 // Split what remains across the probes
                 // still to run, capped at the usual 6 s:
-                // the pair can never overshoot the budget.
+                // the set can never overshoot the budget.
+                // Tunnel-only (Cloudflare) gets a short
+                // slice: it is recorded, never judged.
                 val timeoutMs = minOf(
-                    6_000L,
-                    remaining / (TEST_URLS.size - index),
+                    if (profile.tunnelOnly) 2_500L else 6_000L,
+                    remaining / (TEST_PROFILES.size - index),
                 ).toInt().coerceAtLeast(1)
                 val ok = try {
                     val conn = URL(url).openConnection(proxy) as HttpURLConnection
@@ -395,9 +458,14 @@ class ByeDpiProcess(private val context: Context) {
                     Log.d(TAG, "probe $url failed: ${e.message}")
                     false
                 }
-                if (!ok) return false
+                results[profile] = ok
+                // Judged failure ends the strategy early;
+                // tunnel-only failure is only recorded.
+                if (!ok && !profile.tunnelOnly) {
+                    return results
+                }
             }
-            return true
+            return results
         }
     }
 }

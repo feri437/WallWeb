@@ -893,6 +893,16 @@ object Prefs {
         prefs.edit().remove("byedpi_best_$networkKey").apply()
     }
 
+    /** ByeDPI learner stats JSON per network (v0.7.38). */
+    fun byeDpiStatsJson(networkKey: String): String? =
+        prefs.getString("byedpi_stats_$networkKey", null)
+
+    fun saveByeDpiStatsJson(networkKey: String, json: String) {
+        prefs.edit()
+            .putString("byedpi_stats_$networkKey", json)
+            .apply()
+    }
+
     /**
      * Best WARP endpoint the bounded scan proved on this
      * network (2026-12-12): leads the next scan list so a

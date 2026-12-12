@@ -1341,7 +1341,7 @@ class LocationsFragment : Fragment() {
                 // expose the same delete as a custom action and
                 // say so in the row description.
                 statusRow.contentDescription =
-                    (statusRow.contentDescription ?: label) + ". " +
+                    (statusRow.contentDescription ?: label).toString() + ". " +
                         ctx.getString(
                             R.string.vpnbook_wg_delete_hint,
                         )
@@ -1392,12 +1392,12 @@ class LocationsFragment : Fragment() {
                     ctx.getString(R.string.vpnbook_wg_import),
                     null, false,
                 ) {
-                    showVpnBookWgImport {
+                    showVpnBookWgImport(onDone = {
                         locationsList.adapter
                             ?.notifyDataSetChanged()
                         refreshHero(view)
                         render()
-                    }
+                    })
                 },
             )
             container.addView(

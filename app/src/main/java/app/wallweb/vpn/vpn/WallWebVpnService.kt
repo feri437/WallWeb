@@ -51,6 +51,7 @@ import app.wallweb.vpn.softether.SoftEtherRoute
 import app.wallweb.vpn.sstp.SstpRoute
 import app.wallweb.vpn.routing.IranRoutes
 import app.wallweb.vpn.byedpi.ByeDpiProcess
+import app.wallweb.vpn.byedpi.ByeDpiLearner
 import app.wallweb.vpn.byedpi.ByeDpiStrategies
 import app.wallweb.vpn.engine.ProbeResult
 import app.wallweb.vpn.tor.TorEngine
@@ -173,6 +174,7 @@ class WallWebVpnService : VpnService() {
     private var byeDpi: ByeDpiProcess? = null
     private var activeCandidate: Candidate? = null
     @Volatile private var activeByeDpi: Boolean = false
+    @Volatile private var activeByeDpiStrategy: String? = null
     @Volatile private var activeFellBack: Boolean = false
     /** True while Tor is up and proven (kept across probe -> winner). */
     private var torProven = false
@@ -1113,6 +1115,16 @@ class WallWebVpnService : VpnService() {
                 }
                 if (probed != null) {
                     byeDpi = probed.first
+                    activeByeDpiStrategy = probed.second
+                    if (byeOutcome.serviceResults.isNotEmpty()) {
+                        DiagLog.log(
+                            "ByeDPI per-service",
+                            byeOutcome.serviceResults.entries
+                                .joinToString(" ") {
+                                    "${it.key}=${it.value}"
+                                },
+                        )
+                    }
                     val byeProbe = withContext(Dispatchers.IO) {
                         TunnelProber.probeOnce(timeoutMs = 8_000, port = Config.BYEDPI_SOCKS_PORT)
                     }
@@ -4216,6 +4228,29 @@ class WallWebVpnService : VpnService() {
                     badSamples++
                     goodStreak = 0
                 }
+                // ByeDPI diversity learning (v0.7.38):
+                // real traffic is the measurement. A
+                // traffic-flowing skipped cycle and every
+                // real monitor probe feed the learner, so
+                // degradation is detected from use, not
+                // from re-probing the whole list.
+                if (activeByeDpi &&
+                    activeByeDpiStrategy != null &&
+                    (!probeSkipped || trafficFlowing)
+                ) {
+                    val stats = ByeDpiLearner.decode(
+                        Prefs.byeDpiStatsJson(activeNetworkKey),
+                    )
+                    ByeDpiLearner.record(
+                        stats, activeByeDpiStrategy!!,
+                        probeSkipped || probe.success,
+                        System.currentTimeMillis(),
+                    )
+                    Prefs.saveByeDpiStatsJson(
+                        activeNetworkKey,
+                        ByeDpiLearner.encode(stats),
+                    )
+                }
                 val coreDied = when (activeKind) {
                     CandidateKind.TOR -> !torEngine.isAlive
                     // OpenVPN core reconnects internally; dead =
@@ -5264,6 +5299,7 @@ class WallWebVpnService : VpnService() {
         }
         if (stopService) activeConfig = null
         activeByeDpi = false
+        activeByeDpiStrategy = null
         if (stopService) {
             synchronized(trafficLock) {
                 sessionBaseUp = 0L
