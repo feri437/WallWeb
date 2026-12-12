@@ -99,6 +99,14 @@ object ConfigSources {
         val parsedTotal: Int = 0,
         /** Per-source failure reason, honest diagnostics. */
         val failures: Map<String, String> = emptyMap(),
+        /**
+         * True when a deadline cut the fetch short
+         * (v0.6.8): skipped fetch, a source outcome lost
+         * to the global/caller deadline, or the fallback
+         * pool never fetched for lack of time. The list
+         * may still be usable, but it is not complete.
+         */
+        val truncated: Boolean = false,
     )
 
     private val fetchLock = Any()
@@ -189,10 +197,12 @@ object ConfigSources {
             )
             return@synchronized cachedResult?.copy(
                 failures = mapOf("fetch" to "deadline"),
+                truncated = true,
             ) ?: FetchResult(
                 emptyList(), emptyMap(), fromCache = true,
                 fetchedAtMs = 0,
                 failures = mapOf("fetch" to "deadline"),
+                truncated = true,
             )
         }
         // A fetch is a manual refresh (or stale-cache refresh):
@@ -240,6 +250,15 @@ object ConfigSources {
 
         var outcomes = fetchParallel(sources.filter { !it.fallbackOnly })
         val primaryParsed = outcomes.sumOf { it.configs.size }
+        // Deadline truncation (v0.6.8): any source lost to
+        // the deadline, or the fallback pool needed but
+        // never fetched for lack of time.
+        var truncated = outcomes.any { it.failure == "deadline" }
+        if (primaryParsed < 120 &&
+            System.currentTimeMillis() >= deadline
+        ) {
+            truncated = true
+        }
         if (primaryParsed < 120 &&
             System.currentTimeMillis() < deadline
         ) {
@@ -247,9 +266,13 @@ object ConfigSources {
                 "config verified fallback pool",
                 "primaryParsed=$primaryParsed",
             )
-            outcomes = outcomes + fetchParallel(
+            val fallbackOutcomes = fetchParallel(
                 sources.filter { it.fallbackOnly },
             )
+            if (fallbackOutcomes.any { it.failure == "deadline" }) {
+                truncated = true
+            }
+            outcomes = outcomes + fallbackOutcomes
         }
         val perSource = linkedMapOf<String, Int>()
         val failures = linkedMapOf<String, String>()
@@ -297,10 +320,12 @@ object ConfigSources {
                 fetchedLines = fetchedLines,
                 parsedTotal = parsedTotal,
                 failures = failures,
+                truncated = truncated,
             ) ?: FetchResult(
                 emptyList(), perSource, fromCache = true,
                 fetchedAtMs = 0, fetchedLines = fetchedLines,
                 parsedTotal = parsedTotal, failures = failures,
+                truncated = truncated,
             )
         }
         val merged = merge(all)
@@ -318,6 +343,7 @@ object ConfigSources {
                 fetchedLines = fetchedLines,
                 parsedTotal = parsedTotal,
                 failures = failures,
+                truncated = truncated,
             )
         }
         try {
@@ -342,6 +368,7 @@ object ConfigSources {
             fetchedLines = fetchedLines,
             parsedTotal = parsedTotal,
             failures = failures,
+            truncated = truncated,
         )
     }
 

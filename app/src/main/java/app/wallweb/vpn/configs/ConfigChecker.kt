@@ -388,6 +388,10 @@ object ConfigChecker {
         }
 
         fun runChunk(chunk: List<CheckedConfig>) {
+            // Bisect recursion re-enters here (v0.6.8): a
+            // chunk reached at/after the deadline is omitted
+            // untested, never started or marked failed.
+            if (System.currentTimeMillis() >= deadlineMs) return
             val basePort = allocateFreePorts(chunk.size)
             val xray = XrayProcess(context)
             val started = basePort != null && xray.start(
@@ -403,6 +407,19 @@ object ConfigChecker {
             if (!up) {
                 val tail = xray.logTail().takeLast(2)
                 xray.stop()
+                if (System.currentTimeMillis() >= deadlineMs) {
+                    // Deadline passed while binding/waiting
+                    // (v0.6.8): bisecting now would only
+                    // start doomed instances, and marking
+                    // the chunk failed would lie — omit it
+                    // untested like every other deadline cut.
+                    DiagLog.log(
+                        "config real ping batch",
+                        "chunk bind deadline-cut " +
+                            "size=${chunk.size}, omitted",
+                    )
+                    return
+                }
                 if (chunk.size > 1) {
                     // Bisect: one bad outbound (or a lost port race)
                     // must not fail the whole chunk.
@@ -478,6 +495,16 @@ object ConfigChecker {
                         } catch (_: Throwable) {
                             null
                         }
+                        // A null under a deadline-truncated
+                        // probe timeout (v0.6.8) is untested,
+                        // not failed: the probe got less than
+                        // its normal 8 s, so its silence proves
+                        // nothing. A success still counts, and
+                        // a null at the full 8 s is a genuine
+                        // real-ping failure.
+                        if (delay == null && probeTimeout < 8_000) {
+                            omit = true
+                        }
                         if (omit) continue
                         result[item.config.dedupeKey] = delay
                         done.incrementAndGet()
@@ -502,9 +529,14 @@ object ConfigChecker {
             runChunk(chunk)
         }
         val ok = result.values.count { it != null }
+        // Dead excludes omitted/untested (v0.6.8): only a
+        // recorded null was actually tested and failed.
+        val dead = result.values.count { it == null }
+        val omitted = items.size - result.size
         DiagLog.log(
             "config real ping batch",
-            "total=${items.size} ok=$ok dead=${items.size - ok}",
+            "total=${items.size} ok=$ok dead=$dead " +
+                "omitted=$omitted",
         )
         return result
     }

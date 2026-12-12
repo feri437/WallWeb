@@ -896,9 +896,9 @@ check("26 dead strings gone",
 
 # version bump
 _gradle63 = _read("app/build.gradle.kts")
-check("version 0.6.7 code 26",
-      'versionName = "0.6.7"' in _gradle63
-      and "versionCode = 26" in _gradle63)
+check("version 0.6.8 code 27",
+      'versionName = "0.6.8"' in _gradle63
+      and "versionCode = 27" in _gradle63)
 
 
 # --- v0.6.4 chain/config first-class + country P0 + VPNBook
@@ -1623,9 +1623,137 @@ check("67 P3 private-ip literal dead reason",
       and "isPrivateIpLiteral(host)" in _ip67)
 
 # Parity: no new strings this round; EN=FA keys+placeholders
-# already asserted above, version asserted at 0.6.7/26.
+# already asserted above, version asserted at 0.6.8/27.
 check("67 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.6.7") == 1)
+      _read("app/build.gradle.kts").count("0.6.8") == 1)
+
+
+# --- v0.6.8 night pass5 fix round
+_cat68 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigCatalog.kt")
+_chk68 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigChecker.kt")
+_ip68 = _read("app/src/main/java/app/wallweb/vpn/configs/IpInfo.kt")
+_src68 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigSources.kt")
+
+# A P2 loadComplete only if finished before deadline, no
+# unchecked rows, no truncated fetch/check/batch stage.
+def _complete68(nonempty, truncated, before_deadline, unchecked):
+    return bool(nonempty and not truncated
+                and before_deadline and unchecked == 0)
+check("68 P2 loadComplete needs untruncated before-deadline",
+      _complete68(True, False, True, 0)
+      and not _complete68(True, True, True, 0)
+      and not _complete68(True, False, False, 0)
+      and not _complete68(True, False, True, 1)
+      and not _complete68(False, False, True, 0)
+      and "var truncated = fresh.truncated" in _cat68
+      and "if (current.any { !it.checked }) truncated = true"
+      in _cat68
+      and "if (batch.truncated) truncated = true" in _cat68
+      and "batch.infos[it]" in _cat68
+      and "val finishedBeforeDeadline" in _cat68
+      and "System.currentTimeMillis() < deadlineMs" in _cat68
+      and "!truncated && finishedBeforeDeadline" in _cat68
+      and "current.none { !it.checked }" in _cat68
+      and "if (complete) loadComplete = true" in _cat68
+      and _cat68.count("loadComplete = true") == 1)
+check("68 P2 fetch+batch track truncated flag",
+      "val truncated: Boolean = false" in _src68
+      and 'outcomes.any { it.failure == "deadline" }' in _src68
+      and _src68.count("truncated = truncated") >= 4
+      and _src68.count("truncated = true") >= 3
+      and "data class BatchLookupResult" in _ip68
+      and "val truncated: Boolean" in _ip68
+      and "return BatchLookupResult(result, truncated)" in _ip68
+      and _ip68.count("truncated = true") >= 4)
+
+# B P3 real-ping null omitted when probeTimeout<8000
+# (deadline-truncated); success counts; full-8s null fails.
+def _ping68(delay, probe_timeout):
+    if delay is None and probe_timeout < 8_000:
+        return "omit"
+    return delay
+check("68 P3 truncated-probe null omitted, not failed",
+      _ping68(None, 3_000) == "omit"
+      and _ping68(None, 7_999) == "omit"
+      and _ping68(None, 8_000) is None
+      and _ping68(120, 3_000) == 120
+      and "if (delay == null && probeTimeout < 8_000)" in _chk68)
+# B bisect deadline check + log dead excludes omitted.
+def _dead68(result, total):
+    ok = sum(1 for v in result.values() if v is not None)
+    dead = sum(1 for v in result.values() if v is None)
+    return ok, dead, total - len(result)
+check("68 P3 bisect deadline check, dead excludes omitted",
+      _dead68({"a": 10, "b": None}, 5) == (1, 1, 3)
+      and _dead68({}, 3) == (0, 0, 3)
+      and "chunk bind deadline-cut" in _chk68
+      and _chk68.count(
+          "if (System.currentTimeMillis() >= deadlineMs)") >= 2
+      and "val dead = result.values.count { it == null }"
+      in _chk68
+      and "omitted=$omitted" in _chk68
+      and "dead=${items.size - ok}" not in _chk68)
+
+# C P3 lookup() name/region/city from same provider as code.
+def _lookup68(ip2, ipapi, cached):
+    # each: (code, name, region, city) or None
+    if ip2 and ip2[0]:
+        return ip2
+    if ipapi and ipapi[0]:
+        return ipapi
+    return cached
+check("68 P3 lookup fields travel with code provider",
+      _lookup68(("NL", None, None, None),
+                ("DE", "Germany", "Bavaria", "Munich"),
+                ("FR", "France", "IDF", "Paris"))
+      == ("NL", None, None, None)
+      and _lookup68((None, "Netherlands", "NH", "Amsterdam"),
+                    ("DE", "Germany", "Bavaria", "Munich"),
+                    None)
+      == ("DE", "Germany", "Bavaria", "Munich")
+      and _lookup68(None, None,
+                    ("FR", "France", "IDF", "Paris"))
+      == ("FR", "France", "IDF", "Paris")
+      and "val ip2Code = cleanCountryCode" in _ip68
+      and "val ipApiCode = cleanCountryCode" in _ip68
+      and _ip68.count("ip2Code != null ->") == 3
+      and _ip68.count("ipApiCode != null ->") == 3
+      and "countryName = countryName" in _ip68
+      and "region = region" in _ip68
+      and "city = city" in _ip68)
+# C mergeCountryFallback clears region.
+def _fallback68(existing, hit):
+    return {**existing, "code": hit[0], "name": hit[1],
+            "region": None, "city": hit[2] or existing["city"]}
+check("68 P3 mergeCountryFallback clears region",
+      _fallback68({"code": None, "name": "Germany",
+                   "region": "Bavaria", "city": "Munich"},
+                  ("NL", "Netherlands", None))
+      == {"code": "NL", "name": "Netherlands",
+          "region": None, "city": "Munich"}
+      and "region = null," in _ip68.split(
+          "private fun mergeCountryFallback")[1])
+
+# D IPv6 documentation prefix exact: 2001:db8: / 2001:0db8:.
+def _doc68(host):
+    h = host.strip().strip("[]").lower()
+    return h.startswith("2001:db8:") or \
+        h.startswith("2001:0db8:")
+check("68 doc prefix exact db8/0db8 only",
+      _doc68("2001:db8::1") and _doc68("2001:0db8::1")
+      and _doc68("[2001:0DB8:0:0::1]")
+      and not _doc68("2001:db80::1")
+      and not _doc68("2001:db8")
+      and not _doc68("2001:4860:4860::8888")
+      and 'lower.startsWith("2001:db8:")' in _ip68
+      and 'lower.startsWith("2001:0db8:")' in _ip68
+      and 'lower.startsWith("2001:db8")' not in _ip68)
+
+# Parity: no new strings this round; EN=FA keys+placeholders
+# already asserted above, version asserted at 0.6.8/27.
+check("68 parity no new string keys needed",
+      _read("app/build.gradle.kts").count("0.6.8") == 1
+      and "versionCode = 27" in _read("app/build.gradle.kts"))
 
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

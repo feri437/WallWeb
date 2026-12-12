@@ -82,8 +82,11 @@ object ConfigCatalog {
 
     /**
      * True only when the latest load SUCCEEDED with a
-     * non-empty list (v0.6.7): partial publishes, an empty
-     * fetch and a thrown pipeline all leave it false, so
+     * non-empty list AND finished before its deadline
+     * with no unchecked rows and no truncated fetch/
+     * check/batch stage (v0.6.8): partial publishes, an
+     * empty fetch, a thrown pipeline and a deadline-cut
+     * pipeline all leave it false, so
      * ensureLoadedBlocking retries instead of reusing a
      * partial/stale list as if it were complete.
      */
@@ -329,6 +332,10 @@ object ConfigCatalog {
                 DiagLog.log("config counters", counters.logLine())
                 return emptyList()
             }
+            // Truncation tracked across every stage
+            // (v0.6.8): fetch flag, unchecked check rows,
+            // batch flag — any one blocks loadComplete.
+            var truncated = fresh.truncated
             // Progressive: partial checked rows first (no
             // country yet), then country chunks merge in.
             // Partials publish under the generation, but
@@ -370,13 +377,14 @@ object ConfigCatalog {
                     },
                 )
             updateChecked(current, generation)
+            if (current.any { !it.checked }) truncated = true
             // Alive IPs first: the country-fallback cap/
             // deadline spends its budget on connectable
             // configs.
             val ips = current.sortedByDescending { it.alive }
                 .mapNotNull { it.serverIp }
             if (ips.isNotEmpty()) {
-                val infos = IpInfoLookup.batchLookup(
+                val batch = IpInfoLookup.batchLookup(
                     context, ips, deadlineMs = deadlineMs,
                 ) { partialInfos ->
                     current = current.map { item ->
@@ -388,25 +396,43 @@ object ConfigCatalog {
                     }
                     updateChecked(current, generation)
                 }
+                if (batch.truncated) truncated = true
                 current = current.map { item ->
                     item.copy(
-                        ipInfo = item.serverIp?.let { infos[it] }
+                        ipInfo = item.serverIp
+                            ?.let { batch.infos[it] }
                             ?: item.ipInfo,
                     )
                 }
                 updateChecked(current, generation)
             }
             DiagLog.log("config counters", counters.logLine())
-            // Success path only (v0.6.7): empty return above
-            // and any throw leave loadComplete false, so the
-            // next ensureLoadedBlocking retries the pipeline
-            // instead of accepting partial/stale rows.
+            // Complete only on an untruncated pipeline that
+            // finished before the deadline (v0.6.8): empty
+            // return above, any throw, unchecked rows, a
+            // truncated fetch/check/batch, or finishing at/
+            // after the deadline all leave loadComplete
+            // false, so the next ensureLoadedBlocking
+            // retries instead of accepting partial rows.
+            val finishedBeforeDeadline =
+                System.currentTimeMillis() < deadlineMs
+            val complete = current.isNotEmpty() &&
+                !truncated && finishedBeforeDeadline &&
+                current.none { !it.checked }
+            if (!complete && current.isNotEmpty()) {
+                DiagLog.log(
+                    "config load incomplete",
+                    "truncated=$truncated " +
+                        "unchecked=${current.count { !it.checked }} " +
+                        "beforeDeadline=$finishedBeforeDeadline",
+                )
+            }
             synchronized(lock) {
                 if (generation == loadGeneration &&
                     current.isNotEmpty()
                 ) {
-                    loadComplete = true
                     loaded = true
+                    if (complete) loadComplete = true
                 }
             }
             return current

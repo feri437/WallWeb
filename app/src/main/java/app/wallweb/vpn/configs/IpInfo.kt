@@ -186,7 +186,11 @@ object IpInfoLookup {
             lower.startsWith("fe8") || lower.startsWith("fe9") ||
             lower.startsWith("fea") || lower.startsWith("feb") ||
             lower.startsWith("ff") ||
-            lower.startsWith("2001:db8")
+            // Documentation 2001:db8::/32 (v0.6.8): second
+            // hextet EXACTLY db8/0db8 — 2001:db80:: is a
+            // public address, 2001:0db8:: is documentation.
+            lower.startsWith("2001:db8:") ||
+            lower.startsWith("2001:0db8:")
     }
 
     fun resolveServerIp(context: Context?, server: String): String? {
@@ -348,21 +352,46 @@ object IpInfoLookup {
         val isProxy = proxyFlag || openProxy
         val native = !isProxy &&
             (typeBadge == "Residential" || typeBadge == "Mobile")
+        // Name/region/city come from the SAME provider as
+        // the code (v0.6.8): per-field fallback mixed an
+        // ip2location NL code with an ip-api "Germany" name
+        // (and vice versa). A provider that gave the code
+        // but no name/region/city leaves them null; cached
+        // fields travel only with the cached code, when
+        // neither provider gave one.
+        val ip2Code = cleanCountryCode(ip2?.optString("country_code"))
+        val ipApiCode = cleanCountryCode(
+            ipApi?.optString("countryCode"),
+        )
+        val countryCode = ip2Code ?: ipApiCode
+            ?: cachedInfo?.countryCode
+        val countryName = when {
+            ip2Code != null ->
+                cleanField(ip2?.optString("country_name"))
+            ipApiCode != null ->
+                cleanField(ipApi?.optString("country"))
+            else -> cachedInfo?.countryName
+        }
+        val region = when {
+            ip2Code != null ->
+                cleanField(ip2?.optString("region_name"))
+            ipApiCode != null ->
+                cleanField(ipApi?.optString("regionName"))
+            else -> cachedInfo?.region
+        }
+        val city = when {
+            ip2Code != null ->
+                cleanField(ip2?.optString("city_name"))
+            ipApiCode != null ->
+                cleanField(ipApi?.optString("city"))
+            else -> cachedInfo?.city
+        }
         val info = IpInfo(
             ip = ip,
-            countryCode = cleanCountryCode(
-                ip2?.optString("country_code"),
-            ) ?: cleanCountryCode(ipApi?.optString("countryCode"))
-                ?: cachedInfo?.countryCode,
-            countryName = cleanField(ip2?.optString("country_name"))
-                ?: cleanField(ipApi?.optString("country"))
-                ?: cachedInfo?.countryName,
-            region = cleanField(ip2?.optString("region_name"))
-                ?: cleanField(ipApi?.optString("regionName"))
-                ?: cachedInfo?.region,
-            city = cleanField(ip2?.optString("city_name"))
-                ?: cleanField(ipApi?.optString("city"))
-                ?: cachedInfo?.city,
+            countryCode = countryCode,
+            countryName = countryName,
+            region = region,
+            city = city,
             asn = asn ?: cachedInfo?.asn,
             org = org ?: cachedInfo?.org,
             typeBadge = typeBadge,
@@ -438,6 +467,18 @@ object IpInfoLookup {
     }
 
     /**
+     * Batch outcome (v0.6.8): [truncated] is true when the
+     * deadline cut the batch/fallback short, so the catalog
+     * must not mark the load complete on partial countries.
+     * Provider failures before the deadline are not
+     * truncation — the pipeline finished, country unknown.
+     */
+    data class BatchLookupResult(
+        val infos: Map<String, IpInfo>,
+        val truncated: Boolean,
+    )
+
+    /**
      * Batch country/type lookup for grouping (ip-api /batch, up to
      * 100 IPs per call). Returns ip -> partial IpInfo (no network
      * range; full card via [lookup] on demand). Blocking — IO.
@@ -448,7 +489,8 @@ object IpInfoLookup {
         ips: List<String>,
         deadlineMs: Long = System.currentTimeMillis() + 180_000,
         onProgress: (Map<String, IpInfo>) -> Unit = {},
-    ): Map<String, IpInfo> {
+    ): BatchLookupResult {
+        var truncated = false
         val result = mutableMapOf<String, IpInfo>()
         val missing = mutableListOf<String>()
         for (ip in ips.distinct()) {
@@ -460,7 +502,10 @@ object IpInfoLookup {
         }
         if (result.isNotEmpty()) onProgress(result.toMap())
         for (chunk in missing.chunked(100)) {
-            if (System.currentTimeMillis() >= deadlineMs) break
+            if (System.currentTimeMillis() >= deadlineMs) {
+                truncated = true
+                break
+            }
             try {
                 val body = org.json.JSONArray(chunk).toString()
                 // v0.6.0: ip-api.com via DoH-resolved IP + Host header.
@@ -600,6 +645,11 @@ object IpInfoLookup {
             .take(MAX_FALLBACK_IPS)
         var stillMissing = missingCapped()
         if (stillMissing.isNotEmpty() &&
+            System.currentTimeMillis() >= deadlineMs
+        ) {
+            truncated = true
+        }
+        if (stillMissing.isNotEmpty() &&
             System.currentTimeMillis() < deadlineMs
         ) {
             val found = parallelCountryLookup(
@@ -622,6 +672,11 @@ object IpInfoLookup {
             mergeCountryFallback(context, result, found)
             onProgress(result.toMap())
             stillMissing = missingCapped()
+        }
+        if (stillMissing.isNotEmpty() &&
+            System.currentTimeMillis() >= deadlineMs
+        ) {
+            truncated = true
         }
         if (stillMissing.isNotEmpty() &&
             System.currentTimeMillis() < deadlineMs
@@ -662,15 +717,22 @@ object IpInfoLookup {
             }
             mergeCountryFallback(context, result, found)
             onProgress(result.toMap())
+            stillMissing = missingCapped()
+            if (stillMissing.isNotEmpty() &&
+                System.currentTimeMillis() >= deadlineMs
+            ) {
+                truncated = true
+            }
         }
         val withCountry = result.values.count { it.countryCode != null }
         DiagLog.log(
             "ip batch lookup",
             "ips=${ips.distinct().size} resolved=${result.size} " +
                 "country=$withCountry " +
-                "unknown=${ips.distinct().size - withCountry}",
+                "unknown=${ips.distinct().size - withCountry} " +
+                "truncated=$truncated",
         )
-        return result
+        return BatchLookupResult(result, truncated)
     }
 
     /** One country fallback hit; city is NOT a country name. */
@@ -737,9 +799,13 @@ object IpInfoLookup {
             // Name travels with the fallback code too
             // (v0.6.7): existing had no country, so its name
             // (if any) cannot be trusted for the new code.
+            // Region clears too (v0.6.8): the fallback hit
+            // carries no region, and the old one belonged to
+            // whatever country the partial entry implied.
             val info = existing?.copy(
                 countryCode = hit.code,
                 countryName = hit.countryName,
+                region = null,
                 city = hit.city ?: existing.city,
             ) ?: IpInfo(
                 ip = ip,
