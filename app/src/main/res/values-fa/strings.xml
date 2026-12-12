@@ -280,6 +280,8 @@
     <string name="configs_subtitle">سرورهای عمومی، دسته‌بندی‌شده بر اساس کشور</string>
     <string name="configs_warning_short">سرور عمومی — برای کار حساس مناسب نیست</string>
     <string name="configs_sources_short">منابع و داده IP</string>
+    <string name="a11y_expanded">باز شده</string>
+    <string name="a11y_collapsed">بسته</string>
     <string name="configs_warning">صاحب سرور معلوم نیست و سایت‌هایی که می‌روی را می‌بیند. برای کار حساس نه. تمیزی IP برآوردی است.</string>
     <string name="configs_sources">منابع: 0xRadikal، Alirewa، morpheusadam، Mahdi0024، lagzian، mahdibland، free18، 4n0nymou3، V2RayRoot + آینه‌ها (گیت‌هاب) • داده IP: DB-IP.com (CC BY 4.0)، IP2Location.io، RIPE NCC، ipwho.is، freeipapi.com</string>
     <string name="configs_refresh">به‌روزرسانی</string>
@@ -514,4 +516,6 @@
     <string name="dns_only_busy">اول اتصال فعلی را قطع کن</string>
     <string name="settings_clear_memory_confirm">روش‌های یادگرفته‌شده، انتخاب خودکار DNS و حافظه سرورهای ذخیره‌شده پاک شود؟</string>
     <string name="diag_summary">تمام شد: %1$d سالم، %2$d ناموفق</string>
+    <string name="open_failed">صفحه باز نشد. برنامه مرورگر را چک کن.</string>
+    <string name="vpnbook_wg_delete_hint">برای حذف نگه دار</string>
 </resources>

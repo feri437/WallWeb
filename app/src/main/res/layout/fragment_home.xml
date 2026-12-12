@@ -213,6 +213,7 @@
          smaller line below (never wraps mid-name). -->
     <LinearLayout
         android:id="@+id/location_row"
+        android:importantForAccessibility="yes"
         style="@style/Widget.WallWeb.Card.Clickable"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -230,6 +231,7 @@
             android:contentDescription="@null" />
 
         <LinearLayout
+            android:importantForAccessibility="noHideDescendants"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginStart="12dp"

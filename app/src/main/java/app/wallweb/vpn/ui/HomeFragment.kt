@@ -49,6 +49,10 @@ class HomeFragment : Fragment() {
     private var ringAnimator: ObjectAnimator? = null
     private var choiceSheet: BottomSheetDialog? = null
     private var choiceSheetKey: String? = null
+    // Tested-methods sheet: tracked so a double-tap cannot stack
+    // two sheets and rotation dismisses/reopens exactly one
+    // (an untracked sheet leaked its window on recreate).
+    private var probeSheet: BottomSheetDialog? = null
     private var resultsKey: String? = null
     private var lastConnectTapMs: Long = 0
 
@@ -150,7 +154,16 @@ class HomeFragment : Fragment() {
                 minimumHeight = (52 * resources.displayMetrics.density).toInt()
                 val pad = (8 * resources.displayMetrics.density).toInt()
                 setPadding(pad, pad, pad, pad)
-                if (result.winner) setBackgroundResource(R.drawable.bg_card_selected)
+                // Every row carries the card drawable: winner-only
+                // background left clickable rows with no ripple or
+                // focus ring (keyboard/TalkBack saw no target).
+                setBackgroundResource(
+                    if (result.winner) {
+                        R.drawable.bg_card_selected
+                    } else {
+                        R.drawable.bg_protocols_country
+                    },
+                )
                 alpha = if (result.success) 1f else 0.8f
             }
             val texts = LinearLayout(ctx).apply {
@@ -183,6 +196,7 @@ class HomeFragment : Fragment() {
                     )
                 )
             })
+            var subtitleText = ""
             texts.addView(TextView(ctx).apply {
                 // Subtitle: badges + exit (ping is at the row end).
                 text = if (result.success) {
@@ -202,6 +216,7 @@ class HomeFragment : Fragment() {
                 ellipsize = android.text.TextUtils.TruncateAt.END
                 textSize = 13f
                 setTextColor(ContextCompat.getColor(ctx, R.color.ww_text_dim))
+                subtitleText = text.toString()
             })
             row.addView(texts)
             if (result.success) {
@@ -262,10 +277,26 @@ class HomeFragment : Fragment() {
                 })
                 row.addView(pingCol)
             }
+            // One TalkBack stop per row (name + subtitle), not
+            // disconnected fragments; children hidden from a11y.
+            row.contentDescription =
+                getString(result.methodNameRes) +
+                    if (subtitleText.isNotBlank()) {
+                        ". $subtitleText"
+                    } else {
+                        ""
+                    }
+            for (i in 0 until row.childCount) {
+                row.getChildAt(i).importantForAccessibility =
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            }
             if (clickable && result.success) {
                 row.isClickable = true
                 row.isFocusable = true
                 row.setOnClickListener {
+                    // One-shot: a rapid second tap during the
+                    // dismiss animation must not re-send the pick.
+                    row.isClickable = false
                     choiceSheet?.dismiss()
                     sendChooseRoute(result.candidateId)
                 }
@@ -277,6 +308,7 @@ class HomeFragment : Fragment() {
         // button on home, the full list in a bottom sheet. The
         // sheet explains test ping vs live ping once, at the top.
         fun showProbeResultsSheet() {
+            if (probeSheet?.isShowing == true) return
             val results = VpnState.info.value.probeResults
             if (results.isEmpty()) return
             val ctx = requireContext()
@@ -343,6 +375,10 @@ class HomeFragment : Fragment() {
                 setOnClickListener { sheet.dismiss() }
             })
             sheet.setContentView(content)
+            sheet.setOnDismissListener {
+                if (probeSheet === sheet) probeSheet = null
+            }
+            probeSheet = sheet
             sheet.show()
         }
 
@@ -551,6 +587,9 @@ class HomeFragment : Fragment() {
                     locationValue.text + ". " + hint.text
         }
         refreshLocationRow()
+        if (savedInstanceState?.getBoolean(KEY_PROBE_SHEET) == true) {
+            view.post { if (isAdded) showProbeResultsSheet() }
+        }
 
         val lastUsedText = view.findViewById<TextView>(R.id.last_used_text)
         val suggestionButton = view.findViewById<Button>(R.id.suggestion_button)
@@ -730,6 +769,19 @@ class HomeFragment : Fragment() {
             lastUsedText.visibility = View.GONE
             suggestionButton.visibility = View.VISIBLE
             suggestionButton.setOnClickListener {
+                // State may have flipped since render (tile /
+                // notification connect): applying now would not
+                // switch the live tunnel, so do not claim it did.
+                if (VpnState.state.value !=
+                    ConnectionState.DISCONNECTED
+                ) {
+                    suggestionButton.visibility = View.GONE
+                    Toast.makeText(
+                        ctx, R.string.applies_next_connect,
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    return@setOnClickListener
+                }
                 targetByeDpi?.let { Prefs.byeDpiEnabled = it }
                 targetLocation?.let { Prefs.selectedLocationId = it }
                 targetMode?.let { Prefs.warpMode = it }
@@ -1220,9 +1272,19 @@ class HomeFragment : Fragment() {
         super.onStop()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(
+            KEY_PROBE_SHEET, probeSheet?.isShowing == true,
+        )
+    }
+
     override fun onDestroyView() {
         choiceSheet?.dismiss()
         choiceSheet = null
+        choiceSheetKey = null
+        probeSheet?.dismiss()
+        probeSheet = null
         ringAnimator?.cancel()
         ringAnimator = null
         super.onDestroyView()
@@ -1313,6 +1375,11 @@ class HomeFragment : Fragment() {
 
     private fun startVpnService() {
         val ctx = context ?: return
+        // Guard window runs from the actual dispatch, not the
+        // first tap: after slow permission dialogs a second tap
+        // could otherwise re-send START over the fresh session
+        // (service treats that as a switch/restart).
+        lastConnectTapMs = android.os.SystemClock.elapsedRealtime()
         try {
             val intent = Intent(ctx, WallWebVpnService::class.java)
                 .setAction(WallWebVpnService.ACTION_START)
@@ -1337,6 +1404,9 @@ class HomeFragment : Fragment() {
             ctx.startService(intent)
         } catch (t: Throwable) {
             CrashLog.record("startService CHOOSE_ROUTE", t)
+            Toast.makeText(
+                ctx, R.string.error_connect_failed, Toast.LENGTH_LONG,
+            ).show()
         }
     }
 
@@ -1348,6 +1418,13 @@ class HomeFragment : Fragment() {
             ctx.startService(intent)
         } catch (t: Throwable) {
             CrashLog.record("startService STOP", t)
+            Toast.makeText(
+                ctx, R.string.error_connect_failed, Toast.LENGTH_LONG,
+            ).show()
         }
+    }
+
+    private companion object {
+        const val KEY_PROBE_SHEET = "probe_sheet_showing"
     }
 }

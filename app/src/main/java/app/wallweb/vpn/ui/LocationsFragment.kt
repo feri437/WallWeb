@@ -57,6 +57,10 @@ class LocationsFragment : Fragment() {
     companion object {
         /** Set by Home row tap: open picker on arrival. */
         @Volatile var pendingPickerChain: Boolean? = null
+        private const val KEY_PICKER_CHAIN = "picker_chain"
+        private const val KEY_PICKER_QUERY = "picker_query"
+        private const val KEY_DIALOG = "dialog_kind"
+        private const val KEY_WG_DRAFT = "wg_draft"
     }
 
     /** First VPN Gate load, armed by setupVpnGate and fired
@@ -64,6 +68,68 @@ class LocationsFragment : Fragment() {
      *  the tab to pick Tor/chain must not spend a feed
      *  fetch (up to 30 s ladder) on a hidden section. */
     private var vpnGateLoadOnce: (() -> Unit)? = null
+
+    // Sheets/dialogs tracked so rotation dismisses the old
+    // window (no leak) and onSaveInstanceState can reopen
+    // exactly one on the recreated fragment. Untracked, a
+    // picker/import dialog vanished on rotate and its
+    // catalog listener outlived the fragment.
+    private var pickerSheet: BottomSheetDialog? = null
+    private var pickerChain: Boolean = true
+    private var pickerSearch: android.widget.EditText? = null
+    private var pendingPickerQuery: String? = null
+    private var activeDialog: AlertDialog? = null
+    private var activeDialogKind: String? = null
+    private var wgImportInput: android.widget.EditText? = null
+
+    private fun trackDialog(kind: String, dialog: AlertDialog) {
+        activeDialog = dialog
+        activeDialogKind = kind
+        dialog.setOnDismissListener {
+            if (activeDialog === dialog) {
+                activeDialog = null
+                activeDialogKind = null
+            }
+        }
+    }
+
+    // Same-target double-tap guard: a rapid second tap stacked
+    // a second picker/dialog, or toggled ByeDPI straight back
+    // off. Distinct targets are never blocked.
+    private var lastTapKey: String? = null
+    private var lastTapMs: Long = 0
+    private fun tapAllowed(key: String): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (key == lastTapKey && now - lastTapMs < 500) return false
+        lastTapKey = key
+        lastTapMs = now
+        return true
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (pickerSheet?.isShowing == true) {
+            outState.putBoolean(KEY_PICKER_CHAIN, pickerChain)
+            outState.putString(
+                KEY_PICKER_QUERY, pickerSearch?.text?.toString(),
+            )
+        }
+        activeDialogKind?.let { outState.putString(KEY_DIALOG, it) }
+        wgImportInput?.text?.toString()?.let {
+            outState.putString(KEY_WG_DRAFT, it)
+        }
+    }
+
+    override fun onDestroyView() {
+        pickerSheet?.dismiss()
+        pickerSheet = null
+        pickerSearch = null
+        activeDialog?.dismiss()
+        activeDialog = null
+        activeDialogKind = null
+        wgImportInput = null
+        super.onDestroyView()
+    }
 
     /** Location changes only take effect on the next connect; say
      *  so instead of letting the tap look like a live switch. */
@@ -113,7 +179,10 @@ class LocationsFragment : Fragment() {
         list.layoutManager = LinearLayoutManager(view.context)
         list.adapter = LocationAdapter(
             statusFor = { candidateIds -> methodStatusText(candidateIds) },
-            onSelect = { location ->
+            onSelect = onSelectLabel@{ location ->
+                if (!tapAllowed("select:" + location.id)) {
+                    return@onSelectLabel
+                }
                 val changed =
                     Prefs.selectedLocationId != location.id
                 Prefs.selectedLocationId = location.id
@@ -153,7 +222,10 @@ class LocationsFragment : Fragment() {
                         }
                     }
                 }
-                hintAppliesNextConnect()
+                // Only when something actually changed: re-tapping
+                // the selected card claimed a save that never
+                // happened.
+                if (changed) hintAppliesNextConnect()
                 // Plain methods (auto/warp/foreign/…): say
                 // where Connect lives, like the country
                 // toasts do. Chain/config open the picker
@@ -188,36 +260,73 @@ class LocationsFragment : Fragment() {
                 }
             },
             onUnavailable = { location ->
+                if (tapAllowed("unavailable:" + location.id)) {
                 if (location.kind == LocationKind.PSIPHON) {
                     showPsiphonDialog()
                 } else {
-                    // Core missing on this ABI (non-arm64):
-                    // honest explanation, same pattern.
-                    context?.let { ctx ->
-                        AlertDialog.Builder(ctx)
-                            .setTitle(location.nameRes)
-                            .setMessage(R.string.error_core_missing)
-                            .setPositiveButton(
-                                android.R.string.ok, null,
-                            )
-                            .show()
-                    }
+                    showCoreMissingDialog(location)
+                }
                 }
             },
             onToggleByeDpi = {
+                if (tapAllowed("byedpi")) {
                 Prefs.byeDpiEnabled = !Prefs.byeDpiEnabled
                 list.adapter?.notifyDataSetChanged()
                 hintAppliesNextConnect()
+                }
             },
             onOpenDns = {
-                (activity as? MainActivity)
-                    ?.openSettings(scrollToDns = true)
+                if (tapAllowed("dns")) {
+                    (activity as? MainActivity)
+                        ?.openSettings(scrollToDns = true)
+                }
             },
         )
         setupVpnGate(view, list)
         setupTorExit(view, list)
         setupVpnBook(view, list)
         updateSections(view)
+        // Rotation restore: reopen the picker/dialog that was
+        // showing, with its search query / import draft.
+        if (savedInstanceState?.containsKey(KEY_PICKER_CHAIN) == true) {
+            pendingPickerChain =
+                savedInstanceState.getBoolean(KEY_PICKER_CHAIN)
+            pendingPickerQuery =
+                savedInstanceState.getString(KEY_PICKER_QUERY)
+        }
+        savedInstanceState?.getString(KEY_DIALOG)?.let { kind ->
+            val draft = savedInstanceState.getString(KEY_WG_DRAFT)
+            view.post {
+                if (!isAdded) return@post
+                when {
+                    kind == "psiphon" -> showPsiphonDialog()
+                    kind.startsWith("core:") ->
+                        Locations.all.firstOrNull {
+                            it.id == kind.removePrefix("core:")
+                        }?.let { showCoreMissingDialog(it) }
+                    kind == "wg_import" -> showVpnBookWgImport(
+                        onDone = {
+                            list.adapter?.notifyDataSetChanged()
+                            refreshHero(view)
+                            setupVpnBook(view, list)
+                        },
+                        draft = draft,
+                    )
+                    kind.startsWith("wg_delete:") -> {
+                        val host = kind.removePrefix("wg_delete:")
+                        val ctx = context ?: return@post
+                        app.wallweb.vpn.vpnbook.VpnBookWireGuard
+                            .stored(ctx)
+                            .firstOrNull { it.hostName == host }
+                            ?.let { config ->
+                                showWgDeleteDialog(
+                                    ctx, config,
+                                ) { setupVpnBook(view, list) }
+                            }
+                    }
+                }
+            }
+        }
         pendingPickerChain?.let { chain ->
             pendingPickerChain = null
             view.post {
@@ -233,16 +342,9 @@ class LocationsFragment : Fragment() {
                 // core-missing ABI must not open the picker
                 // and re-pin a method that cannot run.
                 if (!CoreAvailability.locationAvailable(ctx, kind)) {
-                    val location = Locations.all.first {
-                        it.kind == kind
-                    }
-                    AlertDialog.Builder(ctx)
-                        .setTitle(location.nameRes)
-                        .setMessage(R.string.error_core_missing)
-                        .setPositiveButton(
-                            android.R.string.ok, null,
-                        )
-                        .show()
+                    showCoreMissingDialog(
+                        Locations.all.first { it.kind == kind },
+                    )
                 } else {
                     showCountryPicker(view, list, kind)
                 }
@@ -250,6 +352,19 @@ class LocationsFragment : Fragment() {
         }
     }
 
+
+    private fun showCoreMissingDialog(location: VpnLocation) {
+        val ctx = context ?: return
+        if (activeDialog?.isShowing == true) return
+        trackDialog(
+            "core:" + location.id,
+            AlertDialog.Builder(ctx)
+                .setTitle(location.nameRes)
+                .setMessage(R.string.error_core_missing)
+                .setPositiveButton(android.R.string.ok, null)
+                .show(),
+        )
+    }
 
     /** Hero pill: the currently selected method, by name. */
     private fun refreshHero(view: View) {
@@ -313,8 +428,17 @@ class LocationsFragment : Fragment() {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { bottomMargin = dp(ctx, 6) }
-            setOnClickListener { onClick() }
             isSelected = selected
+        }
+        var lastRowTapMs = 0L
+        row.setOnClickListener {
+            // Double-tap on an action row (import/open site)
+            // stacked dialogs / fired two intents; on a country
+            // row it queued duplicate toasts.
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastRowTapMs < 500) return@setOnClickListener
+            lastRowTapMs = now
+            onClick()
         }
         if (flag != null) {
             row.addView(TextView(ctx).apply {
@@ -377,9 +501,45 @@ class LocationsFragment : Fragment() {
             ).apply { marginStart = dp(ctx, 8) }
         }
         row.addView(checkView)
+        // One TalkBack stop: title + meta + selected, children
+        // hidden (flag emoji/check were read as fragments).
+        row.contentDescription = countryRowDescription(
+            ctx, title, meta, selected,
+        )
+        for (i in 0 until row.childCount) {
+            row.getChildAt(i).importantForAccessibility =
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }
         // Refs for in-place updates (picker sheet stable rows).
         row.tag = CountryRowRefs(titleView, metaView, checkView)
         return row
+    }
+
+    private fun countryRowDescription(
+        ctx: android.content.Context,
+        title: String,
+        meta: String?,
+        selected: Boolean,
+    ): String = listOfNotNull(
+        title,
+        meta?.takeIf { it.isNotBlank() },
+        if (selected) ctx.getString(R.string.probe_winner) else null,
+    ).joinToString(". ")
+
+    /** Country sections rebuild all rows on a pick, which dropped
+     *  keyboard/TalkBack focus to the top of the screen. If focus
+     *  was inside, land it on the newly selected row. */
+    private fun restoreRowFocus(
+        container: LinearLayout, hadFocus: Boolean,
+    ) {
+        if (!hadFocus) return
+        for (i in 0 until container.childCount) {
+            val child = container.getChildAt(i)
+            if (child.isSelected && child.isFocusable) {
+                child.requestFocus()
+                return
+            }
+        }
     }
 
     private class CountryRowRefs(
@@ -444,8 +604,11 @@ class LocationsFragment : Fragment() {
         kind: LocationKind,
     ) {
         val ctx = context ?: return
+        if (pickerSheet?.isShowing == true) return
         val chain = kind == LocationKind.CHAIN
         val sheet = BottomSheetDialog(ctx)
+        pickerSheet = sheet
+        pickerChain = chain
         val pad = dp(ctx, 16)
         val content = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -500,6 +663,7 @@ class LocationsFragment : Fragment() {
         })
         content.addView(header)
         val status = TextView(ctx).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             textSize = 12f
             setBackgroundResource(R.drawable.bg_settings_inset)
             setPadding(dp(ctx, 12), dp(ctx, 8), dp(ctx, 12), dp(ctx, 8))
@@ -532,42 +696,38 @@ class LocationsFragment : Fragment() {
             setHintTextColor(
                 ContextCompat.getColor(ctx, R.color.ww_text_dim),
             )
-            layoutParams = LinearLayout.LayoutParams(
+            layoutParams = android.widget.FrameLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(ctx, 10) }
+            )
+        }
+        val clearSearch = android.widget.ImageButton(ctx).apply {
+            setImageResource(R.drawable.ic_configs_clear)
+            setBackgroundResource(R.drawable.bg_icon_button)
+            contentDescription = ctx.getString(R.string.error_log_clear)
+            setPadding(dp(ctx, 12), dp(ctx, 12), dp(ctx, 12), dp(ctx, 12))
+            visibility = View.GONE
+            layoutParams = android.widget.FrameLayout.LayoutParams(
+                dp(ctx, 48), dp(ctx, 48),
+                android.view.Gravity.END or
+                    android.view.Gravity.CENTER_VERTICAL,
+            )
+            setOnClickListener { search.setText("") }
         }
         fun paintSearchClear() {
+            val hasText = !search.text.isNullOrEmpty()
             search.setCompoundDrawablesRelativeWithIntrinsicBounds(
-                R.drawable.ic_configs_search, 0,
-                if (search.text.isNullOrEmpty()) {
-                    0
-                } else {
-                    R.drawable.ic_configs_clear
-                },
-                0,
+                R.drawable.ic_configs_search, 0, 0, 0,
+            )
+            clearSearch.visibility =
+                if (hasText) View.VISIBLE else View.GONE
+            // Text must not run under the clear button.
+            search.setPaddingRelative(
+                dp(ctx, 14), 0,
+                if (hasText) dp(ctx, 52) else dp(ctx, 14), 0,
             )
         }
         paintSearchClear()
-        search.setOnTouchListener { v, event ->
-            val density = ctx.resources.displayMetrics.density
-            val rtl = v.layoutDirection ==
-                View.LAYOUT_DIRECTION_RTL
-            val inClearZone = if (rtl) {
-                event.x <= 48 * density
-            } else {
-                event.x >= v.width - 48 * density
-            }
-            if (event.action ==
-                android.view.MotionEvent.ACTION_UP &&
-                inClearZone && !search.text.isNullOrEmpty()
-            ) {
-                search.setText("")
-                true
-            } else {
-                false
-            }
-        }
         search.setOnEditorActionListener { v, _, _ ->
             val imm = v.context.getSystemService(
                 android.view.inputmethod.InputMethodManager::class.java,
@@ -575,7 +735,23 @@ class LocationsFragment : Fragment() {
             imm?.hideSoftInputFromWindow(v.windowToken, 0)
             true
         }
-        content.addView(search)
+        content.addView(android.widget.FrameLayout(ctx).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(ctx, 10) }
+            addView(search)
+            addView(clearSearch)
+        })
+        pickerSearch = search
+        pendingPickerQuery?.let { query ->
+            pendingPickerQuery = null
+            if (query.isNotEmpty()) {
+                search.setText(query)
+                search.setSelection(query.length)
+                paintSearchClear()
+            }
+        }
         val rowsContainer = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
         }
@@ -603,7 +779,16 @@ class LocationsFragment : Fragment() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(ctx, 10) }
             setOnClickListener {
-                ConfigCatalog.load(ctx, forceFetch = true)
+                // Disable at once: the re-render that greys it is
+                // posted, so a double-tap fired two force loads.
+                isEnabled = false
+                setText(R.string.country_picker_refreshing)
+                if (!ConfigCatalog.load(ctx, forceFetch = true) &&
+                    !ConfigCatalog.loading && !ConfigCatalog.pinging
+                ) {
+                    isEnabled = true
+                    setText(R.string.country_picker_refresh)
+                }
             }
         }
         content.addView(refresh)
@@ -619,7 +804,12 @@ class LocationsFragment : Fragment() {
         fun selectedCountry(): String? =
             if (chain) Prefs.chainCountry else Prefs.configCountry
 
+        var picked = false
         fun pick(code: String?, label: String) {
+            // One-shot: a second row tap during dismiss must not
+            // re-pick and restart the tunnel again.
+            if (picked) return
+            picked = true
             if (chain) {
                 Prefs.chainCountry = code
                 Prefs.configChainEnabled = true
@@ -838,6 +1028,10 @@ class LocationsFragment : Fragment() {
                         },
                     )
                     existing.isSelected = isSelected
+                    existing.contentDescription =
+                        countryRowDescription(
+                            ctx, title, meta, isSelected,
+                        )
                     refs?.meta?.text = meta.orEmpty()
                     refs?.meta?.visibility =
                         if (meta.isNullOrBlank()) {
@@ -1003,6 +1197,10 @@ class LocationsFragment : Fragment() {
         ConfigCatalog.addListener(listener)
         sheet.setOnDismissListener {
             ConfigCatalog.removeListener(listener)
+            if (pickerSheet === sheet) {
+                pickerSheet = null
+                pickerSearch = null
+            }
         }
         // Fetch first when we have nothing to pick from —
         // started BEFORE the first render (v0.7.2) so that
@@ -1030,6 +1228,7 @@ class LocationsFragment : Fragment() {
         fun render() {
             // Re-entered from row clicks: no-op detached.
             val ctx = context ?: return
+            val hadFocus = container.findFocus() != null
             container.removeAllViews()
             fun row(flag: String?, label: String, code: String?) {
                 val selected = Prefs.vpnBookCountry == code &&
@@ -1135,25 +1334,56 @@ class LocationsFragment : Fragment() {
                     ).show()
                 }
                 statusRow.setOnLongClickListener {
-                    AlertDialog.Builder(ctx)
-                        .setMessage(
-                            ctx.getString(
-                                R.string.vpnbook_wg_delete,
-                                name,
-                            ),
-                        )
-                        .setPositiveButton(
-                            android.R.string.ok,
-                        ) { _, _ ->
-                            wg.remove(ctx, config.hostName)
-                            render()
-                        }
-                        .setNegativeButton(
-                            android.R.string.cancel, null,
-                        )
-                        .show()
+                    showWgDeleteDialog(ctx, config) { render() }
                     true
                 }
+                // Long-press is invisible to TalkBack/keyboard:
+                // expose the same delete as a custom action and
+                // say so in the row description.
+                statusRow.contentDescription =
+                    (statusRow.contentDescription ?: label) + ". " +
+                        ctx.getString(
+                            R.string.vpnbook_wg_delete_hint,
+                        )
+                statusRow.setAccessibilityDelegate(
+                    object : View.AccessibilityDelegate() {
+                        override fun onInitializeAccessibilityNodeInfo(
+                            host: View,
+                            info: android.view.accessibility
+                                .AccessibilityNodeInfo,
+                        ) {
+                            super.onInitializeAccessibilityNodeInfo(
+                                host, info,
+                            )
+                            info.addAction(
+                                android.view.accessibility
+                                    .AccessibilityNodeInfo
+                                    .AccessibilityAction(
+                                        R.id.vpnbook_list,
+                                        ctx.getString(
+                                            R.string.vpnbook_wg_delete,
+                                            name,
+                                        ),
+                                    ),
+                            )
+                        }
+
+                        override fun performAccessibilityAction(
+                            host: View, action: Int,
+                            args: Bundle?,
+                        ): Boolean {
+                            if (action == R.id.vpnbook_list) {
+                                showWgDeleteDialog(ctx, config) {
+                                    render()
+                                }
+                                return true
+                            }
+                            return super.performAccessibilityAction(
+                                host, action, args,
+                            )
+                        }
+                    },
+                )
                 container.addView(statusRow)
             }
             container.addView(
@@ -1186,15 +1416,49 @@ class LocationsFragment : Fragment() {
                             ),
                         )
                     } catch (_: Throwable) {
+                        Toast.makeText(
+                            ctx, R.string.open_failed,
+                            Toast.LENGTH_LONG,
+                        ).show()
                     }
                 },
             )
+            restoreRowFocus(container, hadFocus)
         }
         render()
     }
 
+    private fun showWgDeleteDialog(
+        ctx: android.content.Context,
+        config: app.wallweb.vpn.vpnbook.VpnBookWgConfig,
+        onDone: () -> Unit,
+    ) {
+        if (activeDialog?.isShowing == true) return
+        val name = app.wallweb.vpn.CountryNames.shortName(
+            config.countryCode,
+            ctx.resources.configuration.locales[0],
+        )
+        trackDialog(
+            "wg_delete:" + config.hostName,
+            AlertDialog.Builder(ctx)
+                .setMessage(
+                    ctx.getString(R.string.vpnbook_wg_delete, name),
+                )
+                .setPositiveButton(android.R.string.ok) { _, _ ->
+                    app.wallweb.vpn.vpnbook.VpnBookWireGuard
+                        .remove(ctx, config.hostName)
+                    onDone()
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show(),
+        )
+    }
+
     /** Paste-a-config dialog for VPNBook WireGuard. */
-    private fun showVpnBookWgImport(onDone: () -> Unit) {
+    private fun showVpnBookWgImport(
+        onDone: () -> Unit, draft: String? = null,
+    ) {
+        if (activeDialog?.isShowing == true) return
         val ctx = context ?: return
         val input = android.widget.EditText(ctx).apply {
             hint = ctx.getString(R.string.vpnbook_wg_import_hint)
@@ -1215,6 +1479,13 @@ class LocationsFragment : Fragment() {
                 dp(ctx, 16), dp(ctx, 12),
             )
             gravity = android.view.Gravity.TOP
+            wgImportInput = this
+            if (!draft.isNullOrEmpty()) {
+                // Rotation restore: the user's paste wins over
+                // whatever the clipboard holds now.
+                setText(draft)
+                setSelection(draft.length)
+            }
             // Prefill from clipboard when it already holds
             // a WireGuard config (the common flow).
             try {
@@ -1224,7 +1495,7 @@ class LocationsFragment : Fragment() {
                 val clip = clipboard?.primaryClip
                     ?.getItemAt(0)?.coerceToText(ctx)
                     ?.toString()
-                if (clip != null &&
+                if (draft.isNullOrEmpty() && clip != null &&
                     clip.contains("[Interface]") &&
                     clip.contains("vpnbook.com")
                 ) {
@@ -1233,10 +1504,18 @@ class LocationsFragment : Fragment() {
             } catch (_: Throwable) {
             }
         }
-        AlertDialog.Builder(ctx)
+        val dialog = AlertDialog.Builder(ctx)
             .setTitle(R.string.vpnbook_wg_import)
             .setView(input)
-            .setPositiveButton(android.R.string.ok) { _, _ ->
+            // Null listener + onShow override below: the default
+            // positive button dismissed even on an invalid paste,
+            // throwing the pasted text away.
+            .setPositiveButton(android.R.string.ok, null)
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener {
                 val wg = app.wallweb.vpn.vpnbook.VpnBookWireGuard
                 val config = wg.import(
                     ctx, input.text.toString(),
@@ -1263,11 +1542,13 @@ class LocationsFragment : Fragment() {
                         ) + appliesNextConnectSuffix(),
                         Toast.LENGTH_LONG,
                     ).show()
+                    dialog.dismiss()
                     onDone()
                 }
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+                }
+        }
+        trackDialog("wg_import", dialog)
+        dialog.show()
     }
 
     /**
@@ -1343,7 +1624,8 @@ class LocationsFragment : Fragment() {
      */
     private fun showPsiphonDialog() {
         val ctx = context ?: return
-        AlertDialog.Builder(ctx)
+        if (activeDialog?.isShowing == true) return
+        trackDialog("psiphon", AlertDialog.Builder(ctx)
             .setTitle(R.string.psiphon_title)
             .setMessage(R.string.psiphon_body)
             .setPositiveButton(R.string.psiphon_get_official) { _, _ ->
@@ -1351,16 +1633,23 @@ class LocationsFragment : Fragment() {
                     "https://play.google.com/store/apps/details?id=com.psiphon3.subscription",
                     "https://psiphon.ca/en/download",
                 )
+                var opened = false
                 for (url in urls) {
                     try {
                         ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        opened = true
                         break
                     } catch (_: Throwable) {
                     }
                 }
+                if (!opened) {
+                    Toast.makeText(
+                        ctx, R.string.open_failed, Toast.LENGTH_LONG,
+                    ).show()
+                }
             }
             .setNegativeButton(R.string.probe_cancel, null)
-            .show()
+            .show())
     }
 
     /** Tor exit country: Auto + curated list; picking one selects Tor. */
@@ -1389,6 +1678,7 @@ class LocationsFragment : Fragment() {
             )
         }
 
+        val hadFocus = container.findFocus() != null
         container.removeAllViews()
         row(null, ctx.getString(R.string.tor_exit_auto), null)
         TorEngine.EXIT_COUNTRIES.forEach { code ->
@@ -1396,6 +1686,7 @@ class LocationsFragment : Fragment() {
                 .shortName(code, ctx.resources.configuration.locales[0])
             row(VpnGateCountry.flagEmoji(code), name, code)
         }
+        restoreRowFocus(container, hadFocus)
     }
 
     /**
@@ -1412,6 +1703,7 @@ class LocationsFragment : Fragment() {
             // Async load / row clicks can land after
             // detach: no-op, never crash on context.
             val ctx = context ?: return
+            val hadFocus = container.findFocus() != null
             container.removeAllViews()
             // Best server overall (no country pinned).
             val anySelected = Prefs.vpnGateCountry == null &&
@@ -1521,6 +1813,7 @@ class LocationsFragment : Fragment() {
                     },
                 )
             }
+            restoreRowFocus(container, hadFocus)
         }
 
         fun load(fetchFresh: Boolean) {
@@ -1534,6 +1827,8 @@ class LocationsFragment : Fragment() {
                 return
             }
             refresh.isEnabled = false
+            refresh.contentDescription =
+                ctx.getString(R.string.vpngate_loading)
             owner.lifecycleScope.launch {
               try {
                 // Cached list first: never stare at "Loading…" if we have one.
@@ -1620,6 +1915,7 @@ class LocationsFragment : Fragment() {
                 }
               } finally {
                 refresh.isEnabled = true
+                refresh.contentDescription = null
                 if (isAdded) updateSections(view)
               }
             }
@@ -1750,15 +2046,50 @@ class LocationsFragment : Fragment() {
                     val header = holder as HeaderHolder
                     header.title.setText(row.titleRes)
                     // Methods in this group (until next header).
-                    header.count.text = rows
-                        .drop(position + 1)
-                        .takeWhile { it !is Row.Header }
-                        .size.toString()
+                    // Localized digits: raw Int showed Latin
+                    // digits inside the Persian UI.
+                    val locale = try {
+                        holder.itemView.context.resources
+                            .configuration.locales[0]
+                    } catch (_: Throwable) {
+                        Locale.getDefault()
+                    }
+                    header.count.text = java.text.NumberFormat
+                        .getIntegerInstance(locale)
+                        .format(
+                            rows.drop(position + 1)
+                                .takeWhile { it !is Row.Header }
+                                .size,
+                        )
                 }
                 is Row.Location -> bindLocation(holder as Holder, row.location)
                 Row.ByeDpi -> bindByeDpi(holder as Holder)
                 Row.DnsOnly -> bindDnsOnly(holder as Holder)
             }
+        }
+
+        /** One TalkBack stop per card: name + desc + status +
+         *  badge/selected (children are hidden in the layout). */
+        private fun describeCard(holder: Holder, selected: Boolean) {
+            val ctx = holder.itemView.context
+            holder.itemView.contentDescription = listOfNotNull(
+                holder.name.text?.toString(),
+                holder.desc.text?.toString()
+                    ?.takeIf { it.isNotBlank() },
+                holder.status.text?.toString()?.takeIf {
+                    holder.status.visibility == View.VISIBLE &&
+                        it.isNotBlank()
+                },
+                holder.badge.text?.toString()?.takeIf {
+                    holder.badge.visibility == View.VISIBLE &&
+                        it.isNotBlank()
+                },
+                if (selected) {
+                    ctx.getString(R.string.probe_winner)
+                } else {
+                    null
+                },
+            ).joinToString(". ")
         }
 
         private fun bindLocation(holder: Holder, location: VpnLocation) {
@@ -1913,6 +2244,7 @@ class LocationsFragment : Fragment() {
                 ),
             )
             holder.itemView.isSelected = selected && available
+            describeCard(holder, selected && available)
             holder.itemView.setOnClickListener {
                 if (available) {
                     onSelect(location)
@@ -1991,6 +2323,7 @@ class LocationsFragment : Fragment() {
             // Recycled holders kept the previous row's
             // selected state for TalkBack.
             holder.itemView.isSelected = enabled
+            describeCard(holder, false)
             holder.itemView.setOnClickListener { onToggleByeDpi() }
         }
 
@@ -2061,6 +2394,7 @@ class LocationsFragment : Fragment() {
             )
             holder.itemView.alpha = 1f
             holder.itemView.isSelected = dnsActive
+            describeCard(holder, false)
             holder.itemView.setOnClickListener { onOpenDns() }
         }
     }

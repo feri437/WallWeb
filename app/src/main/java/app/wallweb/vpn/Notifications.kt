@@ -20,18 +20,34 @@ object Notifications {
     private const val CHANNEL_ALERTS = "alerts3"
     private val lastAt = mutableMapOf<String, Long>()
 
+    // Stable per-kind ids: the old 10-bit hash mask could make
+    // two kinds replace each other's notification.
+    private fun notifId(kind: String): Int = when (kind) {
+        "degraded" -> 1001
+        "failover" -> 1002
+        "configs" -> 1003
+        "update" -> 1004
+        else -> 1100 + (kind.hashCode() and 0x3FF)
+    }
+
     fun alert(
         context: Context, kind: String, title: String, text: String,
         minIntervalMs: Long = 10 * 60_000L,
     ) {
         try {
             val now = System.currentTimeMillis()
-            synchronized(lastAt) {
-                if (now - (lastAt[kind] ?: 0L) < minIntervalMs) return
-            }
             val manager = context.getSystemService(
                 NotificationManager::class.java,
             ) ?: return
+            // Permission first: a denied post must not stamp the
+            // throttle and suppress the next alert too.
+            if (!manager.areNotificationsEnabled()) return
+            // Reserve atomically: check-then-post let two threads
+            // of the same kind both pass and double-post.
+            synchronized(lastAt) {
+                if (now - (lastAt[kind] ?: 0L) < minIntervalMs) return
+                lastAt[kind] = now
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val channel = NotificationChannel(
                     CHANNEL_ALERTS,
@@ -79,12 +95,7 @@ object Notifications {
                 .setOnlyAlertOnce(true)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .build()
-            if (!manager.areNotificationsEnabled()) return
-            manager.notify(1000 + (kind.hashCode() and 0x3FF), notif)
-            // Stamp throttle only after a successful
-            // post (v0.7.28): a denied permission used
-            // to suppress the next alert too.
-            synchronized(lastAt) { lastAt[kind] = now }
+            manager.notify(notifId(kind), notif)
         } catch (_: Throwable) {
         }
     }

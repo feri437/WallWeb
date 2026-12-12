@@ -32,9 +32,14 @@ import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.core.view.AccessibilityDelegateCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
@@ -52,6 +57,69 @@ class SettingsFragment : Fragment() {
         // list keeps an old result honest. Main-thread only.
         private val dnsPingResults = mutableMapOf<String, Long?>()
         private var dnsPingAtMs: Long = 0
+
+        // DNS ping outlives the view (rotation / tab
+        // switch mid-ping used to cancel it and let a
+        // second ping start over the zombie first):
+        // retained scope + single-flight flag, the
+        // visible view registers for the completion.
+        private val dnsPingScope =
+            CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        private var dnsPingRunning = false
+        private var dnsPingListener: (() -> Unit)? = null
+    }
+
+    private var myDnsPingListener: (() -> Unit)? = null
+
+    override fun onDestroyView() {
+        if (dnsPingListener === myDnsPingListener) {
+            dnsPingListener = null
+        }
+        myDnsPingListener = null
+        super.onDestroyView()
+    }
+
+    /** TalkBack role for clickable rows that are not Buttons. */
+    private fun markAsButton(target: View) {
+        ViewCompat.setAccessibilityDelegate(
+            target,
+            object : AccessibilityDelegateCompat() {
+                override fun onInitializeAccessibilityNodeInfo(
+                    host: View, info: AccessibilityNodeInfoCompat,
+                ) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = Button::class.java.name
+                }
+            },
+        )
+    }
+
+    private fun collectTexts(root: View): List<String> {
+        val out = mutableListOf<String>()
+        fun walk(v: View) {
+            if (v is TextView) {
+                v.text?.toString()?.takeIf { it.isNotBlank() }
+                    ?.let { out += it }
+            }
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) walk(v.getChildAt(i))
+            }
+        }
+        walk(root)
+        return out
+    }
+
+    /** One TalkBack stop per clickable row: the row carries
+     *  title + description (+ current value), descendants
+     *  leave the a11y tree instead of repeating the title. */
+    private fun summarizeRow(row: ViewGroup) {
+        row.contentDescription =
+            collectTexts(row).joinToString(". ")
+        for (i in 0 until row.childCount) {
+            row.getChildAt(i).importantForAccessibility =
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }
+        markAsButton(row)
     }
 
     /** Mode/DNS changes only take effect on the next connect; say so
@@ -268,6 +336,10 @@ class SettingsFragment : Fragment() {
             torValue.text = torOptions.firstOrNull {
                 it.first == Prefs.torTransport
             }?.second ?: torOptions.first().second
+            // Row summary carries the current value too.
+            summarizeRow(
+                view.findViewById(R.id.tor_transport_button),
+            )
         }
         renderTorValue()
         view.findViewById<View>(R.id.tor_transport_button)
@@ -356,16 +428,37 @@ class SettingsFragment : Fragment() {
         )) {
             val sw = view.findViewById<
                 com.google.android.material.switchmaterial.SwitchMaterial>(id)
-            (sw.parent as? View)?.apply {
+            (sw.parent as? ViewGroup)?.apply {
                 // Same ripple feedback as the action rows;
                 // the row itself stays out of the a11y tree
-                // (unlabeled duplicate of the switch).
+                // (unlabeled duplicate of the switch). One
+                // stop total: the switch, labelled with
+                // title + description; the visible texts
+                // no longer repeat as separate stops.
                 setBackgroundResource(R.drawable.bg_settings_action_row)
                 importantForAccessibility =
                     View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 isFocusable = false
+                sw.contentDescription =
+                    collectTexts(this).joinToString(". ")
+                for (i in 0 until childCount) {
+                    val child = getChildAt(i)
+                    if (child !== sw) {
+                        child.importantForAccessibility =
+                            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                    }
+                }
                 setOnClickListener { sw.isChecked = !sw.isChecked }
             }
+        }
+
+        // Action rows: one TalkBack stop each (title +
+        // description), not row + title + description.
+        for (id in listOf(
+            R.id.always_on_button, R.id.diagnostics_button,
+            R.id.error_log_button, R.id.licenses_button,
+        )) {
+            summarizeRow(view.findViewById(id))
         }
 
         // Update check against GitHub Releases.
@@ -479,8 +572,13 @@ class SettingsFragment : Fragment() {
         }
 
         val memoryText = view.findViewById<TextView>(R.id.memory_list_text)
+        val clearMemoryButton =
+            view.findViewById<Button>(R.id.clear_memory_button)
         fun renderMemory() {
             val best = Prefs.bestByNetwork()
+            // Nothing learned yet: clearing is a dead
+            // confirm dialog, so the button says so.
+            clearMemoryButton.isEnabled = best.isNotEmpty()
             memoryText.text = if (best.isEmpty()) {
                 getString(R.string.settings_memory_empty)
             } else {
@@ -518,7 +616,7 @@ class SettingsFragment : Fragment() {
             }
         }
         renderMemory()
-        view.findViewById<Button>(R.id.clear_memory_button).setOnClickListener {
+        clearMemoryButton.setOnClickListener {
             AlertDialog.Builder(requireContext())
                 .setTitle(R.string.settings_clear_memory)
                 .setMessage(R.string.settings_clear_memory_confirm)
@@ -544,6 +642,10 @@ class SettingsFragment : Fragment() {
         val dnsOnlyButton = view.findViewById<Button>(R.id.dns_only_button)
 
         fun renderDnsList() {
+            // Rebuild destroys the focused row (selection
+            // tap / ping completion): restore focus to
+            // the same service row afterwards.
+            val focusedId = list.findFocus()?.tag as? String
             list.removeAllViews()
             // Auto row first, then each service: name • purpose • ping.
             val autoPicked = DnsServices.byId(Prefs.dnsAutoPickedId)
@@ -582,6 +684,7 @@ class SettingsFragment : Fragment() {
             rows.forEach { (id, label) ->
                 val selected = Prefs.dnsServiceId == id
                 val row = TextView(requireContext()).apply {
+                    tag = id
                     text = label
                     textSize = 14f
                     // Name + purpose + ping + age: 2 lines
@@ -641,13 +744,33 @@ class SettingsFragment : Fragment() {
                 }
                 list.addView(row)
             }
+            if (focusedId != null) {
+                list.findViewWithTag<View>(focusedId)
+                    ?.requestFocus()
+            }
         }
         renderDnsList()
-
-        pingButton.setOnClickListener {
+        // Completion of a retained ping re-renders
+        // whichever Settings view is visible then.
+        val pingDone = {
+            renderDnsList()
+            pingButton.isEnabled = true
+            pingButton.setText(R.string.dns_ping_test)
+        }
+        myDnsPingListener = pingDone
+        dnsPingListener = pingDone
+        if (dnsPingRunning) {
             pingButton.isEnabled = false
             pingButton.setText(R.string.dns_pinging)
-            viewLifecycleOwner.lifecycleScope.launch {
+        }
+
+        pingButton.setOnClickListener {
+            if (dnsPingRunning) return@setOnClickListener
+            dnsPingRunning = true
+            val appCtx = view.context.applicationContext
+            pingButton.isEnabled = false
+            pingButton.setText(R.string.dns_pinging)
+            dnsPingScope.launch {
               try {
                 // Auto-pick by actual transport timing
                 // (v0.7.13): plain-UDP ping ranked resolvers
@@ -701,25 +824,30 @@ class SettingsFragment : Fragment() {
                 // that just failed its real transport
                 // (effective() then falls back to Cloudflare).
                 Prefs.dnsAutoPickedId = newPick
-                renderDnsList()
                 if (Prefs.dnsServiceId == DnsServices.AUTO_ID &&
-                    newPick != previousPick
+                    newPick != previousPick &&
+                    VpnState.state.value !=
+                    ConnectionState.DISCONNECTED
                 ) {
-                    hintAppliesNextConnect()
+                    Toast.makeText(
+                        appCtx, R.string.applies_next_connect,
+                        Toast.LENGTH_LONG,
+                    ).show()
                 }
               } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
               } catch (t: Throwable) {
                 CrashLog.record("dns ping", t)
-                context?.let {
-                    Toast.makeText(
-                        it, R.string.action_failed,
-                        Toast.LENGTH_LONG,
-                    ).show()
-                }
+                Toast.makeText(
+                    appCtx, R.string.action_failed,
+                    Toast.LENGTH_LONG,
+                ).show()
               } finally {
-                pingButton.isEnabled = true
-                pingButton.setText(R.string.dns_ping_test)
+                dnsPingRunning = false
+                // Notify the visible view (may be a newer
+                // one after rotation); list + button
+                // re-render there, never on a dead view.
+                dnsPingListener?.invoke()
               }
             }
         }

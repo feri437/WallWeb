@@ -26,6 +26,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
 import androidx.core.content.res.ResourcesCompat
+import androidx.core.view.AccessibilityDelegateCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -137,6 +140,9 @@ class ConfigsFragment : Fragment() {
 
     private var adapter: ConfigAdapter? = null
 
+    /** Retained list scroll applied once per view. */
+    private var scrollRestored = false
+
     /** Chips rebuild guard: recreating ~56 chip buttons on
      *  every render (each search keystroke included) was a
      *  main-thread flood; rebuild only when counts or the
@@ -225,6 +231,27 @@ class ConfigsFragment : Fragment() {
         val configAdapter = ConfigAdapter(emptyList(), ::showDetail)
         adapter = configAdapter
         list.adapter = configAdapter
+        // Scroll position survives rotation / tab switch
+        // like the search + country filter already do;
+        // restored once per view in render(), tracked
+        // here on every scroll (filter taps scroll to
+        // 0, which re-zeroes the retained position).
+        scrollRestored = false
+        list.addOnScrollListener(
+            object : RecyclerView.OnScrollListener() {
+                override fun onScrolled(
+                    rv: RecyclerView, dx: Int, dy: Int,
+                ) {
+                    val lm = rv.layoutManager
+                        as? LinearLayoutManager ?: return
+                    val first = lm.findFirstVisibleItemPosition()
+                    if (first == RecyclerView.NO_POSITION) return
+                    retainedListIndex = first
+                    retainedListOffset =
+                        lm.findViewByPosition(first)?.top ?: 0
+                }
+            },
+        )
         // Sticky country bar: the current group's header stays
         // pinned to the list top while its rows scroll under it.
         list.addItemDecoration(
@@ -278,9 +305,23 @@ class ConfigsFragment : Fragment() {
                 !searchBox.text.isNullOrEmpty()
             ) {
                 searchBox.setText("")
+                v.performClick()
                 true
             } else {
                 false
+            }
+        }
+        // The clear (x) is a compound drawable, invisible
+        // to TalkBack: expose it as an accessibility
+        // action on the field itself.
+        ViewCompat.addAccessibilityAction(
+            searchBox, getString(R.string.error_log_clear),
+        ) { _, _ ->
+            if (searchBox.text.isNullOrEmpty()) {
+                false
+            } else {
+                searchBox.setText("")
+                true
             }
         }
         // Filtering is live; the IME search key just
@@ -365,8 +406,22 @@ class ConfigsFragment : Fragment() {
             ).show()
         }
         // The whole cell is the tap target, not just the switch.
-        view.findViewById<View>(R.id.configs_chain_cell)
-            .setOnClickListener { chainBox.toggle() }
+        // One TalkBack/keyboard stop (the switch, labelled);
+        // the cell + its text are a duplicate unlabeled stop,
+        // same pattern as the Settings switch rows.
+        view.findViewById<ViewGroup>(R.id.configs_chain_cell).apply {
+            setOnClickListener { chainBox.toggle() }
+            importantForAccessibility =
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            isFocusable = false
+            for (i in 0 until childCount) {
+                val child = getChildAt(i)
+                if (child !== chainBox) {
+                    child.importantForAccessibility =
+                        View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                }
+            }
+        }
         // Catalog callbacks point at the currently visible view;
         // progressive partials re-render grouping/chips live.
         // Coalesce renders (v0.7.16): progressive country
@@ -576,6 +631,46 @@ class ConfigsFragment : Fragment() {
         }
     }
 
+    /** TalkBack role for clickable rows that are not Buttons. */
+    private fun markAsButton(target: View) {
+        ViewCompat.setAccessibilityDelegate(
+            target,
+            object : AccessibilityDelegateCompat() {
+                override fun onInitializeAccessibilityNodeInfo(
+                    host: View, info: AccessibilityNodeInfoCompat,
+                ) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = Button::class.java.name
+                }
+            },
+        )
+    }
+
+    /** One TalkBack stop per clickable row: the row carries
+     *  the summary, descendants leave the a11y tree. */
+    private fun summarizeRow(row: ViewGroup, summary: String) {
+        row.contentDescription = summary
+        for (i in 0 until row.childCount) {
+            row.getChildAt(i).importantForAccessibility =
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }
+    }
+
+    private fun collectTexts(root: View): List<String> {
+        val out = mutableListOf<String>()
+        fun walk(v: View) {
+            if (v is TextView) {
+                v.text?.toString()?.takeIf { it.isNotBlank() }
+                    ?.let { out += it }
+            }
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) walk(v.getChildAt(i))
+            }
+        }
+        walk(root)
+        return out
+    }
+
     /** Collapsed section: tap the bar to show/hide the full text,
      *  chevron flips; the choice is retained across tab switches. */
     private fun bindExpandable(
@@ -584,13 +679,26 @@ class ConfigsFragment : Fragment() {
     ) {
         val body = view.findViewById<View>(bodyId)
         val chevron = view.findViewById<ImageView>(chevronId)
+        val toggle = view.findViewById<ViewGroup>(toggleId)
         var expanded = initiallyExpanded
         fun apply() {
             body.visibility = if (expanded) View.VISIBLE else View.GONE
             chevron.rotation = if (expanded) 180f else 0f
+            ViewCompat.setStateDescription(
+                toggle,
+                getString(
+                    if (expanded) {
+                        R.string.a11y_expanded
+                    } else {
+                        R.string.a11y_collapsed
+                    },
+                ),
+            )
         }
+        summarizeRow(toggle, collectTexts(toggle).joinToString(". "))
+        markAsButton(toggle)
         apply()
-        view.findViewById<View>(toggleId).setOnClickListener {
+        toggle.setOnClickListener {
             expanded = !expanded
             apply()
             onChange(expanded)
@@ -628,6 +736,8 @@ class ConfigsFragment : Fragment() {
         val app = context?.applicationContext ?: appContext ?: return
         // IR-only catalog: nothing pingable (IR exits
         // are excluded from the batch), button disabled.
+        // Stale-enabled race (catalog changed under the
+        // tap) still answers instead of a dead tap.
         if (checked.none {
                 it.alive &&
                     !it.groupCountryCode.equals(
@@ -635,6 +745,9 @@ class ConfigsFragment : Fragment() {
                     )
             }
         ) {
+            Toast.makeText(
+                app, R.string.configs_empty, Toast.LENGTH_SHORT,
+            ).show()
             return
         }
         val started = ConfigCatalog.realPingAll(app)
@@ -909,7 +1022,20 @@ class ConfigsFragment : Fragment() {
         val scrollState = list.layoutManager?.onSaveInstanceState()
         current.submit(rows)
         list.invalidateItemDecorations()
-        if (scrollState != null && rows.isNotEmpty()) {
+        if (!scrollRestored && rows.isNotEmpty()) {
+            // First render of a fresh view (rotation /
+            // tab return): back to where the user was,
+            // clamped if the catalog shrank meanwhile.
+            scrollRestored = true
+            if (retainedListIndex > 0) {
+                (list.layoutManager as? LinearLayoutManager)
+                    ?.scrollToPositionWithOffset(
+                        retainedListIndex
+                            .coerceAtMost(rows.lastIndex),
+                        retainedListOffset,
+                    )
+            }
+        } else if (scrollState != null && rows.isNotEmpty()) {
             list.layoutManager?.onRestoreInstanceState(scrollState)
         }
     }
@@ -974,13 +1100,22 @@ class ConfigsFragment : Fragment() {
         }
         lastChipSignature = signature
         // Preserve chip-row scroll across the rebuild so
-        // tapping a far chip does not jump the row home.
+        // tapping a far chip does not jump the row home;
+        // a fresh view falls back to the retained scroll
+        // (rotation / tab return).
         val chipScroll = container.parent as? View
-        val chipScrollX = chipScroll?.scrollX ?: 0
-        // Fresh view (tab entry): the retained selection
-        // may sit far down the chip row, invisible.
         val freshChips = container.childCount == 0
+        val chipScrollX = if (freshChips) {
+            retainedChipScrollX
+        } else {
+            chipScroll?.scrollX ?: 0
+        }
+        // Rebuild destroys the focused chip (counts
+        // change during load): remember its code so
+        // keyboard/TalkBack focus lands back on it.
+        val focusedTag = container.findFocus()?.tag as? String
         var selectedChip: Button? = null
+        var focusedChip: Button? = null
         container.removeAllViews()
         fun chip(label: String, code: String?) {
             val button = Button(
@@ -1033,6 +1168,7 @@ class ConfigsFragment : Fragment() {
                 }
             }
             if (selectedCountry == code) selectedChip = button
+            if (button.tag == focusedTag) focusedChip = button
             container.addView(button)
         }
         val aliveTotal = countries.sumOf { it.value }
@@ -1068,6 +1204,11 @@ class ConfigsFragment : Fragment() {
                 )
             }
         }
+        // Track chip-row scroll for rotation/tab return.
+        chipScroll?.setOnScrollChangeListener { _, x, _, _, _ ->
+            retainedChipScrollX = x
+        }
+        focusedChip?.post { focusedChip.requestFocus() }
         if (chipScrollX > 0) {
             chipScroll?.post { chipScroll.scrollTo(chipScrollX, 0) }
         } else if (freshChips && selectedCountry != null) {
@@ -1112,6 +1253,10 @@ class ConfigsFragment : Fragment() {
                 (8 * density).toInt(),
             ).apply { topMargin = (10 * density).toInt() }
         }
+        // Cleanliness is already in the body text; the
+        // bar alone would announce a bare percent.
+        riskBar.importantForAccessibility =
+            View.IMPORTANT_FOR_ACCESSIBILITY_NO
         riskBar.progressBackgroundTintList =
             android.content.res.ColorStateList.valueOf(
                 ContextCompat.getColor(
@@ -1536,6 +1681,9 @@ class ConfigsFragment : Fragment() {
         private var retainedSourcesExpanded = false
         private var retainedSearchQuery = ""
         private var retainedPendingConfig: CheckedConfig? = null
+        private var retainedListIndex = 0
+        private var retainedListOffset = 0
+        private var retainedChipScrollX = 0
     }
 
     private sealed class ConfigRow {
@@ -1660,8 +1808,24 @@ class ConfigsFragment : Fragment() {
                 if (row.expanded) View.VISIBLE else View.GONE
             view.findViewById<ImageView>(R.id.configs_sources_chevron)
                 .rotation = if (row.expanded) 180f else 0f
-            view.findViewById<View>(R.id.configs_sources_toggle)
-                .setOnClickListener {
+            val toggle = view.findViewById<ViewGroup>(
+                R.id.configs_sources_toggle,
+            )
+            summarizeRow(
+                toggle, collectTexts(toggle).joinToString(". "),
+            )
+            markAsButton(toggle)
+            ViewCompat.setStateDescription(
+                toggle,
+                getString(
+                    if (row.expanded) {
+                        R.string.a11y_expanded
+                    } else {
+                        R.string.a11y_collapsed
+                    },
+                ),
+            )
+            toggle.setOnClickListener {
                     retainedSourcesExpanded = !retainedSourcesExpanded
                     val pos = holder.bindingAdapterPosition
                     if (pos != RecyclerView.NO_POSITION) {
@@ -1849,6 +2013,18 @@ class ConfigsFragment : Fragment() {
                         },
                     ),
                 )
+            // One TalkBack stop per row (name, meta,
+            // cleanliness, ping, source), not five
+            // disconnected fragments.
+            val summary = listOf(
+                item.config.name,
+                view.findViewById<TextView>(R.id.config_meta)
+                    .text?.toString().orEmpty(),
+                riskView.contentDescription?.toString().orEmpty(),
+                pingView.text?.toString().orEmpty(),
+                item.config.source,
+            ).filter { it.isNotBlank() }.joinToString(". ")
+            (view as? ViewGroup)?.let { summarizeRow(it, summary) }
             view.setOnClickListener { onTap(item) }
         }
     }

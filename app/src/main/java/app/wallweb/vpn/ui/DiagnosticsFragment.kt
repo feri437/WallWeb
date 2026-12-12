@@ -16,8 +16,10 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
+import androidx.core.view.AccessibilityDelegateCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.fragment.app.Fragment
-import androidx.lifecycle.lifecycleScope
 import app.wallweb.vpn.CrashLog
 import app.wallweb.vpn.DiagLog
 import app.wallweb.vpn.MainActivity
@@ -25,6 +27,9 @@ import app.wallweb.vpn.R
 import app.wallweb.vpn.diag.DiagStep
 import app.wallweb.vpn.diag.Diagnostics
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
@@ -33,6 +38,32 @@ import kotlinx.coroutines.launch
  * full report so Farham can send the exact cause.
  */
 class DiagnosticsFragment : Fragment() {
+
+    companion object {
+        // A run outlives the view: rotation / Back-and-
+        // return mid-run used to lose every step, reset
+        // the button to Run, and let a second tap hit
+        // the already-running guard. Steps, expanded
+        // rows and the verdict live here; the visible
+        // view registers for re-renders.
+        private val diagScope =
+            CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        private val retainedSteps =
+            linkedMapOf<Int, DiagStep>()
+        private val retainedExpanded = mutableSetOf<Int>()
+        private var retainedRunning = false
+        private var retainedFinished = false
+        private var summaryPending = false
+        private var diagListener: (() -> Unit)? = null
+    }
+
+    private var myDiagListener: (() -> Unit)? = null
+
+    override fun onDestroyView() {
+        if (diagListener === myDiagListener) diagListener = null
+        myDiagListener = null
+        super.onDestroyView()
+    }
 
     override fun onCreateView(
         inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?,
@@ -51,62 +82,105 @@ class DiagnosticsFragment : Fragment() {
         }
         refreshLog()
 
-        view.findViewById<ImageView>(R.id.diag_back).setOnClickListener {
+        val backButton = view.findViewById<ImageView>(R.id.diag_back)
+        // Icon-only target: announce as a button.
+        ViewCompat.setAccessibilityDelegate(
+            backButton,
+            object : AccessibilityDelegateCompat() {
+                override fun onInitializeAccessibilityNodeInfo(
+                    host: View, info: AccessibilityNodeInfoCompat,
+                ) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = Button::class.java.name
+                }
+            },
+        )
+        backButton.setOnClickListener {
             (activity as? MainActivity)?.openSettings()
         }
 
-        runButton.setOnClickListener {
-            runButton.isEnabled = false
-            runButton.setText(R.string.diag_running)
+        // Rebuild steps + button from retained state;
+        // runs on entry (rotation / return mid-run
+        // shows the run as it is) and on every step.
+        fun renderAll() {
+            if (!isAdded || this.view !== view) return
+            // Rebuild per step must not drop keyboard
+            // focus from the row being read.
+            val focusedTitle =
+                stepsContainer.findFocus()?.tag as? Int
             stepsContainer.removeAllViews()
-            val rows = mutableMapOf<Int, LinearLayout>()
-            val statuses = mutableMapOf<Int, DiagStep.Status>()
+            val steps = synchronized(retainedSteps) {
+                retainedSteps.values.toList()
+            }
+            for (step in steps) {
+                val row = buildStepRow(stepsContainer, step)
+                stepsContainer.addView(row)
+                renderStep(row, step)
+                if (step.titleRes == focusedTitle) {
+                    row.requestFocus()
+                }
+            }
+            runButton.isEnabled = !retainedRunning
+            runButton.setText(
+                when {
+                    retainedRunning -> R.string.diag_running
+                    retainedFinished -> R.string.diag_run_again
+                    else -> R.string.diag_run
+                },
+            )
+            if (summaryPending && !retainedRunning) {
+                summaryPending = false
+                refreshLog()
+                // One-line verdict: scanning every step
+                // to learn the outcome was the whole
+                // job of this screen.
+                val pass = steps.count {
+                    it.status == DiagStep.Status.PASS
+                }
+                val fail = steps.count {
+                    it.status == DiagStep.Status.FAIL
+                }
+                if (pass + fail > 0) {
+                    Toast.makeText(
+                        requireContext(),
+                        getString(R.string.diag_summary, pass, fail),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+        }
+        myDiagListener = ::renderAll
+        diagListener = myDiagListener
+        renderAll()
+
+        runButton.setOnClickListener {
+            if (retainedRunning) return@setOnClickListener
+            retainedRunning = true
+            retainedFinished = false
+            summaryPending = false
+            synchronized(retainedSteps) { retainedSteps.clear() }
+            retainedExpanded.clear()
+            renderAll()
             val appContext = view.context.applicationContext
-            viewLifecycleOwner.lifecycleScope.launch {
+            diagScope.launch {
                 try {
                     Diagnostics.run(appContext) { step ->
-                        // Steps arrive from IO; hop to main for UI.
-                        activity?.runOnUiThread {
-                            if (!isAdded) return@runOnUiThread
-                            val row = rows.getOrPut(step.titleRes) {
-                                buildStepRow(stepsContainer, step).also {
-                                    stepsContainer.addView(it)
-                                }
-                            }
-                            statuses[step.titleRes] = step.status
-                            renderStep(row, step)
+                        // Steps arrive from IO; retain, then
+                        // hop to main for the visible view.
+                        synchronized(retainedSteps) {
+                            retainedSteps[step.titleRes] = step
                         }
+                        diagScope.launch { diagListener?.invoke() }
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (t: Throwable) {
                     CrashLog.record("diagnostics run", t)
                 } finally {
-                    activity?.runOnUiThread {
-                        if (!isAdded) return@runOnUiThread
-                        runButton.isEnabled = true
-                        runButton.setText(R.string.diag_run_again)
-                        refreshLog()
-                        // One-line verdict: scanning every
-                        // step to learn the outcome was the
-                        // whole job of this screen.
-                        val pass = statuses.values.count {
-                            it == DiagStep.Status.PASS
-                        }
-                        val fail = statuses.values.count {
-                            it == DiagStep.Status.FAIL
-                        }
-                        if (pass + fail > 0) {
-                            Toast.makeText(
-                                requireContext(),
-                                getString(
-                                    R.string.diag_summary,
-                                    pass, fail,
-                                ),
-                                Toast.LENGTH_LONG,
-                            ).show()
-                        }
-                    }
+                    retainedRunning = false
+                    retainedFinished = true
+                    summaryPending = true
+                    diagListener?.invoke()
                 }
             }
         }
@@ -201,6 +275,7 @@ class DiagnosticsFragment : Fragment() {
         val ctx = parent.context
         val density = resources.displayMetrics.density
         val row = LinearLayout(ctx).apply {
+            tag = step.titleRes
             orientation = LinearLayout.VERTICAL
             setBackgroundResource(R.drawable.bg_card)
             elevation = 2f * density
@@ -286,9 +361,44 @@ class DiagnosticsFragment : Fragment() {
             )
             ContextCompat.getDrawable(ctx, tv.resourceId)
         }
+        // One TalkBack stop per step (summary in
+        // renderStep); header/detail/icon/spinner leave
+        // the tree, expanded tech text stays readable.
+        header.importantForAccessibility =
+            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        detail.importantForAccessibility =
+            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        ViewCompat.setAccessibilityDelegate(
+            row,
+            object : AccessibilityDelegateCompat() {
+                override fun onInitializeAccessibilityNodeInfo(
+                    host: View, info: AccessibilityNodeInfoCompat,
+                ) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = Button::class.java.name
+                }
+            },
+        )
         row.setOnClickListener {
             if (tech.text.isNotBlank()) {
-                tech.visibility = if (tech.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                val expanded = tech.visibility != View.VISIBLE
+                tech.visibility =
+                    if (expanded) View.VISIBLE else View.GONE
+                if (expanded) {
+                    retainedExpanded += step.titleRes
+                } else {
+                    retainedExpanded -= step.titleRes
+                }
+                ViewCompat.setStateDescription(
+                    row,
+                    getString(
+                        if (expanded) {
+                            R.string.a11y_expanded
+                        } else {
+                            R.string.a11y_collapsed
+                        },
+                    ),
+                )
             }
         }
         return row
@@ -333,6 +443,20 @@ class DiagnosticsFragment : Fragment() {
             }
         }
         tech.text = step.techDetail
+        // Expanded tech detail survives re-renders.
+        val expanded = step.titleRes in retainedExpanded &&
+            step.techDetail.isNotBlank()
+        tech.visibility = if (expanded) View.VISIBLE else View.GONE
+        ViewCompat.setStateDescription(
+            row,
+            getString(
+                if (expanded) {
+                    R.string.a11y_expanded
+                } else {
+                    R.string.a11y_collapsed
+                },
+            ),
+        )
         // One TalkBack target per step, status included.
         val title = row.findViewWithTag<TextView>("title")
         row.contentDescription = listOf(

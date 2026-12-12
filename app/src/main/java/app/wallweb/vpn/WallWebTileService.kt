@@ -33,9 +33,15 @@ class WallWebTileService : TileService() {
 
     private var scope: CoroutineScope? = null
     private var observeJob: Job? = null
+    private var lastClickMs: Long = 0
+    private var lastClickAction: String? = null
 
     override fun onStartListening() {
         super.onStartListening()
+        // Rebind without an intervening onStopListening used to
+        // leak the previous scope/collector (duplicate refreshes).
+        observeJob?.cancel()
+        scope?.cancel()
         refresh()
         // Observe live state for as long as the tile is listening;
         // cancelled in onStopListening so nothing leaks.
@@ -56,6 +62,23 @@ class WallWebTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
+        // Double-tap guard: state flips asynchronously, so a
+        // second tap still saw DISCONNECTED and re-sent START —
+        // the service treats START over a live session as a
+        // switch/restart, tearing down the fresh connect.
+        val now = android.os.SystemClock.elapsedRealtime()
+        val action = if (
+            VpnState.state.value == ConnectionState.DISCONNECTED
+        ) {
+            WallWebVpnService.ACTION_START
+        } else {
+            WallWebVpnService.ACTION_STOP
+        }
+        if (action == lastClickAction && now - lastClickMs < 1500) {
+            return
+        }
+        lastClickAction = action
+        lastClickMs = now
         when (VpnState.state.value) {
             ConnectionState.CONNECTED, ConnectionState.CONNECTING -> {
                 sendToService(WallWebVpnService.ACTION_STOP, foreground = false)
@@ -89,7 +112,9 @@ class WallWebTileService : TileService() {
             // must never crash the shade; fall back to opening the app
             // so the user can connect from there.
             CrashLog.record("tile $action", t)
-            if (action == WallWebVpnService.ACTION_START) openApp()
+            // STOP failing silently left the tile active with no
+            // way out; opening the app gives the disconnect there.
+            openApp()
         }
     }
 
@@ -132,6 +157,23 @@ class WallWebTileService : TileService() {
             )
         }
         tile.icon = Icon.createWithResource(this, R.drawable.ic_shield)
+        // TalkBack on the tile: name + state in one label
+        // (subtitle alone is not read on every OEM shade).
+        val stateLabel = getString(
+            when (state) {
+                ConnectionState.CONNECTED -> R.string.tile_connected
+                ConnectionState.CONNECTING -> R.string.tile_connecting
+                ConnectionState.DISCONNECTED ->
+                    R.string.tile_disconnected
+            },
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            tile.contentDescription =
+                getString(R.string.app_name) + ". " + stateLabel
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            tile.stateDescription = stateLabel
+        }
         tile.updateTile()
     }
 

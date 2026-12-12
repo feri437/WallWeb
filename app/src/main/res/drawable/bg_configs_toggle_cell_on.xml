@@ -2,6 +2,18 @@
 <!-- Configs toggle cell, on state: tonal container + orange stroke,
      same selected language as the country chips. -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- On + focused: thicker ring, same as segmented cells. -->
+    <item android:state_focused="true">
+        <ripple android:color="@color/ww_ripple">
+            <item>
+                <shape android:shape="rectangle">
+                    <corners android:radius="@dimen/ww_radius_button" />
+                    <solid android:color="@color/ww_primary_container" />
+                    <stroke android:width="3dp" android:color="@color/ww_orange" />
+                </shape>
+            </item>
+        </ripple>
+    </item>
     <item>
         <ripple android:color="@color/ww_ripple">
             <item>

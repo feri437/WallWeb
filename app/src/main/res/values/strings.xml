@@ -280,6 +280,8 @@
     <string name="configs_subtitle">Public servers, grouped by country</string>
     <string name="configs_warning_short">Public servers — not for sensitive use</string>
     <string name="configs_sources_short">Sources &amp; IP data</string>
+    <string name="a11y_expanded">Expanded</string>
+    <string name="a11y_collapsed">Collapsed</string>
     <string name="configs_warning">Operator unknown — can see sites you visit. Not for sensitive use. IP risk is an estimate.</string>
     <string name="configs_sources">Sources: 0xRadikal, Alirewa, morpheusadam, Mahdi0024, lagzian, mahdibland, free18, 4n0nymou3, V2RayRoot + mirrors (GitHub) • IP data: DB-IP.com (CC BY 4.0), IP2Location.io, RIPE NCC, ipwho.is, freeipapi.com</string>
     <string name="configs_refresh">Refresh</string>
@@ -514,4 +516,6 @@
     <string name="dns_only_busy">Disconnect the current connection first</string>
     <string name="settings_clear_memory_confirm">Forget learned methods, the DNS auto-pick and saved server memory?</string>
     <string name="diag_summary">Done: %1$d passed, %2$d failed</string>
+    <string name="open_failed">Could not open the page. Check for a browser app.</string>
+    <string name="vpnbook_wg_delete_hint">Long-press to delete</string>
 </resources>

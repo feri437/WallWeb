@@ -680,6 +680,17 @@ class WallWebVpnService : VpnService() {
                     startDnsOnly()
                 }
                 ACTION_START -> {
+                    // Notification Reconnect is only built while
+                    // disconnected, but the shade copy can go
+                    // stale: tapping it after connecting another
+                    // way tore the live tunnel down as a switch.
+                    if (intent.getBooleanExtra(
+                            EXTRA_ONLY_IF_DISCONNECTED, false,
+                        ) && VpnState.state.value !=
+                        ConnectionState.DISCONNECTED
+                    ) {
+                        return START_STICKY
+                    }
                     startForegroundSafe(connected = false)
                     startTunnel()
                 }
@@ -7406,7 +7417,8 @@ class WallWebVpnService : VpnService() {
             val reconnectIntent = PendingIntent.getService(
                 this, 2,
                 Intent(this, WallWebVpnService::class.java)
-                    .setAction(ACTION_START),
+                    .setAction(ACTION_START)
+                    .putExtra(EXTRA_ONLY_IF_DISCONNECTED, true),
                 PendingIntent.FLAG_IMMUTABLE or
                     PendingIntent.FLAG_UPDATE_CURRENT,
             )
@@ -7443,6 +7455,8 @@ class WallWebVpnService : VpnService() {
         const val ACTION_CHOOSE_ROUTE = "app.wallweb.vpn.CHOOSE_ROUTE"
         const val ACTION_START_CONFIG = "app.wallweb.vpn.START_CONFIG"
         const val EXTRA_CANDIDATE_ID = "candidate_id"
+        const val EXTRA_ONLY_IF_DISCONNECTED =
+            "only_if_disconnected"
         const val EXTRA_CONFIG_LINK = "config_link"
         const val EXTRA_CONFIG_SOURCE = "config_source"
         const val EXTRA_CONFIG_CHAIN = "config_chain"
