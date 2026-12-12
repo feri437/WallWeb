@@ -22,18 +22,20 @@ import kotlin.random.Random
 /**
  * Resolver racer for bootstrap / DNS-only mode.
  *
- * Order (research: DoQ reportedly uncensored in Iran, DoH3 works, most DoH
- * passes when SNI is dropped): DoQ → DoH3 → DoH without SNI → DoH → plain
- * DNS. DoQ/DoH3 need a QUIC stack and land in phase 3; the racer interface
- * already orders them first so they slot in without API changes. Today
- * DoH-no-SNI and DoH race first; plain DNS runs ONLY as a last resort
- * after every DoH transport failed (validated txid/question/source).
+ * Order (research: DoQ reportedly uncensored in Iran, most DoH
+ * passes when SNI is dropped): encrypted helper group (DoQ +
+ * DNSCrypt, raced inside the helper) alongside DoH-no-SNI and
+ * DoH; plain DNS runs ONLY as a last resort after every
+ * encrypted transport failed (validated txid/question/source).
+ * DoH3 is not implemented.
  */
 object ResolverRacer {
 
     private const val TAG = "ResolverRacer"
 
-    enum class Transport { DOQ, DOH3, DOH_NO_SNI, DOH, PLAIN }
+    enum class Transport {
+        DOQ, DNSCRYPT, ANON, DOH3, DOH_NO_SNI, DOH, PLAIN,
+    }
 
     data class Result(val transport: Transport, val response: ByteArray, val latencyMs: Long)
 
@@ -144,8 +146,42 @@ object ResolverRacer {
         // the last resort — usually got no time at all.
         val dohDeadline = startedMs +
             (timeoutMs * 3 / 4).coerceAtLeast(300)
-        // Phase 3: DOQ and DOH3 tasks go here, ahead of DoH.
         val dohTasks = mutableListOf<Pair<String, Callable<Result?>>>()
+        // Encrypted bootstrap via the DNS helper (DoQ +
+        // DNSCrypt group races internally): runs alongside
+        // DoH, first valid public answer wins. Bootstrap
+        // only — when the helper binary is absent this
+        // task is skipped and the DoH/plain policy below
+        // is unchanged. (A user-selected encrypted DNS
+        // service is different: that path fails closed.)
+        if (DnsHelperProcess.available()) {
+            dohTasks.add(
+                "encrypted-bootstrap" to Callable {
+                    val started = System.currentTimeMillis()
+                    val budget = (dohDeadline - started)
+                        .coerceIn(300, 8_000).toInt()
+                    val result = DnsHelperProcess.query(
+                        EncryptedDns.GROUP_BOOTSTRAP,
+                        query, budget,
+                    ) ?: return@Callable null
+                    val (body, transportCode) = result
+                    if (!isValidResponse(query, body)) {
+                        return@Callable null
+                    }
+                    Result(
+                        when (transportCode) {
+                            DnsHelperProcess.TRANSPORT_DOQ ->
+                                Transport.DOQ
+                            DnsHelperProcess.TRANSPORT_ANON ->
+                                Transport.ANON
+                            else -> Transport.DNSCRYPT
+                        },
+                        body,
+                        System.currentTimeMillis() - started,
+                    )
+                },
+            )
+        }
         for (endpoint in dohEndpoints) {
             dohTasks.add(
                 "doh-nosni:${endpoint.host}" to Callable {

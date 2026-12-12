@@ -198,8 +198,13 @@ object Diagnostics {
         // 2) DNS resolution per resolver.
         currentCoroutineContext().ensureActive()
         onStep(DiagStep(R.string.diag_dns, DiagStep.Status.RUNNING))
+        // Real transport per service (encrypted via the
+        // helper, DoH over DoH, else plain) — a plain-UDP
+        // answer must not mark an encrypted service healthy.
         val dnsResults = DnsServices.all.map { service ->
-            service.name to DnsPing.measureMs(service.primary, samples = 2, timeoutMs = 2_500)
+            service.name to DnsPing.measureServiceMs(
+                service, samples = 2, timeoutMs = 4_000,
+            )
         }
         val dnsOk = dnsResults.count { it.second != null }
         onStep(

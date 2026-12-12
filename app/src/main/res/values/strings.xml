@@ -65,20 +65,22 @@
     <string name="error_tun_failed">Could not start the VPN tunnel on this device.</string>
     <string name="notif_connecting">WallWeb is connecting…</string>
     <string name="settings_licenses">Open-source licenses</string>
-    <string name="licenses_body">WallWeb is free and open source under AGPL-3.0.\n\nConnection core: Aether (CluvexStudio), AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nLight mode: ByeDPI ciadpi (hufrea), MIT — https://github.com/hufrea/byedpi\n\nVolunteer servers: VPN Gate (University of Tsukuba) — https://www.vpngate.net\nOpenVPN3 core (MPL-2.0) with mbedTLS (Apache-2.0), Asio (Boost-1.0), fmt (MIT), lz4 (BSD-2-Clause). SSTP client adapted from Open SSTP Client (KOBAYASHI Ittoku, MIT).\n\nTor (BSD-3-Clause) via tor-android/jtorctl (Guardian Project, BSD-3-Clause); pluggable transports via IPtProxy (MIT) — Lyrebird (GPL-3.0), Snowflake (BSD-3-Clause), DNSTT. Bridges are fetched from the Tor Project Moat service at runtime, never bundled.\n\nAndroidX, Kotlin, Material and coroutines: Apache-2.0.\n\nFont: Vazirmatn, SIL Open Font License 1.1.\n\nFull license texts are included in the app package (assets/licenses). WallWeb source: https://github.com/farham4371/wallweb\n\nConfig section: Xray-core (XTLS, MPL-2.0) — https://github.com/XTLS/Xray-core. Public config lists fetched at runtime from 0xRadikal, Alirewa, morpheusadam, Mahdi0024 and lagzian (GitHub), never bundled. IP data: IP2Location.io, RIPE NCC (RIPEstat), ip-api.com.</string>
+    <string name="licenses_body">WallWeb is free and open source under AGPL-3.0.\n\nConnection core: Aether (CluvexStudio), AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nLight mode: ByeDPI ciadpi (hufrea), MIT — https://github.com/hufrea/byedpi\n\nVolunteer servers: VPN Gate (University of Tsukuba) — https://www.vpngate.net\nOpenVPN3 core (MPL-2.0) with mbedTLS (Apache-2.0), Asio (Boost-1.0), fmt (MIT), lz4 (BSD-2-Clause). SSTP client adapted from Open SSTP Client (KOBAYASHI Ittoku, MIT).\n\nTor (BSD-3-Clause) via tor-android/jtorctl (Guardian Project, BSD-3-Clause); pluggable transports via IPtProxy (MIT) — Lyrebird (GPL-3.0), Snowflake (BSD-3-Clause), DNSTT. Bridges are fetched from the Tor Project Moat service at runtime, never bundled.\n\nAndroidX, Kotlin, Material and coroutines: Apache-2.0.\n\nFont: Vazirmatn, SIL Open Font License 1.1.\n\nFull license texts are included in the app package (assets/licenses). WallWeb source: https://github.com/farham4371/wallweb\n\nEncrypted DNS helper: quic-go (MIT), golang.org/x/crypto (BSD-3-Clause).\n\nConfig section: Xray-core (XTLS, MPL-2.0) — https://github.com/XTLS/Xray-core. Public config lists fetched at runtime from 0xRadikal, Alirewa, morpheusadam, Mahdi0024 and lagzian (GitHub), never bundled. IP data: IP2Location.io, RIPE NCC (RIPEstat), ip-api.com.</string>
 
     <string name="dns_purpose_public">Public</string>
     <string name="dns_purpose_gaming">Gaming</string>
     <string name="dns_purpose_anti_sanction">Anti-sanction</string>
     <string name="dns_purpose_ads">Ad-blocking</string>
     <string name="dns_purpose_security">Security</string>
-    <string name="settings_dns_desc2">Free DNS services. Electro and Shecan only work in DNS-only mode; inside the tunnel, Cloudflare is used</string>
+    <string name="dns_purpose_encrypted">Encrypted DNS</string>
+    <string name="dns_purpose_anon">Encrypted, resolver can\'t see your IP</string>
+    <string name="settings_dns_desc2">Free DNS services. Electro, Shecan and the encrypted services (DNS-over-QUIC, DNSCrypt) only work in DNS-only mode; inside the tunnel, Cloudflare is used. DNS-only does not change your IP.</string>
     <string name="dns_auto">Auto (fastest)</string>
     <string name="dns_ping_test">Test ping</string>
     <string name="dns_pinging">Testing…</string>
     <string name="dns_only_enable">Enable DNS only</string>
     <string name="dns_only_disable">Disable DNS only</string>
-    <string name="dns_only_desc">Lightweight: only DNS changes, no full tunnel. Good for gaming.</string>
+    <string name="dns_only_desc">Lightweight: only DNS changes, no full tunnel and your IP does not change. Good for gaming.</string>
     <string name="method_dns">DNS only</string>
     <string name="notif_dns_connected">WallWeb DNS is on</string>
 
@@ -333,6 +335,7 @@
     <string name="method_status_age_days">%1$d d ago</string>
     <string name="vpngate_list_ping">list ping %1$d ms</string>
     <string name="config_udp_real_ping">UDP — real ping decides</string>
+    <string name="error_dns_helper_missing">Encrypted DNS needs the helper core, which is missing in this build. Pick another DNS service in Settings.</string>
     <string name="error_dns_only_failed">DNS-only could not reach the resolver. Check your internet or pick another DNS service in Settings.</string>
     <string name="loc_chain">Proxy chain</string>
     <string name="loc_chain_desc">Aether MASQUE first, then a config — exit is the config country. Tap to pick a country</string>

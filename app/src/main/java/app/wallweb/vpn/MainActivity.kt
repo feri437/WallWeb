@@ -39,6 +39,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        app.wallweb.vpn.dns.DnsHelperProcess.init(this)
         setContentView(R.layout.activity_main)
         // Edge-to-edge (targetSdk 35 / Android 15): keep content clear
         // of status/navigation bars.
