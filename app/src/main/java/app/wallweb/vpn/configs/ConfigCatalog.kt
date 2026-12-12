@@ -1397,8 +1397,13 @@ object ConfigCatalog {
         // hint-only rows. Best-overall may still use
         // them (exit proof decides). IR excluded via
         // the merged group code either way.
+        // Chain pool (v0.7.26): TCP-dead direct rows are
+        // exactly what the Aether first hop rescues, so
+        // chain scope admits resolved usable rows even
+        // when direct TCP failed (proof decides).
         val pool = items.filter {
-            it.alive &&
+            (it.alive || (scope == "chain" &&
+                    it.serverIp != null)) &&
                 !it.groupCountryCode.equals("IR", ignoreCase = true) &&
                 (countryCode == null ||
                     it.countryCode.equals(
@@ -1429,6 +1434,18 @@ object ConfigCatalog {
                     "$scope|$key" in proofFailed
             }
         }
+        // Smart bonus precomputed once per candidate
+        // (v0.7.26): comparator calls re-parsed the whole
+        // history JSON on every comparison.
+        val smartBonus = (if (fresh.isNotEmpty()) fresh else pool)
+            .associate { item ->
+                item.endpointKey to try {
+                    app.wallweb.vpn.Prefs.configSmartBonus(
+                        item.endpointKey, item.countryCode,
+                        item.config.protocol,
+                    )
+                } catch (_: Throwable) { 0L }
+            }
         val ranked = (if (fresh.isNotEmpty()) fresh else pool)
             .sortedWith(
                 compareBy<CheckedConfig> {
@@ -1444,12 +1461,7 @@ object ConfigCatalog {
                     // Smart ranking (v0.7.25): on-device
                     // success history adjusts effective ping.
                     (it.realDelayMs ?: it.tcpPingMs ?: 9_999L) +
-                        try {
-                            app.wallweb.vpn.Prefs.configSmartBonus(
-                                it.endpointKey, it.countryCode,
-                                it.config.protocol,
-                            )
-                        } catch (_: Throwable) { 0L }
+                        (smartBonus[it.endpointKey] ?: 0L)
                 },
             )
         val seenEndpoints = mutableSetOf<String>()

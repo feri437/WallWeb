@@ -117,8 +117,14 @@ object OfflineGeoIp {
         val code = String(
             codeArr, found * 2, 2, Charsets.US_ASCII,
         )
-        // ZZ = DB-IP unknown/reserved: not a country.
-        return code.takeIf { it != "ZZ" && it.length == 2 }
+        // ZZ/EU/XX/T1/A1/A2 = unknown/reserved, never a
+        // pinnable country (v0.7.26); UK normalizes to GB
+        // so hint and verified groups do not split.
+        if (code == "UK") return "GB"
+        return code.takeIf {
+            it.length == 2 &&
+                it !in setOf("ZZ", "EU", "XX", "T1", "A1", "A2")
+        }
     }
 }
 

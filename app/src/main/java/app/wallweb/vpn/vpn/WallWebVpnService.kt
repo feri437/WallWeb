@@ -243,9 +243,14 @@ class WallWebVpnService : VpnService() {
         sessionLocationId = Prefs.selectedLocationId
         sessionChainCountry = Prefs.chainCountry
         sessionConfigCountry = Prefs.configCountry
+        // Country pins apply only to their own location
+        // (v0.7.26): a stale Gate/Tor pin silently
+        // constrained Auto/Foreign candidates.
         sessionVpnGateCountry = Prefs.vpnGateCountry
+            .takeIf { sessionLocationId == "vpngate" }
         sessionVpnBookCountry = Prefs.vpnBookCountry
         sessionTorExitCountry = Prefs.torExitCountry
+            .takeIf { sessionLocationId == "tor" }
         sessionWarpMode = Prefs.warpModeEnum
         sessionByeDpiEnabled = Prefs.byeDpiEnabled
         sessionSmartRouting = Prefs.smartRouting
@@ -1290,6 +1295,11 @@ class WallWebVpnService : VpnService() {
                             CandidateKind.SSTP_VPNGATE,
                             CandidateKind.SOFTETHER_VPNGATE,
                         ) -> R.string.notice_config_public
+                        // Exit-class change outranks info
+                        // notices (v0.7.26): Foreign falling
+                        // back to IR must always be said.
+                        winner.fellBack ->
+                            R.string.notice_fell_back_nearest
                         sessionPrivateDns ->
                             R.string.notice_private_dns
                         // D5 notice (v0.7.23): encrypted
@@ -1302,7 +1312,6 @@ class WallWebVpnService : VpnService() {
                                 winner.candidate.kind ==
                                 CandidateKind.AMNEZIAWG) ->
                             R.string.dns_fallback_cloudflare_notice
-                        winner.fellBack -> R.string.notice_fell_back_nearest
                         outcome.choiceTimedOut -> R.string.notice_choice_timeout
                         else -> noticeRes
                     },
@@ -2379,7 +2388,10 @@ class WallWebVpnService : VpnService() {
         }
         // Foreign/Auto ladders must not use IR volunteers (v0.6.3);
         // explicit VPN Gate copies carry foreignExit=false.
-        val pool = if (candidate.foreignExit) {
+        // IR volunteers excluded unless IR explicitly
+        // pinned (v0.7.26): explicit best-any connected
+        // an IR server despite the foreign card text.
+        val pool = if (!countryCode.equals("IR", true)) {
             poolRaw.filterNot {
                 it.countryShort.equals("IR", ignoreCase = true)
             }
@@ -2706,7 +2718,10 @@ class WallWebVpnService : VpnService() {
         } else {
             servers
         }
-        val pool = if (candidate.foreignExit) {
+        // IR volunteers excluded unless IR explicitly
+        // pinned (v0.7.26): explicit best-any connected
+        // an IR server despite the foreign card text.
+        val pool = if (!countryCode.equals("IR", true)) {
             poolRaw.filterNot {
                 it.countryShort.equals("IR", ignoreCase = true)
             }
@@ -2943,7 +2958,10 @@ class WallWebVpnService : VpnService() {
         } else {
             servers
         }
-        val pool = if (candidate.foreignExit) {
+        // IR volunteers excluded unless IR explicitly
+        // pinned (v0.7.26): explicit best-any connected
+        // an IR server despite the foreign card text.
+        val pool = if (!countryCode.equals("IR", true)) {
             poolRaw.filterNot {
                 it.countryShort.equals("IR", ignoreCase = true)
             }
@@ -3881,14 +3899,23 @@ class WallWebVpnService : VpnService() {
                             else -> (badSamples - 1).coerceAtLeast(0)
                         }
                     }
-                    if (pingEwma == 0.0) {
+                    // Skipped cycles carry no measurement:
+                    // EWMA/trend must not move (v0.7.26).
+                    if (probeSkipped) {
+                        // no EWMA update
+                    } else if (pingEwma == 0.0) {
                         pingEwma = probe.latencyMs.toDouble()
                     } else {
                         val delta = probe.latencyMs - pingEwma
                         pingTrend = pingTrend * 0.6 + delta * 0.4
                         pingEwma += delta * 0.3
+                        // Trend bonus only when this sample
+                        // was not already counted bad
+                        // (v0.7.26 double-count).
                         if (activeKind != CandidateKind.TOR &&
-                            pingTrend > 250 && pingEwma > 700
+                            pingTrend > 250 && pingEwma > 700 &&
+                            probe.latencyMs <=
+                            AutoBestPolicy.FAILOVER_PING_MS
                         ) {
                             badSamples += 1
                             DiagLog.log(
@@ -3973,7 +4000,7 @@ class WallWebVpnService : VpnService() {
                     // User turned auto-switch off: warn plainly, stay put.
                     VpnState.updateInfo { it.copy(noticeRes = R.string.notice_quality_weak) }
                     app.wallweb.vpn.Notifications.alert(
-                        this, "degraded", getString(R.string.app_name),
+                        this@WallWebVpnService, "degraded", getString(R.string.app_name),
                         getString(R.string.notif_degraded),
                     )
                     badSamples = 0
@@ -4001,7 +4028,7 @@ class WallWebVpnService : VpnService() {
                 }
                 updateReconnectNotification(0, 0)
                 app.wallweb.vpn.Notifications.alert(
-                    this, "failover", getString(R.string.app_name),
+                    this@WallWebVpnService, "failover", getString(R.string.app_name),
                     getString(R.string.notif_failover),
                 )
                 val active = activeCandidate
@@ -5048,9 +5075,16 @@ class WallWebVpnService : VpnService() {
                 "serverIp=$serverIp chain=$chain " +
                 "expectedCountry=${expectedCountry ?: "best-any-non-IR"}",
         )
-        val json = XrayConfigBuilder.build(
+        // Per-candidate builder failure (v0.7.26): one
+        // poisoned row must skip, not kill all 10 tries.
+        val json = try {
+            XrayConfigBuilder.build(
             config, Config.XRAY_SOCKS_PORT,
-            serverIpOverride = serverIp,
+            // Chain dials by hostname (v0.7.26): Aether
+            // resolves inside WARP; a locally-resolved IP
+            // is anycast-wrong-country and leaks the name
+            // to the local resolver path.
+            serverIpOverride = if (chain) null else serverIp,
             chainSocksPort = if (chain) {
                 Config.AETHER_SOCKS_PORT
             } else {
@@ -5066,7 +5100,16 @@ class WallWebVpnService : VpnService() {
                 } else it
             },
             dnsPrimary = dnsService().primary,
-        )
+            )
+        } catch (t: Throwable) {
+            DiagLog.log(
+                "config stage builder failed",
+                "name=${config.name} error=$t",
+            )
+            return ConfigTryResult(
+                null, R.string.probe_fail_core, hopUp,
+            )
+        }
         if (!xrayProcess.start(json)) {
             DiagLog.log(
                 "config stage xray-start-failed",
@@ -5908,7 +5951,9 @@ class WallWebVpnService : VpnService() {
                         config = config,
                         chain = chain,
                         generation = generation,
-                        expectedCountry = null,
+                        // Verified catalog country must match
+                        // exit (v0.7.26 manual tap honesty).
+                        expectedCountry = item?.countryCode,
                         hopAlreadyUp = false,
                         deadlineMs = System.currentTimeMillis() +
                             if (chain) 210_000 else 60_000,
@@ -6093,6 +6138,10 @@ class WallWebVpnService : VpnService() {
                     VpnState.updateInfo { it.copy(errorRes = null) }
                 }
                 reconnectLoopActive = false
+                // Drop placeholder (v0.7.26): exhaustion
+                // left a zombie blocking TUN with no
+                // Disconnect affordance.
+                stopBlockingTun()
                 DiagLog.log("config auto-reconnect exhausted")
                 VpnState.updateInfo {
                     it.copy(errorRes = R.string.error_config_failed)
@@ -6680,7 +6729,7 @@ class WallWebVpnService : VpnService() {
                 reconnectIntent,
             )
         }
-            .setOngoing(true)
+        builder.setOngoing(true)
         if (subText != null) builder.setSubText(subText)
         if (bigText != null) {
             builder.setStyle(NotificationCompat.BigTextStyle().bigText(bigText))

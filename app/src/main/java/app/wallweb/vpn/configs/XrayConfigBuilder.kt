@@ -79,8 +79,14 @@ object XrayConfigBuilder {
                 .put(
                     "servers",
                     JSONArray().apply {
-                        if (dnsDohUrl != null) put(dnsDohUrl)
-                        put(dnsPrimary)
+                        // DoH-only when DoH exists (v0.7.26):
+                        // plain fallback sent queries in clear
+                        // through the config operator.
+                        if (dnsDohUrl != null) {
+                            put(dnsDohUrl)
+                        } else {
+                            put(dnsPrimary)
+                        }
                     },
                 )
                 .put("queryStrategy", "UseIPv4")

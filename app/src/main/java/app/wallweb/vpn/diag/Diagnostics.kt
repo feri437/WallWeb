@@ -1534,6 +1534,11 @@ object Diagnostics {
                 // method_xray (v0.7.10): without it a live
                 // foreign-exit config session read SKIP.
                 R.string.method_xray,
+                // Aether foreign routes (v0.7.26): a live
+                // proven Foreign-via-WARP session read SKIP.
+                R.string.method_masque_foreign,
+                R.string.method_mim, R.string.method_gool,
+                R.string.method_gool_classic,
             )
             val foreignConnected = connectedNow() &&
                 info.methodNameRes in foreignMethods
@@ -1569,8 +1574,11 @@ object Diagnostics {
             // the chosen resolver (v0.7.23), not state
             // alone.
             val dnsOnlyProbeMs = if (dnsOnlyConnected) {
-                DnsServices.byId(Prefs.dnsServiceId)
-                    ?.let {
+                // AUTO resolves via effective() (v0.7.26):
+                // byId(AUTO)=null false-FAILed healthy DNS-only.
+                DnsServices.effective(
+                    Prefs.dnsServiceId, Prefs.dnsAutoPickedId,
+                ).let {
                         DnsPing.measureServiceMs(
                             it, samples = 1, timeoutMs = 4_000,
                         )
@@ -1647,7 +1655,9 @@ object Diagnostics {
                         Config.XRAY_SOCKS_PORT
                     else -> Config.AETHER_SOCKS_PORT
                 }
-                val dnsService = DnsServices.byId(Prefs.dnsServiceId)
+                val dnsService = DnsServices.effective(
+                    Prefs.dnsServiceId, Prefs.dnsAutoPickedId,
+                )
                 val result = ForwarderSelfTest.run(
                     proxyPort = port,
                     // Chosen service only, no Cloudflare

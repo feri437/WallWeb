@@ -512,8 +512,10 @@ object DnsPing {
             times.sort()
             return times[times.size / 2]
         }
+        // DoH service measured by DoH only (v0.7.26):
+        // plain-UDP fallback let a DoH-dead service win
+        // auto-pick, then DNS-only fail-closed SERVFAIL.
         return measureDohMs(service, samples, timeoutMs)
-            ?: measureMs(service.primary, samples, timeoutMs)
     }
 
     private fun buildQuery(hostname: String): ByteArray {

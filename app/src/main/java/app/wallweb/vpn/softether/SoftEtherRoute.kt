@@ -474,6 +474,13 @@ class SoftEtherRoute(
                     if (!session.maybeRenewDhcp(now)) break
                     continue
                 } ?: break
+                // Renew check on busy path too (v0.7.26):
+                // idle-only renew let leases expire
+                // mid-session under traffic.
+                if (!session.maybeRenewDhcp(
+                        System.currentTimeMillis(),
+                    )
+                ) break
                 for (frame in frames) {
                     if (!running.get() || gen != generation) break
                     val ip = session.handleFrame(frame) ?: continue
