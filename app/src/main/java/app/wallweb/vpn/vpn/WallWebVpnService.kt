@@ -5497,7 +5497,7 @@ class WallWebVpnService : VpnService() {
             DiagLog.log(
                 "config stage exit mismatch",
                 "name=${config.name} expected=$expected " +
-                    "exit=$exit exitIp=${result.exitIp} chain=$chain",
+                    "exit=$exit exitIp=${result?.exitIp} chain=$chain",
             )
             if (!stale(generation)) xrayProcess.stop()
             return ConfigTryResult(
@@ -5535,8 +5535,8 @@ class WallWebVpnService : VpnService() {
         DiagLog.log(
             "config stage final exit ok",
             "name=${config.name} ping=" +
-                "${result.latencyMs.takeIf { result.pingMeasured } ?: -1}ms " +
-                "exit=$exit exitIp=${result.exitIp} chain=$chain",
+                "${result?.latencyMs?.takeIf { result.pingMeasured } ?: -1}ms " +
+                "exit=$exit exitIp=${result?.exitIp} chain=$chain",
         )
         return ConfigTryResult(result, null, hopUp)
     }

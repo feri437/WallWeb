@@ -811,8 +811,8 @@ class HomeFragment : Fragment() {
                                     ctx,
                                     when {
                                         info.pingMs == null -> R.color.ww_text
-                                        info.pingMs < 400 -> R.color.ww_green
-                                        info.pingMs < 900 -> R.color.ww_orange
+                                        (info.pingMs ?: Long.MAX_VALUE) < 400 -> R.color.ww_green
+                                        (info.pingMs ?: Long.MAX_VALUE) < 900 -> R.color.ww_orange
                                         else -> R.color.ww_red
                                     }
                                 )
