@@ -17,6 +17,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"os"
 	"strings"
 	"time"
 )
@@ -157,10 +159,7 @@ func DialWS(host, sni, path string) (net.Conn, error) {
 	if sni == "" {
 		sni = host
 	}
-	raw, err := tls.Dial("tcp", net.JoinHostPort(host, "443"), &tls.Config{
-		ServerName: sni, MinVersion: tls.VersionTLS12,
-		NextProtos: []string{"http/1.1"},
-	})
+	raw, err := dialTLS443(host, sni)
 	if err != nil {
 		return nil, err
 	}
@@ -239,4 +238,44 @@ func upgradeWS(raw net.Conn, host, path string) (net.Conn, error) {
 		return nil, fmt.Errorf("wallcore ws: upgrade refused %s", resp.Status)
 	}
 	return &wsConn{c: raw, r: br, client: true}, nil
+}
+
+// dialTLS443 dials TCP/443+TLS, honoring HTTPS_PROXY CONNECT
+// (chained environments); direct otherwise.
+func dialTLS443(host, sni string) (net.Conn, error) {
+	cfg := &tls.Config{ServerName: sni, MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}}
+	proxy := os.Getenv("HTTPS_PROXY")
+	if proxy == "" {
+		proxy = os.Getenv("https_proxy")
+	}
+	if proxy == "" {
+		return tls.Dial("tcp", net.JoinHostPort(host, "443"), cfg)
+	}
+	u, err := url.Parse(proxy)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := net.Dial("tcp", u.Host)
+	if err != nil {
+		return nil, err
+	}
+	req := "CONNECT " + net.JoinHostPort(host, "443") + " HTTP/1.1\r\nHost: " + net.JoinHostPort(host, "443") + "\r\n"
+	if u.User != nil {
+		pw, _ := u.User.Password()
+		req += "Proxy-Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(u.User.Username()+":"+pw)) + "\r\n"
+	}
+	req += "\r\n"
+	fmt.Fprint(raw, req)
+	br := bufio.NewReader(raw)
+	resp, err := http.ReadResponse(br, &http.Request{Method: "CONNECT"})
+	if err != nil || resp.StatusCode != 200 {
+		raw.Close()
+		return nil, fmt.Errorf("wallcore: proxy CONNECT failed %v", err)
+	}
+	tc := tls.Client(raw, cfg)
+	if err := tc.Handshake(); err != nil {
+		raw.Close()
+		return nil, err
+	}
+	return tc, nil
 }
