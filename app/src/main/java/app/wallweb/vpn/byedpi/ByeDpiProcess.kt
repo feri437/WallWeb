@@ -285,7 +285,26 @@ class ByeDpiProcess(private val context: Context) {
                 // used to get a fresh 6 s x2 regardless of
                 // the remaining budget, overshooting it by
                 // up to ~12 s per strategy.
-                if (testThroughSocks(deadline, cancelled) &&
+                // Fair-share slice (2026-12-12, 18
+                // strategies): remaining budget split over
+                // the strategies still to try, capped at
+                // 8 s, so the tail of the list is actually
+                // auto-tested on this network instead of
+                // starved by the head. The cached winner
+                // (first) keeps the full slice cap.
+                val remainingStrategies =
+                    ordered.size - index
+                val sliceMs = (
+                    (deadline - System.currentTimeMillis()) /
+                        remainingStrategies
+                    ).coerceIn(2_500L, 8_000L)
+                val strategyDeadline = minOf(
+                    deadline,
+                    System.currentTimeMillis() + sliceMs,
+                )
+                if (testThroughSocks(
+                        strategyDeadline, cancelled,
+                    ) &&
                     runner.isRunning &&
                     runner.processToken === token
                 ) {

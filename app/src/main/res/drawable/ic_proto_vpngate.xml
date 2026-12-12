@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- VPN Gate: volunteer people. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24"
+    android:tint="@color/ww_orange">
+    <path android:fillColor="@android:color/white"
+        android:pathData="M9,4.8 A3.2,3.2 0 1,0 9,11.2 A3.2,3.2 0 1,0 9,4.8 Z M2.8,20.5 C2.8,16 5.6,13.4 9,13.4 C12.4,13.4 15.2,16 15.2,20.5 Z M16.8,6.4 A2.6,2.6 0 1,0 16.8,11.6 A2.6,2.6 0 1,0 16.8,6.4 Z M15.6,20.5 C15.9,17.2 18.2,15.2 21.2,15.6 L21.2,20.5 Z"/>
+</vector>

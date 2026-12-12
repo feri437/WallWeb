@@ -342,3 +342,72 @@ func TestSocksUdpAssociate(t *testing.T) {
 		t.Fatal("fragmented datagram was relayed")
 	}
 }
+
+// Round-2 modes (2026-12-12): VPNBook plain WG
+// (prove_mode=any + expected_loc + preshared), bounded
+// scan cap, WARP-in-WARP nested config.
+func TestParseConfigRound2Modes(t *testing.T) {
+	base := validConfigText()
+	anyCfg, err := parseConfig(base + "\n" +
+		"prove_mode=any\nexpected_loc=de\n" +
+		"preshared_key=" + testKey(3) + "\nscan=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if anyCfg.proveMode != "any" ||
+		anyCfg.expectedLoc != "DE" || !anyCfg.scan {
+		t.Fatalf("unexpected any cfg: %+v", anyCfg)
+	}
+	uapi, err := anyCfg.uapiConfig(anyCfg.endpoints[0])
+	if err != nil || !strings.Contains(uapi, "preshared_key=") {
+		t.Fatalf("preshared missing from uapi: %v", err)
+	}
+	if _, err := parseConfig(
+		base + "\nprove_mode=bogus"); err == nil {
+		t.Fatal("bogus prove_mode accepted")
+	}
+	if _, err := parseConfig(
+		base + "\nexpected_loc=DEU"); err == nil {
+		t.Fatal("bad expected_loc accepted")
+	}
+	// Scan cap: 25 endpoints with scan=1 must refuse.
+	var many strings.Builder
+	many.WriteString(base + "\nscan=1")
+	for i := 0; i < 23; i++ {
+		many.WriteString("\nendpoint=162.159.192.1:2408")
+	}
+	if _, err := parseConfig(many.String()); err == nil {
+		t.Fatal("scan over cap accepted")
+	}
+	nested, err := parseConfig(base + "\nscan=1\n" +
+		"inner_private_key=" + testKey(4) + "\n" +
+		"inner_peer_public_key=" + testKey(5) + "\n" +
+		"inner_address_v4=172.16.0.3\n" +
+		"inner_endpoint=188.114.97.1:4500\n" +
+		"inner_endpoint=162.159.195.1:500")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !nested.nested() || len(nested.innerEndpoints) != 2 {
+		t.Fatalf("unexpected nested cfg: %+v", nested)
+	}
+	innerUapi, err := nested.innerUapiConfig(
+		nested.innerEndpoints[0])
+	if err != nil ||
+		!strings.Contains(innerUapi, "endpoint=188.114.97.1:4500") {
+		t.Fatalf("inner uapi wrong: %v", err)
+	}
+	// Nested + prove_mode=any is a contradiction.
+	if _, err := parseConfig(base + "\nprove_mode=any\n" +
+		"inner_private_key=" + testKey(4) + "\n" +
+		"inner_peer_public_key=" + testKey(5) + "\n" +
+		"inner_address_v4=172.16.0.3\n" +
+		"inner_endpoint=188.114.97.1:4500"); err == nil {
+		t.Fatal("nested prove_mode=any accepted")
+	}
+	// Inner fields without the inner key refuse.
+	if _, err := parseConfig(base +
+		"\ninner_endpoint=188.114.97.1:4500"); err == nil {
+		t.Fatal("orphan inner_endpoint accepted")
+	}
+}

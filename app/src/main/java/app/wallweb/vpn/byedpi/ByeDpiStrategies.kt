@@ -27,7 +27,15 @@ object ByeDpiStrategies {
     private val REMOTE_URL =
         "https://raw.githubusercontent.com/${Config.GITHUB_REPO}/main/byedpi-strategies.json"
 
-    /** Community presets (ByeByeDPI-style); the prober validates per network. */
+    /**
+     * Community presets (ByeByeDPI-style); the prober
+     * validates per network. Round 2 (2026-12-12) adds
+     * NoDPI/SpoofDPI-family techniques in ciadpi form:
+     * fake SNI, fake-TLS randomization, TLS-record
+     * fragmentation, SNI split+disorder, OOB at the SNI,
+     * multi-fragment ClientHello, drop-SACK. Still light
+     * mode: no foreign exit, IP unchanged — labelled so.
+     */
     val bundled: List<String> = listOf(
         "-s0 -o1 -Ar -o5 -At -f-1 -r1+s -As",
         "-s1 -q1 -Ar -s5 -o5+s -At -f-1 -r1+s -As",
@@ -39,6 +47,22 @@ object ByeDpiStrategies {
         "-f-1 -t7 -r1+s -As",
         "-s2 -o2 -Ar -o5 -At -f-1 -r1+s -As",
         "-d3 -f-1 -r1+s -As",
+        // Fake SNI in the fake ClientHello (NoDPI-style).
+        "-f1 -nwww.google.com -Ar -o5 -At -f-1 -r1+s -As",
+        // Randomized fake TLS (SpoofDPI-style).
+        "-f1 -Qrand -Ar -o5 -At -f-1 -r1+s -As",
+        // TLS-record fragmentation + split at SNI.
+        "--tlsrec 1+s --split 1+s --disorder 1 --auto=torst",
+        // Split + disorder exactly at the SNI.
+        "-s1+s -d1+s -Ar -o5 -At -f-1 -r1+s -As",
+        // OOB + disorder-OOB at the SNI.
+        "-o1+s -q1+s -Ar -o5 -At -f-1 -r1+s -As",
+        // Multi-fragment ClientHello head.
+        "-s1 -s2+s -s3+s -Ar -f-1 -t5 -r1+s -As",
+        // Disorder + low-TTL fake.
+        "-d1 -f1 -t3 -Ar -o5 -At -f-1 -r1+s -As",
+        // Drop SACK + SNI split.
+        "-S -s1+s -Ar -o5 -At -f-1 -r1+s -As",
     )
 
     fun cached(context: Context): List<String> {

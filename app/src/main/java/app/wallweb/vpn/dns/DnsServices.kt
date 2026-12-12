@@ -515,7 +515,15 @@ object DnsPing {
         // DoH service measured by DoH only (v0.7.26):
         // plain-UDP fallback let a DoH-dead service win
         // auto-pick, then DNS-only fail-closed SERVFAIL.
-        return measureDohMs(service, samples, timeoutMs)
+        // Plain-only services (Quad9/OpenDNS, dohUrl
+        // null) measure by plain DNS (all-cores audit):
+        // they returned null unconditionally, so they
+        // could never win auto-pick or show a ping.
+        return if (service.dohUrl != null) {
+            measureDohMs(service, samples, timeoutMs)
+        } else {
+            measureMs(service.primary, samples, timeoutMs)
+        }
     }
 
     private fun buildQuery(hostname: String): ByteArray {

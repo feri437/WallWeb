@@ -415,391 +415,327 @@ class AetherProcess(private val context: Context) {
 /** Result of probing the tunnel through the local SOCKS5. */
 data class TunnelProbe(
     val success: Boolean,
+    /**
+     * Median in-tunnel HTTPS real delay (see TunnelProber).
+     * [Long.MAX_VALUE] = proven but ping UNMEASURED — never
+     * display it; surfaces show — until a measure lands.
+     */
     val latencyMs: Long = Long.MAX_VALUE,
     val throughputKbps: Long = 0,
     val exitCountry: String? = null,
     val warpOn: Boolean = false,
     /** Exit IP from the trace (diagnostics/proof), if present. */
     val exitIp: String? = null,
-)
+    /** When [latencyMs] was measured; 0 = unmeasured. */
+    val measuredAtMs: Long = 0,
+    /** HTTPS samples behind the median; 0 = unmeasured. */
+    val samples: Int = 0,
+) {
+    val pingMeasured: Boolean
+        get() = latencyMs in 1..600_000 && measuredAtMs > 0
+}
 
 /**
- * Probes the Aether tunnel with real HTTPS requests through its SOCKS5:
- * cloudflare trace (latency + exit country + warp flag) and optionally a
- * small download for throughput. Our own process is excluded from the VPN,
+ * Probes the tunnel with real HTTPS requests: cloudflare
+ * trace (proof + exit country + warp flag), then the ping.
+ *
+ * PING DEFINITION (one metric, everywhere): the median of
+ * [SAMPLES] timed HTTPS trace requests through the tunnel,
+ * each timed on its own. It is never:
+ * - a TCP-connect RTT (that read 46-156 ms on tunnels whose
+ *   real HTTPS delay was 575-1601 ms, and alternating the
+ *   two under one "ping" label is why the number looked
+ *   fake), nor
+ * - the cold proof trace (first request through a fresh
+ *   tunnel + endpoint-fallback wait inflated it to 1601 ms
+ *   on a 156 ms tunnel), nor
+ * - best-of-N (a lucky minimum, not the delay apps feel).
+ * Our own process is excluded from the VPN on SOCKS routes,
  * so these requests only succeed if the tunnel itself works.
  */
 object TunnelProber {
 
+    /** HTTPS samples per ping measure (median). */
+    const val SAMPLES: Int = 3
+
+    /** One median real-delay measure. */
+    data class RealDelay(
+        val ms: Long,
+        val measuredAtMs: Long,
+        val samples: Int,
+    )
+
+    private val TRACE_ENDPOINTS = listOf(
+        "https://1.1.1.1/cdn-cgi/trace",
+        "https://1.0.0.1/cdn-cgi/trace",
+        "https://www.cloudflare.com/cdn-cgi/trace",
+    )
+
     private fun socksProxy(port: Int = Config.AETHER_SOCKS_PORT): Proxy =
         Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port))
 
-    /**
-     * Single trace probe. Blocking — call on IO dispatcher.
-     * IP-literal URL (v0.6.0): www.cloudflare.com was resolved by the
-     * local (filtered) resolver before the SOCKS request, so proof
-     * failed on working tunnels/configs. 1.1.1.1 serves the same
-     * trace with a valid cert and needs no DNS.
-     */
-    fun probeOnce(
-        timeoutMs: Int = 12_000,
-        port: Int = Config.AETHER_SOCKS_PORT,
-        latencyAttempts: Int = 2,
-        // Fast-accept (v0.7.13 speed): trace-200 is the
-        // proof; latency RTT measure runs async in the
-        // monitor instead of gating the winner.
-        fastAccept: Boolean = false,
-        // Xray SOCKS accepts locally before the remote
-        // leg exists, so a SOCKS connect-RTT read ~10 ms
-        // on the phone while the real chain delay was
-        // 1016 ms (v0.7.17). For Xray ports the latency
-        // IS the timed HTTPS trace, never the local RTT.
-        httpsLatency: Boolean = false,
-    ): TunnelProbe {
-        val started = System.currentTimeMillis()
-        // timeoutMs is the TOTAL deadline (v0.7.5),
-        // latency measure included: connect, headers,
-        // body and the RTT connects used to each get
-        // a fresh timeoutMs/6 s, so one probe could
-        // run multiples past the caller's budget.
-        val deadlineMs = started + timeoutMs
-        // Proof endpoint fallback (v0.7.23): 1.1.1.1
-        // alone meant one blocked/filtered trace host
-        // failed proof on a working tunnel (and fed the
-        // 24 h proof-failed memory). Fall back to
-        // 1.0.0.1, then the hostname form (remote DNS
-        // through the SOCKS). The first endpoint gets at
-        // most 60% of the budget so fallback time
-        // always remains.
-        val endpoints = listOf(
-            "https://1.1.1.1/cdn-cgi/trace",
-            "https://1.0.0.1/cdn-cgi/trace",
-            "https://www.cloudflare.com/cdn-cgi/trace",
-        )
-        var code = -1
-        var body: String? = null
-        for ((index, endpoint) in endpoints.withIndex()) {
-            val remaining = deadlineMs -
-                System.currentTimeMillis()
-            if (remaining < 300) break
-            val attemptDeadline = if (index == 0 &&
-                endpoints.size > 1
-            ) {
-                minOf(
-                    deadlineMs,
-                    started + (timeoutMs * 3L / 5),
-                )
-            } else {
-                deadlineMs
-            }
-            try {
-                val conn = URL(endpoint)
-                    .openConnection(socksProxy(port))
-                    as HttpURLConnection
-                conn.connectTimeout = remaining.toInt()
-                conn.readTimeout = remaining.toInt()
-                conn.setRequestProperty(
-                    "User-Agent", "WallWeb-Android",
-                )
-                val (attemptCode, attemptBody) =
-                    HttpBody.withDeadline(
-                        conn, attemptDeadline,
-                    ) {
-                        conn.connect()
-                        val c = conn.responseCode
-                        c to HttpBody.readText(
-                            conn, attemptDeadline, 65_536,
-                        )
-                    }
-                if (attemptBody != null &&
-                    attemptCode == 200
-                ) {
-                    code = attemptCode
-                    body = attemptBody
-                    break
-                }
-            } catch (_: Throwable) {
-                // next proof endpoint
-            }
-        }
-        return try {
-            if (body == null) {
-                return TunnelProbe(success = false)
-            }
-            val httpsMs = System.currentTimeMillis() - started
-            // Real tunnel latency, not probe duration: the trace request
-            // includes DNS + TLS + HTTP through the tunnel and read
-            // 3758 ms in the field while the core reported 497 ms to
-            // Cloudflare. TCP-connect RTT through the SOCKS is honest.
-            // Capped by what is left of the deadline; a
-            // starved measure falls back to httpsMs.
-            val latencyRemaining = deadlineMs -
-                System.currentTimeMillis()
-            val latency = if (!fastAccept && !httpsLatency &&
-                latencyRemaining > 300
-            ) {
-                measureLatencyMs(
-                    port, latencyAttempts,
-                    deadlineMs = deadlineMs,
-                ).takeIf { it > 0 } ?: httpsMs
-            } else {
-                httpsMs
-            }
-            val fields = body.orEmpty().lineSequence()
-                .mapNotNull { line ->
-                    val idx = line.indexOf('=')
-                    if (idx > 0) line.substring(0, idx) to line.substring(idx + 1) else null
-                }
-                .toMap()
-            TunnelProbe(
-                success = code == 200,
-                latencyMs = latency,
-                exitCountry = fields["loc"],
-                warpOn = fields["warp"] == "on" || fields["warp"] == "plus",
-                exitIp = fields["ip"],
-            )
-        } catch (t: Throwable) {
-            TunnelProbe(success = false)
+    /** Median of [values] (mean of the middle two when even). */
+    fun medianMs(values: List<Long>): Long? {
+        if (values.isEmpty()) return null
+        val sorted = values.sorted()
+        val mid = sorted.size / 2
+        return if (sorted.size % 2 == 1) {
+            sorted[mid]
+        } else {
+            (sorted[mid - 1] + sorted[mid]) / 2
         }
     }
 
     /**
-     * Timed single HTTPS trace through SOCKS [port] — the
-     * v2rayNG real-delay measure: elapsed ms of one real request
-     * through the config, null on failure. Blocking — IO.
+     * One HTTPS trace attempt against ONE endpoint, timed on
+     * its own: returns (elapsedMs, body) on HTTP 200, else
+     * null. Timing per attempt is the honesty fix — a failed
+     * first endpoint's wait must not inflate the number the
+     * successful endpoint reports.
      */
-    fun timedTraceMs(port: Int, timeoutMs: Int = 8_000): Long? {
+    private fun traceAttempt(
+        endpoint: String,
+        proxy: Proxy?,
+        deadlineMs: Long,
+    ): Pair<Long, String>? {
+        val remaining = deadlineMs - System.currentTimeMillis()
+        if (remaining < 200) return null
         val started = System.currentTimeMillis()
-        val deadlineMs = started + timeoutMs
-        // Endpoint fallback (v0.7.23), same as probeOnce:
-        // a blocked 1.1.1.1 must not mark every config
-        // real-ping-failed. First endpoint capped at 60%
-        // of the budget so the fallback keeps time.
-        val endpoints = listOf(
-            "https://1.1.1.1/cdn-cgi/trace",
-            "https://1.0.0.1/cdn-cgi/trace",
-        )
-        for ((index, endpoint) in endpoints.withIndex()) {
-            val remaining = deadlineMs -
-                System.currentTimeMillis()
+        return try {
+            val conn = if (proxy != null) {
+                URL(endpoint).openConnection(proxy)
+            } else {
+                URL(endpoint).openConnection()
+            } as HttpURLConnection
+            conn.connectTimeout = remaining.toInt()
+            conn.readTimeout = remaining.toInt()
+            conn.setRequestProperty("User-Agent", "WallWeb-Android")
+            val (code, body) = HttpBody.withDeadline(
+                conn, deadlineMs,
+            ) {
+                conn.connect()
+                val c = conn.responseCode
+                c to HttpBody.readText(conn, deadlineMs, 65_536)
+            }
+            if (code == 200 && body != null) {
+                (System.currentTimeMillis() - started) to body
+            } else {
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * Proof trace with endpoint fallback (a filtered 1.1.1.1
+     * must not fail a working tunnel). The first endpoint
+     * gets at most 60% of the budget so fallback time
+     * remains. Returns the trace body; its duration is
+     * proof, never ping. IP-literal endpoints need no DNS
+     * (the local filtered resolver broke hostname proof).
+     */
+    private fun proofTrace(
+        proxy: Proxy?,
+        deadlineMs: Long,
+        startedMs: Long,
+        budgetMs: Long,
+    ): String? {
+        for ((index, endpoint) in TRACE_ENDPOINTS.withIndex()) {
+            val remaining = deadlineMs - System.currentTimeMillis()
             if (remaining < 300) break
             val attemptDeadline = if (index == 0) {
-                minOf(
-                    deadlineMs,
-                    started + (timeoutMs * 3L / 5),
-                )
+                minOf(deadlineMs, startedMs + budgetMs * 3 / 5)
             } else {
                 deadlineMs
             }
-            try {
-                val conn = URL(endpoint)
-                    .openConnection(socksProxy(port))
-                    as HttpURLConnection
-                conn.connectTimeout = remaining.toInt()
-                conn.readTimeout = remaining.toInt()
-                conn.setRequestProperty(
-                    "User-Agent", "WallWeb-Android",
-                )
-                val code = HttpBody.withDeadline(
-                    conn, attemptDeadline,
-                ) {
-                    conn.connect()
-                    val c = conn.responseCode
-                    HttpBody.readText(
-                        conn, attemptDeadline, 65_536,
-                    ) ?: return@withDeadline -1
-                    c
+            val hit = traceAttempt(endpoint, proxy, attemptDeadline)
+            if (hit != null) return hit.second
+        }
+        return null
+    }
+
+    private fun parseTrace(body: String): Map<String, String> =
+        body.lineSequence()
+            .mapNotNull { line ->
+                val idx = line.indexOf('=')
+                if (idx > 0) {
+                    line.substring(0, idx) to line.substring(idx + 1)
+                } else {
+                    null
                 }
-                if (code == 200) {
-                    return System.currentTimeMillis() - started
-                }
-            } catch (_: Throwable) {
-                // next proof endpoint
             }
+            .toMap()
+
+    /**
+     * Median real delay through SOCKS [port]: [samples]
+     * timed HTTPS traces, each capped by its fair share of
+     * what remains before [deadlineMs]. At least 2 samples
+     * must land — a single sample is not a median and is
+     * reported unmeasured (null), never displayed as ping.
+     * Blocking — IO dispatcher.
+     */
+    fun measureRealDelayMs(
+        port: Int = Config.AETHER_SOCKS_PORT,
+        deadlineMs: Long = System.currentTimeMillis() + 9_000,
+        samples: Int = SAMPLES,
+    ): RealDelay? = measureMedian(samples, deadlineMs) { capMs ->
+        timedTraceMs(port, capMs)
+    }
+
+    /** Median real delay direct (app rides the TUN). IO. */
+    fun measureRealDelayDirectMs(
+        deadlineMs: Long = System.currentTimeMillis() + 9_000,
+        samples: Int = SAMPLES,
+    ): RealDelay? = measureMedian(samples, deadlineMs) { capMs ->
+        timedTraceDirectMs(capMs)
+    }
+
+    private fun measureMedian(
+        samples: Int,
+        deadlineMs: Long,
+        sample: (capMs: Int) -> Long?,
+    ): RealDelay? {
+        val wanted = samples.coerceAtLeast(2)
+        val values = mutableListOf<Long>()
+        repeat(wanted) { index ->
+            val remaining = deadlineMs - System.currentTimeMillis()
+            if (remaining < 300) return@repeat
+            // Fair share per remaining sample, floor 1.5 s so
+            // a slow-but-real tunnel can still answer; the
+            // deadline still bounds the whole measure.
+            val cap = maxOf(
+                remaining / (wanted - index),
+                minOf(1_500L, remaining),
+            ).toInt()
+            sample(cap)?.takeIf { it in 1..600_000 }
+                ?.let { values += it }
+        }
+        if (values.size < 2) return null
+        val median = medianMs(values) ?: return null
+        return RealDelay(
+            ms = median,
+            measuredAtMs = System.currentTimeMillis(),
+            samples = values.size,
+        )
+    }
+
+    /**
+     * Single timed HTTPS trace through SOCKS [port] — one
+     * sample of the real-delay measure, timed per endpoint
+     * attempt. Null on failure. Blocking — IO.
+     */
+    fun timedTraceMs(port: Int, timeoutMs: Int = 8_000): Long? {
+        val deadlineMs = System.currentTimeMillis() + timeoutMs
+        for (endpoint in TRACE_ENDPOINTS.take(2)) {
+            val hit = traceAttempt(
+                endpoint, socksProxy(port), deadlineMs,
+            )
+            if (hit != null) return hit.first
+        }
+        return null
+    }
+
+    /** Single timed HTTPS trace direct (through the TUN). */
+    fun timedTraceDirectMs(timeoutMs: Int = 8_000): Long? {
+        val deadlineMs = System.currentTimeMillis() + timeoutMs
+        for (endpoint in TRACE_ENDPOINTS.take(2)) {
+            val hit = traceAttempt(endpoint, null, deadlineMs)
+            if (hit != null) return hit.first
         }
         return null
     }
 
     /**
-     * Direct HTTPS trace probe (no SOCKS). Used on the OpenVPN route,
-     * where the app is not excluded from the TUN, so a direct request
-     * really travels through the tunnel and proves ping + exit country.
-     * Blocking — call on IO dispatcher.
+     * Proof + ping through SOCKS [port]. [timeoutMs] is the
+     * TOTAL budget (proof + median measure). [fastAccept]
+     * returns on proof alone with ping unmeasured — the
+     * readiness poll; the caller measures right after
+     * (awaitReady) or the monitor fills it in. Blocking — IO.
+     */
+    fun probeOnce(
+        timeoutMs: Int = 12_000,
+        port: Int = Config.AETHER_SOCKS_PORT,
+        samples: Int = SAMPLES,
+        fastAccept: Boolean = false,
+    ): TunnelProbe {
+        val started = System.currentTimeMillis()
+        val deadlineMs = started + timeoutMs
+        val body = proofTrace(
+            socksProxy(port), deadlineMs, started,
+            timeoutMs.toLong(),
+        ) ?: return TunnelProbe(success = false)
+        val fields = parseTrace(body)
+        val delay = if (fastAccept) {
+            null
+        } else {
+            measureRealDelayMs(port, deadlineMs, samples)
+        }
+        return TunnelProbe(
+            success = true,
+            latencyMs = delay?.ms ?: Long.MAX_VALUE,
+            exitCountry = fields["loc"],
+            warpOn = fields["warp"] == "on" ||
+                fields["warp"] == "plus",
+            exitIp = fields["ip"],
+            measuredAtMs = delay?.measuredAtMs ?: 0,
+            samples = delay?.samples ?: 0,
+        )
+    }
+
+    /**
+     * Proof + ping direct (no SOCKS): OpenVPN/SSTP/SoftEther
+     * routes where the app rides the TUN, so a direct HTTPS
+     * request really travels through the tunnel. Requires
+     * real trace fields — a captive/intercepting 200 without
+     * loc/ip is not proof of egress. Blocking — IO.
      */
     fun probeDirect(
         timeoutMs: Int = 12_000,
         deadlineMs: Long = Long.MAX_VALUE,
+        samples: Int = SAMPLES,
     ): TunnelProbe {
         val started = System.currentTimeMillis()
-        // Deadline-capped proof (v0.6.9, v0.7.4):
-        // connect gets its cap, the read gets what
-        // remains after connect — not half the budget
-        // each. The latency measure is capped by what
-        // is left after the trace succeeds.
-        val remaining0 = deadlineMs - started
-        if (remaining0 < 300) return TunnelProbe(success = false)
-        // Trace deadline (v0.7.6): the caller's route
-        // deadline AND timeoutMs both bound connect+
-        // headers+body — with deadlineMs=MAX_VALUE a
-        // trickling body used to run past timeoutMs on
-        // inactivity timeouts alone.
         val traceDeadlineMs = minOf(
             deadlineMs, started + timeoutMs,
         )
-        // v0.7.28: same endpoint fallback as probeOnce —
-        // a filtered 1.1.1.1 used to false-fail working
-        // route tunnels and sink their hosts.
-        for (traceUrl in listOf(
-            "https://1.1.1.1/cdn-cgi/trace",
-            "https://1.0.0.1/cdn-cgi/trace",
-            "https://cloudflare.com/cdn-cgi/trace",
-        )) {
-        try {
-            val conn = URL(traceUrl)
-                .openConnection() as HttpURLConnection
-            conn.connectTimeout = minOf(
-                timeoutMs.toLong(), remaining0,
-            ).toInt()
-            conn.readTimeout = minOf(
-                timeoutMs.toLong(), remaining0,
-            ).toInt()
-            conn.setRequestProperty("User-Agent", "WallWeb-Android")
-            // Watchdog disconnect at the trace deadline
-            // (v0.7.6); responseCode captured inside,
-            // before any disconnect can race it.
-            val (code, body) = HttpBody.withDeadline(
-                conn, traceDeadlineMs,
-            ) {
-                conn.connect()
-                val code = conn.responseCode
-                code to HttpBody.readText(
-                    conn, traceDeadlineMs, 65_536,
+        if (traceDeadlineMs - started < 300) {
+            return TunnelProbe(success = false)
+        }
+        var fields: Map<String, String>? = null
+        for ((index, endpoint) in TRACE_ENDPOINTS.withIndex()) {
+            val attemptDeadline = if (index == 0) {
+                minOf(
+                    traceDeadlineMs,
+                    started + timeoutMs * 3L / 5,
                 )
-            }
-            if (body == null) {
-                continue
-            }
-            val httpsMs = System.currentTimeMillis() - started
-            // Latency measure capped by the TRACE deadline
-            // (v0.7.7), not only the caller's: with
-            // deadlineMs=MAX_VALUE the measure added up to
-            // 12 s past timeoutMs. timeoutMs is the total
-            // probe budget, trace + latency included.
-            val latencyRemaining = traceDeadlineMs -
-                System.currentTimeMillis()
-            val latency = if (latencyRemaining > 300) {
-                measureDirectLatencyMs(
-                    deadlineMs = traceDeadlineMs,
-                ).takeIf { it > 0 } ?: httpsMs
             } else {
-                httpsMs
+                traceDeadlineMs
             }
-            val fields = body.lineSequence()
-                .mapNotNull { line ->
-                    val idx = line.indexOf('=')
-                    if (idx > 0) line.substring(0, idx) to line.substring(idx + 1) else null
-                }
-                .toMap()
-            // Require real trace fields: a captive or
-            // intercepting 200 without loc/ip is not
-            // proof of egress.
-            if (code != 200 || fields["loc"].isNullOrBlank() ||
-                fields["ip"].isNullOrBlank()
+            val hit = traceAttempt(endpoint, null, attemptDeadline)
+                ?: continue
+            val parsed = parseTrace(hit.second)
+            if (!parsed["loc"].isNullOrBlank() &&
+                !parsed["ip"].isNullOrBlank()
             ) {
-                continue
-            }
-            return TunnelProbe(
-                success = true,
-                latencyMs = latency,
-                exitCountry = fields["loc"],
-                warpOn = fields["warp"] == "on" || fields["warp"] == "plus",
-            )
-        } catch (t: Throwable) {
-            continue
-        }
-        }
-        return TunnelProbe(success = false)
-    }
-
-    /**
-     * Tunnel RTT: TCP connect through the SOCKS5 to 1.1.1.1:443,
-     * best of 2. Returns -1 when measurement fails. Blocking — IO.
-     */
-    fun measureLatencyMs(
-        port: Int = Config.AETHER_SOCKS_PORT,
-        attempts: Int = 2,
-        deadlineMs: Long = Long.MAX_VALUE,
-    ): Long {
-        // Tor field log: ping showed 11881 ms — the first stream pays
-        // circuit building, so a cold connect is not RTT. With
-        // attempts > 2 the first connect only warms the circuit and
-        // is discarded; the best warm connect is the honest RTT.
-        var best = Long.MAX_VALUE
-        val totalAttempts = attempts.coerceAtLeast(1)
-        repeat(totalAttempts) { index ->
-            // Fair share of the remaining deadline per
-            // attempt (v0.7.5): the measure as a whole
-            // cannot outlive the probe budget.
-            val remaining = deadlineMs -
-                System.currentTimeMillis()
-            if (remaining < 100) return@repeat
-            val cap = if (attempts > 2) 10_000L else 6_000L
-            val attemptTimeout = minOf(
-                cap, remaining / (totalAttempts - index),
-            ).coerceAtLeast(50).toInt()
-            val started = System.currentTimeMillis()
-            try {
-                Socks5.connectTcp(
-                    "127.0.0.1", port, "1.1.1.1", 443,
-                    timeoutMs = attemptTimeout,
-                ).use { }
-                if (attempts <= 2 || index > 0) {
-                    best = minOf(best, System.currentTimeMillis() - started)
-                }
-            } catch (_: Throwable) {
+                fields = parsed
+                break
             }
         }
-        return if (best == Long.MAX_VALUE) -1 else best
-    }
-
-    /** Direct TCP RTT to 1.1.1.1:443 (OpenVPN route, app in TUN). IO.
-     *  [timeoutMs] caps the WHOLE measure (v0.7.7): the two
-     *  attempts split what remains of it / of [deadlineMs],
-     *  instead of each attempt getting the full timeout. */
-    fun measureDirectLatencyMs(
-        timeoutMs: Int = 6_000,
-        deadlineMs: Long = Long.MAX_VALUE,
-        // 1 when the session is stable (v0.7.19): the
-        // second connect only de-noised the ping display.
-        attempts: Int = 2,
-    ): Long {
-        val measureDeadlineMs = minOf(
-            deadlineMs,
-            System.currentTimeMillis() + timeoutMs,
+        val trace = fields ?: return TunnelProbe(success = false)
+        val delay = measureRealDelayDirectMs(
+            traceDeadlineMs, samples,
         )
-        var best = Long.MAX_VALUE
-        val totalAttempts = attempts.coerceAtLeast(1)
-        repeat(totalAttempts) { index ->
-            val remainingMs = measureDeadlineMs -
-                System.currentTimeMillis()
-            if (remainingMs < 50) return@repeat
-            val attemptTimeoutMs = minOf(
-                6_000L, remainingMs / (totalAttempts - index),
-            ).coerceAtLeast(50).toInt()
-            val started = System.currentTimeMillis()
-            try {
-                java.net.Socket().use { socket ->
-                    socket.tcpNoDelay = true
-                    socket.connect(
-                        InetSocketAddress("1.1.1.1", 443),
-                        attemptTimeoutMs,
-                    )
-                }
-                best = minOf(best, System.currentTimeMillis() - started)
-            } catch (_: Throwable) {
-            }
-        }
-        return if (best == Long.MAX_VALUE) -1 else best
+        return TunnelProbe(
+            success = true,
+            latencyMs = delay?.ms ?: Long.MAX_VALUE,
+            exitCountry = trace["loc"],
+            warpOn = trace["warp"] == "on" ||
+                trace["warp"] == "plus",
+            exitIp = trace["ip"],
+            measuredAtMs = delay?.measuredAtMs ?: 0,
+            samples = delay?.samples ?: 0,
+        )
     }
 
     /** Quick throughput sample (~256 KB). Blocking — call on IO dispatcher. */
@@ -833,8 +769,14 @@ object TunnelProber {
     }
 
     /**
-     * Wait until the tunnel answers through SOCKS5 or [budgetMs] runs out.
-     * [stillAlive] lets the caller abort early if the core process died.
+     * Wait until the tunnel answers through SOCKS5 or
+     * [budgetMs] runs out, then measure the real ping
+     * (median HTTPS) inside what budget remains, capped at
+     * 9 s so Connected is not held hostage by the measure.
+     * Too little budget left = ping unmeasured (—), never
+     * the cold proof duration dressed up as ping.
+     * [stillAlive] lets the caller abort early if the core
+     * process died.
      */
     suspend fun awaitReady(
         budgetMs: Long,
@@ -853,7 +795,31 @@ object TunnelProber {
                     .toInt().coerceAtLeast(500),
                 fastAccept = true,
             )
-            if (last.success) return@withContext last
+            if (last.success) {
+                val measureDeadline = minOf(
+                    deadline,
+                    System.currentTimeMillis() + 9_000,
+                )
+                val delay = if (
+                    measureDeadline - System.currentTimeMillis() >= 1_500 &&
+                    stillAlive() && !cancelled.get()
+                ) {
+                    measureRealDelayMs(
+                        deadlineMs = measureDeadline,
+                    )
+                } else {
+                    null
+                }
+                return@withContext if (delay != null) {
+                    last.copy(
+                        latencyMs = delay.ms,
+                        measuredAtMs = delay.measuredAtMs,
+                        samples = delay.samples,
+                    )
+                } else {
+                    last
+                }
+            }
             val left = deadline - System.currentTimeMillis()
             if (left <= 0) break
             // Readiness poll 350 ms (data pass): each

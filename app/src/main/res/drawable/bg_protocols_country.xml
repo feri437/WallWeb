@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Protocols country row inside its card: quiet inset + ripple,
+     orange focus ring. Same radius as the selected variant. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true">
+        <ripple android:color="@color/ww_ripple">
+            <item>
+                <shape android:shape="rectangle">
+                    <corners android:radius="@dimen/ww_radius_row"/>
+                    <solid android:color="@color/ww_surface_variant"/>
+                    <stroke android:width="@dimen/ww_stroke_selected" android:color="@color/ww_orange"/>
+                </shape>
+            </item>
+        </ripple>
+    </item>
+    <item>
+        <ripple android:color="@color/ww_ripple">
+            <item android:drawable="@drawable/bg_settings_inset"/>
+        </ripple>
+    </item>
+</selector>

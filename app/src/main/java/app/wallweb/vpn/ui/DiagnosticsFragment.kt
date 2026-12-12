@@ -60,6 +60,7 @@ class DiagnosticsFragment : Fragment() {
             runButton.setText(R.string.diag_running)
             stepsContainer.removeAllViews()
             val rows = mutableMapOf<Int, LinearLayout>()
+            val statuses = mutableMapOf<Int, DiagStep.Status>()
             val appContext = view.context.applicationContext
             viewLifecycleOwner.lifecycleScope.launch {
                 try {
@@ -72,6 +73,7 @@ class DiagnosticsFragment : Fragment() {
                                     stepsContainer.addView(it)
                                 }
                             }
+                            statuses[step.titleRes] = step.status
                             renderStep(row, step)
                         }
                     }
@@ -85,6 +87,25 @@ class DiagnosticsFragment : Fragment() {
                         runButton.isEnabled = true
                         runButton.setText(R.string.diag_run_again)
                         refreshLog()
+                        // One-line verdict: scanning every
+                        // step to learn the outcome was the
+                        // whole job of this screen.
+                        val pass = statuses.values.count {
+                            it == DiagStep.Status.PASS
+                        }
+                        val fail = statuses.values.count {
+                            it == DiagStep.Status.FAIL
+                        }
+                        if (pass + fail > 0) {
+                            Toast.makeText(
+                                requireContext(),
+                                getString(
+                                    R.string.diag_summary,
+                                    pass, fail,
+                                ),
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
                     }
                 }
             }

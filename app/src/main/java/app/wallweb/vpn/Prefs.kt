@@ -31,6 +31,29 @@ object Prefs {
         }
     }
 
+    /** App theme: "system" | "light" | "dark" (Settings). */
+    var themeMode: String
+        get() = prefs.getString("theme_mode", "system") ?: "system"
+        set(value) = prefs.edit().putString("theme_mode", value).apply()
+
+    /** Apply [themeMode] app-wide. Called at startup (before the
+     *  first activity) and when the user changes it in Settings;
+     *  uiMode is in MainActivity configChanges, which recreates
+     *  so light/dark resources actually swap. */
+    fun applyThemeMode() {
+        androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(
+            when (themeMode) {
+                "light" ->
+                    androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_NO
+                "dark" ->
+                    androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES
+                else ->
+                    androidx.appcompat.app.AppCompatDelegate
+                        .MODE_NIGHT_FOLLOW_SYSTEM
+            }
+        )
+    }
+
     /** WARP transport mode: "auto" | "wg" (WireGuard) | "masque". */
     var warpMode: String
         get() = prefs.getString("warp_mode", "auto") ?: "auto"
@@ -62,6 +85,9 @@ object Prefs {
         val networkLabel: String,
         val candidateId: String,
         val locationId: String,
+        /** Median HTTPS real delay at connect; 0 = unmeasured
+         *  (or a pre-real-delay record whose mixed TCP/cold
+         *  number must never display or rank as ping). */
         val pingMs: Long,
         val connectDurationMs: Long,
         val atMs: Long,
@@ -100,7 +126,9 @@ object Prefs {
             if (parts.size != 3) continue
             val atMs = parts[2].toLongOrNull() ?: continue
             if (System.currentTimeMillis() - atMs > AutoBestPolicy.MEMORY_EXPIRY_MS) continue
-            return RememberedBest(parts[0], parts[1].toLongOrNull() ?: Long.MAX_VALUE, atMs)
+            // Legacy entry predates the real-delay metric:
+            // its number is not comparable — unknown.
+            return RememberedBest(parts[0], Long.MAX_VALUE, atMs)
         }
         return null
     }
@@ -124,7 +152,8 @@ object Prefs {
             val now = System.currentTimeMillis()
             val record = ConnectionRecord(
                 networkKey, networkLabel, candidateId, locationId,
-                pingMs.coerceAtLeast(1), connectDurationMs.coerceAtLeast(0),
+                pingMs.takeIf { it in 1..600_000 } ?: 0,
+                connectDurationMs.coerceAtLeast(0),
                 now, NetworkIdentity.timeBucket(now),
                 exitCountry?.uppercase()?.takeIf { it.length == 2 },
             )
@@ -132,7 +161,9 @@ object Prefs {
                 .filter { now - it.atMs <= HISTORY_RETENTION_MS }
                 .takeLast(MAX_HISTORY)
             saveHistory(all)
-            rememberBest(networkKey, candidateId, pingMs)
+            if (pingMs in 1..600_000) {
+                rememberBest(networkKey, candidateId, pingMs)
+            }
         }
     }
 
@@ -170,7 +201,8 @@ object Prefs {
             val now = System.currentTimeMillis()
             val record = ConnectionRecord(
                 networkKey, networkLabel, candidateId, locationId,
-                pingMs.coerceAtLeast(1), connectDurationMs.coerceAtLeast(0),
+                pingMs.takeIf { it in 1..600_000 } ?: 0,
+                connectDurationMs.coerceAtLeast(0),
                 now, NetworkIdentity.timeBucket(now),
                 exitCountry?.uppercase()?.takeIf { it.length == 2 },
             )
@@ -190,7 +222,15 @@ object Prefs {
                 val o = array.optJSONObject(i) ?: return@mapNotNull null
                 ConnectionRecord(
                     o.optString("net"), o.optString("label"), o.optString("cand"),
-                    o.optString("loc"), o.optLong("ping", Long.MAX_VALUE),
+                    o.optString("loc"),
+                    // pv<2 = mixed TCP/cold-HTTPS era: the
+                    // success counts, its ping does not.
+                    if (o.optInt("pv", 0) >= 2) {
+                        o.optLong("ping", 0)
+                            .takeIf { it in 1..600_000 } ?: 0
+                    } else {
+                        0
+                    },
                     o.optLong("dur", 0), o.optLong("at", 0), o.optInt("bucket", -1),
                     // Backward-compatible: old records have no exit.
                     o.optString("exit").ifEmpty { null },
@@ -231,7 +271,8 @@ object Prefs {
             array.put(JSONObject()
                 .put("net", r.networkKey).put("label", r.networkLabel)
                 .put("cand", r.candidateId).put("loc", r.locationId)
-                .put("ping", r.pingMs).put("dur", r.connectDurationMs)
+                .put("ping", r.pingMs).put("pv", 2)
+                .put("dur", r.connectDurationMs)
                 .put("at", r.atMs).put("bucket", r.timeBucket)
                 .put("exit", r.exitCountry ?: ""))
         }
@@ -318,7 +359,12 @@ object Prefs {
                 var w = exp(-ageDays / 7.0)
                 if (r.timeBucket == bucket) w *= 1.8
                 if (locationId != null && r.locationId == locationId) w *= 1.3
-                val ping = r.pingMs.coerceIn(1, 2_000).toDouble()
+                val ping = if (r.pingMs in 1..600_000) {
+                    r.pingMs.coerceIn(1, 2_000).toDouble()
+                } else {
+                    // Unmeasured: neutral, never 1 ms-best.
+                    1_200.0
+                }
                 val durationPenalty = (r.connectDurationMs / 40.0).coerceAtMost(300.0)
                 weighted += w * (ping + durationPenalty)
                 weightSum += w
@@ -427,8 +473,14 @@ object Prefs {
                 )
                     ?: return@mapNotNull null
                 val mine = records.filter { it.candidateId == id }
-                // Representative record: best recent ping for display.
-                val representative = mine.minByOrNull { it.pingMs } ?: return@mapNotNull null
+                // Representative record for display: best
+                // KNOWN ping (unknown 0 must not win), else
+                // the most recent success.
+                val representative = mine
+                    .filter { it.pingMs in 1..600_000 }
+                    .minByOrNull { it.pingMs }
+                    ?: mine.maxByOrNull { it.atMs }
+                    ?: return@mapNotNull null
                 NetworkBest(representative, mine.size, score)
             }
             .minByOrNull { it.score }
@@ -475,7 +527,7 @@ object Prefs {
             val mine = successes.filter { it.candidateId == id }
             val last = mine.maxByOrNull { it.atMs }
             MethodStatus(
-                lastPingMs = last?.pingMs,
+                lastPingMs = last?.pingMs?.takeIf { it in 1..600_000 },
                 lastAtMs = last?.atMs,
                 successes = mine.size,
                 failures = failures.count { it.candidateId == id },
@@ -805,6 +857,37 @@ object Prefs {
         prefs.edit().remove("byedpi_best_$networkKey").apply()
     }
 
+    /**
+     * Best WARP endpoint the bounded scan proved on this
+     * network (2026-12-12): leads the next scan list so a
+     * known-good endpoint is not re-discovered from zero.
+     * 7-day expiry — operator filtering changes.
+     */
+    fun warpScanBest(networkKey: String): String? {
+        val raw = prefs.getString(
+            "warp_scan_best_$networkKey", null,
+        ) ?: return null
+        val endpoint = raw.substringBefore('|')
+        val atMs = raw.substringAfter('|', "")
+            .toLongOrNull() ?: return null
+        if (System.currentTimeMillis() - atMs >
+            7L * 24 * 60 * 60 * 1000
+        ) {
+            return null
+        }
+        return endpoint.takeIf { it.isNotBlank() }
+    }
+
+    fun rememberWarpScanBest(
+        networkKey: String,
+        endpoint: String,
+    ) {
+        prefs.edit().putString(
+            "warp_scan_best_$networkKey",
+            "$endpoint|${System.currentTimeMillis()}",
+        ).apply()
+    }
+
     /** Selected VPN Gate country (ISO code), null = best server overall. */
     var vpnGateCountry: String?
         get() = prefs.getString("vpngate_country", null)
@@ -1054,7 +1137,9 @@ object Prefs {
                 e.put("bucket", bucket)
                 e.put("country", country ?: "")
                 e.put("proto", protocol.lowercase())
-                if (success && pingMs > 0) e.put("ping", pingMs)
+                if (success && pingMs in 1..600_000) {
+                    e.put("ping", pingMs)
+                }
                 e.put("at", now)
                 obj.put(key, e)
                 val stale = obj.keys().asSequence().filter {
@@ -1080,41 +1165,68 @@ object Prefs {
     /** Ranking bonus ms-equivalent; negative = proven good. */
     fun configSmartBonus(
         endpointKey: String, country: String?, protocol: String,
-    ): Long = try {
+    ): Long = configSmartBonuses(
+        listOf(Triple(endpointKey, country, protocol)),
+    ).firstOrNull() ?: 0L
+
+    /**
+     * Batch [configSmartBonus], aligned with [requests]:
+     * history JSON parsed and aggregated ONCE. The catalog
+     * cap ranks up to ~1500 rows on every publish; calling
+     * the single form per row re-parsed and re-scanned the
+     * whole history each time. Same formula per row:
+     * endpoint ok/bad with 7-day decay + same-time-bucket
+     * success, plus country/protocol aggregates.
+     */
+    fun configSmartBonuses(
+        requests: List<Triple<String, String?, String>>,
+    ): List<Long> = try {
         val obj = JSONObject(
             prefs.getString(KEY_CONFIG_SMART, null) ?: "{}",
         )
         val now = System.currentTimeMillis()
         val bucket = NetworkIdentity.timeBucket(now)
-        var bonus = 0L
-        val e = obj.optJSONObject(endpointKey)
-        if (e != null) {
-            val ageDays = (now - e.optLong("at")) / 86_400_000.0
-            val decay = exp(-ageDays / 7.0)
-            bonus -= (e.optInt("ok") * 120 * decay).toLong()
-            bonus += (e.optInt("bad") * 200 * decay).toLong()
-            if (e.optInt("bucket", -1) == bucket && e.optInt("ok") > 0) {
-                bonus -= 80
-            }
-        }
-        // Country/protocol aggregate from history.
-        var cOk = 0; var cBad = 0
+        // Country ok/bad sums + protocol bonus sums, one scan.
+        val countryOk = mutableMapOf<String, Int>()
+        val countryBad = mutableMapOf<String, Int>()
+        val protoBonus = mutableMapOf<String, Long>()
         obj.keys().forEach { k ->
             val v = obj.optJSONObject(k) ?: return@forEach
-            if (country != null &&
-                v.optString("country").equals(country, true)
-            ) {
-                cOk += v.optInt("ok"); cBad += v.optInt("bad")
+            val c = v.optString("country").lowercase()
+            if (c.isNotEmpty()) {
+                countryOk[c] = (countryOk[c] ?: 0) + v.optInt("ok")
+                countryBad[c] = (countryBad[c] ?: 0) + v.optInt("bad")
             }
-            if (v.optString("proto") == protocol.lowercase()) {
-                bonus -= minOf(v.optInt("ok"), 5) * 4L
+            val proto = v.optString("proto")
+            if (proto.isNotEmpty()) {
+                protoBonus[proto] = (protoBonus[proto] ?: 0L) +
+                    minOf(v.optInt("ok"), 5) * 4L
             }
         }
-        bonus -= minOf(cOk, 10) * 12L
-        bonus += minOf(cBad, 10) * 20L
-        bonus.coerceIn(-600, 900)
+        requests.map { (endpointKey, country, protocol) ->
+            var bonus = 0L
+            val e = obj.optJSONObject(endpointKey)
+            if (e != null) {
+                val ageDays = (now - e.optLong("at")) / 86_400_000.0
+                val decay = exp(-ageDays / 7.0)
+                bonus -= (e.optInt("ok") * 120 * decay).toLong()
+                bonus += (e.optInt("bad") * 200 * decay).toLong()
+                if (e.optInt("bucket", -1) == bucket &&
+                    e.optInt("ok") > 0
+                ) {
+                    bonus -= 80
+                }
+            }
+            bonus -= protoBonus[protocol.lowercase()] ?: 0L
+            if (country != null) {
+                val c = country.lowercase()
+                bonus -= minOf(countryOk[c] ?: 0, 10) * 12L
+                bonus += minOf(countryBad[c] ?: 0, 10) * 20L
+            }
+            bonus.coerceIn(-600, 900)
+        }
     } catch (_: Throwable) {
-        0L
+        requests.map { 0L }
     }
 
     /** Best country by past config success + ping, or null. */

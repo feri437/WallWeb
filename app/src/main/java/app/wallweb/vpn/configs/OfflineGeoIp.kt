@@ -52,25 +52,37 @@ object OfflineGeoIp {
                     shift += 7
                 }
             }
-            val startList = ArrayList<Int>(370_000)
-            val endList = ArrayList<Int>(370_000)
-            val codeList = ArrayList<Byte>(740_000)
+            // Primitive arrays, grown by doubling: the
+            // boxed ArrayList<Int>/<Byte> version held
+            // ~366k Integers x2 + 733k Bytes transiently
+            // (~15 MB peak) on top of the retained
+            // 3.7 MB, for a one-time parse.
+            var startArr = IntArray(400_000)
+            var endArr = IntArray(400_000)
+            var codeArr = ByteArray(800_000)
+            var count = 0
             var prev = 0
             while (pos < raw.size) {
+                if (count == startArr.size) {
+                    startArr = startArr.copyOf(count * 2)
+                    endArr = endArr.copyOf(count * 2)
+                    codeArr = codeArr.copyOf(count * 4)
+                }
                 val start = prev + varint()
                 val end = start + varint()
-                startList.add(start)
-                endList.add(end)
-                codeList.add(raw[pos++])
-                codeList.add(raw[pos++])
+                startArr[count] = start
+                endArr[count] = end
+                codeArr[count * 2] = raw[pos++]
+                codeArr[count * 2 + 1] = raw[pos++]
+                count++
                 prev = start
             }
-            starts = startList.toIntArray()
-            ends = endList.toIntArray()
-            codes = ByteArray(codeList.size) { codeList[it] }
+            starts = startArr.copyOf(count)
+            ends = endArr.copyOf(count)
+            codes = codeArr.copyOf(count * 2)
             DiagLog.log(
                 "offline geoip loaded",
-                "ranges=${startList.size} asset=$ASSET",
+                "ranges=$count asset=$ASSET",
             )
             true
         } catch (t: Throwable) {

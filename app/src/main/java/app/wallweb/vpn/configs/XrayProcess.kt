@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import app.wallweb.vpn.CrashLog
 import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.boundedLines
 import java.io.File
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -134,7 +135,10 @@ class XrayProcess(private val context: Context) {
             running.set(true)
             Thread({
                 try {
-                    proc.inputStream.bufferedReader().forEachLine { line ->
+                    // Bounded lines (all-cores audit): an
+                    // endless log line must not OOM the
+                    // supervisor; draining continues.
+                    boundedLines(proc.inputStream) { line ->
                         // Only the current generation writes the log;
                         // a dying predecessor must not pollute it.
                         if (generation.get() == gen) {

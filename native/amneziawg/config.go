@@ -21,9 +21,25 @@ import (
 
 // coreConfig is the file the Kotlin side writes before exec.
 // Plain key=value lines; keys never appear in logs.
+//
+// Modes (2026-12-12 round 2):
+//   - plain: one WireGuard peer (WARP or VPNBook), SOCKS5
+//     on its netstack. proveMode "warp" requires warp=on
+//     in the trace; "any" (VPNBook) requires a real trace
+//     with a loc, optionally matching expectedLoc.
+//   - scan=1: bounded endpoint scan first — handshake-RTT
+//     ranking over at most maxScanEndpoints endpoints,
+//     then trace-proof the best. Tiny data: one handshake
+//     initiation per endpoint, no trace per endpoint.
+//   - nested (inner_* present): WARP-in-WARP. The outer
+//     peer carries only the inner peer's UDP; SOCKS5 sits
+//     on the inner netstack. Two device registrations,
+//     exit country is whatever the inner WARP gives —
+//     proven by trace, never promised foreign.
 type coreConfig struct {
 	privateKeyB64  string
 	peerPublicB64  string
+	presharedB64   string
 	addressV4      string
 	addressV6      string
 	endpoints      []string // host:port, tried in order
@@ -35,6 +51,19 @@ type coreConfig struct {
 	// the last proven one, so it gets the longer leash.
 	firstBudgetMs int
 	budgetMs      int
+	proveMode     string // "warp" (default) | "any"
+	expectedLoc   string // optional 2-letter exit country
+	scan          bool
+	// Inner peer for WARP-in-WARP; empty = not nested.
+	innerPrivateB64 string
+	innerPeerB64    string
+	innerAddressV4  string
+	innerAddressV6  string
+	innerEndpoints  []string
+}
+
+func (c *coreConfig) nested() bool {
+	return c.innerPrivateB64 != ""
 }
 
 func parseConfig(text string) (*coreConfig, error) {
@@ -43,6 +72,7 @@ func parseConfig(text string) (*coreConfig, error) {
 		socksPort:     1819,
 		firstBudgetMs: 9000,
 		budgetMs:      6000,
+		proveMode:     "warp",
 	}
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
@@ -61,6 +91,8 @@ func parseConfig(text string) (*coreConfig, error) {
 			cfg.privateKeyB64 = value
 		case "peer_public_key":
 			cfg.peerPublicB64 = value
+		case "preshared_key":
+			cfg.presharedB64 = value
 		case "address_v4":
 			cfg.addressV4 = value
 		case "address_v6":
@@ -90,6 +122,27 @@ func parseConfig(text string) (*coreConfig, error) {
 			cfg.firstBudgetMs, err = strconv.Atoi(value)
 		case "budget_ms":
 			cfg.budgetMs, err = strconv.Atoi(value)
+		case "prove_mode":
+			cfg.proveMode = value
+		case "expected_loc":
+			cfg.expectedLoc = strings.ToUpper(value)
+		case "scan":
+			cfg.scan = value == "1" || value == "true"
+		case "inner_private_key":
+			cfg.innerPrivateB64 = value
+		case "inner_peer_public_key":
+			cfg.innerPeerB64 = value
+		case "inner_address_v4":
+			cfg.innerAddressV4 = value
+		case "inner_address_v6":
+			cfg.innerAddressV6 = value
+		case "inner_endpoint":
+			if _, _, err := net.SplitHostPort(value); err != nil {
+				return nil, fmt.Errorf(
+					"bad inner_endpoint %q", value)
+			}
+			cfg.innerEndpoints = append(
+				cfg.innerEndpoints, value)
 		default:
 			return nil, fmt.Errorf("unknown config key %q", key)
 		}
@@ -166,8 +219,81 @@ func (c *coreConfig) validate() error {
 	if c.firstBudgetMs > 120000 || c.budgetMs > 120000 {
 		return fmt.Errorf("endpoint budgets too large")
 	}
+	if c.proveMode != "warp" && c.proveMode != "any" {
+		return fmt.Errorf("prove_mode %q unknown", c.proveMode)
+	}
+	if c.expectedLoc != "" &&
+		(len(c.expectedLoc) != 2 ||
+			c.expectedLoc[0] < 'A' || c.expectedLoc[0] > 'Z' ||
+			c.expectedLoc[1] < 'A' || c.expectedLoc[1] > 'Z') {
+		return fmt.Errorf("expected_loc %q not a country code",
+			c.expectedLoc)
+	}
+	if c.presharedB64 != "" {
+		if _, err := keyHex(c.presharedB64); err != nil {
+			return fmt.Errorf("preshared_key: %w", err)
+		}
+	}
+	// Bounded scan (battery/data cap): the Kotlin side
+	// sends at most this many endpoints; more is a bug,
+	// not a bigger scan.
+	if c.scan && len(c.endpoints) > maxScanEndpoints {
+		return fmt.Errorf(
+			"scan endpoints %d over cap %d",
+			len(c.endpoints), maxScanEndpoints)
+	}
+	if c.nested() {
+		if _, err := keyHex(c.innerPrivateB64); err != nil {
+			return fmt.Errorf("inner_private_key: %w", err)
+		}
+		if _, err := keyHex(c.innerPeerB64); err != nil {
+			return fmt.Errorf(
+				"inner_peer_public_key: %w", err)
+		}
+		if a, err := netip.ParseAddr(c.innerAddressV4); err != nil ||
+			!a.Is4() {
+			return fmt.Errorf(
+				"inner_address_v4: not an IPv4 literal")
+		}
+		if c.innerAddressV6 != "" {
+			if a, err := netip.ParseAddr(
+				c.innerAddressV6); err != nil || !a.Is6() {
+				return fmt.Errorf(
+					"inner_address_v6: not an IPv6 literal")
+			}
+		}
+		if len(c.innerEndpoints) == 0 {
+			return fmt.Errorf("nested: no inner endpoints")
+		}
+		if len(c.innerEndpoints) > maxScanEndpoints {
+			return fmt.Errorf(
+				"inner endpoints %d over cap %d",
+				len(c.innerEndpoints), maxScanEndpoints)
+		}
+		for _, ep := range c.innerEndpoints {
+			ap, err := netip.ParseAddrPort(ep)
+			if err != nil || ap.Port() == 0 {
+				return fmt.Errorf(
+					"inner_endpoint %q: not an IP:port literal",
+					ep)
+			}
+		}
+		// Nested exit is inner WARP: warp proof only.
+		if c.proveMode != "warp" {
+			return fmt.Errorf(
+				"nested requires prove_mode=warp")
+		}
+	} else if len(c.innerEndpoints) > 0 ||
+		c.innerPeerB64 != "" || c.innerAddressV4 != "" {
+		return fmt.Errorf("inner_* without inner_private_key")
+	}
 	return nil
 }
+
+// maxScanEndpoints caps one endpoint scan (and the inner
+// endpoint list): 24 handshakes is seconds and kilobytes;
+// hundreds would be a battery/data drain on mobile.
+const maxScanEndpoints = 24
 
 // keyHex converts a base64 WireGuard key to the hex form the
 // UAPI (IpcSet) expects.
@@ -184,13 +310,31 @@ func keyHex(b64 string) (string, error) {
 
 // uapiConfig renders the IpcSet string for one endpoint.
 // S1/S2/H1..H4 are pinned to the stock-WireGuard values:
-// only junk packets obfuscate against a WARP server.
+// only junk packets obfuscate against a stock server
+// (WARP or VPNBook).
 func (c *coreConfig) uapiConfig(endpoint string) (string, error) {
-	priv, err := keyHex(c.privateKeyB64)
+	return c.peerUapi(
+		c.privateKeyB64, c.peerPublicB64, c.presharedB64,
+		endpoint)
+}
+
+// innerUapiConfig is uapiConfig for the nested inner peer
+// (no preshared key on WARP; same junk obfuscation).
+func (c *coreConfig) innerUapiConfig(
+	endpoint string,
+) (string, error) {
+	return c.peerUapi(
+		c.innerPrivateB64, c.innerPeerB64, "", endpoint)
+}
+
+func (c *coreConfig) peerUapi(
+	privateB64, peerB64, presharedB64, endpoint string,
+) (string, error) {
+	priv, err := keyHex(privateB64)
 	if err != nil {
 		return "", err
 	}
-	peer, err := keyHex(c.peerPublicB64)
+	peer, err := keyHex(peerB64)
 	if err != nil {
 		return "", err
 	}
@@ -199,6 +343,13 @@ func (c *coreConfig) uapiConfig(endpoint string) (string, error) {
 	fmt.Fprintf(&b, "jc=%d\njmin=%d\njmax=%d\n", c.jc, c.jmin, c.jmax)
 	b.WriteString("s1=0\ns2=0\nh1=1\nh2=2\nh3=3\nh4=4\n")
 	fmt.Fprintf(&b, "public_key=%s\n", peer)
+	if presharedB64 != "" {
+		psk, err := keyHex(presharedB64)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&b, "preshared_key=%s\n", psk)
+	}
 	b.WriteString("allowed_ip=0.0.0.0/0\nallowed_ip=::/0\n")
 	fmt.Fprintf(&b, "endpoint=%s\n", endpoint)
 	b.WriteString("persistent_keepalive_interval=25\n")
@@ -208,7 +359,19 @@ func (c *coreConfig) uapiConfig(endpoint string) (string, error) {
 // endpointUapi renders the peer update that moves the tunnel
 // to another endpoint without rebuilding the device.
 func (c *coreConfig) endpointUapi(endpoint string) (string, error) {
-	peer, err := keyHex(c.peerPublicB64)
+	return peerEndpointUapi(c.peerPublicB64, endpoint)
+}
+
+func (c *coreConfig) innerEndpointUapi(
+	endpoint string,
+) (string, error) {
+	return peerEndpointUapi(c.innerPeerB64, endpoint)
+}
+
+func peerEndpointUapi(
+	peerB64, endpoint string,
+) (string, error) {
+	peer, err := keyHex(peerB64)
 	if err != nil {
 		return "", err
 	}

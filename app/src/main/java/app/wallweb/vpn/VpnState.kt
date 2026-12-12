@@ -16,18 +16,65 @@ data class RouteProbeUi(
     val candidateId: String,
     val methodNameRes: Int,
     val success: Boolean,
+    /** Median in-tunnel HTTPS real delay at [pingMeasuredAtMs]. */
     val pingMs: Long? = null,
+    val pingMeasuredAtMs: Long = 0,
     val exitCountry: String? = null,
     val recommended: Boolean = false,
     val winner: Boolean = false,
     val failureReasonRes: Int? = null,
 )
 
+/**
+ * THE current-ping state (single source of truth): every
+ * surface — home button/stats/method line, tested-methods
+ * winner row, notification, diagnostics — reads this one
+ * value+timestamp. [realDelayMs] is ONLY a median of real
+ * HTTPS requests through the live tunnel; TCP-connect RTT
+ * is a different metric and is never stored here (it used
+ * to be, alternating with cold-HTTPS proof time under the
+ * same "ping" label: 1601 ms, then 156 ms, same tunnel).
+ * Unmeasured or older than [FRESH_MS] reads as null, so
+ * surfaces show — instead of a stale number as current.
+ */
+data class PingState(
+    val realDelayMs: Long? = null,
+    val measuredAtMs: Long = 0,
+    val samples: Int = 0,
+) {
+    fun ageMs(nowMs: Long = System.currentTimeMillis()): Long =
+        if (measuredAtMs > 0) nowMs - measuredAtMs else Long.MAX_VALUE
+
+    /** The value only while it is a current measurement. */
+    fun freshMs(nowMs: Long = System.currentTimeMillis()): Long? =
+        realDelayMs?.takeIf {
+            it in 1..600_000 && measuredAtMs > 0 &&
+                ageMs(nowMs) in -60_000..FRESH_MS
+        }
+
+    companion object {
+        /** Monitor cadence is 10 s active / 30 s stable /
+         *  60-90 s battery+screen-off; past this with no
+         *  successful re-measure the number is history. */
+        const val FRESH_MS: Long = 150_000
+
+        /** Build from a probe result; sentinel/out-of-range
+         *  latency (unmeasured) becomes the empty state. */
+        fun of(ms: Long, measuredAtMs: Long, samples: Int = 0): PingState =
+            if (ms in 1..600_000 && measuredAtMs > 0) {
+                PingState(ms, measuredAtMs, samples)
+            } else {
+                PingState()
+            }
+    }
+}
+
 /** Single source of truth for connection state, observed by UI + service. */
 data class ConnectionInfo(
     /** Plain-words method name resource, null when unknown/disconnected. */
     val methodNameRes: Int? = null,
-    val pingMs: Long? = null,
+    /** Current real-delay ping; see [PingState]. */
+    val ping: PingState = PingState(),
     val stage: ConnectStage = ConnectStage.NONE,
     /** One-shot error message resource (UI shows + clears). */
     val errorRes: Int? = null,
@@ -60,7 +107,10 @@ data class ConnectionInfo(
     val reconnecting: Boolean = false,
     val reconnectAttempt: Int = 0,
     val reconnectTotal: Int = 0,
-)
+) {
+    /** Fresh current ping or null (unmeasured/stale -> —). */
+    val pingMs: Long? get() = ping.freshMs()
+}
 
 object VpnState {
     private val _state = MutableStateFlow(ConnectionState.DISCONNECTED)
@@ -85,7 +135,7 @@ object VpnState {
         _state.value = state
         if (state == ConnectionState.DISCONNECTED) {
             updateInfo { it.copy(
-                methodNameRes = null, pingMs = null,
+                methodNameRes = null, ping = PingState(),
                 stage = ConnectStage.NONE, bytesUp = 0, bytesDown = 0,
                 upBps = 0, downBps = 0,
                 attemptMethodRes = null, attemptIndex = 0, attemptTotal = 0,

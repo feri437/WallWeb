@@ -21,6 +21,22 @@ object DiagLog {
     const val SHARE_LOG_BYTES = 60_000
     private const val MAX_MEMORY_LINES = 300
 
+    /**
+     * Strict IPv6 (full 8-group or ::-compressed, incl.
+     * fe80 zone ids and ::ffff:[ip] after the IPv4 pass)
+     * plus MAC addresses. The old loose
+     * `(?:[0-9a-f]{0,4}:){2,7}...` also matched clock
+     * times: every "HH:mm:ss" log timestamp was shared
+     * as "[ip6]", destroying the report's timeline. A
+     * time/duration is 3 decimal groups with no "::",
+     * so it can never match this; a real IPv6 needs
+     * "::" or all 8 groups. Single literal so
+     * tools/sim_test.py can extract and mirror it.
+     */
+    private val IPV6_OR_MAC_REGEX = Regex(
+        "(?i)(?<![0-9a-z])(?:fe80:(?::[0-9a-f]{0,4}){0,4}%[0-9a-z]+|::(?:ffff(?::0{1,4})?:)?\[ip\]|(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,7}:|(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,5}(?::[0-9a-f]{1,4}){1,2}|(?:[0-9a-f]{1,4}:){1,4}(?::[0-9a-f]{1,4}){1,3}|(?:[0-9a-f]{1,4}:){1,3}(?::[0-9a-f]{1,4}){1,4}|(?:[0-9a-f]{1,4}:){1,2}(?::[0-9a-f]{1,4}){1,5}|[0-9a-f]{1,4}:(?:(?::[0-9a-f]{1,4}){1,6})|:(?:(?::[0-9a-f]{1,4}){1,7}|:)|(?:[0-9a-f]{2}:){5}[0-9a-f]{2})(?![0-9a-z])",
+    )
+
     @Volatile
     private var appContext: Context? = null
 
@@ -157,10 +173,7 @@ object DiagLog {
             Regex("\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b"),
             "[ip]",
         )
-        out = out.replace(
-            Regex("\\b(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}\\b"),
-            "[ip6]",
-        )
+        out = out.replace(IPV6_OR_MAC_REGEX, "[ip6]")
         out = out.replace(
             Regex(
                 "(?i)\\b(?:[a-z0-9-]+\\.)+" +

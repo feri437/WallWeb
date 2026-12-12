@@ -85,6 +85,20 @@ class OpenVpnRoute(
     var pollTimedOut: Boolean = false
         private set
 
+    /**
+     * Latched fatal TLS/certificate failure (v0.7.28 phone log:
+     * every VPN Gate server failed mbedTLS "Attempt to verify a
+     * certificate without an expected hostname" and the core
+     * RECONNECTING-looped, burning the whole 90 s route budget).
+     * A cert-verify failure will not heal by reconnecting to the
+     * same host, and a classic-profile retry presents the same
+     * certificate — abort the wait at once and let the service
+     * record the host dead and move to the next server.
+     */
+    @Volatile
+    var tlsFailed: Boolean = false
+        private set
+
     /** True once CONNECTING/GET_CONFIG arrived this session. */
     @Volatile
     private var sawConnecting: Boolean = false
@@ -148,7 +162,9 @@ class OpenVpnRoute(
             vpnGateServer = server, probeOnly = probeOnly,
         )
         if (forceClassic) return first
-        if (first || !decryptFailed) return first
+        // No classic retry after a TLS cert failure: the same
+        // certificate would be presented again.
+        if (first || !decryptFailed || tlsFailed) return first
         // AEAD profile decrypt-failed on this server: one classic
         // (AES-128-CBC/SHA1, no NCP) retry on the SAME host before
         // the service skips it (v0.6.1). Capped by the
@@ -240,6 +256,7 @@ class OpenVpnRoute(
         authFailed = false
         decryptFailed = false
         pollTimedOut = false
+        tlsFailed = false
         sawConnecting = false
         val latch = CountDownLatch(1)
         val host = VpnServiceOpenVpnHost(
@@ -254,6 +271,10 @@ class OpenVpnRoute(
                 if (gen == generation.get()) {
                 lastEvent = name
                 if (name == "AUTH_FAILED") authFailed = true
+                if (name == "CERT_VERIFY_FAIL") {
+                    tlsFailed = true
+                    latch.countDown()
+                }
                 if (name == "CONNECTING" || name == "GET_CONFIG" ||
                     name == "ASSIGN_IP" || name == "CONNECTED"
                 ) {
@@ -312,6 +333,27 @@ class OpenVpnRoute(
                         // Captured latch, inside the generation
                         // check: a stale session's DECRYPT_ERROR must
                         // not release the new session's wait (audit).
+                        latch.countDown()
+                    }
+                    // Fatal TLS/cert failure in the core log
+                    // (the event may lag or, on an unpatched
+                    // core, never classify as CERT_VERIFY_FAIL
+                    // — the core just RECONNECTING-loops).
+                    // Abort the wait fast; next server.
+                    if (gen == generation.get() && !tlsFailed &&
+                        listOf(
+                            "attempt to verify a certificate",
+                            "certificate verification failed",
+                            "cert_verify_fail",
+                            "verify fail",
+                        ).any { it in line.lowercase() }
+                    ) {
+                        tlsFailed = true
+                        isConnected = false
+                        DiagLog.log(
+                            "openvpn tls cert failure",
+                            "server=$hostLabel (fatal; skipping host)",
+                        )
                         latch.countDown()
                     }
                     // Log flood cap (PART C audit): a hostile
@@ -435,6 +477,20 @@ class OpenVpnRoute(
                     break
                 }
                 if (gen != generation.get()) break
+                // Reconnect loop before ever connecting: the
+                // core is retrying the same failing handshake
+                // (TLS/auth/transport) — two RECONNECTINGs
+                // without a CONNECTED is a dead attempt, not
+                // progress (v0.7.28: loops burned 90 s).
+                if (!everConnected.get() && reconnectCount >= 2) {
+                    DiagLog.log(
+                        "openvpn reconnect loop, aborting",
+                        "server=$hostLabel udp=$usesUdp " +
+                            "reconnects=$reconnectCount " +
+                            "elapsed=${elapsed}ms lastEvent=$lastEvent",
+                    )
+                    break
+                }
                 if (!sawConnecting && elapsed >= silentLimitMs &&
                     timeoutMs > silentLimitMs
                 ) {

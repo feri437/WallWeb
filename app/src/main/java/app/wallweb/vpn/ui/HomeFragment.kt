@@ -48,7 +48,6 @@ class HomeFragment : Fragment() {
     private var ringAnimator: ObjectAnimator? = null
     private var choiceSheet: BottomSheetDialog? = null
     private var choiceSheetKey: String? = null
-    private var resultsShownAtMs: Long = 0
     private var resultsKey: String? = null
 
     // Notification permission first, then VPN consent: two system
@@ -86,6 +85,27 @@ class HomeFragment : Fragment() {
         return "${VpnGateCountry.flagEmoji(cc)} $name"
     }
 
+    /** Age of a ping measurement, for honest labelling. */
+    private fun pingAgeText(atMs: Long): String {
+        if (atMs <= 0) return ""
+        val minutes =
+            (System.currentTimeMillis() - atMs).coerceAtLeast(0) / 60_000
+        return when {
+            minutes < 1 -> getString(R.string.method_status_age_now)
+            minutes < 60 -> getString(
+                R.string.method_status_age_minutes, minutes.toInt(),
+            )
+            minutes < 60 * 24 -> getString(
+                R.string.method_status_age_hours,
+                (minutes / 60).toInt(),
+            )
+            else -> getString(
+                R.string.method_status_age_days,
+                (minutes / (60 * 24)).toInt(),
+            )
+        }
+    }
+
     override fun onCreateView(
         inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?,
     ): View = inflater.inflate(R.layout.fragment_home, container, false)
@@ -107,8 +127,10 @@ class HomeFragment : Fragment() {
         diagButton.setOnClickListener {
             (activity as? MainActivity)?.openDiagnostics()
         }
-        val probeCard = view.findViewById<View>(R.id.probe_results_card)
-        val probeList = view.findViewById<LinearLayout>(R.id.probe_results_list)
+        val probeButton = view.findViewById<Button>(
+            R.id.probe_results_button,
+        )
+        val globe = view.findViewById<GlobeView>(R.id.home_globe)
 
         fun probeRow(result: RouteProbeUi, clickable: Boolean): View {
             val ctx = requireContext()
@@ -119,7 +141,7 @@ class HomeFragment : Fragment() {
                 val pad = (8 * resources.displayMetrics.density).toInt()
                 setPadding(pad, pad, pad, pad)
                 if (result.winner) setBackgroundResource(R.drawable.bg_card_selected)
-                alpha = if (result.success) 1f else 0.45f
+                alpha = if (result.success) 1f else 0.68f
             }
             val texts = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
@@ -132,8 +154,10 @@ class HomeFragment : Fragment() {
                 if (result.winner) add(getString(R.string.probe_winner))
             }
             texts.addView(TextView(ctx).apply {
-                text = getString(result.methodNameRes) +
-                    if (badges.isEmpty()) "" else "  •  " + badges.joinToString(" • ")
+                // Method name alone: badges inline truncated it
+                // ("MASQUE TCP (fast) • Rec..."). Badges move to
+                // the subtitle line below.
+                text = getString(result.methodNameRes)
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
                 textSize = 15f
@@ -150,42 +174,80 @@ class HomeFragment : Fragment() {
                 )
             })
             texts.addView(TextView(ctx).apply {
-                // Ping shows once, at the row end (v0.7.17);
-                // the subtitle carries only the exit.
+                // Subtitle: badges + exit (ping is at the row end).
                 text = if (result.success) {
-                    if (result.exitCountry != null) {
-                        getString(
-                            R.string.probe_ping_exit,
-                            exitLabel(result.exitCountry)
-                                ?: result.exitCountry,
-                        )
-                    } else {
-                        ""
-                    }
+                    (badges + listOfNotNull(
+                        result.exitCountry?.let {
+                            getString(
+                                R.string.probe_ping_exit,
+                                exitLabel(it) ?: it,
+                            )
+                        },
+                    )).joinToString("  •  ")
                 } else {
                     getString(R.string.probe_failed) + " — " +
                         getString(result.failureReasonRes ?: R.string.probe_fail_timeout)
                 }
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
                 textSize = 13f
                 setTextColor(ContextCompat.getColor(ctx, R.color.ww_text_dim))
             })
             row.addView(texts)
-            if (result.success && result.pingMs != null) {
-                row.addView(TextView(ctx).apply {
-                    text = getString(R.string.ping_ms, result.pingMs.toInt())
+            if (result.success) {
+                // Single source of truth: the WINNER row
+                // reads the live PingState — the exact
+                // value+timestamp home stats and the
+                // notification show — never its frozen
+                // test-time number (1500 in the list vs
+                // 130 live was the complaint). Other rows
+                // keep their test-time real delay, labelled
+                // with its age. Unmeasured shows —.
+                val live = result.winner &&
+                    VpnState.state.value ==
+                    ConnectionState.CONNECTED
+                val shownPing = if (live) {
+                    VpnState.info.value.pingMs
+                } else {
+                    result.pingMs
+                }
+                val pingCol = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = android.view.Gravity.END
+                }
+                pingCol.addView(TextView(ctx).apply {
+                    text = shownPing?.let {
+                        getString(R.string.ping_real_ms, it.toInt())
+                    } ?: "—"
                     textSize = 15f
                     setTypeface(typeface, android.graphics.Typeface.BOLD)
                     setTextColor(
                         ContextCompat.getColor(
                             ctx,
                             when {
-                                result.pingMs < 180 -> R.color.ww_green
-                                result.pingMs < 450 -> R.color.ww_orange
+                                shownPing == null -> R.color.ww_text_dim
+                                shownPing < 400 -> R.color.ww_green
+                                shownPing < 900 -> R.color.ww_orange
                                 else -> R.color.ww_red
                             }
                         )
                     )
                 })
+                pingCol.addView(TextView(ctx).apply {
+                    text = if (live) {
+                        getString(R.string.probe_ping_live)
+                    } else {
+                        getString(R.string.probe_ping_at_test) +
+                            pingAgeText(result.pingMeasuredAtMs)
+                                .takeIf { it.isNotEmpty() }
+                                ?.let { " • $it" }.orEmpty()
+                    }
+                    textSize = 12f
+                    setTextColor(
+                        ContextCompat.getColor(ctx, R.color.ww_text_dim)
+                    )
+                })
+                row.addView(pingCol)
             }
             if (clickable && result.success) {
                 row.isClickable = true
@@ -198,39 +260,95 @@ class HomeFragment : Fragment() {
             return row
         }
 
+        // Tested methods behind a tap (one-page home): a compact
+        // button on home, the full list in a bottom sheet. The
+        // sheet explains test ping vs live ping once, at the top.
+        fun showProbeResultsSheet() {
+            val results = VpnState.info.value.probeResults
+            if (results.isEmpty()) return
+            val ctx = requireContext()
+            val sheet = BottomSheetDialog(ctx)
+            val pad = (20 * resources.displayMetrics.density).toInt()
+            val content = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(pad, pad, pad, pad)
+            }
+            content.addView(TextView(ctx).apply {
+                setText(R.string.probe_results_title)
+                textSize = 20f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(ContextCompat.getColor(ctx, R.color.ww_text))
+            })
+            content.addView(TextView(ctx).apply {
+                setText(R.string.probe_sheet_note)
+                textSize = 13f
+                setPadding(0, (4 * resources.displayMetrics.density).toInt(), 0, (8 * resources.displayMetrics.density).toInt())
+                setTextColor(
+                    ContextCompat.getColor(ctx, R.color.ww_text_dim)
+                )
+            })
+            val rowsBox = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            results.forEach {
+                rowsBox.addView(probeRow(it, clickable = false))
+            }
+            val maxRowsH = minOf(
+                (resources.displayMetrics.heightPixels * 0.55).toInt(),
+                (results.size * 72 * resources.displayMetrics.density).toInt(),
+            )
+            content.addView(
+                android.widget.ScrollView(ctx).apply {
+                    addView(rowsBox)
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        maxRowsH,
+                    )
+                },
+            )
+            content.addView(Button(
+                ctx, null, 0,
+                R.style.Widget_WallWeb_Button_Outlined,
+            ).apply {
+                setText(R.string.probe_close)
+                isAllCaps = false
+                minimumHeight =
+                    (48 * resources.displayMetrics.density).toInt()
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    topMargin = (12 * resources.displayMetrics.density).toInt()
+                }
+                setOnClickListener { sheet.dismiss() }
+            })
+            sheet.setContentView(content)
+            sheet.show()
+        }
+
         fun renderProbeResults() {
             val info = VpnState.info.value
             val results = info.probeResults
             if (results.isEmpty()) {
-                probeCard.visibility = View.GONE
+                probeButton.visibility = View.GONE
                 resultsKey = null
                 return
             }
             val key = results.joinToString("|") {
                 "${it.candidateId}:${it.success}:${it.pingMs}:${it.winner}"
             }
-            if (key != resultsKey) {
-                resultsKey = key
-                resultsShownAtMs = System.currentTimeMillis()
-            }
-            // Auto mode: show what was tested briefly after connecting.
-            val connected = VpnState.state.value == ConnectionState.CONNECTED
-            val expired = connected &&
-                System.currentTimeMillis() - resultsShownAtMs > 25_000
-            if (expired && !info.awaitingChoice) {
-                probeCard.visibility = View.GONE
+            resultsKey = key
+            // One compact entry row while connecting/connected;
+            // hidden when disconnected (results would be stale).
+            if (VpnState.state.value == ConnectionState.DISCONNECTED) {
+                probeButton.visibility = View.GONE
             } else {
-                probeCard.visibility = View.VISIBLE
-                // Rebuild only when results actually changed; info
-                // emits every second while connected (flicker fix).
-                if (probeList.childCount != results.size ||
-                    probeList.tag != key
-                ) {
-                    probeList.tag = key
-                    probeList.removeAllViews()
-                    results.forEach {
-                        probeList.addView(probeRow(it, clickable = false))
-                    }
+                probeButton.visibility = View.VISIBLE
+                probeButton.text = getString(
+                    R.string.probe_results_title,
+                ) + " (" + results.size + ")"
+                probeButton.setOnClickListener {
+                    showProbeResultsSheet()
                 }
             }
             // Ask-after-test sheet.
@@ -258,6 +376,7 @@ class HomeFragment : Fragment() {
                     content.addView(TextView(ctx).apply {
                         setText(R.string.probe_choose_desc)
                         textSize = 13f
+                        setPadding(0, (4 * resources.displayMetrics.density).toInt(), 0, (8 * resources.displayMetrics.density).toInt())
                         setTextColor(ContextCompat.getColor(ctx, R.color.ww_text_dim))
                     })
                     // Scrollable rows, Cancel pinned at the
@@ -271,10 +390,10 @@ class HomeFragment : Fragment() {
                             probeRow(it, clickable = true),
                         )
                     }
-                    val maxRowsH = (
-                        resources.displayMetrics.heightPixels *
-                            0.55
-                        ).toInt()
+                    val maxRowsH = minOf(
+                        (resources.displayMetrics.heightPixels * 0.55).toInt(),
+                        (results.size * 72 * resources.displayMetrics.density).toInt(),
+                    )
                     content.addView(
                         android.widget.ScrollView(ctx).apply {
                             addView(rowsBox)
@@ -293,6 +412,12 @@ class HomeFragment : Fragment() {
                         setText(R.string.probe_cancel)
                         isAllCaps = false
                         minimumHeight = (48 * resources.displayMetrics.density).toInt()
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                        ).apply {
+                            topMargin = (12 * resources.displayMetrics.density).toInt()
+                        }
                         setOnClickListener {
                             sheet.dismiss()
                             stopVpnService()
@@ -327,35 +452,43 @@ class HomeFragment : Fragment() {
                 "vpnbook" -> Prefs.vpnBookCountry
                 else -> null
             }
-            // Method + country on one line; the tap hint is
-            // its own smaller line (v0.7.17 — the joined
-            // string wrapped with a bullet at line start).
-            val hint = view.findViewById<TextView>(
-                R.id.location_hint,
-            )
+            val hint = view.findViewById<TextView>(R.id.location_hint)
+            // Method alone on the value line (one line, never
+            // wraps mid-name: "Config connection \u2022 Japan"
+            // used to break awkwardly); country + tap hint ride
+            // the smaller hint line below it.
+            locationValue.text = getString(location.nameRes)
             when {
-                location.id != "chain" &&
-                    location.id != "config" -> {
-                    locationValue.text =
-                        getString(location.nameRes) +
-                            (exitLabel(country)
-                                ?.let { " • $it" } ?: "")
-                    hint.visibility = View.GONE
-                }
-                country == null -> {
-                    locationValue.text =
-                        getString(location.nameRes)
+                country == null &&
+                    (location.id == "chain" ||
+                        location.id == "config") -> {
                     hint.text = getString(
                         R.string.home_country_auto_hint,
                     )
                     hint.visibility = View.VISIBLE
                 }
+                country != null &&
+                    (location.id == "chain" ||
+                        location.id == "config") -> {
+                    hint.text = (exitLabel(country) ?: country) +
+                        "  \u2022  " + getString(
+                            R.string.home_country_pick_hint,
+                        )
+                    hint.visibility = View.VISIBLE
+                }
+                country != null -> {
+                    // VPNBook: country shown, tap opens methods.
+                    hint.text = (exitLabel(country) ?: country) +
+                        "  \u2022  " + getString(
+                            R.string.home_protocol_pick_hint,
+                        )
+                    hint.visibility = View.VISIBLE
+                }
                 else -> {
-                    locationValue.text =
-                        getString(location.nameRes) + " • " +
-                            (exitLabel(country) ?: country)
+                    // First launch: the row must say it is
+                    // tappable, not just name the protocol.
                     hint.text = getString(
-                        R.string.home_country_pick_hint,
+                        R.string.home_protocol_pick_hint,
                     )
                     hint.visibility = View.VISIBLE
                 }
@@ -363,7 +496,6 @@ class HomeFragment : Fragment() {
         }
         refreshLocationRow()
 
-        val qualityText = view.findViewById<TextView>(R.id.quality_text)
         val lastUsedText = view.findViewById<TextView>(R.id.last_used_text)
         val suggestionButton = view.findViewById<Button>(R.id.suggestion_button)
 
@@ -380,26 +512,22 @@ class HomeFragment : Fragment() {
 
         fun refreshMemoryUi() {
             val ctx = context ?: return
-            val connected = VpnState.state.value == ConnectionState.CONNECTED
-            val ping = VpnState.info.value.pingMs
-            if (connected && ping != null) {
-                qualityText.setText(
-                    when {
-                        ping < 180 -> R.string.quality_excellent
-                        ping < 450 -> R.string.quality_good
-                        else -> R.string.quality_weak
-                    }
-                )
-                qualityText.visibility = View.VISIBLE
-            } else {
-                qualityText.visibility = View.GONE
-            }
+            val connected =
+                VpnState.state.value == ConnectionState.CONNECTED
             val last = Prefs.lastUsed()
             val lastRes = last?.let { methodNameRes(it.candidateId) }
             if (!connected && last != null && lastRes != null) {
-                lastUsedText.text = getString(
-                    R.string.last_used, getString(lastRes), last.pingMs.toInt()
-                )
+                lastUsedText.text = if (last.pingMs in 1..600_000) {
+                    getString(
+                        R.string.last_used, getString(lastRes),
+                        last.pingMs.toInt(),
+                    ) + " • " + pingAgeText(last.atMs)
+                } else {
+                    getString(
+                        R.string.last_used_no_ping,
+                        getString(lastRes),
+                    ) + " • " + pingAgeText(last.atMs)
+                }
                 lastUsedText.visibility = View.VISIBLE
             } else {
                 lastUsedText.visibility = View.GONE
@@ -471,9 +599,18 @@ class HomeFragment : Fragment() {
                     targetLocation = "config"
                     targetChain = false
                 }
-                "vpnbook" -> {
+                "vpnbook", "vpnbook_wg", "vpnbook_outline" -> {
                     targetByeDpi = false
                     targetLocation = "vpnbook"
+                }
+                "warp_in_warp" -> {
+                    targetByeDpi = false
+                    targetLocation = "warp2"
+                }
+                "warp_scan", "amneziawg" -> {
+                    targetByeDpi = false
+                    targetLocation = "warp"
+                    targetMode = "wg"
                 }
                 "openvpn_vpngate", "sstp_vpngate", "softether_vpngate" -> {
                     targetByeDpi = false
@@ -513,15 +650,28 @@ class HomeFragment : Fragment() {
                     (targetChain == null ||
                         Prefs.configChainEnabled == targetChain)
             if (alreadyApplied) return
-            suggestionButton.text = getString(
-                R.string.suggestion_fastest, getString(bestRes),
-                best.record.pingMs.toInt(),
-            ) + if (bestId == "vpnbook") {
+            suggestionButton.text = (if (
+                best.record.pingMs in 1..600_000
+            ) {
+                getString(
+                    R.string.suggestion_fastest, getString(bestRes),
+                    best.record.pingMs.toInt(),
+                )
+            } else {
+                getString(
+                    R.string.suggestion_fastest_no_ping,
+                    getString(bestRes),
+                )
+            }) + " • " + pingAgeText(best.record.atMs) +
+                if (bestId.startsWith("vpnbook")) {
                 // Trust note on the chip itself (v0.6.6).
                 "\n" + getString(R.string.suggestion_vpnbook_trust)
             } else {
                 ""
             }
+            // Suggestion already names a method + ping; the
+            // last-used line would repeat the same kind of info.
+            lastUsedText.visibility = View.GONE
             suggestionButton.visibility = View.VISIBLE
             suggestionButton.setOnClickListener {
                 targetByeDpi?.let { Prefs.byeDpiEnabled = it }
@@ -566,6 +716,8 @@ class HomeFragment : Fragment() {
 
         val methodText = view.findViewById<TextView>(R.id.method_text)
         val statPing = view.findViewById<TextView>(R.id.stat_ping)
+        val statPingLabel =
+            view.findViewById<TextView>(R.id.stat_ping_label)
         val statDown = view.findViewById<TextView>(R.id.stat_down)
         val statUp = view.findViewById<TextView>(R.id.stat_up)
         val statSession =
@@ -574,36 +726,63 @@ class HomeFragment : Fragment() {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
                     VpnState.info.collect { info ->
+                        // Dedupe (v0.7.28): route line is the one
+                        // place method + exit appear above the
+                        // button. Ping lives once, in the stats
+                        // card (labelled live); the button carries
+                        // no ping; quality rides the stats caption.
                         val res = info.methodNameRes
+                        val exit = exitLabel(info.exitCountry)
                         if (res != null) {
                             methodText.visibility = View.VISIBLE
-                            methodText.text = getString(
-                                R.string.current_method, getString(res)
-                            ) + (info.pingMs?.let {
-                                " • " + getString(R.string.ping_ms, it.toInt())
-                            } ?: "") +
-                                (exitLabel(info.exitCountry)
-                                    ?.let { " • $it" } ?: "") +
-                                (exitLabel(info.exitCountry)?.let {
-                                    "\n" + getString(
-                                        R.string.route_path, getString(res), it,
-                                    )
-                                } ?: "")
+                            methodText.text = if (exit != null) {
+                                getString(
+                                    R.string.route_path,
+                                    getString(res), exit,
+                                )
+                            } else {
+                                getString(
+                                    R.string.current_method,
+                                    getString(res),
+                                )
+                            }
                         } else {
                             methodText.visibility = View.GONE
                         }
+                        // Globe pin/arc follows the exit country;
+                        // static redraw only on change.
+                        globe.exitCountry = info.exitCountry
+                        globe.contentDescription = exit
                         statPing.text = info.pingMs?.let {
                             getString(R.string.ping_ms, it.toInt())
                         } ?: "—"
-                        // Chosen design: ping lives inside the
-                        // orbit connect button while connected.
-                        if (VpnState.state.value ==
-                            ConnectionState.CONNECTED
+                        // Quality word in the live-ping caption
+                        // (was its own line above the button).
+                        val pingNow = info.pingMs
+                        statPingLabel.text = if (
+                            VpnState.state.value ==
+                                ConnectionState.CONNECTED &&
+                            pingNow != null
                         ) {
-                            connectButton.text = info.pingMs?.let {
-                                getString(R.string.ping_ms, it.toInt()) +
-                                    "\n" + getString(R.string.disconnect)
-                            } ?: getString(R.string.disconnect)
+                            getString(R.string.stat_ping) + " \u00b7 " +
+                                getString(
+                                    when {
+                                        pingNow < 400 ->
+                                            R.string.quality_short_excellent
+                                        pingNow < 900 ->
+                                            R.string.quality_short_good
+                                        else ->
+                                            R.string.quality_short_weak
+                                    },
+                                ) + if (info.ping.ageMs() > 45_000) {
+                                    " \u00b7 " + pingAgeText(
+                                        info.ping.measuredAtMs,
+                                    )
+                                } else {
+                                    ""
+                                }
+                        } else {
+                            getString(R.string.stat_ping)
                         }
                         context?.let { ctx ->
                             statPing.setTextColor(
@@ -611,8 +790,8 @@ class HomeFragment : Fragment() {
                                     ctx,
                                     when {
                                         info.pingMs == null -> R.color.ww_text
-                                        info.pingMs < 180 -> R.color.ww_green
-                                        info.pingMs < 450 -> R.color.ww_orange
+                                        info.pingMs < 400 -> R.color.ww_green
+                                        info.pingMs < 900 -> R.color.ww_orange
                                         else -> R.color.ww_red
                                     }
                                 )
@@ -651,7 +830,10 @@ class HomeFragment : Fragment() {
                             errorText.setText(errorRes)
                             errorText.visibility = View.VISIBLE
                             diagButton.visibility = View.VISIBLE
-                            VpnState.clearError()
+                            // Not cleared here: switching tabs
+                            // and back must not erase the
+                            // failure + diagnostics entry.
+                            // Cleared on the next attempt.
                         }
                         if (VpnState.state.value == ConnectionState.CONNECTING) {
                             val methodRes = info.attemptMethodRes
@@ -708,6 +890,7 @@ class HomeFragment : Fragment() {
                             stopRing(ring)
                         }
                         ConnectionState.CONNECTING -> {
+                            VpnState.clearError()
                             errorText.visibility = View.GONE
                             diagButton.visibility = View.GONE
                             progress.visibility = View.VISIBLE
@@ -733,6 +916,9 @@ class HomeFragment : Fragment() {
                             startRing(ring)
                         }
                         ConnectionState.CONNECTED -> {
+                            VpnState.clearError()
+                            errorText.visibility = View.GONE
+                            diagButton.visibility = View.GONE
                             progress.visibility = View.INVISIBLE
                             statusDot.background?.setTint(
                                 ContextCompat.getColor(requireContext(), R.color.ww_green)

@@ -27,6 +27,7 @@ import app.wallweb.vpn.LocationKind
 import app.wallweb.vpn.Locations
 import app.wallweb.vpn.MainActivity
 import app.wallweb.vpn.NetworkIdentity
+import app.wallweb.vpn.PingState
 import app.wallweb.vpn.Prefs
 import app.wallweb.vpn.RouteProbeUi
 import app.wallweb.vpn.R
@@ -36,7 +37,9 @@ import app.wallweb.vpn.engine.Candidate
 import app.wallweb.vpn.engine.CandidateKind
 import app.wallweb.vpn.engine.Candidates
 import app.wallweb.vpn.engine.isAether
+import app.wallweb.vpn.engine.isAmneziaCore
 import app.wallweb.vpn.engine.isSocksWarp
+import app.wallweb.vpn.engine.isVpnBook
 import app.wallweb.vpn.amneziawg.AmneziaWgProcess
 import app.wallweb.vpn.engine.isOpenVpn
 import app.wallweb.vpn.engine.isRouteTun
@@ -55,6 +58,7 @@ import app.wallweb.vpn.configs.CheckedConfig
 import app.wallweb.vpn.configs.ConfigCatalog
 import app.wallweb.vpn.configs.V2RayConfig
 import app.wallweb.vpn.vpnbook.VpnBookFeed
+import app.wallweb.vpn.vpnbook.VpnBookWireGuard
 import app.wallweb.vpn.configs.V2RayConfigParser
 import app.wallweb.vpn.configs.XrayConfigBuilder
 import app.wallweb.vpn.configs.XrayProcess
@@ -1101,7 +1105,10 @@ class WallWebVpnService : VpnService() {
                         candidateId = "byedpi",
                         methodNameRes = R.string.method_byedpi,
                         success = byeProbe.success,
-                        pingMs = byeProbe.latencyMs.takeIf { byeProbe.success },
+                        pingMs = byeProbe.latencyMs.takeIf {
+                            byeProbe.pingMeasured
+                        },
+                        pingMeasuredAtMs = byeProbe.measuredAtMs,
                         exitCountry = byeProbe.exitCountry,
                         failureReasonRes = if (byeProbe.success) null
                             else R.string.probe_fail_timeout,
@@ -1155,7 +1162,11 @@ class WallWebVpnService : VpnService() {
                         VpnState.setInfo(
                             ConnectionInfo(
                                 methodNameRes = R.string.method_byedpi,
-                                pingMs = byeProbe.latencyMs,
+                                ping = PingState.of(
+                                    byeProbe.latencyMs,
+                                    byeProbe.measuredAtMs,
+                                    byeProbe.samples,
+                                ),
                                 stage = ConnectStage.NONE,
                                 exitCountry = byeProbe.exitCountry,
                                 noticeRes = noticeRes,
@@ -1251,7 +1262,12 @@ class WallWebVpnService : VpnService() {
                 VpnState.updateInfo {
                     it.copy(
                         methodNameRes = R.string.method_byedpi,
-                        pingMs = byeProbe?.latencyMs?.takeIf { byeProbe.success },
+                        ping = byeProbe?.let {
+                            PingState.of(
+                                it.latencyMs, it.measuredAtMs,
+                                it.samples,
+                            )
+                        } ?: PingState(),
                         stage = ConnectStage.NONE,
                         exitCountry = byeProbe?.exitCountry,
                         awaitingChoice = false,
@@ -1349,18 +1365,28 @@ class WallWebVpnService : VpnService() {
             VpnState.updateInfo {
                 it.copy(
                     methodNameRes = winner.candidate.plainNameRes,
-                    pingMs = winner.latencyMs,
+                    ping = PingState.of(
+                        winner.latencyMs, winner.pingMeasuredAtMs,
+                        winner.pingSamples,
+                    ),
                     stage = ConnectStage.NONE,
                     exitCountry = winner.exitCountry,
                     // v0.7.20 audit: trust warnings win over
                     // fallback/timeout notices; VPN Gate
                     // volunteer gets a notice too.
                     noticeRes = when {
+                        // VPNBook trust first: Outline is an
+                        // Xray route too, but the operator
+                        // warning is the honest headline.
+                        winner.candidate.kind.isVpnBook ->
+                            R.string.notice_vpnbook_trust
+                        winner.candidate.kind ==
+                            CandidateKind.WARP_IN_WARP &&
+                            winner.exitCountry.equals(
+                                "IR", ignoreCase = true,
+                            ) -> R.string.notice_warp2_ir
                         winner.candidate.kind.isXrayConfig ->
                             R.string.notice_config_public
-                        winner.candidate.kind ==
-                            CandidateKind.OPENVPN_VPNBOOK ->
-                            R.string.notice_vpnbook_trust
                         winner.candidate.kind in setOf(
                             CandidateKind.OPENVPN_VPNGATE,
                             CandidateKind.SSTP_VPNGATE,
@@ -1380,8 +1406,8 @@ class WallWebVpnService : VpnService() {
                         // downgrading.
                         dnsOnlyService().encryptedGroup != null &&
                             (winner.candidate.kind.isAether ||
-                                winner.candidate.kind ==
-                                CandidateKind.AMNEZIAWG) ->
+                                winner.candidate.kind
+                                    .isAmneziaCore) ->
                             R.string.dns_fallback_cloudflare_notice
                         outcome.choiceTimedOut -> R.string.notice_choice_timeout
                         else -> noticeRes
@@ -1674,8 +1700,11 @@ class WallWebVpnService : VpnService() {
                         candidate.kind == CandidateKind.XRAY_CONFIG ->
                         Long.MAX_VALUE
                     locationKind == LocationKind.VPNBOOK &&
+                        candidate.kind.isVpnBook ->
+                        Long.MAX_VALUE
+                    locationKind == LocationKind.WARP2 &&
                         candidate.kind ==
-                        CandidateKind.OPENVPN_VPNBOOK ->
+                        CandidateKind.WARP_IN_WARP ->
                         Long.MAX_VALUE
                     candidate.id in setOf(
                         "masque_foreign", "mim", "gool", "gool_classic",
@@ -1731,7 +1760,11 @@ class WallWebVpnService : VpnService() {
                     candidateId = candidate.id,
                     methodNameRes = candidate.plainNameRes,
                     success = result.success,
-                    pingMs = result.latencyMs.takeIf { result.success },
+                    pingMs = result.latencyMs.takeIf {
+                        result.success &&
+                            result.pingMeasuredAtMs > 0
+                    },
+                    pingMeasuredAtMs = result.pingMeasuredAtMs,
                     exitCountry = result.exitCountry,
                     failureReasonRes = result.failureReasonRes,
                 )
@@ -1857,8 +1890,7 @@ class WallWebVpnService : VpnService() {
                         (choice.candidate.kind !=
                             CandidateKind.XRAY_CHAIN ||
                             aether.isRunning)
-                choice.candidate.kind ==
-                    CandidateKind.AMNEZIAWG ->
+                choice.candidate.kind.isAmneziaCore ->
                     choice.candidate.id == lastProbedId &&
                         amneziaWg.isRunning
                 else -> choice.candidate.id == lastProbedId &&
@@ -1934,8 +1966,14 @@ class WallWebVpnService : VpnService() {
      * the route failed. Other routes keep single-attempt semantics.
      */
     private suspend fun tryCandidate(candidate: Candidate, budgetMs: Long, generation: Int = connectGeneration): ProbeResult {
-        if (candidate.kind == CandidateKind.AMNEZIAWG) {
+        if (candidate.kind == CandidateKind.AMNEZIAWG ||
+            candidate.kind == CandidateKind.WARP_SCAN ||
+            candidate.kind == CandidateKind.WARP_IN_WARP
+        ) {
             return tryAmneziaWg(candidate, budgetMs, generation)
+        }
+        if (candidate.kind == CandidateKind.WG_VPNBOOK) {
+            return probeVpnBookWg(candidate, budgetMs, generation)
         }
         if (candidate.kind != CandidateKind.MASQUE_H3 || budgetMs < 40_000) {
             return tryCandidateOnce(candidate, budgetMs, generation)
@@ -2052,6 +2090,8 @@ class WallWebVpnService : VpnService() {
             candidate = candidate,
             success = true,
             latencyMs = probe.latencyMs,
+            pingMeasuredAtMs = probe.measuredAtMs,
+            pingSamples = probe.samples,
             exitCountry = probe.exitCountry,
             connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
         )
@@ -2086,7 +2126,10 @@ class WallWebVpnService : VpnService() {
         }
         // Registration gets at most a third of the budget
         // (first run only); the core keeps the rest for
-        // endpoint rotation + proof.
+        // endpoint rotation + proof. WARP-in-WARP needs a
+        // SECOND device (inner hop) — same rule, own slice.
+        val nested = candidate.kind ==
+            CandidateKind.WARP_IN_WARP
         val device = amneziaWg.ensureDevice(
             minOf(budgetMs / 3, 30_000L),
         ) ?: run {
@@ -2095,6 +2138,19 @@ class WallWebVpnService : VpnService() {
                 "warp device registration failed",
             )
             return fail(R.string.probe_fail_core)
+        }
+        val innerDevice = if (nested) {
+            amneziaWg.ensureSecondDevice(
+                minOf(budgetMs / 3, 30_000L),
+            ) ?: run {
+                DiagLog.log(
+                    "route ${candidate.id} failed",
+                    "second warp device registration failed",
+                )
+                return fail(R.string.probe_fail_core)
+            }
+        } else {
+            null
         }
         if (stale(generation)) {
             return fail(R.string.probe_fail_timeout)
@@ -2106,7 +2162,18 @@ class WallWebVpnService : VpnService() {
         }
         // Aether must not hold the shared SOCKS port.
         aether.stop()
-        if (!amneziaWg.start(device)) {
+        val started = when {
+            nested -> amneziaWg.startWarpInWarp(
+                device, innerDevice!!, activeNetworkKey,
+            )
+            candidate.kind == CandidateKind.WARP_SCAN ->
+                amneziaWg.start(
+                    device, scan = true,
+                    networkKey = activeNetworkKey,
+                )
+            else -> amneziaWg.start(device)
+        }
+        if (!started) {
             return fail(R.string.probe_fail_core)
         }
         val coreToken = amneziaWg.processToken
@@ -2150,6 +2217,15 @@ class WallWebVpnService : VpnService() {
         }
         amneziaWg.provenEndpoint()?.let {
             amneziaWg.rememberEndpoint(it)
+            // Scan winner cached per network (7 d): the
+            // next scan on this operator starts from it.
+            if (candidate.kind == CandidateKind.WARP_SCAN ||
+                candidate.kind == CandidateKind.WARP_IN_WARP
+            ) {
+                Prefs.rememberWarpScanBest(
+                    activeNetworkKey, it,
+                )
+            }
         }
         DiagLog.log(
             "route ${candidate.id} connected",
@@ -2159,6 +2235,8 @@ class WallWebVpnService : VpnService() {
             candidate = candidate,
             success = true,
             latencyMs = probe.latencyMs,
+            pingMeasuredAtMs = probe.measuredAtMs,
+            pingSamples = probe.samples,
             exitCountry = probe.exitCountry,
             connectDurationMs =
                 System.currentTimeMillis() - attemptStartedAt,
@@ -2185,6 +2263,8 @@ class WallWebVpnService : VpnService() {
         CandidateKind.TOR -> probeTor(candidate, budgetMs, generation)
         CandidateKind.XRAY_CONFIG, CandidateKind.XRAY_CHAIN ->
             probeConfigMethod(candidate, budgetMs, generation)
+        CandidateKind.OUTLINE_VPNBOOK ->
+            probeVpnBookOutline(candidate, budgetMs, generation)
         else -> tryCandidate(candidate, budgetMs, generation)
     }
 
@@ -2365,7 +2445,22 @@ class WallWebVpnService : VpnService() {
         val reachDeadline = System.currentTimeMillis() +
             timeoutMs + 500L
         while (System.currentTimeMillis() < reachDeadline) {
-            if (reachable.size >= firstK) break
+            // Early return only once no still-pending job could
+            // give an already-reachable host a MORE preferred
+            // port (v0.7.28): port order is meaningful (SSTP
+            // 443 before the forwarded port, SoftEther the
+            // reverse), and breaking the moment firstK hosts
+            // answered on any port could dial a reachable host
+            // on its fallback port while its preferred port
+            // was still connecting.
+            if (reachable.size >= firstK && jobs.none { (srv, port, index) ->
+                    val best = bestIndex[srv.hostName]
+                    best != null && index < best &&
+                        !completedJobs.contains(
+                            srv.hostName + ":" + port,
+                        )
+                }
+            ) break
             try {
                 if (latch.await(
                         50, java.util.concurrent.TimeUnit.MILLISECONDS,
@@ -2579,6 +2674,7 @@ class WallWebVpnService : VpnService() {
                 ) {
                     if (openVpnRoute.authFailed ||
                         openVpnRoute.decryptFailed ||
+                        openVpnRoute.tlsFailed ||
                         !openVpnRoute.isRunning
                     ) break
                     if (openVpnRoute.isConnected &&
@@ -2666,6 +2762,8 @@ class WallWebVpnService : VpnService() {
                         candidate = candidate,
                         success = true,
                         latencyMs = probe.latencyMs,
+                        pingMeasuredAtMs = probe.measuredAtMs,
+                        pingSamples = probe.samples,
                         exitCountry = exit,
                         connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
                     )
@@ -2723,7 +2821,11 @@ class WallWebVpnService : VpnService() {
                 server.hostName, server.usesUdp, ok = false,
                 authFailed = authFailed,
                 // Silent/poll-timeout server: dead or filtered.
-                dead = openVpnRoute.pollTimedOut,
+                // TLS cert failure: the presented cert will not
+                // heal by retrying — sink like a dead host
+                // (24 h), not the 7 d AUTH_FAILED sink.
+                dead = openVpnRoute.pollTimedOut ||
+                    openVpnRoute.tlsFailed,
                 ip = server.ip,
             )
             openVpnRoute.stop(waitMs = 1_500)
@@ -2931,6 +3033,8 @@ class WallWebVpnService : VpnService() {
                         candidate = candidate,
                         success = true,
                         latencyMs = probe.latencyMs,
+                        pingMeasuredAtMs = probe.measuredAtMs,
+                        pingSamples = probe.samples,
                         exitCountry = probe.exitCountry,
                         connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
                     )
@@ -3199,6 +3303,8 @@ class WallWebVpnService : VpnService() {
                         candidate = candidate,
                         success = true,
                         latencyMs = probe.latencyMs,
+                        pingMeasuredAtMs = probe.measuredAtMs,
+                        pingSamples = probe.samples,
                         exitCountry = probe.exitCountry,
                         connectDurationMs =
                             System.currentTimeMillis() -
@@ -3296,6 +3402,8 @@ class WallWebVpnService : VpnService() {
                 candidate = candidate,
                 success = true,
                 latencyMs = probe.latencyMs,
+                pingMeasuredAtMs = probe.measuredAtMs,
+                pingSamples = probe.samples,
                 exitCountry = probe.exitCountry,
                 connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
             )
@@ -3336,7 +3444,12 @@ class WallWebVpnService : VpnService() {
                     torEngine.stop()
                     torProven = false
                 }
-                CandidateKind.AMNEZIAWG -> amneziaWg.stop()
+                CandidateKind.AMNEZIAWG,
+                CandidateKind.WARP_SCAN,
+                CandidateKind.WARP_IN_WARP,
+                CandidateKind.WG_VPNBOOK -> amneziaWg.stop()
+                CandidateKind.OUTLINE_VPNBOOK ->
+                    xrayProcess.stop()
                 else -> aether.stop()
             }
         } catch (_: Throwable) {
@@ -3368,7 +3481,7 @@ class WallWebVpnService : VpnService() {
         }
         if (superseded()) return
         try {
-            if (winner?.kind != CandidateKind.AMNEZIAWG) {
+            if (winner?.kind?.isAmneziaCore != true) {
                 amneziaWg.stop()
             }
         } catch (_: Throwable) {
@@ -3718,20 +3831,17 @@ class WallWebVpnService : VpnService() {
             // before it crosses the failover threshold.
             var pingEwma = 0.0
             var pingTrend = 0.0
-            var lastTraceMs = 0L
-            var monitorCycle = 0
-            // Stable stretch (v0.7.19): after ~1 min of
-            // clean cycles the tunnel has proven itself;
-            // probing it every 10 s forever (each cheap
-            // cycle is a real TCP connect through the
-            // tunnel, Tor/ByeDPI included) burned radio
-            // wakeups + bytes for a ping number. Stable:
-            // 30 s cycle, 300 s full trace, 1 RTT attempt.
-            // Any failure/bad sample resets to fast
-            // cadence, so degraded/dead detection is
-            // only slower while everything is healthy
-            // (worst case ~90 s to declare dead vs ~30 s
-            // before; core-death still checked per cycle).
+            var firstCycle = true
+            // Stable stretch: after ~1 min of clean
+            // cycles the tunnel has proven itself, so the
+            // ping re-measure cadence lengthens (battery):
+            // 10 s active, 30 s stable/screen-off, 60-90 s
+            // battery-constrained. Every cycle measures
+            // the SAME metric (median HTTPS real delay);
+            // the old cheap-TCP/full-trace alternation is
+            // what made ping jump 1601 -> 156 on one
+            // tunnel. Any failure/bad sample resets to
+            // fast cadence; core-death checked per cycle.
             var goodStreak = 0
             var lastTrafficBytes = -1L
             while (isActive && !cancelled.get() &&
@@ -3741,8 +3851,12 @@ class WallWebVpnService : VpnService() {
                 val constrained = batteryConstrainedCached()
                 val isScreenOff = screenOff()
                 val stable = goodStreak >= MONITOR_STABLE_STREAK
+                // First cycle runs at once: a winner whose
+                // ping was unmeasured at connect (—) gets
+                // its first real number in ~1 s, not after
+                // a full monitor interval.
                 delay(
-                    when {
+                    if (firstCycle) 0 else when {
                         constrained && isScreenOff && !stable ->
                             MONITOR_INTERVAL_BATTERY_MS * 3
                         constrained && stable ->
@@ -3755,36 +3869,22 @@ class WallWebVpnService : VpnService() {
                         else -> MONITOR_INTERVAL_MS
                     },
                 )
+                firstCycle = false
                 if (generation != connectGeneration) break
                 if (VpnState.state.value != ConnectionState.CONNECTED) continue
                 val activeKind = activeCandidate?.kind
-                // Ping via HTTPS through the active tunnel: Aether/Tor via
-                // their SOCKS5, OpenVPN direct (app rides its TUN).
-                // Cheap connect-RTT most cycles; full
-                // trace every 120 s or after a failure
-                // (data pass: a trace is a full TLS
-                // handshake, ~5-8 KB through a chain;
-                // 60 s cadence + xray timedTrace every
-                // 10 s cycle cost ~50 KB/min idle).
-                val traceDue = System.currentTimeMillis() -
-                    lastTraceMs >=
-                    (if (stable) 300_000 else 120_000) ||
-                    failures > 0
-                // Xray cheap cycle is itself a full TLS
-                // trace (SOCKS accept lies, see below),
-                // so run it every 3rd cycle (~30 s)
-                // instead of every 10 s; core-death is
-                // still checked every cycle and a
-                // failure re-arms the full trace at once.
-                monitorCycle++
-                val xrayTraceDue = traceDue ||
-                    monitorCycle % 3 == 0
-                // Traffic suppression (v0.7.23): real
-                // user traffic flowing through the TUN
-                // is stronger proof than a synthetic
-                // RTT connect — skip the cheap probe
-                // (full trace still runs on schedule,
-                // core-death still checked below).
+                // One metric every cycle: median HTTPS
+                // real delay through the active tunnel
+                // (proof trace + 3 timed traces). No cheap
+                // TCP cycle, no single-sample cycle — the
+                // displayed ping must mean the same thing
+                // at connect, in the tested list, and live.
+                // Traffic suppression: real user traffic is
+                // stronger health proof than a synthetic
+                // probe, so a cycle may skip ONLY while the
+                // displayed ping is still young (<40 s, or
+                // <80 s battery/screen-off); it can never
+                // skip the ping into staleness.
                 val trafficNow = currentTrafficCounters()
                     ?.let { it.first + it.second } ?: -1L
                 val trafficFlowing = lastTrafficBytes >= 0 &&
@@ -3792,84 +3892,37 @@ class WallWebVpnService : VpnService() {
                 if (trafficNow >= 0) {
                     lastTrafficBytes = trafficNow
                 }
-                val probeSkipped = (activeKind?.isXrayConfig == true &&
-                        !xrayTraceDue) ||
-                    (trafficFlowing && !traceDue &&
-                        failures == 0)
+                val pingAgeMs = VpnState.info.value.ping.ageMs()
+                val probeSkipped = trafficFlowing &&
+                    failures == 0 &&
+                    pingAgeMs < if (constrained || isScreenOff) {
+                        80_000
+                    } else {
+                        40_000
+                    }
                 val probe = if (probeSkipped) {
-                    // Skipped xray cycle (data pass): no
-                    // bytes spent; keep last ping, core
-                    // death below still gates the session.
+                    // Skipped cycle: no measurement, no
+                    // bytes; the ping state keeps its own
+                    // timestamp and expires on schedule.
                     TunnelProbe(
                         success = true,
-                        latencyMs = VpnState.info.value.pingMs
-                            ?: 0L,
                         exitCountry =
                             VpnState.info.value.exitCountry,
                     )
                 } else withContext(Dispatchers.IO) {
-                    if (!traceDue) {
-                        val rtt = when (activeKind) {
-                            CandidateKind.TOR ->
-                                TunnelProber.measureLatencyMs(
-                                    Config.TOR_SOCKS_PORT,
-                                    if (stable) 1 else 2,
-                                )
-                            CandidateKind.XRAY_CONFIG,
-                            CandidateKind.XRAY_CHAIN ->
-                                // Real HTTPS delay (v0.7.14):
-                                // SOCKS connect-RTT read 13 ms
-                                // on the phone while the chain
-                                // proof was 1257 ms — Xray
-                                // accepts locally before the
-                                // remote leg exists.
-                                TunnelProber.timedTraceMs(
-                                    Config.XRAY_SOCKS_PORT, 8_000,
-                                ) ?: -1
-                            // SoftEther owns its TUN like
-                            // SSTP (app rides it): direct
-                            // probe. It used to fall into
-                            // the Aether-SOCKS else branch,
-                            // so a healthy SoftEther
-                            // session failed every monitor
-                            // probe and got torn down.
-                            CandidateKind.OPENVPN_VPNGATE,
-                            CandidateKind.OPENVPN_VPNBOOK,
-                            CandidateKind.SSTP_VPNGATE,
-                            CandidateKind.SOFTETHER_VPNGATE ->
-                                TunnelProber
-                                    .measureDirectLatencyMs(
-                                        attempts =
-                                            if (stable) 1 else 2,
-                                    )
-                            else -> TunnelProber.measureLatencyMs(
-                                if (activeByeDpi) {
-                                    Config.BYEDPI_SOCKS_PORT
-                                } else {
-                                    Config.AETHER_SOCKS_PORT
-                                }, if (stable) 1 else 2,
-                            )
-                        }
-                        TunnelProbe(
-                            success = rtt > 0,
-                            latencyMs = if (rtt > 0) rtt
-                            else Long.MAX_VALUE,
-                            exitCountry =
-                                VpnState.info.value.exitCountry,
-                        )
-                    } else when (activeKind) {
+                    when (activeKind) {
                         CandidateKind.TOR -> {
                             val torProbe = TunnelProber.probeOnce(
-                                timeoutMs = 15_000,
+                                timeoutMs = 20_000,
                                 port = Config.TOR_SOCKS_PORT,
-                                latencyAttempts = 4,
+                                samples = 4,
                             )
-                            // Tor country drift (PART C audit):
-                            // trace loc=T1 for Tor exits made
-                            // torDrift below dead code. On trace
-                            // cycles with a pinned exit, look up
-                            // the REAL exit through Tor SOCKS
-                            // (bounded); null stays unverified.
+                            // Tor country drift: trace loc=T1
+                            // for Tor exits made torDrift
+                            // dead code. With a pinned exit,
+                            // look up the REAL exit through
+                            // Tor SOCKS (bounded); null stays
+                            // unverified.
                             if (torProbe.success &&
                                 sessionTorExitCountry != null
                             ) {
@@ -3883,28 +3936,48 @@ class WallWebVpnService : VpnService() {
                             } else torProbe
                         }
                         CandidateKind.XRAY_CONFIG,
-                        CandidateKind.XRAY_CHAIN -> TunnelProber.probeOnce(
-                            timeoutMs = if (constrained) 6_000 else 10_000,
-                            port = Config.XRAY_SOCKS_PORT,
-                            httpsLatency = true,
-                        )
+                        CandidateKind.XRAY_CHAIN,
+                        CandidateKind.OUTLINE_VPNBOOK ->
+                            TunnelProber.probeOnce(
+                                timeoutMs = if (constrained) {
+                                    8_000
+                                } else {
+                                    12_000
+                                },
+                                port = Config.XRAY_SOCKS_PORT,
+                            )
+                        // SoftEther owns its TUN like SSTP
+                        // (app rides it): direct probe.
                         CandidateKind.OPENVPN_VPNGATE,
                         CandidateKind.OPENVPN_VPNBOOK,
                         CandidateKind.SSTP_VPNGATE,
                         CandidateKind.SOFTETHER_VPNGATE ->
                             TunnelProber.probeDirect(
-                            timeoutMs = if (constrained) 6_000 else 10_000,
-                        )
-                        else -> if (activeByeDpi) TunnelProber.probeOnce(
-                            timeoutMs = if (constrained) 6_000 else 10_000,
-                            port = Config.BYEDPI_SOCKS_PORT,
-                        ) else TunnelProber.probeOnce(
-                            timeoutMs = if (constrained) 6_000 else 10_000,
-                        )
+                                timeoutMs = if (constrained) {
+                                    8_000
+                                } else {
+                                    12_000
+                                },
+                            )
+                        else -> if (activeByeDpi) {
+                            TunnelProber.probeOnce(
+                                timeoutMs = if (constrained) {
+                                    8_000
+                                } else {
+                                    12_000
+                                },
+                                port = Config.BYEDPI_SOCKS_PORT,
+                            )
+                        } else {
+                            TunnelProber.probeOnce(
+                                timeoutMs = if (constrained) {
+                                    8_000
+                                } else {
+                                    12_000
+                                },
+                            )
+                        }
                     }
-                }
-                if (traceDue) {
-                    lastTraceMs = System.currentTimeMillis()
                 }
                 if (cancelled.get() || generation != connectGeneration) break
                 // OpenVPN proof must stay foreign: exit=IR means
@@ -3933,6 +4006,13 @@ class WallWebVpnService : VpnService() {
                     normalizeCountry(activeConfigCountry)
                 // VPNBook monitor checks the server country
                 // too (v0.6.6), not just non-IR.
+                val vpnBookWgDrift =
+                    activeKind == CandidateKind.WG_VPNBOOK &&
+                        sessionVpnBookCountry != null &&
+                        probe.success && probeExit != null &&
+                        probeExit != normalizeCountry(
+                            sessionVpnBookCountry,
+                        )
                 val vpnBookDrift =
                     activeKind == CandidateKind.OPENVPN_VPNBOOK &&
                         probe.success && probeExit != null &&
@@ -3987,43 +4067,78 @@ class WallWebVpnService : VpnService() {
                 }
                 if (probe.success && !openVpnEscaped &&
                     !foreignEscaped && !pinnedDrift &&
-                    !vpnBookDrift && !torDrift &&
-                    !vpnGateDrift
+                    !vpnBookDrift && !vpnBookWgDrift &&
+                    !torDrift && !vpnGateDrift
                 ) {
                     // Skipped/synthetic cycle is not proof:
                     // it must not reset the failure counter
                     // or republish stale ping/exit as fresh.
                     if (!probeSkipped) failures = 0
-                    VpnState.updateInfo {
-                        it.copy(
-                            pingMs = probe.latencyMs,
+                    // Publish the ONE ping state. An
+                    // unmeasured/skipped cycle keeps the
+                    // previous value WITH its old timestamp
+                    // (it expires to — on schedule, never
+                    // republished as fresh). The tested-
+                    // methods winner row is synced to the
+                    // same value+timestamp, so it can never
+                    // show 1500 while home shows 130.
+                    VpnState.updateInfo { info ->
+                        val newPing = if (probe.pingMeasured) {
+                            PingState.of(
+                                probe.latencyMs,
+                                probe.measuredAtMs, probe.samples,
+                            )
+                        } else {
+                            info.ping
+                        }
+                        info.copy(
+                            ping = newPing,
+                            probeResults = info.probeResults
+                                .map { row ->
+                                    if (row.winner) {
+                                        row.copy(
+                                            pingMs = newPing
+                                                .freshMs(),
+                                            pingMeasuredAtMs =
+                                                newPing.measuredAtMs,
+                                        )
+                                    } else {
+                                        row
+                                    }
+                                },
                             // Tor trace loc=T1 is not a country.
                             exitCountry = probe.exitCountry
                                 ?.takeUnless { c -> c == "T1" }
-                                ?: it.exitCountry,
+                                ?: info.exitCountry,
                         )
                     }
                     // Hysteresis: very bad ping counts double, good ping
                     // resets, middling ping only decays the counter. Tor
                     // ping is naturally high — only extreme values count.
-                    badSamples = if (probeSkipped) badSamples
-                    else if (activeKind == CandidateKind.TOR) {
+                    // Thresholds are for median HTTPS
+                    // real delay (higher than old TCP RTT).
+                    // Unmeasured cycle: no latency verdict.
+                    badSamples = if (probeSkipped ||
+                        !probe.pingMeasured
+                    ) {
+                        badSamples
+                    } else if (activeKind == CandidateKind.TOR) {
                         when {
-                            probe.latencyMs > 3_000 -> badSamples + 1
-                            probe.latencyMs < 1_500 -> 0
+                            probe.latencyMs > 4_000 -> badSamples + 1
+                            probe.latencyMs < 2_000 -> 0
                             else -> (badSamples - 1).coerceAtLeast(0)
                         }
                     } else {
                         when {
-                            probe.latencyMs > 1_200 -> badSamples + 2
+                            probe.latencyMs > 2_000 -> badSamples + 2
                             probe.latencyMs > AutoBestPolicy.FAILOVER_PING_MS -> badSamples + 1
-                            probe.latencyMs < 500 -> 0
+                            probe.latencyMs < 800 -> 0
                             else -> (badSamples - 1).coerceAtLeast(0)
                         }
                     }
                     // Skipped cycles carry no measurement:
                     // EWMA/trend must not move (v0.7.26).
-                    if (probeSkipped) {
+                    if (probeSkipped || !probe.pingMeasured) {
                         // no EWMA update
                     } else if (pingEwma == 0.0) {
                         pingEwma = probe.latencyMs.toDouble()
@@ -4035,7 +4150,7 @@ class WallWebVpnService : VpnService() {
                         // was not already counted bad
                         // (v0.7.26 double-count).
                         if (activeKind != CandidateKind.TOR &&
-                            pingTrend > 250 && pingEwma > 700 &&
+                            pingTrend > 400 && pingEwma > 1_000 &&
                             probe.latencyMs <=
                             AutoBestPolicy.FAILOVER_PING_MS
                         ) {
@@ -4072,9 +4187,15 @@ class WallWebVpnService : VpnService() {
                     CandidateKind.SOFTETHER_VPNGATE ->
                         !softEtherRoute.isRunning
                     CandidateKind.XRAY_CONFIG,
-                    CandidateKind.XRAY_CHAIN -> !xrayProcess.isRunning ||
+                    CandidateKind.XRAY_CHAIN,
+                    CandidateKind.OUTLINE_VPNBOOK ->
+                        !xrayProcess.isRunning ||
                         (activeConfigChain && !aether.isRunning)
-                    CandidateKind.AMNEZIAWG -> !amneziaWg.isRunning
+                    CandidateKind.AMNEZIAWG,
+                    CandidateKind.WARP_SCAN,
+                    CandidateKind.WARP_IN_WARP,
+                    CandidateKind.WG_VPNBOOK ->
+                        !amneziaWg.isRunning
                     else -> if (activeByeDpi) byeDpi?.isRunning != true
                         else !aether.isRunning
                 }
@@ -4205,7 +4326,11 @@ class WallWebVpnService : VpnService() {
                         badSamples = 0
                         VpnState.updateInfo {
                             it.copy(
-                                pingMs = recovered.latencyMs,
+                                ping = PingState.of(
+                                    recovered.latencyMs,
+                                    recovered.pingMeasuredAtMs,
+                                    recovered.pingSamples,
+                                ),
                                 exitCountry = recovered.exitCountry
                                     ?: it.exitCountry,
                                 noticeRes = R.string.notice_quality_switched,
@@ -4252,7 +4377,11 @@ class WallWebVpnService : VpnService() {
                         badSamples = 0
                         VpnState.updateInfo {
                             it.copy(
-                                pingMs = recovered.latencyMs,
+                                ping = PingState.of(
+                                    recovered.latencyMs,
+                                    recovered.pingMeasuredAtMs,
+                                    recovered.pingSamples,
+                                ),
                                 exitCountry = recovered.exitCountry
                                     ?: it.exitCountry,
                                 noticeRes = R.string.notice_quality_switched,
@@ -4303,7 +4432,11 @@ class WallWebVpnService : VpnService() {
                         badSamples = 0
                         VpnState.updateInfo {
                             it.copy(
-                                pingMs = recovered.latencyMs,
+                                ping = PingState.of(
+                                    recovered.latencyMs,
+                                    recovered.pingMeasuredAtMs,
+                                    recovered.pingSamples,
+                                ),
                                 exitCountry = recovered.exitCountry
                                     ?: it.exitCountry,
                                 noticeRes =
@@ -4359,7 +4492,11 @@ class WallWebVpnService : VpnService() {
                         badSamples = 0
                         VpnState.updateInfo {
                             it.copy(
-                                pingMs = recovered.latencyMs,
+                                ping = PingState.of(
+                                    recovered.latencyMs,
+                                    recovered.pingMeasuredAtMs,
+                                    recovered.pingSamples,
+                                ),
                                 exitCountry = recovered.exitCountry
                                     ?: it.exitCountry,
                                 noticeRes = R.string.notice_quality_switched,
@@ -4618,7 +4755,10 @@ class WallWebVpnService : VpnService() {
         VpnState.updateInfo {
             it.copy(
                 methodNameRes = winner.candidate.plainNameRes,
-                pingMs = winner.latencyMs,
+                ping = PingState.of(
+                    winner.latencyMs, winner.pingMeasuredAtMs,
+                    winner.pingSamples,
+                ),
                 stage = ConnectStage.NONE,
                 attemptMethodRes = null,
                 exitCountry = winner.exitCountry ?: it.exitCountry,
@@ -5301,9 +5441,7 @@ class WallWebVpnService : VpnService() {
                 timeoutMs = minOf(4_000L, remaining)
                     .coerceAtLeast(500).toInt(),
                 port = Config.XRAY_SOCKS_PORT,
-                latencyAttempts = 2,
                 fastAccept = true,
-                httpsLatency = true,
             )
             if (attempt.success) {
                 result = attempt
@@ -5372,9 +5510,32 @@ class WallWebVpnService : VpnService() {
                 hopUp,
             )
         }
+        // Ping = median HTTPS real delay, measured now
+        // that proof+exit passed (proof was fast-accept:
+        // its cold duration is not ping). Bounded by the
+        // caller's hard deadline; too little left leaves
+        // ping unmeasured (—) for the monitor to fill.
+        val measureDeadline = minOf(
+            deadlineMs, System.currentTimeMillis() + 6_000,
+        )
+        if (measureDeadline - System.currentTimeMillis() >= 1_500 &&
+            !stale(generation)
+        ) {
+            TunnelProber.measureRealDelayMs(
+                port = Config.XRAY_SOCKS_PORT,
+                deadlineMs = measureDeadline,
+            )?.let { delay ->
+                result = result.copy(
+                    latencyMs = delay.ms,
+                    measuredAtMs = delay.measuredAtMs,
+                    samples = delay.samples,
+                )
+            }
+        }
         DiagLog.log(
             "config stage final exit ok",
-            "name=${config.name} ping=${result.latencyMs}ms " +
+            "name=${config.name} ping=" +
+                "${result.latencyMs.takeIf { result.pingMeasured } ?: -1}ms " +
                 "exit=$exit exitIp=${result.exitIp} chain=$chain",
         )
         return ConfigTryResult(result, null, hopUp)
@@ -5527,7 +5688,7 @@ class WallWebVpnService : VpnService() {
         // race the head in one Xray batch first so a
         // proven candidate leads the try loop.
         if (!chain &&
-            head.none { it.realDelayMs != null } &&
+            head.none { it.freshRealDelayMs() != null } &&
             System.currentTimeMillis() < deadline - 30_000 &&
             !stale(generation)
         ) {
@@ -5649,6 +5810,8 @@ class WallWebVpnService : VpnService() {
                     candidate = candidate,
                     success = true,
                     latencyMs = probe.latencyMs,
+                    pingMeasuredAtMs = probe.measuredAtMs,
+                    pingSamples = probe.samples,
                     exitCountry = probe.exitCountry,
                     connectDurationMs =
                         System.currentTimeMillis() - startedAt,
@@ -5696,6 +5859,259 @@ class WallWebVpnService : VpnService() {
                 ?: R.string.probe_fail_timeout,
             connectDurationMs = System.currentTimeMillis() - startedAt,
         )
+    }
+
+    /**
+     * VPNBook WireGuard probe (2026-12-12): the user's
+     * imported 7-day config(s) for the picked country
+     * (or any), plain WireGuard in the AmneziaWG core,
+     * UDP port ladder 443/123/80/25018, exit proof must
+     * show the server's country. No config / expired
+     * config skips fast with an honest reason so the
+     * ladder moves to Outline/OpenVPN. IO dispatcher.
+     */
+    private suspend fun probeVpnBookWg(
+        candidate: Candidate,
+        budgetMs: Long,
+        generation: Int = connectGeneration,
+    ): ProbeResult {
+        val startedAt = System.currentTimeMillis()
+        val deadline = startedAt + budgetMs
+        fun fail(reasonRes: Int) = ProbeResult(
+            candidate, success = false,
+            failureReasonRes = reasonRes,
+            connectDurationMs =
+                System.currentTimeMillis() - startedAt,
+        )
+        val country = sessionVpnBookCountry?.uppercase()
+        val stored = VpnBookWireGuard.stored(this)
+            .filter { country == null || it.countryCode == country }
+        if (stored.isEmpty()) {
+            DiagLog.log(
+                "vpnbook wg skipped",
+                "no config country=${country ?: "any"}",
+            )
+            return fail(R.string.probe_fail_vpnbook_wg_none)
+        }
+        val usable = stored.filter { !it.isExpired() }
+        if (usable.isEmpty()) {
+            DiagLog.log(
+                "vpnbook wg skipped",
+                "all configs expired hosts=" +
+                    stored.map { it.hostName },
+            )
+            return fail(R.string.probe_fail_vpnbook_wg_expired)
+        }
+        if (!amneziaWg.binaryFile().exists()) {
+            return fail(R.string.probe_fail_core)
+        }
+        var lastFailure: Int = R.string.probe_fail_timeout
+        for (config in usable.take(3)) {
+            if (stale(generation) ||
+                System.currentTimeMillis() >= deadline - 5_000
+            ) {
+                break
+            }
+            val ip = app.wallweb.vpn.configs.IpInfoLookup
+                .resolveServerIp(
+                    this, config.hostName,
+                    deadlineMs = minOf(
+                        deadline - 8_000,
+                        System.currentTimeMillis() + 12_000,
+                    ),
+                )
+            if (ip == null) {
+                DiagLog.log(
+                    "vpnbook wg resolve failed",
+                    "host=${config.hostName}",
+                )
+                lastFailure = R.string.probe_fail_dns_resolve
+                continue
+            }
+            // Config's own port first, then the site ladder.
+            val ports = (listOf(config.endpointPort) +
+                VpnBookWireGuard.PORTS).distinct()
+            val endpoints = ports.map { "$ip:$it" }
+            aether.stop()
+            if (!amneziaWg.startVpnBookWg(config, endpoints)) {
+                lastFailure = R.string.probe_fail_core
+                continue
+            }
+            val coreToken = amneziaWg.processToken
+            val remaining = deadline -
+                System.currentTimeMillis()
+            val probe = TunnelProber.awaitReady(
+                remaining.coerceAtLeast(1_000),
+                stillAlive = { amneziaWg.isRunning },
+                cancelled,
+            )
+            if (!probe.success ||
+                !amneziaWg.isRunning ||
+                amneziaWg.processToken !== coreToken ||
+                stale(generation)
+            ) {
+                DiagLog.log(
+                    "vpnbook wg proof failed",
+                    "host=${config.hostName} " +
+                        "tail=${amneziaWg.logTail().takeLast(2)}",
+                )
+                if (!stale(generation)) amneziaWg.stop()
+                lastFailure = if (amneziaWg.isRunning) {
+                    R.string.probe_fail_timeout
+                } else {
+                    R.string.probe_fail_core
+                }
+                continue
+            }
+            val exit = normalizeCountry(probe.exitCountry)
+            if (exit == null || exit == "IR" ||
+                exit != config.countryCode
+            ) {
+                DiagLog.log(
+                    "vpnbook wg exit mismatch",
+                    "host=${config.hostName} " +
+                        "expected=${config.countryCode} exit=$exit",
+                )
+                if (!stale(generation)) amneziaWg.stop()
+                lastFailure = if (exit == "IR") {
+                    R.string.probe_fail_exit_ir
+                } else {
+                    R.string.probe_fail_exit_mismatch
+                }
+                continue
+            }
+            DiagLog.log(
+                "vpnbook wg connected",
+                "host=${config.hostName} " +
+                    "ping=${probe.latencyMs}ms exit=$exit",
+            )
+            return ProbeResult(
+                candidate = candidate,
+                success = true,
+                latencyMs = probe.latencyMs,
+                pingMeasuredAtMs = probe.measuredAtMs,
+                pingSamples = probe.samples,
+                exitCountry = exit,
+                connectDurationMs =
+                    System.currentTimeMillis() - startedAt,
+            )
+        }
+        return fail(lastFailure)
+    }
+
+    /**
+     * VPNBook Outline probe (2026-12-12): ss:// keys for
+     * PL/CA fetched from the page at runtime (cache
+     * fallback), run through Xray like a config, exit
+     * must match the key's country. Picked country with
+     * no Outline server skips fast to OpenVPN.
+     */
+    private suspend fun probeVpnBookOutline(
+        candidate: Candidate,
+        budgetMs: Long,
+        generation: Int = connectGeneration,
+    ): ProbeResult {
+        val startedAt = System.currentTimeMillis()
+        val deadline = startedAt + budgetMs
+        fun fail(reasonRes: Int) = ProbeResult(
+            candidate, success = false,
+            failureReasonRes = reasonRes,
+            connectDurationMs =
+                System.currentTimeMillis() - startedAt,
+        )
+        val country = sessionVpnBookCountry?.uppercase()
+        if (country != null &&
+            VpnBookFeed.OUTLINE_SERVERS.none {
+                it.countryCode == country
+            }
+        ) {
+            return fail(
+                R.string.probe_fail_vpnbook_outline_none,
+            )
+        }
+        if (!xrayProcess.binaryPresent()) {
+            return fail(R.string.probe_fail_core)
+        }
+        val keys = VpnBookFeed.fetchOutlineKeys(
+            this,
+            deadlineMs = minOf(
+                deadline - 10_000,
+                System.currentTimeMillis() + 25_000,
+            ),
+        ).filter {
+            country == null ||
+                it.server.countryCode == country
+        }
+        if (keys.isEmpty()) {
+            DiagLog.log(
+                "vpnbook outline no keys",
+                "country=${country ?: "any"}",
+            )
+            return fail(R.string.probe_fail_vpnbook_page)
+        }
+        var lastFailure: Int = R.string.probe_fail_timeout
+        for (key in keys) {
+            if (stale(generation) ||
+                System.currentTimeMillis() >= deadline - 5_000
+            ) {
+                break
+            }
+            val config = V2RayConfigParser.parse(
+                key.link, "VPNBook Outline",
+            )
+            if (config == null || config.protocol != "ss") {
+                DiagLog.log(
+                    "vpnbook outline key unparseable",
+                    "host=${key.server.hostName}",
+                )
+                lastFailure = R.string.probe_fail_vpnbook_page
+                continue
+            }
+            DiagLog.log(
+                "vpnbook outline trying",
+                "host=${key.server.hostName} " +
+                    "country=${key.server.countryCode} " +
+                    "cached=${key.fromCache}",
+            )
+            val outcome = tryConfigOnce(
+                item = null,
+                config = config,
+                chain = false,
+                generation = generation,
+                expectedCountry = key.server.countryCode,
+                hopAlreadyUp = false,
+                deadlineMs = deadline,
+                proofBudgetMs = 12_000,
+            )
+            val probe = outcome.probe
+            if (probe != null && probe.success &&
+                !stale(generation)
+            ) {
+                activeConfig = config
+                activeConfigChain = false
+                activeConfigCountry = key.server.countryCode
+                activeConfigMethodId = candidate.id
+                DiagLog.log(
+                    "vpnbook outline connected",
+                    "host=${key.server.hostName} " +
+                        "ping=${probe.latencyMs}ms " +
+                        "exit=${probe.exitCountry}",
+                )
+                return ProbeResult(
+                    candidate = candidate,
+                    success = true,
+                    latencyMs = probe.latencyMs,
+                    pingMeasuredAtMs = probe.measuredAtMs,
+                    pingSamples = probe.samples,
+                    exitCountry = probe.exitCountry,
+                    connectDurationMs =
+                        System.currentTimeMillis() - startedAt,
+                )
+            }
+            lastFailure = outcome.failureReasonRes ?: lastFailure
+        }
+        if (!stale(generation)) xrayProcess.stop()
+        return fail(lastFailure)
     }
 
     /**
@@ -5955,6 +6371,8 @@ class WallWebVpnService : VpnService() {
                         candidate = candidate,
                         success = true,
                         latencyMs = probe.latencyMs,
+                        pingMeasuredAtMs = probe.measuredAtMs,
+                        pingSamples = probe.samples,
                         exitCountry = probe.exitCountry,
                         connectDurationMs =
                             System.currentTimeMillis() - startedAt,
@@ -6228,7 +6646,10 @@ class WallWebVpnService : VpnService() {
                         } else {
                             R.string.method_xray
                         },
-                        pingMs = probe.latencyMs,
+                        ping = PingState.of(
+                            probe.latencyMs,
+                            probe.measuredAtMs, probe.samples,
+                        ),
                         stage = ConnectStage.NONE,
                         attemptMethodRes = null,
                         exitCountry = probe.exitCountry,
@@ -6763,8 +7184,21 @@ class WallWebVpnService : VpnService() {
                 getString(R.string.app_name),
                 getString(R.string.status_connected), exit,
             ).joinToString(" • ")
-            val ping = info.pingMs?.let {
-                getString(R.string.notif_ping, faDigits(it.toString()))
+            // Same PingState as home; freshMs() expires a
+            // stale value to no-ping instead of freezing it
+            // in the notification. Age shown once it is no
+            // longer a just-now measurement.
+            val ping = info.pingMs?.let { ms ->
+                getString(R.string.notif_ping, faDigits(ms.toString())) +
+                    if (info.ping.ageMs() > 45_000) {
+                        " (" + getString(
+                            R.string.method_status_age_minutes,
+                            (info.ping.ageMs() / 60_000)
+                                .coerceAtLeast(1).toInt(),
+                        ) + ")"
+                    } else {
+                        ""
+                    }
             }
             // Bidi isolates keep ↓/↑ segments ordered in RTL text.
             val text = "⁦↓ ${formatSpeed(downBps)}⁩  ⁦↑ ${formatSpeed(upBps)}⁩" +
@@ -6904,7 +7338,9 @@ class WallWebVpnService : VpnService() {
         // Reconnect only when idle/failed — during an
         // active attempt it is a confusing dead action
         // (v0.7.28).
-        if (!connected && !info.reconnecting && !progress) {
+        if (!connected && !info.reconnecting && !progress &&
+            VpnState.state.value == ConnectionState.DISCONNECTED
+        ) {
             val reconnectIntent = PendingIntent.getService(
                 this, 2,
                 Intent(this, WallWebVpnService::class.java)

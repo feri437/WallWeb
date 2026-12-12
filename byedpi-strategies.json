@@ -8,5 +8,13 @@
   "-s1 -s3+s -s6+s -s9+s -s12+s -s15+s -s18+s -s21+s -As",
   "-f-1 -t7 -r1+s -As",
   "-s2 -o2 -Ar -o5 -At -f-1 -r1+s -As",
-  "-d3 -f-1 -r1+s -As"
+  "-d3 -f-1 -r1+s -As",
+  "-f1 -nwww.google.com -Ar -o5 -At -f-1 -r1+s -As",
+  "-f1 -Qrand -Ar -o5 -At -f-1 -r1+s -As",
+  "--tlsrec 1+s --split 1+s --disorder 1 --auto=torst",
+  "-s1+s -d1+s -Ar -o5 -At -f-1 -r1+s -As",
+  "-o1+s -q1+s -Ar -o5 -At -f-1 -r1+s -As",
+  "-s1 -s2+s -s3+s -Ar -f-1 -t5 -r1+s -As",
+  "-d1 -f1 -t3 -Ar -o5 -At -f-1 -r1+s -As",
+  "-S -s1+s -Ar -o5 -At -f-1 -r1+s -As"
 ]

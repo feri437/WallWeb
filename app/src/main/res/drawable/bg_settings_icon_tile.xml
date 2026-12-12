@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Settings group/row icon tile: tonal container, same language
+     as the configs flag tile + hero glow. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <corners android:radius="@dimen/ww_radius_small"/>
+    <solid android:color="@color/ww_primary_container"/>
+    <stroke android:width="@dimen/ww_stroke_hairline" android:color="@color/ww_outline"/>
+</shape>

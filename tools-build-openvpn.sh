@@ -57,6 +57,23 @@ HEAD=$(git -C "$OVPN3" rev-parse HEAD)
 [ "$HEAD" = "$OVPN3_PIN" ] || { echo "openvpn3 HEAD $HEAD != pin $OVPN3_PIN"; exit 1; }
 echo "openvpn3 HEAD verified $HEAD"
 
+# WallWeb patch (mbedTLS expected hostname): OpenVPN3 creates data-
+# channel SSL sessions without a hostname, and mbedTLS 3.6 refuses
+# client cert verification when mbedtls_ssl_set_hostname() was never
+# called ("Attempt to verify a certificate without an expected
+# hostname" — every VPN Gate server failed on the phone). The patch
+# passes the profile's verify-x509-name (name mode) to
+# mbedtls_ssl_set_hostname() and makes the missing-hostname error
+# fatal (CERT_VERIFY_FAIL) instead of a reconnect loop. Idempotent:
+# a checkout that already carries the patch is left as is.
+OVPN3_PATCH="$APP_DIR/native/openvpn-glue/openvpn3-mbedtls-hostname.patch"
+if git -C "$OVPN3" apply --reverse --check "$OVPN3_PATCH" 2>/dev/null; then
+  echo "openvpn3 hostname patch already applied"
+else
+  git -C "$OVPN3" apply "$OVPN3_PATCH"
+  echo "openvpn3 hostname patch applied"
+fi
+
 STRIP="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
 READELF="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
 

@@ -61,6 +61,11 @@ class AmneziaWgProcess(private val context: Context) {
     fun identityDir(): File =
         File(context.filesDir, "amneziawg").apply { mkdirs() }
 
+    /** Second WARP device identity (WARP-in-WARP inner
+     *  hop): its own directory, same never-wipe rule. */
+    fun identityDir2(): File =
+        File(context.filesDir, "amneziawg2").apply { mkdirs() }
+
     /**
      * Ensure a registered device exists, registering on first
      * use within [budgetMs]. Blocking — IO thread. Returns
@@ -71,10 +76,20 @@ class AmneziaWgProcess(private val context: Context) {
         // diagnostics each own an AmneziaWgProcess instance;
         // per-instance locking let both register at once
         // and mint two devices.
-        synchronized(DEVICE_LOCK) { ensureDeviceLocked(budgetMs) }
+        synchronized(DEVICE_LOCK) {
+            ensureDeviceLocked(identityDir(), budgetMs)
+        }
 
-    private fun ensureDeviceLocked(budgetMs: Long): WarpDevice? {
-        val dir = identityDir()
+    /** Second device for WARP-in-WARP (inner hop). */
+    fun ensureSecondDevice(budgetMs: Long): WarpDevice? =
+        synchronized(DEVICE_LOCK) {
+            ensureDeviceLocked(identityDir2(), budgetMs)
+        }
+
+    private fun ensureDeviceLocked(
+        dir: File,
+        budgetMs: Long,
+    ): WarpDevice? {
         val file = File(dir, "device.json")
         val pendingFile = File(dir, "device-pending.json")
         if (file.exists()) {
@@ -191,14 +206,37 @@ class AmneziaWgProcess(private val context: Context) {
      * Sampling spreads users over addresses/ports instead of
      * hammering the few public-generator defaults.
      */
-    fun endpointList(): List<String> {
+    fun endpointList(): List<String> =
+        endpointList(MAX_ENDPOINTS, null)
+
+    /**
+     * Bounded-scan endpoint list (2026-12-12): up to
+     * [MAX_SCAN_ENDPOINTS] candidates — per-network best
+     * first, then last proven, well-known, then sampled
+     * prefix/port pairs. The core handshake-ranks them
+     * (scan=1); data cost is one initiation each.
+     */
+    fun scanEndpointList(networkKey: String?): List<String> =
+        endpointList(
+            MAX_SCAN_ENDPOINTS,
+            networkKey?.let {
+                app.wallweb.vpn.Prefs.warpScanBest(it)
+            },
+        )
+
+    private fun endpointList(
+        max: Int,
+        preferred: String?,
+    ): List<String> {
         val out = LinkedHashSet<String>()
+        preferred?.takeIf { isEndpointShape(it) }
+            ?.let { out += it }
         lastGoodEndpoint()?.let { out += it }
         out += WELL_KNOWN
         val random = SecureRandom()
         val prefixes = PREFIXES.shuffled(random)
         var i = 0
-        while (out.size < MAX_ENDPOINTS && i < 64) {
+        while (out.size < max && i < 128) {
             val prefix = prefixes[i % prefixes.size]
             val host = 1 + random.nextInt(254)
             val port = PORTS[random.nextInt(PORTS.size)]
@@ -259,14 +297,161 @@ class AmneziaWgProcess(private val context: Context) {
     }
 
     /**
-     * Start the core for [device]. Returns false if the
-     * binary is missing or a predecessor still holds the
-     * SOCKS port. Does not wait for tunnel readiness — the
-     * core rotates endpoints and self-proves; the service's
+     * Start the core for [device] (AmneziaWG-over-WARP).
+     * With [scan], the bounded endpoint scan ranks up to
+     * 24 endpoints by handshake RTT first (per-network
+     * best from [networkKey] leads the list).
+     */
+    @Synchronized
+    fun start(
+        device: WarpDevice,
+        scan: Boolean = false,
+        networkKey: String? = null,
+    ): Boolean {
+        val endpoints = if (scan) {
+            scanEndpointList(networkKey)
+        } else {
+            endpointList()
+        }
+        return startCore(
+            label = if (scan) "warp-scan" else "amneziawg",
+        ) { jc, jmin, jmax, dns ->
+            buildString {
+                appendLine("# WallWeb AmneziaWG core config")
+                appendLine("private_key=${device.privateKeyB64}")
+                appendLine(
+                    "peer_public_key=${device.peerPublicKeyB64}",
+                )
+                appendLine("address_v4=${device.addressV4}")
+                if (device.addressV6.isNotBlank()) {
+                    appendLine("address_v6=${device.addressV6}")
+                }
+                endpoints.forEach { appendLine("endpoint=$it") }
+                appendLine("jc=$jc")
+                appendLine("jmin=$jmin")
+                appendLine("jmax=$jmax")
+                appendLine("mtu=1280")
+                appendLine("socks_port=${Config.AETHER_SOCKS_PORT}")
+                appendLine("dns=$dns")
+                if (scan) appendLine("scan=1")
+                appendLine("first_budget_ms=6000")
+                appendLine("budget_ms=4000")
+            }
+        }
+    }
+
+    /**
+     * Start plain WireGuard to a VPNBook server with the
+     * user's imported 7-day config. [endpointIps] are the
+     * resolved server IPs crossed with the UDP port ladder
+     * by the caller; proof mode "any" + expected country
+     * (exit must be the server's country, warp=off).
+     */
+    @Synchronized
+    fun startVpnBookWg(
+        config: app.wallweb.vpn.vpnbook.VpnBookWgConfig,
+        endpoints: List<String>,
+    ): Boolean = startCore(label = "vpnbook-wg") {
+            jc, jmin, jmax, dns ->
+        buildString {
+            appendLine("# WallWeb VPNBook WireGuard config")
+            appendLine("private_key=${config.privateKeyB64}")
+            appendLine("peer_public_key=${config.peerPublicKeyB64}")
+            config.presharedKeyB64?.let {
+                appendLine("preshared_key=$it")
+            }
+            appendLine("address_v4=${config.addressV4}")
+            if (config.addressV6.isNotBlank()) {
+                appendLine("address_v6=${config.addressV6}")
+            }
+            endpoints.forEach { appendLine("endpoint=$it") }
+            appendLine("jc=$jc")
+            appendLine("jmin=$jmin")
+            appendLine("jmax=$jmax")
+            appendLine("mtu=1280")
+            appendLine("socks_port=${Config.AETHER_SOCKS_PORT}")
+            appendLine("dns=$dns")
+            appendLine("prove_mode=any")
+            appendLine("expected_loc=${config.countryCode}")
+            appendLine("first_budget_ms=6000")
+            appendLine("budget_ms=4000")
+        }
+    }
+
+    /**
+     * Start WARP-in-WARP: [outer] device carries the
+     * [inner] device's UDP; SOCKS5 sits on the inner
+     * tunnel. Outer endpoints are scan-ranked; inner
+     * endpoints rotate. Exit country is proven by the
+     * caller — foreign is possible, never guaranteed.
+     */
+    @Synchronized
+    fun startWarpInWarp(
+        outer: WarpDevice,
+        inner: WarpDevice,
+        networkKey: String?,
+    ): Boolean {
+        val outerEndpoints = scanEndpointList(networkKey)
+        val innerEndpoints = endpointList()
+            .filter { it !in outerEndpoints }
+            .take(8)
+            .ifEmpty { endpointList().take(8) }
+        return startCore(label = "warp-in-warp") {
+                jc, jmin, jmax, dns ->
+            buildString {
+                appendLine("# WallWeb WARP-in-WARP core config")
+                appendLine("private_key=${outer.privateKeyB64}")
+                appendLine(
+                    "peer_public_key=${outer.peerPublicKeyB64}",
+                )
+                appendLine("address_v4=${outer.addressV4}")
+                if (outer.addressV6.isNotBlank()) {
+                    appendLine("address_v6=${outer.addressV6}")
+                }
+                outerEndpoints.forEach {
+                    appendLine("endpoint=$it")
+                }
+                appendLine("jc=$jc")
+                appendLine("jmin=$jmin")
+                appendLine("jmax=$jmax")
+                appendLine("mtu=1280")
+                appendLine("socks_port=${Config.AETHER_SOCKS_PORT}")
+                appendLine("dns=$dns")
+                appendLine("scan=1")
+                appendLine("first_budget_ms=8000")
+                appendLine("budget_ms=6000")
+                appendLine(
+                    "inner_private_key=${inner.privateKeyB64}",
+                )
+                appendLine(
+                    "inner_peer_public_key=" +
+                        inner.peerPublicKeyB64,
+                )
+                appendLine("inner_address_v4=${inner.addressV4}")
+                if (inner.addressV6.isNotBlank()) {
+                    appendLine(
+                        "inner_address_v6=${inner.addressV6}",
+                    )
+                }
+                innerEndpoints.forEach {
+                    appendLine("inner_endpoint=$it")
+                }
+            }
+        }
+    }
+
+    /**
+     * Shared core launcher. Returns false if the binary
+     * is missing or a predecessor still holds the SOCKS
+     * port. Does not wait for tunnel readiness — the core
+     * rotates endpoints and self-proves; the service's
      * HTTPS proof through SOCKS5 is the final gate.
      */
     @Synchronized
-    fun start(device: WarpDevice): Boolean {
+    private fun startCore(
+        label: String,
+        configText: (Int, Int, Int, String) -> String,
+    ): Boolean {
         stop()
         if (isRunning) {
             DiagLog.log(
@@ -302,37 +487,18 @@ class AmneziaWgProcess(private val context: Context) {
         }
         val (jc, jmin, jmax) = obfuscationParams()
         val dns = chosenDns()
-        val configText = buildString {
-            appendLine("# WallWeb AmneziaWG core config")
-            appendLine("private_key=${device.privateKeyB64}")
-            appendLine("peer_public_key=${device.peerPublicKeyB64}")
-            appendLine("address_v4=${device.addressV4}")
-            if (device.addressV6.isNotBlank()) {
-                appendLine("address_v6=${device.addressV6}")
-            }
-            endpointList().forEach { appendLine("endpoint=$it") }
-            appendLine("jc=$jc")
-            appendLine("jmin=$jmin")
-            appendLine("jmax=$jmax")
-            appendLine("mtu=1280")
-            appendLine("socks_port=${Config.AETHER_SOCKS_PORT}")
-            appendLine("dns=$dns")
-            // v0.7.16: phone log spent 9.2+6.2 s on dead
-            // endpoints before the proven one; shorter
-            // budgets + proven-first ordering below.
-            appendLine("first_budget_ms=6000")
-            appendLine("budget_ms=4000")
-        }
+        val text = configText(jc, jmin, jmax, dns)
         val dir = identityDir()
         val configFile = File(dir, "core.conf")
         try {
-            configFile.writeText(configText)
+            configFile.writeText(text)
         } catch (t: Throwable) {
             CrashLog.record("amneziawg config write", t)
             return false
         }
         CrashLog.note(
-            "starting AmneziaWG jc=$jc jmin=$jmin jmax=$jmax " +
+            "starting AmneziaWG mode=$label jc=$jc " +
+                "jmin=$jmin jmax=$jmax " +
                 "binary=${binary.length()}B",
         )
         return try {
@@ -466,6 +632,10 @@ class AmneziaWgProcess(private val context: Context) {
         private const val TAG = "AmneziaWgProcess"
         private const val MAX_LOG_LINES = 200
         private const val MAX_ENDPOINTS = 12
+
+        /** Bounded scan cap (matches the Go core cap):
+         *  24 handshake initiations, kilobytes of data. */
+        const val MAX_SCAN_ENDPOINTS = 24
 
         private val WELL_KNOWN = listOf(
             // 4500 first: the endpoint proven on the

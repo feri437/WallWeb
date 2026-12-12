@@ -538,6 +538,13 @@ class DnsOnlyForwarder(
             return
         }
         if (flags and 0x02 != 0 && flags and 0x10 == 0) {
+            // Prune idle flows (all-cores audit): flows
+            // only left on RST/answer, so 64 abandoned
+            // SYNs permanently RST-ed real TCP DNS.
+            val nowMs = System.currentTimeMillis()
+            tcpDnsFlows.entries.removeIf {
+                nowMs - it.value.lastMs > 60_000
+            }
             if (tcpDnsFlows.size >= 64) {
                 writeTun(buildTcpRst(srcIp, srcPort, dstIp, 53, seq + 1))
                 return

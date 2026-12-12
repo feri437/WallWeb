@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Protocols country row, selected: tonal fill + orange stroke.
+     Callers also bold the label and show a check, so selection is
+     never color alone. Ripple/focus match the card drawables. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true">
+        <ripple android:color="@color/ww_ripple">
+            <item>
+                <shape android:shape="rectangle">
+                    <corners android:radius="@dimen/ww_radius_row"/>
+                    <solid android:color="@color/ww_primary_container"/>
+                    <stroke android:width="3dp" android:color="@color/ww_orange"/>
+                </shape>
+            </item>
+        </ripple>
+    </item>
+    <item>
+        <ripple android:color="@color/ww_ripple">
+            <item>
+                <shape android:shape="rectangle">
+                    <corners android:radius="@dimen/ww_radius_row"/>
+                    <solid android:color="@color/ww_primary_container"/>
+                    <stroke android:width="@dimen/ww_stroke_selected" android:color="@color/ww_orange"/>
+                </shape>
+            </item>
+        </ripple>
+    </item>
+</selector>

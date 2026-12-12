@@ -5,6 +5,10 @@
         <item name="colorOnPrimary">@color/ww_on_orange</item>
         <item name="colorSecondary">@color/ww_orange</item>
         <item name="android:colorBackground">@color/ww_bg</item>
+        <!-- Window bg = root bg: no stock Material layer
+             painted under the full-screen root (overdraw)
+             and no colour flash before first frame. -->
+        <item name="android:windowBackground">@color/ww_bg</item>
         <item name="colorSurface">@color/ww_surface</item>
         <item name="colorSurfaceVariant">@color/ww_surface_variant</item>
         <item name="colorOnSurface">@color/ww_text</item>

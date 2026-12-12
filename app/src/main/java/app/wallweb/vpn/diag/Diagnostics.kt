@@ -182,7 +182,8 @@ object Diagnostics {
                 if (internet.first) DiagStep.Status.PASS else DiagStep.Status.FAIL,
                 detail = if (internet.first) {
                     app.getString(
-                        R.string.ping_ms, internet.second.toInt(),
+                        R.string.diag_https_single_ms,
+                        internet.second.toInt(),
                     )
                 }
                 else app.getString(R.string.diag_fix_internet),
@@ -401,10 +402,6 @@ object Diagnostics {
                             TunnelProber.probeOnce(
                                 timeoutMs = 12_000,
                                 port = probePort,
-                                // Xray local accept is not
-                                // tunnel latency (v0.7.17).
-                                httpsLatency = probePort ==
-                                    Config.XRAY_SOCKS_PORT,
                             )
                         }
                         var probe = probeTunnel()
@@ -425,14 +422,20 @@ object Diagnostics {
                             DiagStep(
                                 R.string.diag_tunnel,
                                 DiagStep.Status.PASS,
-                                detail = app.getString(
-                                    R.string.ping_ms,
-                                    probe.latencyMs.toInt(),
-                                ) + " • ${probe.exitCountry ?: "?"}",
+                                detail = (if (probe.pingMeasured) {
+                                    app.getString(
+                                        R.string.ping_real_ms,
+                                        probe.latencyMs.toInt(),
+                                    )
+                                } else {
+                                    "—"
+                                }) + " • ${probe.exitCountry ?: "?"}",
                                 techDetail = "args=$args " +
                                     "exit=${probe.exitCountry} " +
                                     "warp=${probe.warpOn} " +
-                                    "ping=${probe.latencyMs}ms",
+                                    "realPing=" +
+                                    "${probe.latencyMs.takeIf { probe.pingMeasured } ?: -1}ms " +
+                                    "samples=${probe.samples}",
                             )
                         } else {
                             DiagStep(
@@ -785,7 +788,7 @@ object Diagnostics {
                             app.getString(R.string.diag_tor_fail)
                         },
                         techDetail = "exit=${probe.exitCountry ?: "?"} " +
-                            "ping=${if (probe.success) probe.latencyMs else -1}ms " +
+                            "realPing=${if (probe.pingMeasured) probe.latencyMs else -1}ms " +
                             "exitChoice=${Prefs.torExitCountry ?: "auto"}",
                     )
                 )
@@ -1008,11 +1011,19 @@ object Diagnostics {
                         }
                         line = if (probe != null && probe.success) {
                             okCount++
-                            app.getString(
-                                R.string.diag_method_ok,
-                                label, probe.latencyMs,
-                                probe.exitCountry ?: "?",
-                            )
+                            if (probe.pingMeasured) {
+                                app.getString(
+                                    R.string.diag_method_ok,
+                                    label, probe.latencyMs,
+                                    probe.exitCountry ?: "?",
+                                )
+                            } else {
+                                app.getString(
+                                    R.string.diag_method_ok_no_ping,
+                                    label,
+                                    probe.exitCountry ?: "?",
+                                )
+                            }
                         } else {
                             app.getString(R.string.diag_method_fail, label)
                         }
@@ -1156,7 +1167,7 @@ object Diagnostics {
                     R.string.diag_configs,
                     when {
                         checkedLinks.any {
-                            it.realDelayMs != null
+                            it.freshRealDelayMs() != null
                         } &&
                             !configsIncomplete &&
                             !catalogStale ->
@@ -1382,17 +1393,21 @@ object Diagnostics {
                     "country=${country ?: "best"} " +
                         "candidates=${candidates.size} " +
                         "bestRealPing=" +
-                        "${candidates.firstOrNull()?.realDelayMs ?: "—"}",
+                        "${candidates.firstOrNull()?.freshRealDelayMs() ?: "—"}",
                 )
                 append(counters.logLine())
                 if (connectedHere) {
+                    // Same PingState as home; unmeasured/
+                    // stale is —, never a fake 0 ms.
                     append(
                         "\nexit=${VpnState.info.value.exitCountry} " +
-                            "ping=" + app.getString(
-                                R.string.ping_ms,
-                                (VpnState.info.value.pingMs ?: 0)
-                                    .toInt(),
-                            ),
+                            "realPing=" + (VpnState.info.value.pingMs
+                                ?.let { ms ->
+                                    app.getString(
+                                        R.string.ping_real_ms,
+                                        ms.toInt(),
+                                    )
+                                } ?: "—"),
                     )
                 }
             }
@@ -1686,7 +1701,7 @@ object Diagnostics {
                         detail = if (result.ok) {
                             app.getString(R.string.diag_forwarder_ok) +
                                 " • " + app.getString(
-                                    R.string.ping_ms,
+                                    R.string.diag_https_single_ms,
                                     result.latencyMs.toInt(),
                                 )
                         } else {

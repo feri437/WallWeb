@@ -330,8 +330,10 @@ class OpenVpnEngine(private val host: Host) {
                 "float",
                 // Replaced by our own insertion below (core
                 // audit P1): a feed profile must not weaken
-                // server-cert verification. verify-x509-name
-                // is KEPT when present (stronger, not weaker).
+                // server-cert verification. On the VPN Gate
+                // profile verify-x509-name is also replaced
+                // (see insertion below); a generic profile
+                // keeps its own (stronger, not weaker).
                 "remote-cert-tls", "ns-cert-type",
             )
             val strip = (stripDanger + if (genericProfile) {
@@ -349,6 +351,10 @@ class OpenVpnEngine(private val host: Host) {
                     "ping-restart", "keepalive", "tun-mtu", "mssfix",
                     "cipher", "data-ciphers", "auth", "comp-lzo",
                     "compress", "allow-compression",
+                    // Replaced by our own expected-name
+                    // insertion below: the feed must not point
+                    // cert verification at some other name.
+                    "verify-x509-name",
                 )
             }).toSet()
             // Directive ALLOWLIST (v0.7.23): the old
@@ -532,6 +538,26 @@ class OpenVpnEngine(private val host: Host) {
                     listOf(
                         "auth-user-pass",
                         "remote-cert-tls server",
+                        // Expected server name (v0.7.28 phone
+                        // log: every VPN Gate server failed
+                        // mbedTLS "Attempt to verify a
+                        // certificate without an expected
+                        // hostname"). Volunteers share one
+                        // Let's Encrypt cert: CN=opengw.net,
+                        // SAN *.opengw.net + opengw.net,
+                        // chaining to the ISRG root in the
+                        // profile <ca>. "name" mode checks the
+                        // CN in OpenVPN3's verify callback and,
+                        // via the native hostname patch
+                        // (native/openvpn-glue/
+                        // openvpn3-mbedtls-hostname.patch),
+                        // is also passed to
+                        // mbedtls_ssl_set_hostname() so mbedTLS
+                        // checks it against the SAN. Without
+                        // that patch mbedTLS 3.6 refuses client
+                        // verification outright — verification
+                        // is NOT disabled here.
+                        "verify-x509-name opengw.net name",
                         "cipher AES-128-CBC",
                         "auth SHA1",
                         "data-ciphers AES-128-CBC",
@@ -550,6 +576,9 @@ class OpenVpnEngine(private val host: Host) {
                     listOf(
                         "auth-user-pass",
                         "remote-cert-tls server",
+                        // Expected server name: see the
+                        // classic profile above.
+                        "verify-x509-name opengw.net name",
                         "cipher CHACHA20-POLY1305",
                         // No CBC in the AEAD profile (audit D-10): a CBC
                         // fallback without an auth digest decrypt-fails

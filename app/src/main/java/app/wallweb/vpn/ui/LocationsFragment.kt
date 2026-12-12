@@ -41,10 +41,15 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Free routes/locations only (flags + ping). No bundled configs, no
- * add/import UI anywhere — free services only, by design. VPN Gate
- * countries and Tor exit countries are real selections; Psiphon stays
+ * Protocols tab: free methods only, grouped cards (Recommended /
+ * Foreign exit / Light) matching the globe home/configs/settings
+ * design — hero header with the selected-method pill, icon tiles,
+ * status pills. No bundled configs, no add/import UI anywhere.
+ * Chain/config open the country picker sheet; VPN Gate / Tor /
+ * VPNBook expand their country card below the list. Psiphon stays
  * unavailable with an honest permission explanation (no fake route).
+ * New methods slot into the adapter row list in their group (see
+ * the slot comments there); country sections reuse [countryRow].
  */
 class LocationsFragment : Fragment() {
 
@@ -55,12 +60,19 @@ class LocationsFragment : Fragment() {
 
     /** Location changes only take effect on the next connect; say
      *  so instead of letting the tap look like a live switch. */
-    private fun appliesNextConnectSuffix(): String =
-        if (VpnState.state.value == ConnectionState.DISCONNECTED) {
-            ""
-        } else {
-            "\n" + getString(R.string.applies_next_connect)
+    private fun appliesNextConnectSuffix(): String {
+        // Row/dialog clicks can fire after detach (the
+        // sheet/dialog outlives the fragment): fragment
+        // string lookup then throws "not attached to a
+        // context". Resolve via nullable context only.
+        if (VpnState.state.value ==
+            ConnectionState.DISCONNECTED
+        ) {
+            return ""
         }
+        val ctx = context ?: return ""
+        return "\n" + ctx.getString(R.string.applies_next_connect)
+    }
 
     private fun hintAppliesNextConnect() {
         if (VpnState.state.value == ConnectionState.DISCONNECTED) return
@@ -77,10 +89,12 @@ class LocationsFragment : Fragment() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         val list = view.findViewById<RecyclerView>(R.id.locations_list)
-        list.layoutManager = LinearLayoutManager(requireContext())
+        list.layoutManager = LinearLayoutManager(view.context)
         list.adapter = LocationAdapter(
             statusFor = { candidateIds -> methodStatusText(candidateIds) },
             onSelect = { location ->
+                val changed =
+                    Prefs.selectedLocationId != location.id
                 Prefs.selectedLocationId = location.id
                 // Keep Configs-tab chain toggle synced (v0.6.4).
                 when (location.kind) {
@@ -96,13 +110,14 @@ class LocationsFragment : Fragment() {
                 // (v0.7.23 M10): selecting VPN Gate/Tor/
                 // VPNBook expanded below the fold.
                 val sectionId = when (location.id) {
-                    "vpngate" -> R.id.vpngate_title
-                    "tor" -> R.id.tor_title
-                    "vpnbook" -> R.id.vpnbook_title
+                    "vpngate" -> R.id.vpngate_section
+                    "tor" -> R.id.tor_section
+                    "vpnbook" -> R.id.vpnbook_section
                     else -> null
                 }
                 if (sectionId != null) {
                     view.post {
+                        if (!isAdded) return@post
                         val target =
                             view.findViewById<View>(sectionId)
                         val scroller = view as?
@@ -115,6 +130,31 @@ class LocationsFragment : Fragment() {
                     }
                 }
                 hintAppliesNextConnect()
+                // Plain methods (auto/warp/foreign/…): say
+                // where Connect lives, like the country
+                // toasts do. Chain/config open the picker
+                // and country methods expand below, so
+                // their own feedback follows.
+                if (changed &&
+                    VpnState.state.value ==
+                    ConnectionState.DISCONNECTED &&
+                    location.kind !in listOf(
+                        LocationKind.CHAIN, LocationKind.CONFIG,
+                        LocationKind.VPNGATE, LocationKind.TOR,
+                        LocationKind.VPNBOOK,
+                    )
+                ) {
+                    context?.let { ctx ->
+                        Toast.makeText(
+                            ctx,
+                            ctx.getString(
+                                R.string.country_picker_selected,
+                                ctx.getString(location.nameRes),
+                            ),
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
                 // Farham: tapping chain/config brings the
                 // countries to pick one.
                 if (location.kind == LocationKind.CHAIN ||
@@ -129,11 +169,15 @@ class LocationsFragment : Fragment() {
                 } else {
                     // Core missing on this ABI (non-arm64):
                     // honest explanation, same pattern.
-                    AlertDialog.Builder(requireContext())
-                        .setTitle(location.nameRes)
-                        .setMessage(R.string.error_core_missing)
-                        .setPositiveButton(android.R.string.ok, null)
-                        .show()
+                    context?.let { ctx ->
+                        AlertDialog.Builder(ctx)
+                            .setTitle(location.nameRes)
+                            .setMessage(R.string.error_core_missing)
+                            .setPositiveButton(
+                                android.R.string.ok, null,
+                            )
+                            .show()
+                    }
                 }
             },
             onToggleByeDpi = {
@@ -142,7 +186,8 @@ class LocationsFragment : Fragment() {
                 hintAppliesNextConnect()
             },
             onOpenDns = {
-                (activity as? MainActivity)?.openSettings()
+                (activity as? MainActivity)
+                    ?.openSettings(scrollToDns = true)
             },
         )
         setupVpnGate(view, list)
@@ -164,42 +209,167 @@ class LocationsFragment : Fragment() {
     }
 
 
-    /** Country/exit lists expand only when their card is selected. */
-    private fun updateSections(view: View) {
-        val vpnGateVisible = Prefs.selectedLocationId == "vpngate"
-        val torVisible = Prefs.selectedLocationId == "tor"
-        listOf(
-            R.id.vpngate_title, R.id.vpngate_subtitle,
-            R.id.vpngate_refresh, R.id.vpngate_list, R.id.vpngate_note,
-        ).forEach { id ->
-            view.findViewById<View>(id)?.visibility =
-                if (vpnGateVisible) View.VISIBLE else View.GONE
+    /** Hero pill: the currently selected method, by name. */
+    private fun refreshHero(view: View) {
+        val ctx = context ?: return
+        val pill = view.findViewById<TextView>(
+            R.id.protocols_selected,
+        ) ?: return
+        val selected = Locations.all.firstOrNull {
+            it.id == Prefs.selectedLocationId
+        } ?: Locations.all.first()
+        pill.text = ctx.getString(
+            R.string.protocols_selected,
+            ctx.getString(selected.nameRes),
+        )
+    }
+
+    private fun dp(ctx: android.content.Context, value: Int): Int =
+        (value * ctx.resources.displayMetrics.density).toInt()
+
+    /**
+     * One country row, shared by the VPN Gate / Tor / VPNBook
+     * cards and the chain/config picker sheet: flag tile (globe
+     * tile when [flag] is null = best/auto), title, optional meta
+     * line (server/config count, ping), check when selected.
+     * Whole row is the tap target; selection is bold + check +
+     * tonal fill, never color alone.
+     */
+    private fun countryRow(
+        ctx: android.content.Context,
+        flag: String?,
+        title: String,
+        meta: String?,
+        selected: Boolean,
+        onClick: () -> Unit,
+    ): View {
+        val row = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            minimumHeight = dp(ctx, 56)
+            setPadding(dp(ctx, 10), dp(ctx, 8), dp(ctx, 12), dp(ctx, 8))
+            setBackgroundResource(
+                if (selected) {
+                    R.drawable.bg_protocols_country_selected
+                } else {
+                    R.drawable.bg_protocols_country
+                },
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(ctx, 6) }
+            setOnClickListener { onClick() }
+            isSelected = selected
         }
+        if (flag != null) {
+            row.addView(TextView(ctx).apply {
+                text = flag
+                textSize = 20f
+                gravity = android.view.Gravity.CENTER
+                setBackgroundResource(R.drawable.bg_configs_flag)
+                layoutParams = LinearLayout.LayoutParams(
+                    dp(ctx, 40), dp(ctx, 40),
+                )
+            })
+        } else {
+            row.addView(android.widget.ImageView(ctx).apply {
+                setImageResource(R.drawable.ic_globe)
+                setBackgroundResource(R.drawable.bg_settings_icon_tile)
+                setPadding(dp(ctx, 9), dp(ctx, 9), dp(ctx, 9), dp(ctx, 9))
+                layoutParams = LinearLayout.LayoutParams(
+                    dp(ctx, 40), dp(ctx, 40),
+                )
+            })
+        }
+        val texts = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
+            ).apply { marginStart = dp(ctx, 10) }
+        }
+        val titleView = TextView(ctx).apply {
+            text = title
+            textSize = 15f
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            if (selected) setTypeface(typeface, Typeface.BOLD)
+            setTextColor(
+                ContextCompat.getColor(ctx, R.color.ww_text),
+            )
+        }
+        texts.addView(titleView)
+        val metaView = TextView(ctx).apply {
+            text = meta.orEmpty()
+            textSize = 12f
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            visibility = if (meta.isNullOrBlank()) {
+                View.GONE
+            } else {
+                View.VISIBLE
+            }
+            setTextColor(
+                ContextCompat.getColor(ctx, R.color.ww_text_dim),
+            )
+        }
+        texts.addView(metaView)
+        row.addView(texts)
+        val checkView = android.widget.ImageView(ctx).apply {
+            setImageResource(R.drawable.ic_check_circle)
+            visibility = if (selected) View.VISIBLE else View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                dp(ctx, 24), dp(ctx, 24),
+            ).apply { marginStart = dp(ctx, 8) }
+        }
+        row.addView(checkView)
+        // Refs for in-place updates (picker sheet stable rows).
+        row.tag = CountryRowRefs(titleView, metaView, checkView)
+        return row
+    }
+
+    private class CountryRowRefs(
+        val title: TextView,
+        val meta: TextView,
+        val check: View,
+    )
+
+    /** Country/exit cards expand only when their method is selected. */
+    private fun updateSections(view: View) {
+        refreshHero(view)
+        view.findViewById<View>(R.id.vpngate_section)?.visibility =
+            if (Prefs.selectedLocationId == "vpngate") {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
         // Status line (v0.7.23 M11): restore visibility
         // when the section returns and it has text —
         // hiding was one-way before.
         val gateStatus =
             view.findViewById<TextView>(R.id.vpngate_status)
         gateStatus?.visibility = if (
-            vpnGateVisible && !gateStatus.text.isNullOrBlank()
+            Prefs.selectedLocationId == "vpngate" &&
+            !gateStatus.text.isNullOrBlank()
         ) {
             View.VISIBLE
         } else {
             View.GONE
         }
-        listOf(R.id.tor_title, R.id.tor_subtitle, R.id.tor_exit_list)
-            .forEach { id ->
-                view.findViewById<View>(id)?.visibility =
-                    if (torVisible) View.VISIBLE else View.GONE
+        view.findViewById<View>(R.id.tor_section)?.visibility =
+            if (Prefs.selectedLocationId == "tor") {
+                View.VISIBLE
+            } else {
+                View.GONE
             }
-        val vpnBookVisible = Prefs.selectedLocationId == "vpnbook"
-        listOf(
-            R.id.vpnbook_title, R.id.vpnbook_subtitle,
-            R.id.vpnbook_list,
-        ).forEach { id ->
-            view.findViewById<View>(id)?.visibility =
-                if (vpnBookVisible) View.VISIBLE else View.GONE
-        }
+        view.findViewById<View>(R.id.vpnbook_section)?.visibility =
+            if (Prefs.selectedLocationId == "vpnbook") {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
     }
 
     /**
@@ -217,12 +387,40 @@ class LocationsFragment : Fragment() {
         val ctx = context ?: return
         val chain = kind == LocationKind.CHAIN
         val sheet = BottomSheetDialog(ctx)
-        val pad = (20 * resources.displayMetrics.density).toInt()
+        val pad = dp(ctx, 16)
         val content = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, pad)
+            setPadding(pad, dp(ctx, 10), pad, pad)
         }
-        content.addView(TextView(ctx).apply {
+        // Drag handle, same quiet pill language as the cards.
+        content.addView(View(ctx).apply {
+            setBackgroundResource(R.drawable.bg_configs_count_pill)
+            layoutParams = LinearLayout.LayoutParams(
+                dp(ctx, 44), dp(ctx, 5),
+            ).apply {
+                gravity = android.view.Gravity.CENTER_HORIZONTAL
+                bottomMargin = dp(ctx, 12)
+            }
+        })
+        val header = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        header.addView(android.widget.ImageView(ctx).apply {
+            setImageResource(
+                if (chain) {
+                    R.drawable.ic_proto_chain
+                } else {
+                    R.drawable.ic_proto_config
+                },
+            )
+            setBackgroundResource(R.drawable.bg_settings_icon_tile)
+            setPadding(dp(ctx, 9), dp(ctx, 9), dp(ctx, 9), dp(ctx, 9))
+            layoutParams = LinearLayout.LayoutParams(
+                dp(ctx, 40), dp(ctx, 40),
+            )
+        })
+        header.addView(TextView(ctx).apply {
             setText(
                 if (chain) {
                     R.string.country_picker_chain_title
@@ -230,23 +428,48 @@ class LocationsFragment : Fragment() {
                     R.string.country_picker_config_title
                 },
             )
-            textSize = 20f
+            textSize = 19f
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(
                 ContextCompat.getColor(ctx, R.color.ww_text),
             )
+            layoutParams = LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
+            ).apply { marginStart = dp(ctx, 12) }
         })
+        content.addView(header)
         val status = TextView(ctx).apply {
-            textSize = 13f
+            textSize = 12f
+            setBackgroundResource(R.drawable.bg_settings_inset)
+            setPadding(dp(ctx, 12), dp(ctx, 8), dp(ctx, 12), dp(ctx, 8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(ctx, 10) }
             setTextColor(
                 ContextCompat.getColor(ctx, R.color.ww_text_dim),
             )
         }
         content.addView(status)
         val search = android.widget.EditText(ctx).apply {
-            hint = getString(R.string.country_picker_search)
+            hint = ctx.getString(R.string.country_picker_search)
             isSingleLine = true
-            minHeight = (48 * resources.displayMetrics.density).toInt()
+            textSize = 14f
+            minHeight = dp(ctx, 48)
+            setBackgroundResource(R.drawable.bg_configs_search)
+            setPadding(dp(ctx, 14), 0, dp(ctx, 14), 0)
+            setTextColor(
+                ContextCompat.getColor(ctx, R.color.ww_text),
+            )
+            setHintTextColor(
+                ContextCompat.getColor(ctx, R.color.ww_text_dim),
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(ctx, 10) }
         }
         content.addView(search)
         val rowsContainer = LinearLayout(ctx).apply {
@@ -254,10 +477,14 @@ class LocationsFragment : Fragment() {
         }
         val scroll = android.widget.ScrollView(ctx).apply {
             addView(rowsContainer)
+            isVerticalScrollBarEnabled = false
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                (420 * resources.displayMetrics.density).toInt(),
-            )
+                minOf(
+                    dp(ctx, 420),
+                    (ctx.resources.displayMetrics.heightPixels * 0.45).toInt(),
+                ),
+            ).apply { topMargin = dp(ctx, 10) }
         }
         content.addView(scroll)
         val refresh = Button(
@@ -265,7 +492,12 @@ class LocationsFragment : Fragment() {
         ).apply {
             setText(R.string.country_picker_refresh)
             isAllCaps = false
-            minHeight = (48 * resources.displayMetrics.density).toInt()
+            textSize = 14f
+            minHeight = dp(ctx, 48)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(ctx, 10) }
             setOnClickListener {
                 ConfigCatalog.load(ctx, forceFetch = true)
             }
@@ -286,19 +518,27 @@ class LocationsFragment : Fragment() {
                 Prefs.configChainEnabled = false
                 Prefs.selectedLocationId = "config"
             }
-            locationsList.adapter?.notifyDataSetChanged()
-            updateSections(view)
+            // The sheet can outlive the fragment (nav /
+            // recreate while it shows): a row tap then
+            // crashed in fragment string lookup "not
+            // attached to a context". Persist the pick
+            // and toast via the captured ctx; only the
+            // fragment UI refresh needs attachment.
+            if (isAdded) {
+                locationsList.adapter?.notifyDataSetChanged()
+                updateSections(view)
+            }
             sheet.dismiss()
             val reconnect = VpnState.state.value !=
                 ConnectionState.DISCONNECTED
             Toast.makeText(
                 ctx,
                 if (reconnect) {
-                    getString(
+                    ctx.getString(
                         R.string.country_picker_reconnecting, label,
                     )
                 } else {
-                    getString(
+                    ctx.getString(
                         R.string.country_picker_selected, label,
                     )
                 },
@@ -325,7 +565,8 @@ class LocationsFragment : Fragment() {
         // Stable rows (v0.6.5): progressive publishes update
         // row text in place and append new countries; rows are
         // never rebuilt, so scroll position survives a load.
-        val rowViews = linkedMapOf<String, TextView>()
+        val rowViews = linkedMapOf<String, View>()
+        val rowLabels = linkedMapOf<String, String>()
         fun render() {
             if (!isAdded) return
             val groups = ConfigCatalog.countryGroups()
@@ -364,19 +605,19 @@ class LocationsFragment : Fragment() {
                 // running) must show empty/vanished below,
                 // not spin as "Fetching…" forever.
                 ConfigCatalog.loading || ConfigCatalog.pinging ->
-                    getString(
+                    ctx.getString(
                         R.string.country_picker_locating,
                         snap.counters.country.coerceAtMost(
                             snap.counters.alive,
                         ),
                         snap.counters.alive,
                     )
-                vanished -> getString(
+                vanished -> ctx.getString(
                     R.string.country_picker_vanished, selected,
                 )
                 groups.isEmpty() ->
-                    getString(R.string.country_picker_empty)
-                else -> getString(
+                    ctx.getString(R.string.country_picker_empty)
+                else -> ctx.getString(
                     R.string.configs_counts,
                     snap.counters.alive,
                     // Dead excludes unchecked/unsupported.
@@ -384,7 +625,7 @@ class LocationsFragment : Fragment() {
                     groups.size,
                 )
             }) + if (incomplete) {
-                "\n" + getString(R.string.country_picker_incomplete)
+                "\n" + ctx.getString(R.string.country_picker_incomplete)
             } else {
                 ""
             } + if (
@@ -397,7 +638,7 @@ class LocationsFragment : Fragment() {
                 !ConfigCatalog.pinging &&
                 snap.checked.isNotEmpty()
             ) {
-                "\n" + getString(R.string.country_picker_cached)
+                "\n" + ctx.getString(R.string.country_picker_cached)
             } else {
                 ""
             }
@@ -413,17 +654,24 @@ class LocationsFragment : Fragment() {
                     R.string.country_picker_refreshing
                 },
             )
-            fun row(label: String, code: String?) {
+            fun row(
+                flag: String?,
+                title: String,
+                meta: String?,
+                label: String,
+                code: String?,
+            ) {
                 val key = code ?: "__best__"
                 val isSelected = selected == code
-                val text = (if (isSelected) "✓ " else "") + label
+                rowLabels[key] = label
                 val existing = rowViews[key]
                 if (existing != null) {
-                    existing.text = text
-                    existing.tag = label
-                    // Bold follows selection on refresh too
-                    // (v0.6.6), not only at row creation.
-                    existing.setTypeface(
+                    // Update in place (v0.6.5/6): text, bold,
+                    // check and fill follow selection/counts
+                    // without rebuilding the row (scroll kept).
+                    val refs = existing.tag as? CountryRowRefs
+                    refs?.title?.text = title
+                    refs?.title?.setTypeface(
                         null,
                         if (isSelected) {
                             Typeface.BOLD
@@ -431,56 +679,41 @@ class LocationsFragment : Fragment() {
                             Typeface.NORMAL
                         },
                     )
-                    existing.setTextColor(
-                        ContextCompat.getColor(
-                            ctx,
-                            if (isSelected) {
-                                R.color.ww_orange
-                            } else {
-                                R.color.ww_text
-                            },
-                        ),
+                    refs?.meta?.text = meta.orEmpty()
+                    refs?.meta?.visibility =
+                        if (meta.isNullOrBlank()) {
+                            View.GONE
+                        } else {
+                            View.VISIBLE
+                        }
+                    refs?.check?.visibility =
+                        if (isSelected) View.VISIBLE else View.GONE
+                    existing.setBackgroundResource(
+                        if (isSelected) {
+                            R.drawable.bg_protocols_country_selected
+                        } else {
+                            R.drawable.bg_protocols_country
+                        },
                     )
                     return
                 }
-                val view = TextView(ctx).apply {
-                    this.text = text
-                    textSize = 15f
-                    minHeight =
-                        (52 * resources.displayMetrics.density).toInt()
-                    gravity = android.view.Gravity.CENTER_VERTICAL
-                    setTextColor(
-                        ContextCompat.getColor(
-                            ctx,
-                            if (isSelected) {
-                                R.color.ww_orange
-                            } else {
-                                R.color.ww_text
-                            },
-                        ),
-                    )
-                    if (isSelected) {
-                        setTypeface(typeface, Typeface.BOLD)
-                    }
-                    tag = label
-                    setOnClickListener {
-                        pick(code, tag as? String ?: label)
-                    }
+                val rowView = countryRow(
+                    ctx, flag, title, meta, isSelected,
+                ) {
+                    pick(code, rowLabels[key] ?: label)
                 }
-                rowViews[key] = view
-                rowsContainer.addView(view)
+                rowViews[key] = rowView
+                rowsContainer.addView(rowView)
             }
             val smartCc = try {
                 app.wallweb.vpn.Prefs.smartCountrySuggestion()
             } catch (_: Throwable) { null }
-            row(
-                getString(R.string.country_picker_best) +
-                    (smartCc?.let {
-                        " • " + VpnGateCountry.flagEmoji(it) +
-                            " " + it
-                    } ?: ""),
-                null,
-            )
+            val bestLabel = ctx.getString(
+                R.string.country_picker_best,
+            ) + (smartCc?.let {
+                " • " + VpnGateCountry.flagEmoji(it) + " " + it
+            } ?: "")
+            row(null, bestLabel, null, bestLabel, null)
             // Drop rows whose country vanished (only removals
             // touch the view tree; survivors keep scroll).
             val present = groups.mapNotNull { it.code }.toSet()
@@ -488,6 +721,7 @@ class LocationsFragment : Fragment() {
                 if (key != "__best__" && key !in present &&
                     !ConfigCatalog.loading
                 ) {
+                    rowLabels.remove(key)
                     rowViews.remove(key)?.let {
                         rowsContainer.removeView(it)
                     }
@@ -500,44 +734,60 @@ class LocationsFragment : Fragment() {
                 // (v0.7.17): provider names are long
                 // official forms that wrapped every row.
                 val locale = try {
-                    resources.configuration.locales[0]
+                    ctx.resources.configuration.locales[0]
                 } catch (_: Throwable) {
                     Locale.getDefault()
                 }
                 val name = app.wallweb.vpn.CountryNames
                     .shortName(code, locale)
                 val flag = VpnGateCountry.flagEmoji(code)
-                // Best ping only when actually measured
-                // (v0.7.17): "best real ping —" on every
-                // row was noise. Singular grammar too.
+                // Best FRESH real ping only, with its age;
+                // stale/untested rows carry no ping number.
+                val bestPingText = group.bestRealPingMs?.let { ms ->
+                    ctx.getString(R.string.ping_real_ms, ms.toInt()) +
+                        if (System.currentTimeMillis() -
+                            group.bestRealPingAtMs > 600_000
+                        ) {
+                            " • " + ageText(
+                                ctx, group.bestRealPingAtMs,
+                            )
+                        } else {
+                            ""
+                        }
+                }
                 val label = when {
-                    group.bestRealPingMs != null &&
-                        group.verifiedCount == 1 -> getString(
+                    bestPingText != null &&
+                        group.verifiedCount == 1 -> ctx.getString(
                         R.string.country_picker_row_one_ping,
-                        flag, name,
-                        getString(
-                            R.string.ping_ms,
-                            (group.bestRealPingMs ?: 0L).toInt(),
-                        ),
+                        flag, name, bestPingText,
                     )
-                    group.bestRealPingMs != null -> getString(
+                    bestPingText != null -> ctx.getString(
                         R.string.country_picker_row_ping,
                         flag, name, group.verifiedCount,
-                        getString(
-                            R.string.ping_ms,
-                            (group.bestRealPingMs ?: 0L).toInt(),
-                        ),
+                        bestPingText,
                     )
-                    group.verifiedCount == 1 -> getString(
+                    group.verifiedCount == 1 -> ctx.getString(
                         R.string.country_picker_row_one,
                         flag, name,
                     )
-                    else -> getString(
+                    else -> ctx.getString(
                         R.string.country_picker_row,
                         flag, name, group.verifiedCount,
                     )
                 }
-                row(label, code)
+                val meta = (if (group.verifiedCount == 1) {
+                    ctx.getString(R.string.protocols_configs_one)
+                } else {
+                    ctx.getString(
+                        R.string.protocols_configs_count,
+                        group.verifiedCount,
+                    )
+                }) + (bestPingText?.let {
+                    " • " + ctx.getString(
+                        R.string.protocols_best_ping, it,
+                    )
+                } ?: "")
+                row(flag, name, meta, label, code)
             }
             // Stable during load, re-sorted once complete
             // (v0.6.6): progressive appends keep scroll, the
@@ -578,7 +828,7 @@ class LocationsFragment : Fragment() {
                     val q = s?.toString()?.trim()
                         ?.lowercase().orEmpty()
                     for ((key, rowView) in rowViews) {
-                        val label = (rowView.tag as? String)
+                        val label = rowLabels[key]
                             ?.lowercase().orEmpty()
                         rowView.visibility = if (
                             q.isEmpty() || key == "__best__" ||
@@ -590,7 +840,7 @@ class LocationsFragment : Fragment() {
             },
         )
         val listener: () -> Unit = {
-            view.post { if (sheet.isShowing) render() }
+            view.post { if (isAdded && sheet.isShowing) render() }
         }
         ConfigCatalog.addListener(listener)
         sheet.setOnDismissListener {
@@ -612,62 +862,215 @@ class LocationsFragment : Fragment() {
         sheet.show()
     }
 
-    /** VPNBook country rows (US/CA/UK/DE/FR + best). */
+    /** VPNBook country rows (all 6: US/CA/UK/DE/FR/PL + best). */
     private fun setupVpnBook(view: View, locationsList: RecyclerView) {
         val container = view.findViewById<LinearLayout>(
             R.id.vpnbook_list,
         ) ?: return
-        val countries = listOf("US", "CA", "GB", "DE", "FR")
+        val countries =
+            app.wallweb.vpn.vpnbook.VpnBookFeed.COUNTRY_CODES
         fun render() {
+            // Re-entered from row clicks: no-op detached.
+            val ctx = context ?: return
             container.removeAllViews()
-            fun row(label: String, code: String?) {
+            fun row(flag: String?, label: String, code: String?) {
                 val selected = Prefs.vpnBookCountry == code &&
                     Prefs.selectedLocationId == "vpnbook"
-                container.addView(TextView(requireContext()).apply {
-                    text = (if (selected) "✓ " else "") + label
-                    textSize = 15f
-                    minHeight =
-                        (48 * resources.displayMetrics.density).toInt()
-                    gravity = android.view.Gravity.CENTER_VERTICAL
-                    setTextColor(
-                        ContextCompat.getColor(
-                            requireContext(),
-                            if (selected) {
-                                R.color.ww_orange
-                            } else {
-                                R.color.ww_text
-                            },
-                        ),
-                    )
-                    if (selected) {
-                        setTypeface(typeface, Typeface.BOLD)
-                    }
-                    setOnClickListener {
+                container.addView(
+                    countryRow(ctx, flag, label, null, selected) {
                         Prefs.vpnBookCountry = code
                         Prefs.selectedLocationId = "vpnbook"
                         locationsList.adapter?.notifyDataSetChanged()
+                        refreshHero(view)
                         render()
                         Toast.makeText(
-                            requireContext(),
-                            getString(
+                            ctx,
+                            ctx.getString(
                                 R.string.vpnbook_selected, label,
                             ) + appliesNextConnectSuffix(),
                             Toast.LENGTH_LONG,
                         ).show()
-                    }
-                })
-            }
-            row(getString(R.string.vpnbook_best_any), null)
-            for (code in countries) {
-                val name = app.wallweb.vpn.CountryNames
-                    .shortName(code, resources.configuration.locales[0])
-                row(
-                    "${VpnGateCountry.flagEmoji(code)} $name",
-                    code,
+                    },
                 )
             }
+            row(null, ctx.getString(R.string.vpnbook_best_any), null)
+            for (code in countries) {
+                val name = app.wallweb.vpn.CountryNames
+                    .shortName(code, ctx.resources.configuration.locales[0])
+                row(VpnGateCountry.flagEmoji(code), name, code)
+            }
+            // WireGuard import (2026-12-12): generation on
+            // vpnbook.com is check-gated, so the user makes
+            // the 7-day config in the browser once and
+            // pastes it here. Status rows show days left;
+            // long-press deletes. Outline/OpenVPN need no
+            // import (keys/password fetched at connect).
+            val wg = app.wallweb.vpn.vpnbook.VpnBookWireGuard
+            container.addView(TextView(ctx).apply {
+                setText(R.string.vpnbook_wg_title)
+                textSize = 15f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(
+                    ContextCompat.getColor(ctx, R.color.ww_text),
+                )
+                val pad = (16 *
+                    ctx.resources.displayMetrics.density).toInt()
+                setPadding(0, pad, 0, 0)
+            })
+            container.addView(TextView(ctx).apply {
+                setText(R.string.vpnbook_wg_desc)
+                textSize = 13f
+                setTextColor(
+                    ContextCompat.getColor(
+                        ctx, R.color.ww_text_dim,
+                    ),
+                )
+            })
+            for (config in wg.stored(ctx)) {
+                val name = app.wallweb.vpn.CountryNames
+                    .shortName(
+                        config.countryCode,
+                        ctx.resources.configuration.locales[0],
+                    )
+                val label = if (config.isExpired()) {
+                    ctx.getString(
+                        R.string.vpnbook_wg_status_expired,
+                        VpnGateCountry.flagEmoji(
+                            config.countryCode,
+                        ),
+                        name,
+                    )
+                } else {
+                    ctx.getString(
+                        R.string.vpnbook_wg_status,
+                        VpnGateCountry.flagEmoji(
+                            config.countryCode,
+                        ),
+                        name,
+                        config.daysLeft(),
+                    )
+                }
+                val statusRow = countryRow(
+                    ctx, null, label, config.hostName, false,
+                ) {
+                    Prefs.vpnBookCountry = config.countryCode
+                    Prefs.selectedLocationId = "vpnbook"
+                    locationsList.adapter
+                        ?.notifyDataSetChanged()
+                    render()
+                }
+                statusRow.setOnLongClickListener {
+                    AlertDialog.Builder(ctx)
+                        .setMessage(
+                            ctx.getString(
+                                R.string.vpnbook_wg_delete,
+                                name,
+                            ),
+                        )
+                        .setPositiveButton(
+                            android.R.string.ok,
+                        ) { _, _ ->
+                            wg.remove(ctx, config.hostName)
+                            render()
+                        }
+                        .setNegativeButton(
+                            android.R.string.cancel, null,
+                        )
+                        .show()
+                    true
+                }
+                container.addView(statusRow)
+            }
+            container.addView(
+                countryRow(
+                    ctx, null,
+                    ctx.getString(R.string.vpnbook_wg_import),
+                    null, false,
+                ) { showVpnBookWgImport { render() } },
+            )
+            container.addView(
+                countryRow(
+                    ctx, null,
+                    ctx.getString(
+                        R.string.vpnbook_wg_open_site,
+                    ),
+                    null, false,
+                ) {
+                    try {
+                        ctx.startActivity(
+                            Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse(wg.PAGE_URL),
+                            ),
+                        )
+                    } catch (_: Throwable) {
+                    }
+                },
+            )
         }
         render()
+    }
+
+    /** Paste-a-config dialog for VPNBook WireGuard. */
+    private fun showVpnBookWgImport(onDone: () -> Unit) {
+        val ctx = context ?: return
+        val input = android.widget.EditText(ctx).apply {
+            hint = ctx.getString(R.string.vpnbook_wg_import_hint)
+            minLines = 6
+            gravity = android.view.Gravity.TOP
+            // Prefill from clipboard when it already holds
+            // a WireGuard config (the common flow).
+            try {
+                val clipboard = ctx.getSystemService(
+                    android.content.ClipboardManager::class.java,
+                )
+                val clip = clipboard?.primaryClip
+                    ?.getItemAt(0)?.coerceToText(ctx)
+                    ?.toString()
+                if (clip != null &&
+                    clip.contains("[Interface]") &&
+                    clip.contains("vpnbook.com")
+                ) {
+                    setText(clip)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        AlertDialog.Builder(ctx)
+            .setTitle(R.string.vpnbook_wg_import)
+            .setView(input)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                val wg = app.wallweb.vpn.vpnbook.VpnBookWireGuard
+                val config = wg.import(
+                    ctx, input.text.toString(),
+                )
+                if (config == null) {
+                    Toast.makeText(
+                        ctx,
+                        R.string.vpnbook_wg_import_bad,
+                        Toast.LENGTH_LONG,
+                    ).show()
+                } else {
+                    Prefs.vpnBookCountry = config.countryCode
+                    Prefs.selectedLocationId = "vpnbook"
+                    val name = app.wallweb.vpn.CountryNames
+                        .shortName(
+                            config.countryCode,
+                            ctx.resources.configuration
+                                .locales[0],
+                        )
+                    Toast.makeText(
+                        ctx,
+                        ctx.getString(
+                            R.string.vpnbook_wg_import_ok, name,
+                        ),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    onDone()
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     /**
@@ -687,35 +1090,48 @@ class LocationsFragment : Fragment() {
         if (best != null) {
             val (id, status) = best
             val name = Candidates.byId(id)?.plainNameRes?.let {
-                getString(it)
-            } ?: getString(R.string.method_byedpi)
-            return name + ": " + getString(
-                R.string.method_status_success,
-                (status.lastPingMs ?: 0L).toInt(),
-                ageText(status.lastAtMs ?: 0L),
-                status.successes,
-            )
+                ctx.getString(it)
+            } ?: ctx.getString(R.string.method_byedpi)
+            return name + ": " + if (status.lastPingMs != null) {
+                ctx.getString(
+                    R.string.method_status_success,
+                    status.lastPingMs.toInt(),
+                    ageText(ctx, status.lastAtMs ?: 0L),
+                    status.successes,
+                )
+            } else {
+                // Success with unmeasured/legacy ping:
+                // never invent 0 ms.
+                ctx.getString(
+                    R.string.method_status_success_no_ping,
+                    ageText(ctx, status.lastAtMs ?: 0L),
+                    status.successes,
+                )
+            }
         }
         val failures = statuses.values.sumOf { it.failures }
         return if (failures > 0) {
-            getString(R.string.method_status_failures, failures)
+            ctx.getString(R.string.method_status_failures, failures)
         } else {
-            getString(R.string.method_status_not_tested)
+            ctx.getString(R.string.method_status_not_tested)
         }
     }
 
-    private fun ageText(atMs: Long): String {
+    private fun ageText(
+        ctx: android.content.Context,
+        atMs: Long,
+    ): String {
         val ageMs = (System.currentTimeMillis() - atMs).coerceAtLeast(0)
         val minutes = ageMs / 60_000
         return when {
-            minutes < 1 -> getString(R.string.method_status_age_now)
-            minutes < 60 -> getString(
+            minutes < 1 -> ctx.getString(R.string.method_status_age_now)
+            minutes < 60 -> ctx.getString(
                 R.string.method_status_age_minutes, minutes.toInt(),
             )
-            minutes < 60 * 24 -> getString(
+            minutes < 60 * 24 -> ctx.getString(
                 R.string.method_status_age_hours, (minutes / 60).toInt(),
             )
-            else -> getString(
+            else -> ctx.getString(
                 R.string.method_status_age_days,
                 (minutes / (60 * 24)).toInt(),
             )
@@ -729,7 +1145,8 @@ class LocationsFragment : Fragment() {
      * placeholder config, no fake route.
      */
     private fun showPsiphonDialog() {
-        AlertDialog.Builder(requireContext())
+        val ctx = context ?: return
+        AlertDialog.Builder(ctx)
             .setTitle(R.string.psiphon_title)
             .setMessage(R.string.psiphon_body)
             .setPositiveButton(R.string.psiphon_get_official) { _, _ ->
@@ -739,7 +1156,7 @@ class LocationsFragment : Fragment() {
                 )
                 for (url in urls) {
                     try {
-                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                         break
                     } catch (_: Throwable) {
                     }
@@ -751,45 +1168,36 @@ class LocationsFragment : Fragment() {
 
     /** Tor exit country: Auto + curated list; picking one selects Tor. */
     private fun setupTorExit(view: View, locationsList: RecyclerView) {
+        // Re-entered from row clicks: no-op detached.
+        val ctx = context ?: return
         val container = view.findViewById<LinearLayout>(R.id.tor_exit_list)
 
-        fun row(label: String, code: String?) {
+        fun row(flag: String?, label: String, code: String?) {
             val selected = Prefs.torExitCountry == code &&
                 Prefs.selectedLocationId == "tor"
-            val textView = TextView(requireContext()).apply {
-                text = (if (selected) "✓ " else "") + label
-                textSize = 15f
-                minHeight = (48 * resources.displayMetrics.density).toInt()
-                gravity = android.view.Gravity.CENTER_VERTICAL
-                setTextColor(
-                    ContextCompat.getColor(
-                        requireContext(),
-                        if (selected) R.color.ww_orange else R.color.ww_text
-                    )
-                )
-                if (selected) setTypeface(typeface, Typeface.BOLD)
-                setOnClickListener {
+            container.addView(
+                countryRow(ctx, flag, label, null, selected) {
                     Prefs.torExitCountry = code
                     Prefs.selectedLocationId = "tor"
                     locationsList.adapter?.notifyDataSetChanged()
+                    refreshHero(view)
                     setupTorExit(view, locationsList)
                     Toast.makeText(
-                        requireContext(),
-                        getString(R.string.tor_exit_selected, label) +
+                        ctx,
+                        ctx.getString(R.string.tor_exit_selected, label) +
                             appliesNextConnectSuffix(),
                         Toast.LENGTH_LONG,
                     ).show()
-                }
-            }
-            container.addView(textView)
+                },
+            )
         }
 
         container.removeAllViews()
-        row(getString(R.string.tor_exit_auto), null)
+        row(null, ctx.getString(R.string.tor_exit_auto), null)
         TorEngine.EXIT_COUNTRIES.forEach { code ->
             val name = app.wallweb.vpn.CountryNames
-                .shortName(code, resources.configuration.locales[0])
-            row("${VpnGateCountry.flagEmoji(code)} $name", code)
+                .shortName(code, ctx.resources.configuration.locales[0])
+            row(VpnGateCountry.flagEmoji(code), name, code)
         }
     }
 
@@ -804,90 +1212,92 @@ class LocationsFragment : Fragment() {
         val refresh = view.findViewById<Button>(R.id.vpngate_refresh)
 
         fun render(countries: List<VpnGateCountry>) {
+            // Async load / row clicks can land after
+            // detach: no-op, never crash on context.
+            val ctx = context ?: return
             container.removeAllViews()
             // Best server overall (no country pinned).
             val anySelected = Prefs.vpnGateCountry == null &&
                 Prefs.selectedLocationId == "vpngate"
-            container.addView(TextView(requireContext()).apply {
-                text = (if (anySelected) "✓ " else "") +
-                    getString(R.string.vpngate_best_any)
-                textSize = 15f
-                minHeight = (48 * resources.displayMetrics.density).toInt()
-                gravity = android.view.Gravity.CENTER_VERTICAL
-                setTextColor(
-                    ContextCompat.getColor(
-                        requireContext(),
-                        if (anySelected) R.color.ww_orange else R.color.ww_text
-                    )
-                )
-                if (anySelected) setTypeface(typeface, Typeface.BOLD)
-                setOnClickListener {
+            container.addView(
+                countryRow(
+                    ctx, null,
+                    ctx.getString(R.string.vpngate_best_any),
+                    null, anySelected,
+                ) {
                     Prefs.vpnGateCountry = null
                     Prefs.selectedLocationId = "vpngate"
                     locationsList.adapter?.notifyDataSetChanged()
+                    refreshHero(view)
                     render(countries)
                     Toast.makeText(
-                        requireContext(),
-                        getString(
+                        ctx,
+                        ctx.getString(
                             R.string.vpngate_selected,
-                            getString(R.string.vpngate_best_any),
+                            ctx.getString(R.string.vpngate_best_any),
                         ) + appliesNextConnectSuffix(),
                         Toast.LENGTH_LONG,
                     ).show()
-                }
-            })
+                },
+            )
             countries.take(30).forEach { country ->
                 val selected = Prefs.vpnGateCountry == country.countryShort &&
                     Prefs.selectedLocationId == "vpngate"
                 // Feed ping, labeled as list ping — it is not a
                 // measured ping from this phone (audit).
                 val ping = if (country.bestPingMs == Long.MAX_VALUE) "—"
-                else getString(
+                else ctx.getString(
                     R.string.vpngate_list_ping, country.bestPingMs.toInt(),
                 )
-                val row = TextView(requireContext()).apply {
-                    text = (if (selected) "✓ " else "") +
-                        "${country.flag} " + app.wallweb.vpn.CountryNames.shortName(country.countryShort, resources.configuration.locales[0]) + " • " +
-                        getString(R.string.vpngate_servers_count, country.servers.size) +
-                        " • $ping"
-                    textSize = 15f
-                    minHeight = (48 * resources.displayMetrics.density).toInt()
-                    gravity = android.view.Gravity.CENTER_VERTICAL
-                    setTextColor(
-                        ContextCompat.getColor(
-                            requireContext(),
-                            if (selected) R.color.ww_orange else R.color.ww_text
-                        )
-                    )
-                    if (selected) setTypeface(typeface, Typeface.BOLD)
-                    setOnClickListener {
+                val name = app.wallweb.vpn.CountryNames.shortName(
+                    country.countryShort,
+                    ctx.resources.configuration.locales[0],
+                )
+                container.addView(
+                    countryRow(
+                        ctx, country.flag, name,
+                        ctx.getString(
+                            R.string.vpngate_servers_count,
+                            country.servers.size,
+                        ) + " • $ping",
+                        selected,
+                    ) {
                         Prefs.vpnGateCountry = country.countryShort
                         Prefs.selectedLocationId = "vpngate"
                         locationsList.adapter?.notifyDataSetChanged()
+                        refreshHero(view)
                         render(countries)
                         Toast.makeText(
-                            requireContext(),
-                            getString(
+                            ctx,
+                            ctx.getString(
                                 R.string.vpngate_selected,
-                                "${country.flag} " + app.wallweb.vpn.CountryNames.shortName(country.countryShort, resources.configuration.locales[0]),
+                                "${country.flag} $name",
                             ) + appliesNextConnectSuffix(),
                             Toast.LENGTH_LONG,
                         ).show()
-                    }
-                }
-                container.addView(row)
+                    },
+                )
             }
         }
 
         fun load(fetchFresh: Boolean) {
-            val appContext = requireContext().applicationContext
+            val ctx = context ?: return
+            val appContext = ctx.applicationContext
+            // View may already be destroyed (back stack):
+            // viewLifecycleOwner throws then.
+            val owner = try {
+                viewLifecycleOwner
+            } catch (_: IllegalStateException) {
+                return
+            }
             refresh.isEnabled = false
-            viewLifecycleOwner.lifecycleScope.launch {
+            owner.lifecycleScope.launch {
               try {
                 // Cached list first: never stare at "Loading…" if we have one.
                 val cachedServers = withContext(Dispatchers.IO) {
                     runCatching { VpnGateFeed.cached(appContext) }.getOrDefault(emptyList())
                 }
+                if (!isAdded) return@launch
                 if (cachedServers.isNotEmpty()) {
                     render(VpnGateFeed.countries(cachedServers))
                     status.visibility = View.VISIBLE
@@ -923,14 +1333,14 @@ class LocationsFragment : Fragment() {
                         when {
                             freshResult?.salvagedPartial == true -> {
                                 status.visibility = View.VISIBLE
-                                status.text = getString(
+                                status.text = ctx.getString(
                                     R.string.vpngate_partial_list,
                                     fresh.size,
                                 )
                             }
                             freshResult?.fromCache == true -> {
                                 status.visibility = View.VISIBLE
-                                status.text = getString(
+                                status.text = ctx.getString(
                                     R.string.vpngate_cached_list,
                                     fresh.size,
                                 )
@@ -944,9 +1354,9 @@ class LocationsFragment : Fragment() {
                         status.visibility = View.VISIBLE
                         val ageH = VpnGateFeed.cacheAgeMs(appContext) / 3_600_000
                         status.text = if (ageH >= 1) {
-                            getString(R.string.vpngate_saved_list_age, ageH)
+                            ctx.getString(R.string.vpngate_saved_list_age, ageH)
                         } else {
-                            getString(R.string.vpngate_saved_list_failed)
+                            ctx.getString(R.string.vpngate_saved_list_failed)
                         }
                     }
                     else -> {
@@ -995,12 +1405,20 @@ class LocationsFragment : Fragment() {
         // Foreign exit / Light (IP unchanged). Psiphon sits
         // in Foreign exit (v0.7.9), disabled: it changes the
         // IP when available, so Light was the wrong group.
+        // Adding a method = one Row.Location line for its
+        // id in its group below (plus its Locations entry);
+        // the group count pill and card chrome follow. Slots
+        // for the methods in flight: WARP scan / in-WARP under
+        // Recommended after WARP; VPNBook WireGuard and
+        // Outline under Foreign exit near VPNBook; ByeDPI
+        // strategies extend the ByeDpi light card.
         private val rows: List<Row> = buildList {
             fun loc(id: String) =
                 Locations.all.first { it.id == id }
             add(Row.Header(R.string.loc_group_recommended))
             add(Row.Location(loc("auto")))
             add(Row.Location(loc("warp")))
+            // Slot: WARP scan / in-WARP cards go here.
             // v0.7.16 (Farham: chain card "not in the
             // options"): chain/config sat below the fold
             // in Foreign exit, pushed further down when
@@ -1015,15 +1433,19 @@ class LocationsFragment : Fragment() {
             add(Row.Location(loc("foreign")))
             add(Row.Location(loc("vpngate")))
             add(Row.Location(loc("vpnbook")))
+            add(Row.Location(loc("warp2")))
             add(Row.Location(loc("tor")))
             add(Row.Location(loc("psiphon")))
             add(Row.Header(R.string.loc_group_light))
+            // Slot: ByeDPI strategy picker hangs off this card.
             add(Row.ByeDpi)
             add(Row.DnsOnly)
         }
 
         class HeaderHolder(view: View) : RecyclerView.ViewHolder(view) {
             val title: TextView = view.findViewById(R.id.loc_header)
+            val count: TextView =
+                view.findViewById(R.id.loc_header_count)
         }
 
         class Holder(view: View) : RecyclerView.ViewHolder(view) {
@@ -1032,6 +1454,9 @@ class LocationsFragment : Fragment() {
             val desc: TextView = view.findViewById(R.id.loc_desc)
             val status: TextView = view.findViewById(R.id.loc_status)
             val check: android.widget.ImageView = view.findViewById(R.id.loc_check)
+            val chevron: android.widget.ImageView =
+                view.findViewById(R.id.loc_chevron)
+            val badge: TextView = view.findViewById(R.id.loc_badge)
         }
 
         override fun getItemViewType(position: Int): Int =
@@ -1062,8 +1487,15 @@ class LocationsFragment : Fragment() {
             position: Int,
         ) {
             when (val row = rows[position]) {
-                is Row.Header -> (holder as HeaderHolder).title
-                    .setText(row.titleRes)
+                is Row.Header -> {
+                    val header = holder as HeaderHolder
+                    header.title.setText(row.titleRes)
+                    // Methods in this group (until next header).
+                    header.count.text = rows
+                        .drop(position + 1)
+                        .takeWhile { it !is Row.Header }
+                        .size.toString()
+                }
                 is Row.Location -> bindLocation(holder as Holder, row.location)
                 Row.ByeDpi -> bindByeDpi(holder as Holder)
                 Row.DnsOnly -> bindDnsOnly(holder as Holder)
@@ -1123,8 +1555,38 @@ class LocationsFragment : Fragment() {
             } else {
                 holder.status.visibility = View.GONE
             }
+            // End state: check when selected; chevron when
+            // the tap opens countries; honest badge when
+            // unavailable (Psiphon awaiting permission).
+            val opensCountries = location.kind in listOf(
+                LocationKind.CHAIN, LocationKind.CONFIG,
+                LocationKind.VPNGATE, LocationKind.TOR,
+                LocationKind.VPNBOOK,
+            )
             holder.check.visibility =
                 if (selected && available) View.VISIBLE else View.GONE
+            holder.chevron.visibility = if (
+                available && opensCountries && !selected
+            ) {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
+            if (!available &&
+                location.kind == LocationKind.PSIPHON
+            ) {
+                holder.badge.setText(R.string.protocols_soon)
+                holder.badge.visibility = View.VISIBLE
+            } else {
+                holder.badge.visibility = View.GONE
+            }
+            holder.icon.setBackgroundResource(
+                if (available) {
+                    R.drawable.bg_settings_icon_tile
+                } else {
+                    R.drawable.bg_protocols_icon_tile_disabled
+                },
+            )
             // Token dim instead of whole-row alpha
             // (v0.7.23 M13 contrast).
             holder.itemView.alpha = 1f
@@ -1138,6 +1600,17 @@ class LocationsFragment : Fragment() {
                     },
                 ),
             )
+            holder.desc.setTextColor(
+                ContextCompat.getColor(
+                    holder.itemView.context,
+                    if (available) {
+                        R.color.ww_text_dim
+                    } else {
+                        R.color.ww_on_disabled
+                    },
+                ),
+            )
+            holder.itemView.isSelected = selected && available
             holder.itemView.setOnClickListener {
                 if (available) {
                     onSelect(location)
@@ -1148,7 +1621,10 @@ class LocationsFragment : Fragment() {
         }
 
         private fun bindByeDpi(holder: Holder) {
-            holder.icon.setImageResource(R.drawable.ic_waves)
+            holder.icon.setImageResource(R.drawable.ic_proto_byedpi)
+            holder.icon.setBackgroundResource(
+                R.drawable.bg_settings_icon_tile,
+            )
             val enabled = Prefs.byeDpiEnabled
             holder.itemView.setBackgroundResource(
                 if (enabled) R.drawable.bg_card_selected
@@ -1158,14 +1634,35 @@ class LocationsFragment : Fragment() {
             holder.desc.setText(R.string.settings_byedpi_desc)
             holder.status.text = statusFor(listOf("byedpi"))
             holder.status.visibility = View.VISIBLE
-            holder.check.visibility =
-                if (enabled) View.VISIBLE else View.GONE
+            holder.check.visibility = View.GONE
+            holder.chevron.visibility = View.GONE
+            holder.badge.setText(
+                if (enabled) {
+                    R.string.protocols_on
+                } else {
+                    R.string.protocols_off
+                },
+            )
+            holder.badge.visibility = View.VISIBLE
+            holder.name.setTextColor(
+                ContextCompat.getColor(
+                    holder.itemView.context, R.color.ww_text,
+                ),
+            )
+            holder.desc.setTextColor(
+                ContextCompat.getColor(
+                    holder.itemView.context, R.color.ww_text_dim,
+                ),
+            )
             holder.itemView.alpha = 1f
             holder.itemView.setOnClickListener { onToggleByeDpi() }
         }
 
         private fun bindDnsOnly(holder: Holder) {
-            holder.icon.setImageResource(R.drawable.ic_shield)
+            holder.icon.setImageResource(R.drawable.ic_proto_dns)
+            holder.icon.setBackgroundResource(
+                R.drawable.bg_settings_icon_tile,
+            )
             holder.itemView.setBackgroundResource(
                 R.drawable.bg_card_clickable
             )
@@ -1173,6 +1670,19 @@ class LocationsFragment : Fragment() {
             holder.desc.setText(R.string.dns_only_desc)
             holder.status.visibility = View.GONE
             holder.check.visibility = View.GONE
+            holder.badge.visibility = View.GONE
+            // Tap opens Settings (DNS choice lives there).
+            holder.chevron.visibility = View.VISIBLE
+            holder.name.setTextColor(
+                ContextCompat.getColor(
+                    holder.itemView.context, R.color.ww_text,
+                ),
+            )
+            holder.desc.setTextColor(
+                ContextCompat.getColor(
+                    holder.itemView.context, R.color.ww_text_dim,
+                ),
+            )
             holder.itemView.alpha = 1f
             holder.itemView.setOnClickListener { onOpenDns() }
         }

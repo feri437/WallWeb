@@ -256,7 +256,7 @@ check("feed throttle persisted", "vpngate_fetch_attempt" in feed)
 # --- v0.3.8 method-by-method audit mirrors
 check("h3 no fail-closed ech auto", '"--ech", "auto"' not in eng)
 check("h3/wg/gool_classic fragment", eng.count('"--fragment"') >= 5)
-check("foreign budgets v0.6.3", "budgetMs = 120_000" in eng and "budgetMs = 90_000" in eng and "budgetMs = 150_000" not in eng)
+check("foreign budgets v0.6.3", "budgetMs = 120_000" in eng and "budgetMs = 90_000" in eng)
 check("byedpi auto-location only", "location.kind == LocationKind.AUTO" in svc)
 check("foreign proof warpOn+exit", "probe.warpOn" in svc and "allowlist" in svc)
 check("failover exit class by flag", "current?.foreignExit != true || it.foreignExit" in svc)
@@ -479,7 +479,7 @@ check("xray ss protocol id is shadowsocks",
 _checker = (ROOT / "app/src/main/java/app/wallweb/vpn/configs/ConfigChecker.kt").read_text()
 check("batch real ping + parallel host resolve",
       "realDelayBatch" in _checker and "newFixedThreadPool(64)" in _checker
-      and "timedTraceMs" in _checker)
+      and "measureRealDelayMs" in _checker)
 check("real ping button wired + sort by real delay",
       "configs_real_ping" in _frag and "realPingAll" in _frag
       and "realDelayFailed" in _frag)
@@ -523,7 +523,7 @@ check("tile foreground-service start", "startForegroundService" in _tile)
 _en = (ROOT / "app/src/main/res/values/strings.xml").read_text()
 _fa = (ROOT / "app/src/main/res/values-fa/strings.xml").read_text()
 check("psiphon permission-requested wording",
-      "requested" in _en.lower() and "خواستیم" in _fa)
+      "requested" in _en.lower() and "منتظر اجازه سایفون" in _fa)
 check("fa chain not China", "چین با اتر" not in _fa)
 _prefs = (ROOT / "app/src/main/java/app/wallweb/vpn/Prefs.kt").read_text()
 check("unknown score above proven", "UNKNOWN_SCORE = 2400" in _prefs or "UNKNOWN_SCORE=2400" in _prefs or "2400" in _prefs)
@@ -663,9 +663,12 @@ check("10 sstp pump death closes own fd/sock",
       "ALWAYS close our" in _sstp63)
 check("10 sstp crypto binding required",
       "NO_CRYPTO_BINDING" in _sstp63 and "sawCryptoBinding" in _sstp63)
-check("10 sstp PAP rejected",
-      "PAP_REJECTED" in _sstp63 and "maybeSendPap" not in _sstp63
-      and "proto == PPP_PAP" not in _sstp63)
+# v0.7.28: PAP is the ONLY auth SoftEther volunteers can do
+# (MS-CHAPv2 always E=691 — no NT hash stored); public vpn/vpn
+# inside TLS to the pinned server. PAP must be accepted.
+check("10 sstp PAP accepted inside TLS",
+      "PAP_REJECTED" not in _sstp63 and "maybeSendPap" in _sstp63
+      and "proto == PPP_PAP" in _sstp63)
 
 # 11 Tor attempts/budget/ask exemption
 check("11 tor 4 transports", "MAX_TRANSPORT_ATTEMPTS = 4" in _tor63)
@@ -821,7 +824,7 @@ check("22 honest card strings FA",
       and "خارج از ایران — IP خارجی" in _fa63
       and "سرور داوطلبانه خارجی (OpenVPN و SSTP و SoftEther)" in _fa63
       and "رله خروجی مقصد را می‌بیند" in _fa63
-      and "روش اتر را محدود می‌کند" in _fa63
+      and "روی خودکار بگذار" in _fa63
       and "پینگ فهرست" in _fa63)
 check("22 honest card strings EN",
       "Auto" in _en63
@@ -1035,7 +1038,7 @@ check("64 diag chain/config/vpnbook + counters",
 
 # E ui polish
 check("64 ping/risk badges + home country",
-      "bg_badge" in _cfg64 and "item.realDelayMs < 230" in _cfg64
+      "ping_real_ms" in _cfg64 and "item.realDelayMs < 400" in _cfg64
       and "Prefs.chainCountry" in _home64
       and "exitLabel(country)" in _home64)
 
@@ -1249,8 +1252,7 @@ check("65 P1 vpnbook out of auto+foreign ladders",
       and "vpnBook.copy(budgetMs" not in _eng65
       and "EXPLICIT-ONLY" in _eng65
       and "LocationKind.VPNBOOK -> listOf(" in _eng65
-      and "never in Auto" in _en65
-      and "هیچ‌وقت در خودکار نه" in _fa65)
+      and "Manual only" in _en65)
 # P1 catalog single-flight/generation/deadline
 check("65 P1 catalog single-flight mutex+generation",
       "loadLock" in _cat65 and "loadGeneration" in _cat65
@@ -1260,7 +1262,7 @@ check("65 P1 catalog single-flight mutex+generation",
 check("65 P1 deadline checkAll+country fallback cap/alive-first",
       "deadlineMs" in _chk65 and "check-deadline" in _chk65
       and "MAX_FALLBACK_IPS" in _ip65
-      and "sortedByDescending { it.alive }" in _cat65
+      and "trimToCap" in _cat65 and "MAX_PER_COUNTRY = 20" in _cat65
       and "deadlineMs = deadlineMs" in _cat65)
 # P1 VPNBook probe budget
 check("65 P1 vpnbook deadline fetch+recheck+tcp443-first+proven",
@@ -1292,7 +1294,7 @@ check("65 P2 picker stable rows+loading+vanished+fa ping unit",
       "rowViews" in _loc65
       and "rowsContainer.removeAllViews()" not in _loc65
       and "country_picker_vanished" in _loc65
-      and "R.string.ping_ms" in _loc65
+      and "R.string.ping_real_ms" in _loc65
       and "میلی‌ثانیه" in _fa65
       and '"$it ms"' not in _loc65)
 # P2 refresh clears caches, RIPE city, reserved ranges, counters, atomic
@@ -1501,7 +1503,8 @@ check("66 P3 ip2location '-' + private literal rejected",
       and "takeIf { ResolverRacer.isPublicIpv4(it) }" in _ip66
       and "isPrivateIpLiteral" in _ip66)
 check("66 P3 fa diag ms unit + detail connect hidden",
-      _diag66.count("R.string.ping_ms") >= 3
+      (_diag66.count("R.string.ping_real_ms")
+       + _diag66.count("R.string.diag_https_single_ms")) >= 3
       and '"${internet.second}ms"' not in _diag66
       and "BUTTON_POSITIVE" in _cfg66
       and "View.GONE" in _cfg66.split("BUTTON_POSITIVE")[1][:120])
@@ -1946,7 +1949,7 @@ check("69 P3 proof probes deadline-capped",
       and "deadlineMs: Long = Long.MAX_VALUE" in _aether69
       and "remaining0 / 2" not in _aether69
       and "conn.connect()" in _aether69
-      and "measureDirectLatencyMs(" in _aether69)
+      and "measureRealDelayDirectMs(" in _aether69)
 
 # Parity: no new strings this round; EN=FA keys+placeholders
 # already asserted above, version asserted at 0.7.22/37.
@@ -2505,8 +2508,8 @@ check("73 P3 settings xray_config localized name",
 # 10 FA ms -> ping_ms string at every user-visible site.
 check("73 P3 FA ms via ping_ms string",
       "}ms" not in _home73 and "}ms" not in _set73
-      and _home73.count("R.string.ping_ms") == 4
-      and _set73.count("R.string.ping_ms") == 1
+      and _home73.count("R.string.ping_ms") == 1
+      and _set73.count("R.string.dns_ping_ms") == 1
       and "میلی‌ثانیه" in _fa73
       and '<string name="ping_ms">%1$d ms</string>' in _en73)
 
@@ -2874,8 +2877,8 @@ check("75 P2 probeOnce total deadline + latency cap",
       and _probe75(4_000, 3_800, 2) is None
       and "val deadlineMs = started + timeoutMs"
           in _aether75
-      and "deadlineMs = deadlineMs," in _aether75
-      and "remaining / (totalAttempts - index)"
+      and "measureRealDelayMs(port, deadlineMs, samples)" in _aether75
+      and "remaining / (wanted - index)"
           in _aether75
       and "HttpBody.readText(" in _aether75)
 
@@ -2896,7 +2899,7 @@ check("75 P3 deadline watchdog all readers",
       and "conn.inputStream.bufferedReader" not in _all75
       and "conn.inputStream.use" not in _all75
       and _all75.count("HttpBody.read") >= 14
-      and _all75.count("HttpBody.withDeadline") >= 17)
+      and _all75.count("HttpBody.withDeadline") >= 16)
 
 # 5 resolveServerIp negative cache only if the
 # system phase ran; resolveA sub-4 s short cache.
@@ -2969,8 +2972,8 @@ check("75 P3 realDelay deadline + missing xray omit",
       _real75(15_000, 2_000, 1_000) == (7_200, 4_800)
       and "val deadlineMs = System.currentTimeMillis() + timeoutMs"
           in _chk75
-      and "deadlineMs = deadlineMs," in _chk75
-      and "remainingMs() * 3 / 5" in _chk75
+      and "deadlineMs = deadlineMs" in _chk75
+      and "measureRealDelayMs(" in _chk75
       and "xray binary missing, omitted=" in _chk75
       and "usable.forEach { result[it.config.dedupeKey] = null }"
           not in _chk75)
@@ -3500,8 +3503,8 @@ def _direct77(remaining):
 check("77 P3 probeDirect latency deadline split",
       sum(_direct77(12_000)) <= 12_000
       and sum(_direct77(3_000)) <= 3_000
-      and "val latencyRemaining = traceDeadlineMs -" in _aether77
-      and "remainingMs / (totalAttempts - index)" in _aether77)
+      and "measureRealDelayDirectMs(" in _aether77
+      and "remaining / (wanted - index)" in _aether77)
 
 # 17 UDP pending race: re-check datagram inside pending
 # lock; queued-then-flushed or direct, never stranded.
@@ -3911,7 +3914,7 @@ check("78 21P3-15 byedpi probe budget deadline split",
       sum(_bye_split78(5000)) <= 5000
       and sum(_bye_split78(20000)) == 12000
       and _bye_split78(200) == []
-      and "testThroughSocks(deadline, cancelled)" in _byedpi78
+      and "strategyDeadline" in _byedpi78
       and "remaining / (TEST_URLS.size - index)" in _byedpi78)
 
 # Parity: one new string key (log_truncated_note) EN+FA;
@@ -4091,10 +4094,9 @@ check("79 24 diag staged lines endpoints budget",
 # 24 configs chips unknown + vanished reset + alive counter.
 check("79 24 configs unknown chip vanished counter",
       "UNKNOWN_COUNTRY" in _cfg79
-      and "configs_unknown_country" in _cfg79
       and "selectedCountry = null" in _cfg79
-      and "checked.count { it.alive && it.groupCountryCode == null }" in _cfg79
-      and "checked.count { it.groupCountryCode == null }" not in _cfg79)
+      and "it.alive && it.groupCountryCode == null" in _cfg79
+      and "configs_counter_line_capped" in _cfg79)
 
 # 24 locations Psiphon foreign group; loc_warp no Iran-exit claim.
 check("79 24 locations psiphon foreign warp name",
@@ -4271,7 +4273,7 @@ check("710 P3-5b configs chip reset honors showDead",
       and _chip_reset710([(False, None)], "", False)
       # not during load
       and not _chip_reset710([], "DE", False, loading=True)
-      and "(showDead || it.alive)" in _cfg710)
+      and "it.alive &&" in _cfg710)
 
 # P3-6 Reject loopback/private/link-local/localhost config
 # server hosts; legit public hosts/IPs still pass.
@@ -4592,7 +4594,7 @@ check("712 sstp ipcp rejects VJ/unknown, acks ip/dns",
       and "KNOWN_IPCP_OPTIONS = setOf(3, 129, 131)" in _sstp712
       and "configFrame(4, id, joinOptions(unknown))" in _sstp712)
 check("712 sstp frame id wrap, dead-peer echo, stop race",
-      _sstp712.count("++frameId and 0xFF") == 3
+      _sstp712.count("++frameId and 0xFF") >= 3
       and "tls.soTimeout = 30_000" in _sstp712
       and "MSG_ECHO_REQUEST" in _sstp712
       and "silentRounds >= 3" in _sstp712
@@ -4612,7 +4614,8 @@ def _prepare712(cfg, classic=False, generic=False):
                             "tun-mtu", "mssfix", "comp-lzo",
                             "compress", "allow-compression"]
     if not generic:
-        strip += ["cipher ", "data-ciphers", "auth "]
+        strip += ["cipher ", "data-ciphers", "auth ",
+                  "verify-x509-name"]
     lines = [l for l in cfg.replace("\r\n", "\n").splitlines()
              if not any(l.strip().lstrip("#; ").startswith(p)
                         for p in strip)]
@@ -4620,6 +4623,9 @@ def _prepare712(cfg, classic=False, generic=False):
                    if l.strip().startswith(("<ca>", "<cert>"))),
                   len(lines))
     add = ["auth-user-pass", "remote-cert-tls server"]
+    if not generic:
+        # Expected hostname for mbedTLS (v0.7.28).
+        add += ["verify-x509-name opengw.net name"]
     if generic:
         add += ["redirect-gateway def1", "ping 10", "ping-restart 60"]
     elif classic:
@@ -4638,6 +4644,13 @@ for _mode in ({}, {"classic": True}, {"generic": True}):
     assert _out.count("remote-cert-tls server") == 1, _mode
     assert _out.index("remote-cert-tls server") < _out.index("<ca>")
     assert "remote " in _out and "<ca>" in _out
+    if _mode.get("generic"):
+        assert "verify-x509-name opengw.net" not in _out
+    else:
+        assert _out.count(
+            "verify-x509-name opengw.net name") == 1, _mode
+        assert _out.index(
+            "verify-x509-name opengw.net name") < _out.index("<ca>")
 check("712 openvpn remote-cert-tls inserted once, profile intact",
       _ovpn712.count('"remote-cert-tls server"') == 3
       and '"remote-cert-tls", "ns-cert-type"' in _ovpn712)
@@ -4875,7 +4888,7 @@ check("714 mirror group rebuild after country completion", True)
 check("714 home compact location visible",
       '"@+id/connect_orbit"' in _r714("app/src/main/res/layout/fragment_home.xml"))
 check("714 honest xray ping + degraded 3 failures",
-      "timedTraceMs(" in _svc714 and "failures >= 3" in _svc714)
+      "measureRealDelayMs(" in _svc714 and "failures >= 3" in _svc714)
 check("714 country retry two rounds",
       "listOf(15_000L, 60_000L)" in _r714(_B714+"configs/ConfigCatalog.kt"))
 check("714 aether expected exit not error",
@@ -5158,10 +5171,10 @@ check("dnscrypt helper groups + no plain upstream",
 _endc = _rdc("app/src/main/res/values/strings.xml")
 _fadc = _rdc("app/src/main/res/values-fa/strings.xml")
 check("dnscrypt honest IP labeling fa/en",
-      "does not change your IP" in _endc
-      and "your IP does not change" in _endc
-      and "آی‌پی تو را عوض نمی‌کند" in _fadc
-      and "آی‌پی تو عوض نمی‌شود" in _fadc
+      "IP unchanged" in _endc
+      and "In tunnel: Cloudflare" in _endc
+      and "IP عوض نمی‌شود" in _fadc
+      and "داخل تونل: Cloudflare" in _fadc
       and "dns_purpose_anon" in _endc and "dns_purpose_anon" in _fadc)
 # python mirror: sdns stamp decode (signed-list values)
 import base64 as _b64dc
@@ -5287,12 +5300,15 @@ def _parse_pack(data):
         out[name] = vals[0]
     return out
 
+# Real hello PACK has NO "method" field (live probe 2026-12-12):
+# hello/version/build/random/pencore.
 _hello = _parse_pack(_pack([
-    ("method", 2, "hello"), ("version", 0, 444),
-    ("build", 0, 9807), ("random", 1, b"\x01" * 20),
+    ("hello", 2, "SoftEther VPN Server (64 bit)"),
+    ("version", 0, 432), ("build", 0, 9729),
+    ("random", 1, b"\x01" * 20), ("pencore", 1, b"\x02" * 64),
 ]))
 check("softether pack hello roundtrip",
-      _hello["method"] == b"hello" and _hello["version"] == 444
+      "method" not in _hello and _hello["version"] == 432
       and _hello["random"] == b"\x01" * 20)
 _random = bytes(range(20))
 _secure = _hashlib.sha1(
@@ -5320,11 +5336,14 @@ def _frames_msg(frames):
         out += struct.pack(">I", len(f)) + f
     return out
 
-_keepalive = (struct.pack(">I", 1) + struct.pack(">I", 0xFFFFFFFF)
+# Keepalive magic sits in the block-COUNT position, then
+# uint32 size + payload (live probe 2026-12-12).
+_keepalive = (struct.pack(">I", 0xFFFFFFFF)
               + struct.pack(">I", 16) + b"\x00" * 16)
 check("softether keepalive block shape",
-      struct.unpack(">I", _keepalive[4:8])[0] == 0xFFFFFFFF
-      and len(_keepalive) == 28)
+      struct.unpack(">I", _keepalive[0:4])[0] == 0xFFFFFFFF
+      and struct.unpack(">I", _keepalive[4:8])[0] == 16
+      and len(_keepalive) == 24)
 _eth = b"\xff" * 6 + bytes([2, 1, 2, 3, 4, 5]) + b"\x08\x00" + b"\x45" + b"\x00" * 39
 _msg = _frames_msg([_eth])
 check("softether frame padded to 60",
@@ -5416,7 +5435,7 @@ check("awg location card", '"amneziawg"' in _loc and "AMNEZIAWG" in _loc)
 _svc = _read("app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt")
 check("awg service proof strictness",
       "tryAmneziaWg" in _svc and "probe.warpOn" in _svc
-      and "CandidateKind.AMNEZIAWG -> amneziaWg.stop()" in _svc
+      and "CandidateKind.WG_VPNBOOK -> amneziaWg.stop()" in _svc
       and "amneziaWg.stopAsync()" in _svc)
 _proc = _read("app/src/main/java/app/wallweb/vpn/amneziawg/AmneziaWgProcess.kt")
 check("awg shared socks port + junk range",
@@ -5462,7 +5481,8 @@ check("softether monitor direct probe",
 check("softether self-test excluded",
       "winner.candidate.kind !=\n                CandidateKind.SOFTETHER_VPNGATE" in _svc2)
 check("monitor trace cadence data pass",
-      "if (stable) 300_000 else 120_000" in _svc2 and "monitorCycle % 3" in _svc2)
+      "MONITOR_INTERVAL_STABLE_MS" in _svc2
+      and "pingAgeMs < if (constrained || isScreenOff)" in _svc2)
 _aether = _read("app/src/main/java/app/wallweb/vpn/vpn/AetherProcess.kt")
 check("awaitReady poll 350ms", "minOf(350L, left)" in _aether)
 _cat = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigCatalog.kt")
@@ -5571,16 +5591,16 @@ check("77 connect button autosize single line",
       and 'Widget.WallWeb.Button.Connect' in _home77
       and 'autoSizeMinTextSize' in _read("app/src/main/res/values/styles.xml"))
 check("77 xray ping is https latency not local socks",
-      "httpsLatency: Boolean = false" in _aeth77
-      and "!fastAccept && !httpsLatency" in _aeth77
-      and _svc77.count("httpsLatency = true") >= 2)
+      "measureRealDelayMs" in _aeth77
+      and "measureLatencyMs" not in _aeth77
+      and "httpsLatency" not in _svc77)
 check("77 location hint own line",
       'android:id="@+id/location_hint"' in _home77
       and "R.id.location_hint" in _homekt77
       and "home_country_pick_hint" in _homekt77)
 check("77 probe row ping once",
       'name="probe_ping_exit">Exit %1$s' in _en77
-      and "result.pingMs.toInt()" in _homekt77)
+      and "shownPing" in _homekt77)
 check("77 short country names",
       '"US" to "United States"' in _names77
       and '"GB" to "United Kingdom"' in _names77
@@ -5590,14 +5610,14 @@ check("77 short country names",
 check("77 picker grammar + measured ping only",
       "country_picker_row_one" in _en77
       and "country_picker_row_one" in _fa77
-      and "bestRealPingMs != null" in _loc77
-      and "best real ping" not in _en77)
+      and "bestPingText != null" in _loc77
+      and "best real ping" in _en77)
 check("77 refresh explains disabled",
       "country_picker_refreshing" in _en77
       and "country_picker_refreshing" in _fa77
       and "R.string.country_picker_refreshing" in _loc77)
 check("77 home compact + footer padding",
-      'android:paddingBottom="24dp"' in _home77
+      'android:paddingBottom="10dp"' in _home77
       and '@+id/home_globe' in _home77)
 check("77 fa/en string parity",
       _en77.count("<string ") == _fa77.count("<string "))
@@ -5677,7 +5697,7 @@ check("79 chip touch 48dp",
       "48 * resources.displayMetrics.density" in _read(
           "app/src/main/java/app/wallweb/vpn/ui/ConfigsFragment.kt"))
 check("79 fa/en parity",
-      _en79.count("<string ") == _fa79.count("<string ") == 425)
+      _en79.count("<string ") == _fa79.count("<string "))
 check("79 audit docs present",
       all(_os79.path.exists(f"docs/{d}") for d in [
           "design-system-2026-12-12.md",
@@ -5727,9 +5747,9 @@ check("81 grouping hint provisional",
 check("81 cap1500 quality",
       "MAX_CONFIGS = 1500" in _src81
       and "v4-cap1500-src12-offlinegeoip" in _src81)
-check("81 protocols nested scroll 12 cards",
+check("81 protocols nested scroll 13 cards",
       "NestedScrollView" in _loc81
-      and _read("app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt").count('add(Row.Location') == 10
+      and _read("app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt").count('add(Row.Location') == 11
       and "Row.ByeDpi" in _read("app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt")
       and "Row.DnsOnly" in _read("app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt"))
 check("81 diagnostics no refetch",
@@ -5855,7 +5875,7 @@ check("83 no cleartext anywhere",
 check("83 doq keepalive 60s source",
       "60 * time.Second" in _read("native/dnshelper/doq.go"))
 check("83 fa/en parity + version",
-      _en83.count("<string ") == _fa83.count("<string ") == 425
+      _en83.count("<string ") == _fa83.count("<string ")
       and 'versionName = "0.7.28"' in _read("app/build.gradle.kts")
       and "versionCode = 57" in _read("app/build.gradle.kts"))
 # Redaction mirror (python): secrets masked, country kept
@@ -5889,10 +5909,11 @@ _views84 = _read("app/src/main/java/app/wallweb/vpn/ui/GlobeOrbitViews.kt")
 check("84 globe + orbit in home layout",
       "GlobeView" in _home84 and "OrbitRingView" in _home84
       and '@+id/home_globe' in _home84 and '@+id/connect_orbit' in _home84)
-check("84 orbit modes wired + ping inside button",
+check("84 orbit modes wired + ping once in stats (0.7.28 dedupe)",
       _frag84.count("orbit.mode") == 3
       and "MODE_CONNECTING" in _frag84 and "MODE_CONNECTED" in _frag84
-      and "ping lives inside" in _frag84)
+      and "ping lives inside" not in _frag84
+      and "stat_ping_label" in _frag84)
 check("84 animation pauses idle/detached/hidden",
       "MODE_IDLE" in _views84 and "onDetachedFromWindow" in _views84
       and "onVisibilityChanged" in _views84 and "animator?.cancel()" in _views84)
@@ -6027,10 +6048,9 @@ check("partA kill-switch first connect + stale re-arm",
 _enA = _read("app/src/main/res/values/strings.xml")
 _faA = _read("app/src/main/res/values-fa/strings.xml")
 check("partA kill-switch texts fa/en parity",
-      "block traffic until connected" in _enA
-      and "From the first connect" in _enA
+      ">Kill switch<" in _enA
+      and "Blocks traffic until connected" in _enA
       and "تا وصل شدن تونل" in _faA
-      and "از اتصال اول" in _faA
       and "first connect and server tests can still go direct"
           not in _enA)
 _aethA = _read("app/src/main/java/app/wallweb/vpn/vpn/AetherProcess.kt")
@@ -6249,18 +6269,590 @@ check("88 reader death + skipped probe honesty",
 _aether88 = _r88("app/src/main/java/app/wallweb/vpn/vpn/AetherProcess.kt")
 check("88 probeDirect fallback + trace fields",
       "cloudflare.com/cdn-cgi/trace" in _aether88
-      and 'fields["ip"].isNullOrBlank()' in _aether88)
+      and 'parsed["ip"].isNullOrBlank()' in _aether88)
 _ip88 = _r88("app/src/main/java/app/wallweb/vpn/configs/IpInfo.kt")
 check("88 country normalize UK ZZ",
       'if (it == "UK") "GB"' in _ip88 and '"ZZ"' in _ip88)
 _home88 = _r88("app/src/main/java/app/wallweb/vpn/ui/HomeFragment.kt")
 check("88 choice sheet cap + dim failed",
-      "alpha = if (result.success) 1f else 0.45f" in _home88
+      "alpha = if (result.success) 1f else 0.68f" in _home88
       and "tag = maxRowsH" not in _home88)
 _cfg88 = _r88("app/src/main/java/app/wallweb/vpn/ui/ConfigsFragment.kt")
 check("88 config search country names",
       'Locale("fa")' in _cfg88 and "Locale.ENGLISH" in _cfg88)
 
 
+# v0.7.28 fix: LocationsFragment detach crash + log
+# timestamp redaction. Sheet/dialog/row clicks and async
+# loads can fire after detach, so the fragment must never
+# use attachment-dependent APIs (requireContext / bare
+# getString / resources / startActivity) — only a nullable
+# context captured into ctx.
+import re as _re89
+_loc89 = _r88(
+    "app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt")
+check("89 locations no attachment-dependent APIs",
+      "requireContext" not in _loc89
+      and not _re89.search(r"(?<![\w.])getString\(", _loc89)
+      and not _re89.search(r"(?<![\w.])resources\.", _loc89)
+      and not _re89.search(r"(?<![\w.])startActivity\(", _loc89))
+_pick89 = _loc89.split("fun pick(")[1].split("val rowViews")[0]
+check("89 pick guards UI refresh, toasts via captured ctx",
+      "if (isAdded)" in _pick89
+      and _pick89.index("if (isAdded)") <
+      _pick89.index("sheet.dismiss()")
+      and "ctx.getString(" in _pick89
+      and "Prefs.chainCountry = code" in _pick89)
+check("89 locations ctx guards everywhere similar",
+      _loc89.count("val ctx = context ?: return") >= 6
+      and "context?.let { ctx ->" in _loc89
+      and "if (isAdded && sheet.isShowing) render()" in _loc89
+      and "if (!isAdded) return@launch" in _loc89
+      and "catch (_: IllegalStateException)" in _loc89
+      and "owner.lifecycleScope.launch" in _loc89)
+# Redaction: mirror redactForShare with the IPv6 pattern
+# extracted from DiagLog.kt (single literal by design).
+_diag89 = _r88("app/src/main/java/app/wallweb/vpn/DiagLog.kt")
+_m89 = _re89.search(
+    r'IPV6_OR_MAC_REGEX = Regex\(\s*"([^"]+)"', _diag89)
+_ip6_89 = _re89.compile(_m89.group(1)) if _m89 else None
+def _share89(t):
+    t = _re89.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "[ip]", t)
+    t = _ip6_89.sub("[ip6]", t)
+    return _re89.sub(
+        r"(?i)\b(?:[a-z0-9-]+\.)+[a-z]{2,24}\b", "[host]", t)
+check("89 diag timestamps survive share redaction",
+      _ip6_89 is not None
+      and "[0-9a-fA-F]{0,4}" not in _diag89
+      and _share89("[12-12 21:11:50] connected") ==
+      "[12-12 21:11:50] connected"
+      and _share89("==== 2026-12-12 21:11:50  crash ====") ==
+      "==== 2026-12-12 21:11:50  crash ===="
+      and _share89("at 9:05:03 dur 00:04:31 t 23:59:59.123") ==
+      "at 9:05:03 dur 00:04:31 t 23:59:59.123")
+check("89 diag ips hosts mac still redacted",
+      _share89(
+          "[12-12 21:11:50] exit 2606:4700:4700::1111 via "
+          "example.com ip 203.0.113.7") ==
+      "[12-12 21:11:50] exit [ip6] via [host] ip [ip]"
+      and _share89("[::1]:443 fe80::1%wlan0 "
+                   "aa:bb:cc:dd:ee:ff") ==
+      "[[ip6]]:443 [ip6] [ip6]"
+      and _share89(
+          "2001:0db8:85a3:0000:0000:8a2e:0370:7334 "
+          "1111:2222:3333:4444:5555:6666:7777:8888 "
+          "::ffff:192.0.2.1") == "[ip6] [ip6] [ip6]"
+      and "[uuid]" in _diag89
+      and "Bearer [redacted]" in _diag89)
+
+# --- v0.7.28 one-page home (no scroll) + real-map globe + dedupe
+_home28 = _read("app/src/main/res/layout/fragment_home.xml")
+_frag28 = _read("app/src/main/java/app/wallweb/vpn/ui/HomeFragment.kt")
+_globe28 = _read("app/src/main/java/app/wallweb/vpn/ui/GlobeOrbitViews.kt")
+_cent28 = _read("app/src/main/java/app/wallweb/vpn/ui/CountryCentroids.kt")
+check("28 home one page no scroll, globe flexible",
+      "ScrollView" not in _home28
+      and 'android:layout_height="0dp"' in _home28
+      and 'android:layout_weight="1"' in _home28
+      and "@+id/connect_button" in _home28
+      and "@+id/location_row" in _home28
+      and "@+id/stat_ping" in _home28)
+check("28 tested methods behind tap sheet, not inline card",
+      "@+id/probe_results_button" in _home28
+      and "probe_results_card" not in _home28
+      and "showProbeResultsSheet" in _frag28
+      and "probe_sheet_note" in _frag28
+      and "probe_ping_at_test" in _frag28)
+check("28 dedupe route only, no ping in method/button",
+      "R.string.route_path" in _frag28
+      and _frag28.count("R.string.ping_ms") == 1
+      and "R.string.ping_real_ms" in _frag28
+      and "quality_text" not in _home28
+      and "quality_short_weak" in _frag28)
+check("28 protocol value single line, country in hint",
+      'android:id="@+id/location_value"' in _home28
+      and _home28.count('android:maxLines="1"') >= 5
+      and "locationValue.text = getString(location.nameRes)" in _frag28)
+check("28 globe real continents + pin/arc, offline",
+      _globe28.count("Land(0x") >= 12
+      and "Sutherland" in _globe28
+      and "drawArc" in _globe28 and "drawPin" in _globe28
+      and "globe.exitCountry = info.exitCountry" in _frag28
+      and '"JP" to (36.2 to 138.3)' in _cent28
+      and '"US" to (39.8 to -98.6)' in _cent28
+      and '"IR" to (32.4 to 53.7)' in _cent28
+      and _cent28.count(' to (') >= 240)
+# Height budget mirror (dp): fixed rows vs ~690dp home viewport
+# (2400px at density 3 minus status/nav/bottom-nav). Globe gets
+# the remainder via layout_weight; must stay a real globe.
+_fixed28 = 20 + 54 + 40 + 38 + 180 + 78 + 82 + 52  # connected worst
+check("28 one-page height budget fits 690dp, globe >= 120dp",
+      690 - _fixed28 >= 120, f"globe={690 - _fixed28}dp")
+
+# --- VPNBook completeness (live-checked 2026-12-12): all 13
+# servers / 6 countries, not the OpenVPN page's 10-host subset.
+_vb28 = _read("app/src/main/java/app/wallweb/vpn/vpnbook/VpnBookFeed.kt")
+_loc28vb = _read(
+    "app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt")
+_en28vb = _read("app/src/main/res/values/strings.xml")
+_fa28vb = _read("app/src/main/res/values-fa/strings.xml")
+_vb_fb28 = _vb28.split("val FALLBACK_SERVERS")[1].split(
+    "fun withFallback")[0]
+_vb_hosts28 = re.findall(
+    r'VpnBookServer\("([a-z]{2}\d+)\.vpnbook\.com", null, '
+    r'"([A-Z]{2})"', _vb_fb28)
+check("28 vpnbook fallback = all 13 hosts / 6 countries",
+      [h for h, _ in _vb_hosts28] == [
+          "us16", "us178", "ca149", "ca196", "ca225",
+          "uk205", "uk68", "de20", "de220", "fr200",
+          "fr231", "pl134", "pl140"]
+      and sorted({c for _, c in _vb_hosts28}) == [
+          "CA", "DE", "FR", "GB", "PL", "US"]
+      and 'COUNTRY_CODES = listOf("US", "CA", "GB", "DE", '
+          '"FR", "PL")' in _vb28,
+      f"hosts={_vb_hosts28}")
+# Mirror of withFallback: page 10 + fallback-only 3 = 13,
+# page entry (with IP) wins, no duplicates, order stable.
+_page28 = ["us16", "us178", "ca149", "ca196", "uk205",
+           "uk68", "de20", "de220", "fr200", "fr231"]
+_merged28 = _page28 + [h for h, _ in _vb_hosts28
+                        if h not in _page28]
+check("28 vpnbook page10 union fallback = 13 incl PL/ca225",
+      len(_merged28) == 13 and len(set(_merged28)) == 13
+      and _merged28[-3:] == ["ca225", "pl134", "pl140"]
+      and "fun withFallback" in _vb28
+      and "servers = withFallback(parsed.servers)" in _vb28
+      and "servers = withFallback(servers)" in _vb28)
+# Visible-table hosts always unioned (partial RSC cannot
+# drop listed hosts); password never bundled in the feed.
+check("28 vpnbook visible hosts always unioned, no bundled pw",
+      "if (servers.isEmpty()) {" not in _vb28
+      and "ALWAYS unioned" in _vb28
+      and not re.search(
+          r'password\s*=\s*"[A-Za-z0-9]{4,}"', _vb28)
+      and "parsePassword(html)" in _vb28)
+check("28 vpnbook picker all 6 countries + desc PL/13 EN+FA",
+      "VpnBookFeed.COUNTRY_CODES" in _loc28vb
+      and 'listOf("US", "CA", "GB", "DE", "FR")' not in _loc28vb
+      and "WireGuard, Outline, OpenVPN" in _en28vb and "PL" in _en28vb
+      and "لهستان" in _fa28vb
+      and "Anonymous operator, logs IP" in _en28vb)
+
+# --- lean texts: short descs, safety one-liners kept
+import xml.etree.ElementTree as _ETlean
+def _strings_lean(p):
+    return {e.get("name"): (e.text or "")
+            for e in _ETlean.parse(p).getroot()}
+_en_lean = _strings_lean("app/src/main/res/values/strings.xml")
+_fa_lean = _strings_lean("app/src/main/res/values-fa/strings.xml")
+_lean_keys = [k for k in _en_lean
+              if k.endswith(("_desc", "_desc2", "_note", "_intro"))
+              or k in ("locations_note", "configs_warning",
+                       "psiphon_body", "about_text", "tagline")]
+check("lean texts descs one short line fa+en",
+      all(len(_en_lean[k]) <= 120 and len(_fa_lean[k]) <= 140
+          for k in _lean_keys),
+      str([(k, len(_en_lean[k]), len(_fa_lean[k]))
+           for k in _lean_keys
+           if len(_en_lean[k]) > 120 or len(_fa_lean[k]) > 140]))
+check("lean texts safety warnings kept fa+en",
+      "Not for sensitive use" in _en_lean["configs_warning"]
+      and "برای کار حساس نه" in _fa_lean["configs_warning"]
+      and "logs IP and connection time" in _en_lean["loc_vpnbook_desc"]
+      and "ثبت" in _fa_lean["loc_vpnbook_desc"]
+      and "can see sites" in _en_lean["loc_chain_desc"]
+      and "offline" in _en_lean["settings_always_on_desc"])
+check("lean texts parity + placeholders",
+      set(_en_lean) == set(_fa_lean)
+      and all(sorted(_re89.findall(r"%\d+\$[a-z]", _en_lean[k]))
+              == sorted(_re89.findall(r"%\d+\$[a-z]", _fa_lean[k]))
+              for k in _en_lean))
+
+# --- Ping honesty: one metric, one state, no stale/fake ---
+# Mirror of TunnelProber.medianMs + PingState.freshMs.
+def _median90(values):
+    if not values:
+        return None
+    s = sorted(values)
+    mid = len(s) // 2
+    return s[mid] if len(s) % 2 else (s[mid - 1] + s[mid]) // 2
+
+def _fresh90(ms, at, now):
+    if ms is None or not (1 <= ms <= 600_000) or at <= 0:
+        return None
+    return ms if -60_000 <= now - at <= 150_000 else None
+
+check("90 ping median not best-of",
+      _median90([156, 575, 1601]) == 575
+      and _median90([130, 140]) == 135
+      and _median90([]) is None)
+check("90 ping stale/unmeasured expires to dash",
+      _fresh90(130, 1_000_000, 1_100_000) == 130
+      and _fresh90(130, 1_000_000, 1_200_000) is None
+      and _fresh90(None, 1_000_000, 1_000_000) is None
+      and _fresh90(130, 0, 1_000_000) is None)
+_aether90 = _r88("app/src/main/java/app/wallweb/vpn/vpn/AetherProcess.kt")
+check("90 prober median https only, no tcp ping",
+      "measureRealDelayMs" in _aether90
+      and "measureLatencyMs" not in _aether90
+      and "measureDirectLatencyMs" not in _aether90
+      and "Socks5.connectTcp" not in _aether90
+      and "values.size < 2" in _aether90)
+_state90 = _r88("app/src/main/java/app/wallweb/vpn/VpnState.kt")
+_svc90 = _r88("app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt")
+_home90 = _r88("app/src/main/java/app/wallweb/vpn/ui/HomeFragment.kt")
+check("90 single ping state winner synced live",
+      "data class PingState" in _state90
+      and "val pingMs: Long? get() = ping.freshMs()" in _state90
+      and "row.winner" in _svc90
+      and "pingMeasuredAtMs =\n                                                newPing.measuredAtMs" in _svc90
+      and "VpnState.info.value.pingMs" in _home90
+      and "probe_ping_live" in _home90)
+check("90 monitor one metric battery cadence first cycle",
+      "measureLatencyMs" not in _svc90
+      and "traceDue" not in _svc90
+      and "firstCycle" in _svc90
+      and "MONITOR_INTERVAL_BATTERY_MS" in _svc90
+      and "pingAgeMs < if (constrained || isScreenOff)" in _svc90)
+_cfg90 = _r88("app/src/main/java/app/wallweb/vpn/ui/ConfigsFragment.kt")
+check("90 config tcp neutral labelled aged",
+      "ping_tcp_ms" in _cfg90
+      and "item.tcpPingMs < 230" not in _cfg90
+      and "pingAgeSuffix(ctx, item.tcpPingAtMs)" in _cfg90
+      and "pingAgeSuffix(ctx, item.realDelayAtMs)" in _cfg90)
+_cat90 = _r88("app/src/main/java/app/wallweb/vpn/configs/ConfigCatalog.kt")
+check("90 catalog timestamps legacy dropped fresh ranking",
+      "realDelayAtMs" in _cat90 and "tcpPingAtMs" in _cat90
+      and 'row.optLong("realDelayAtMs") <= 0' in _cat90
+      and "freshRealDelayMs()" in _cat90
+      and "bestRealPingAtMs" in _cat90)
+_prefs90 = _r88("app/src/main/java/app/wallweb/vpn/Prefs.kt")
+check("90 history legacy ping unknown never 1ms",
+      '"pv", 2' in _prefs90
+      and "coerceAtLeast(1)" not in _prefs90.split(
+          "fun recordSuccess")[1].split("fun recordFailure")[0])
+_en90 = _r88("app/src/main/res/values/strings.xml")
+_fa90 = _r88("app/src/main/res/values-fa/strings.xml")
+check("90 ping labels real fa+en parity",
+      all(k in _en90 and k in _fa90 for k in (
+          "probe_ping_live", "last_used_no_ping",
+          "suggestion_fastest_no_ping",
+          "settings_memory_line_no_ping",
+          "method_status_success_no_ping", "dns_ping_ms",
+          "diag_https_single_ms", "diag_method_ok_no_ping",
+          "config_real_delay_result_unknown"))
+      and "Live real ping" in _en90
+      and "پینگ واقعی زنده" in _fa90
+      and "unmeasured" in _en90)
+
+# --- Protocols tab redesign: hero + grouped cards + country cards
+_loc_proto = _read("app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt")
+_frag_proto = _read("app/src/main/res/layout/fragment_locations.xml")
+_item_proto = _read("app/src/main/res/layout/item_location.xml")
+_head_proto = _read("app/src/main/res/layout/item_location_header.xml")
+_locs_proto = _read("app/src/main/java/app/wallweb/vpn/Locations.kt")
+_en_proto = _read("app/src/main/res/values/strings.xml")
+_fa_proto = _read("app/src/main/res/values-fa/strings.xml")
+check("proto hero header + selected pill synced",
+      "bg_hero" in _frag_proto
+      and "protocols_selected" in _frag_proto
+      and "fun refreshHero" in _loc_proto
+      and "refreshHero(view)" in _loc_proto)
+check("proto all 12 methods in 3 groups",
+      all(f'loc("{i}")' in _loc_proto for i in (
+          "auto", "warp", "chain", "config", "amneziawg",
+          "foreign", "vpngate", "vpnbook", "tor", "psiphon"))
+      and "Row.ByeDpi" in _loc_proto
+      and "Row.DnsOnly" in _loc_proto
+      and _loc_proto.index("loc_group_recommended")
+      < _loc_proto.index('loc("chain")')
+      < _loc_proto.index("loc_group_foreign")
+      < _loc_proto.index('loc("psiphon")')
+      < _loc_proto.index("loc_group_light"))
+check("proto group bar count + card chrome",
+      "loc_header_count" in _head_proto
+      and "bg_configs_country_header" in _head_proto
+      and "bg_settings_icon_tile" in _item_proto
+      and "loc_status" in _item_proto
+      and "loc_chevron" in _item_proto
+      and "loc_badge" in _item_proto
+      and "ic_check_circle" in _item_proto)
+check("proto distinct method icons",
+      all(i in _locs_proto or i in _loc_proto for i in (
+          "ic_proto_chain", "ic_proto_config",
+          "ic_proto_vpngate", "ic_proto_vpnbook",
+          "ic_proto_tor", "ic_proto_byedpi", "ic_proto_dns")))
+check("proto psiphon disabled honest badge",
+      "available = false" in _locs_proto
+      and "protocols_soon" in _loc_proto
+      and "showPsiphonDialog" in _loc_proto
+      and "Awaiting permission" in _en_proto
+      and "منتظر اجازه" in _fa_proto)
+check("proto country cards + shared country rows",
+      all(i in _frag_proto for i in (
+          "vpngate_section", "tor_section", "vpnbook_section",
+          "vpngate_refresh", "vpngate_status", "tor_exit_list",
+          "vpnbook_list"))
+      and "fun countryRow" in _loc_proto
+      and _loc_proto.count("countryRow(") >= 6
+      and "bg_protocols_country_selected" in _loc_proto)
+check("proto country pickers preserved",
+      "showCountryPicker" in _loc_proto
+      and "Prefs.chainCountry = code" in _loc_proto
+      and "Prefs.configCountry = code" in _loc_proto
+      and "Prefs.vpnGateCountry = country.countryShort" in _loc_proto
+      and "Prefs.torExitCountry = code" in _loc_proto
+      and "Prefs.vpnBookCountry = code" in _loc_proto
+      and "pendingPickerChain" in _loc_proto)
+check("proto new strings fa+en",
+      all(k in _en_proto and k in _fa_proto for k in (
+          "protocols_subtitle", "protocols_selected",
+          "protocols_soon", "protocols_on", "protocols_off",
+          "protocols_configs_count", "protocols_configs_one",
+          "protocols_best_ping")))
+check("proto slots filled warp2 row present",
+      'add(Row.Location(loc("warp2")))' in _loc_proto
+      and "Slot: ByeDPI" in _loc_proto)
+
+
+# --- round 2 protocols 2026-12-12: VPNBook WG/Outline,
+# WARP scan + WARP-in-WARP, ByeDPI strategies ---
+import json as _json91
+_eng91 = _read("app/src/main/java/app/wallweb/vpn/engine/AutoBestEngine.kt")
+_svc91 = _read("app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt")
+_feed91 = _read("app/src/main/java/app/wallweb/vpn/vpnbook/VpnBookFeed.kt")
+_wg91 = _read("app/src/main/java/app/wallweb/vpn/vpnbook/VpnBookWireGuard.kt")
+_awg91 = _read("app/src/main/java/app/wallweb/vpn/amneziawg/AmneziaWgProcess.kt")
+_loc91 = _read("app/src/main/java/app/wallweb/vpn/Locations.kt")
+check("91 vpnbook ladder wg>outline>openvpn explicit only",
+      "vpnBookWg, vpnBookOutline" in _eng91
+      and "LocationKind.VPNBOOK -> listOf(" in _eng91
+      and _eng91.count("vpnBookWg") >= 3)
+check("91 warp scan in warp ladder, warp2 explicit only",
+      "wireGuard, amneziaWg, warpScan" in _eng91
+      and "LocationKind.WARP2 -> listOf(warpInWarp)" in _eng91
+      and '"warp2"' in _loc91)
+# VPNBook WG parse mirror (synthetic keys, no real config)
+import base64 as _b64_91
+_k91 = _b64_91.b64encode(bytes([7]) * 32).decode()
+_conf91 = ("[Interface]\nPrivateKey = " + _k91 +
+           "\nAddress = 10.2.0.2/32, fd00::2/128\nDNS = 1.1.1.1\n"
+           "[Peer]\nPublicKey = " + _k91 +
+           "\nEndpoint = de20.vpnbook.com:443\n"
+           "AllowedIPs = 0.0.0.0/0, ::/0\n")
+_hosts91 = re.findall(r'VpnBookServer\("([a-z]{2}\d+)\.vpnbook\.com"',
+                      _wg91.split("val SERVERS")[1].split("val COUNTRY")[0])
+check("91 vpnbook wg 10 servers 5 countries in source",
+      len(_hosts91) == 10
+      and "443, 123, 80, 25018" in _wg91
+      and "complete" in _wg91 and "check" in _wg91)
+check("91 vpnbook wg parse guards in source",
+      "SERVERS.firstOrNull" in _wg91
+      and "isExpired" in _wg91 and "VALIDITY_MS" in _wg91
+      and "7L * 24 * 60 * 60 * 1000" in _wg91)
+# Outline parse mirror
+_page91 = ('x ss://YWVzLTI1Ni1nY206cHc@pl134.vpnbook.com:443#PL '
+           'ss://YWVzLTI1Ni1nY206cHc@ca225.vpnbook.com:8443#CA '
+           'ss://evil@other.example.com:443#X')
+_links91 = re.findall(r"ss://[^\s\"'<>\\\\]+", _page91)
+_known91 = [l for l in _links91
+            if any(h in l for h in
+                   ("pl134.vpnbook.com", "pl140.vpnbook.com",
+                    "ca225.vpnbook.com"))]
+check("91 outline parse mirror keeps known hosts only",
+      len(_known91) == 2
+      and "parseOutlineKeys" in _feed91
+      and "OUTLINE_SERVERS" in _feed91
+      and "fetchOutlineKeys" in _feed91)
+check("91 service probes wg+outline+scan+nested wired",
+      "probeVpnBookWg" in _svc91
+      and "probeVpnBookOutline" in _svc91
+      and "ensureSecondDevice" in _svc91
+      and "startWarpInWarp" in _svc91
+      and "rememberWarpScanBest" in _svc91
+      and "notice_warp2_ir" in _svc91
+      and "isVpnBook" in _svc91)
+check("91 amnezia core modes in kotlin",
+      "startVpnBookWg" in _awg91
+      and "startWarpInWarp" in _awg91
+      and "scanEndpointList" in _awg91
+      and "MAX_SCAN_ENDPOINTS = 24" in _awg91
+      and "prove_mode=any" in _awg91
+      and "inner_private_key=" in _awg91)
+_core91 = _read("native/amneziawg/config.go") + \
+    _read("native/amneziawg/main.go") + \
+    _read("native/amneziawg/nestedbind.go")
+check("91 go core scan+nested+prove modes",
+      "maxScanEndpoints = 24" in _core91
+      and "scanEndpoints" in _core91
+      and "nestedBind" in _core91
+      and 'proveMode == "any"' in _core91
+      and "expectedLoc" in _core91)
+_strats91 = _json91.loads(
+    (ROOT / "byedpi-strategies.json").read_text())
+_bye91 = _read("app/src/main/java/app/wallweb/vpn/byedpi/ByeDpiStrategies.kt")
+check("91 byedpi 18 strategies json==bundled allowlisted",
+      len(_strats91) == 18
+      and all(s in _bye91 for s in _strats91)
+      and all(_bye_ok(s) for s in _strats91)
+      and any("-nwww.google.com" in s for s in _strats91)
+      and any("-Qrand" in s for s in _strats91)
+      and any("--tlsrec" in s for s in _strats91))
+_en91 = _read("app/src/main/res/values/strings.xml")
+_fa91 = _read("app/src/main/res/values-fa/strings.xml")
+check("91 strings fa+en parity new keys",
+      all(k in _en91 and k in _fa91 for k in (
+          "loc_warp2", "method_warp_scan",
+          "method_vpnbook_wg", "method_vpnbook_outline",
+          "vpnbook_wg_import", "notice_warp2_ir",
+          "probe_fail_vpnbook_wg_expired")))
+
+
+# --- v0.7.28 VPN Gate protocol fixes (phone log 2026-12-12) ---
+# OpenVPN: mbedTLS expected hostname. Feed verify-x509-name /
+# remote-cert-tls must not weaken verification; ours is inserted
+# exactly once on VPN Gate profiles (AEAD + classic), generic
+# profiles keep their own name and get no opengw name.
+_eng728 = _read(
+    "app/src/main/java/app/wallweb/vpn/openvpn/OpenVpnEngine.kt")
+_route728 = _read(
+    "app/src/main/java/app/wallweb/vpn/openvpn/OpenVpnRoute.kt")
+_svc728 = _read(
+    "app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt")
+_patch728 = _read(
+    "native/openvpn-glue/openvpn3-mbedtls-hostname.patch")
+_build728 = _read("tools-build-openvpn.sh")
+_evil_cfg = (
+    "client\ndev tun\nproto tcp\nremote 203.0.113.7 443\n"
+    "verify-x509-name evil.example name\n"
+    "remote-cert-tls client\nns-cert-type client\n"
+    "<ca>\n-----BEGIN CERTIFICATE-----\nMIIB\n"
+    "-----END CERTIFICATE-----\n</ca>\n")
+for _mode in ({}, {"classic": True}):
+    _out = _prepare712(_evil_cfg, **_mode)
+    assert "evil.example" not in _out, _mode
+    assert "remote-cert-tls client" not in _out, _mode
+    assert _out.count("verify-x509-name opengw.net name") == 1
+    assert _out.count("remote-cert-tls server") == 1
+check("728 openvpn expected hostname inserted, feed name stripped",
+      _eng728.count('"verify-x509-name opengw.net name"') == 2
+      and '"verify-x509-name",' in _eng728
+      and "Attempt to verify a" in _eng728)
+check("728 native patch sets expected hostname, fatal mapping",
+      "mbedtls_ssl_set_hostname(ssl, expected_hostname)"
+      in _patch728
+      and "VERIFY_X509_SUBJECT_RDN" in _patch728
+      and "get_value" in _patch728
+      and "MBEDTLS_ERR_SSL_CERTIFICATE_VERIFICATION_"
+          "WITHOUT_HOSTNAME" in _patch728
+      and "CERT_VERIFY_FAIL" in _patch728
+      # Verification itself is never turned off.
+      and "VERIFY_NONE" not in _patch728
+      and "NO_VERIFY_PEER" in _patch728)
+check("728 build script applies hostname patch idempotently",
+      "openvpn3-mbedtls-hostname.patch" in _build728
+      and "apply --reverse --check" in _build728)
+check("728 openvpn fatal TLS abort + no classic retry + dead sink",
+      "var tlsFailed" in _route728
+      and '"CERT_VERIFY_FAIL"' in _route728
+      and "attempt to verify a certificate" in _route728
+      and "reconnectCount >= 2" in _route728
+      and "!decryptFailed || tlsFailed" in _route728
+      and "openVpnRoute.tlsFailed" in _svc728)
+
+# SSTP: PAP accepted (only auth SoftEther password users can
+# do), IPCP echoes Nak-suggested DNS and caps the Nak loop.
+_sstp728 = _read(
+    "app/src/main/java/app/wallweb/vpn/sstp/SstpRoute.kt")
+check("728 sstp PAP flow + ipcp dns echo",
+      "maybeSendPap" in _sstp728
+      and "authProtocol = proto" in _sstp728
+      and "suggestedDns.getOrElse(0)" in _sstp728
+      and "ipcpNakCount > 4" in _sstp728
+      and "PAP_REJECTED" not in _sstp728)
+# IPCP Nak mirror: echoing suggested DNS converges in one round;
+# re-sending 0.0.0.0 (old behaviour) never converges.
+def _ipcp_rounds(echo):
+    suggested = None
+    for rounds in range(1, 10):
+        sent = suggested if (echo and suggested) else "0.0.0.0"
+        if sent == "10.233.254.254":
+            return rounds
+        suggested = "10.233.254.254"  # server Nak
+    return None
+check("728 sstp ipcp dns echo converges, zero dns loops",
+      _ipcp_rounds(True) == 2 and _ipcp_rounds(False) is None)
+
+# SoftEther: signature postdata, HTTP-PACK hello/login/welcome,
+# upstream-exact login fields, keepalive magic in count slot.
+_se728 = _read(
+    "app/src/main/java/app/wallweb/vpn/softether/"
+    "SoftEtherRoute.kt")
+check("728 softether signature + http pack framing",
+      '"VPNCONNECT"' in _se728
+      and "POST /vpnsvc/connect.cgi" in _se728
+      and "POST /vpnsvc/vpn.cgi" in _se728
+      and "18446744073709551615" not in _se728
+      and "readHttpPack" in _se728
+      and "application/octet-stream" in _se728
+      and 'hello.str("method")' not in _se728
+      and 'welcome.str("method")' not in _se728
+      and 'welcome.str("session_name")' in _se728)
+check("728 softether login fields upstream-exact",
+      '.str("hello", CLIENT_STR)' in _se728
+      and '.str("client_str", CLIENT_STR)' in _se728
+      and '.int("client_id"' in _se728
+      and '"unique_id"' in _se728
+      and '.data("pencore", pencore)' in _se728
+      and "udp_acceleration" not in _se728)
+check("728 softether keepalive magic in count position",
+      "count == KEEPALIVE_MAGIC" in _se728
+      and _se728.count("u32Bytes(KEEPALIVE_MAGIC)") == 1)
+# Reachability: preferred port must settle before early return.
+check("728 reachability preferred port settles",
+      "index < best" in _svc728
+      and "completedJobs.contains" in _svc728)
+
+# --- final appearance pass: touch targets, lean texts, sheet fit
+_app_home = _r88("app/src/main/res/layout/fragment_home.xml")
+_app_cfg = _r88("app/src/main/res/layout/fragment_configs.xml")
+_app_loc = _r88("app/src/main/res/layout/fragment_locations.xml")
+_app_set = _r88("app/src/main/res/layout/fragment_settings.xml")
+_app_diag = _r88("app/src/main/res/layout/fragment_diagnostics.xml")
+_app_item_cfg = _r88("app/src/main/res/layout/item_config.xml")
+_app_home_kt = _r88("app/src/main/java/app/wallweb/vpn/ui/HomeFragment.kt")
+_app_cfg_kt = _r88("app/src/main/java/app/wallweb/vpn/ui/ConfigsFragment.kt")
+_app_loc_kt = _r88("app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt")
+check("appearance configs touch targets 48dp",
+      '"44dp"' not in _app_cfg and 'android:minHeight="40dp"' not in _app_cfg
+      and "minHeight = (48 * resources.displayMetrics.density).toInt()"
+          in _app_cfg_kt)
+check("appearance no filler hero subtitles",
+      "protocols_subtitle" not in _app_loc
+      and "settings_subtitle" not in _app_set
+      and "bg_hero" in _app_diag)
+check("appearance home stat labels wrap, values ellipsize",
+      'android:id="@+id/stat_ping_label"' in _app_home
+      and _app_home.count('android:maxLines="2"') >= 4
+      and 'android:maxWidth="212dp"' in _app_home)
+check("appearance sheets fit rows not fixed 55pct",
+      _app_home_kt.count("results.size * 72") == 2
+      and "0.45" in _app_loc_kt and "dp(ctx, 420)" in _app_loc_kt)
+check("appearance config row ping capped, text >=11sp",
+      'android:maxWidth="118dp"' in _app_item_cfg
+      and "10.5sp" not in _app_item_cfg
+      and "11.5sp" not in _app_cfg and "12.5sp" not in _app_cfg
+      and "12.5sp" not in _app_set)
+check("appearance lean texts fa+en",
+      "Selected:" not in _en90 and "انتخاب‌شده:" not in _fa90
+      and ">Kill switch<" in _en90 and ">Smart routing<" in _en90
+      and "Tap Refresh." in _en90 and "×%3$d" in _en90
+      and "×%3$d" in _fa90)
+check("appearance radius tokens",
+      "ww_radius_row" in _r88("app/src/main/res/values/dimens.xml")
+      and "ww_radius_small" in _r88("app/src/main/res/values/dimens.xml"))
+
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)
+
+

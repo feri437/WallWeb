@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Tappable settings row inside a card (Tor, diagnostics, log,
+     licenses, always-on): ripple + orange focus ring. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true">
+        <shape android:shape="rectangle">
+            <corners android:radius="@dimen/ww_radius_row"/>
+            <solid android:color="@color/ww_surface_variant"/>
+            <stroke android:width="@dimen/ww_stroke_selected" android:color="@color/ww_orange"/>
+        </shape>
+    </item>
+    <item>
+        <ripple android:color="@color/ww_ripple">
+            <item>
+                <shape android:shape="rectangle">
+                    <corners android:radius="@dimen/ww_radius_row"/>
+                    <solid android:color="@android:color/transparent"/>
+                </shape>
+            </item>
+        </ripple>
+    </item>
+</selector>

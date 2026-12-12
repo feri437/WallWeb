@@ -1,10 +1,40 @@
 <?xml version="1.0" encoding="utf-8"?>
-<TextView xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/country_header"
-    style="@style/TextAppearance.WallWeb.Header"
+<!-- Country group bar. Height/margins are mirrored by the sticky
+     decoration in ConfigsFragment, which pins this bar to the list
+     top while its group scrolls (keep the 36dp height in sync). -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:layout_marginTop="10dp"
+    android:layout_height="36dp"
+    android:layout_marginTop="6dp"
     android:layout_marginBottom="6dp"
-    android:minHeight="28dp"
-    android:gravity="center_vertical" />
+    android:background="@drawable/bg_configs_country_header"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingStart="12dp"
+    android:paddingEnd="8dp">
+
+    <TextView
+        android:id="@+id/country_header"
+        style="@style/TextAppearance.WallWeb.Header"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:ellipsize="end"
+        android:maxLines="1" />
+
+    <TextView
+        android:id="@+id/country_header_count"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="8dp"
+        android:background="@drawable/bg_configs_count_pill"
+        android:gravity="center"
+        android:minWidth="34dp"
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp"
+        android:paddingTop="2dp"
+        android:paddingBottom="2dp"
+        android:textColor="@color/ww_orange"
+        android:textSize="12sp"
+        android:textStyle="bold" />
+</LinearLayout>

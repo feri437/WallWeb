@@ -31,6 +31,19 @@ import javax.net.ssl.SSLSocket
  *
  * Trust label (shown in UI, FA+EN): anonymous operator, logs
  * IP + connection time; not for sensitive use.
+ *
+ * Fleet completeness (checked live 2026-12-12): VPNBook runs
+ * 13 VPN servers in 6 countries (CA DE FR PL UK US). The
+ * OpenVPN page itself lists only 10 of them (US/CA/UK/DE/FR
+ * x2); ca225 + pl134/pl140 appear on the status/PPTP/Outline
+ * pages, where the status page labels them Outline/PPTP.
+ * Farham's order is all 13, not a subset, so [fetch]/[cached]
+ * union the page list with [FALLBACK_SERVERS] (all 13) and
+ * the country picker offers all 6 countries. The 3 extra
+ * hosts go through the same profile endpoint + protocol
+ * ladder; if a host does not answer OpenVPN it simply fails
+ * its attempt and the pool moves on — the password is still
+ * fetched from the page every time, never bundled.
  */
 data class VpnBookServer(
     val hostName: String,
@@ -65,6 +78,51 @@ object VpnBookFeed {
     /** Protocol ladder per server (Farham/research order). */
     val PROTOCOLS = listOf("tcp443", "tcp80", "udp53")
 
+    /** All 6 VPNBook countries, picker order (US first). */
+    val COUNTRY_CODES = listOf("US", "CA", "GB", "DE", "FR", "PL")
+
+    /**
+     * All 13 current VPNBook servers (live-checked
+     * 2026-12-12), unioned into every fetched/cached list
+     * so the app never offers a subset: the OpenVPN page
+     * lists 10, ca225/pl134/pl140 only appear on the
+     * status/PPTP/Outline pages. Hostnames + countries
+     * only — no IPs (they rotate; pinRemote resolves) and
+     * NO password (fetched from the page each time).
+     * Live page data wins per host (its IP/country); these
+     * entries only fill hosts the page did not list.
+     */
+    val FALLBACK_SERVERS: List<VpnBookServer> = listOf(
+        VpnBookServer("us16.vpnbook.com", null, "US", "United States"),
+        VpnBookServer("us178.vpnbook.com", null, "US", "United States"),
+        VpnBookServer("ca149.vpnbook.com", null, "CA", "Canada"),
+        VpnBookServer("ca196.vpnbook.com", null, "CA", "Canada"),
+        VpnBookServer("ca225.vpnbook.com", null, "CA", "Canada"),
+        VpnBookServer("uk205.vpnbook.com", null, "GB", "United Kingdom"),
+        VpnBookServer("uk68.vpnbook.com", null, "GB", "United Kingdom"),
+        VpnBookServer("de20.vpnbook.com", null, "DE", "Germany"),
+        VpnBookServer("de220.vpnbook.com", null, "DE", "Germany"),
+        VpnBookServer("fr200.vpnbook.com", null, "FR", "France"),
+        VpnBookServer("fr231.vpnbook.com", null, "FR", "France"),
+        VpnBookServer("pl134.vpnbook.com", null, "PL", "Poland"),
+        VpnBookServer("pl140.vpnbook.com", null, "PL", "Poland"),
+    )
+
+    /**
+     * [servers] (page/cache truth, first, keeps its IPs)
+     * plus any [FALLBACK_SERVERS] host it is missing, so
+     * the result always covers all 13 hosts / 6 countries
+     * and grows automatically if the page adds more.
+     */
+    fun withFallback(
+        servers: List<VpnBookServer>,
+    ): List<VpnBookServer> {
+        val known = servers.map { it.hostName.lowercase() }.toSet()
+        return servers + FALLBACK_SERVERS.filter {
+            it.hostName.lowercase() !in known
+        }
+    }
+
     private val COUNTRY_BY_PREFIX = mapOf(
         "us" to ("US" to "United States"),
         "ca" to ("CA" to "Canada"),
@@ -88,13 +146,19 @@ object VpnBookFeed {
         val html = fetchText(PAGE_URL, deadlineMs) { parsePage(it) != null }
         val parsed = html?.let { parsePage(it) }
         if (parsed != null) {
+            // Cache the page truth; hand out the complete
+            // fleet (page hosts + fallback-only hosts).
             saveCache(context, parsed)
+            val complete = parsed.copy(
+                servers = withFallback(parsed.servers),
+            )
             DiagLog.log(
                 "vpnbook page parsed",
-                "servers=${parsed.servers.size} " +
-                    "countries=${parsed.servers.map { it.countryCode }.distinct()}",
+                "servers=${complete.servers.size} " +
+                    "fromPage=${parsed.servers.size} " +
+                    "countries=${complete.servers.map { it.countryCode }.distinct()}",
             )
-            return parsed
+            return complete
         }
         DiagLog.log("vpnbook page fetch/parse failed, using cache")
         return cached(context)
@@ -122,7 +186,10 @@ object VpnBookFeed {
                 null
             } else {
                 VpnBookData(
-                    servers = servers,
+                    // Same completeness union as fetch(): an
+                    // old cache (10 hosts, no PL) must not
+                    // shrink the fleet back to a subset.
+                    servers = withFallback(servers),
                     username = json.optString("username", "vpnbook"),
                     password = password,
                     fromCache = true,
@@ -207,23 +274,25 @@ object VpnBookFeed {
                     ?: (cc ?: prefix.uppercase()),
             )
         }
-        // Visible table / FAQ hostnames as a second net.
-        if (servers.isEmpty()) {
-            for (match in Regex(
-                """\b([a-z]{2}\d+)\.vpnbook\.com\b""",
-            ).findAll(html)) {
-                val short = match.groupValues[1].lowercase()
-                val host = "$short.vpnbook.com"
-                if (host in servers) continue
-                val fallback = COUNTRY_BY_PREFIX[short.take(2)]
-                    ?: continue
-                servers[host] = VpnBookServer(
-                    hostName = host,
-                    ip = null,
-                    countryCode = fallback.first,
-                    countryName = fallback.second,
-                )
-            }
+        // Visible table / FAQ hostnames ALWAYS unioned in
+        // (was: only when the RSC net caught nothing) — a
+        // partial RSC payload must not drop hosts the page
+        // visibly lists. RSC entries keep their IP/country;
+        // table-only hosts get ip=null (resolved later).
+        for (match in Regex(
+            """\b([a-z]{2}\d+)\.vpnbook\.com\b""",
+        ).findAll(html)) {
+            val short = match.groupValues[1].lowercase()
+            val host = "$short.vpnbook.com"
+            if (host in servers) continue
+            val fallback = COUNTRY_BY_PREFIX[short.take(2)]
+                ?: continue
+            servers[host] = VpnBookServer(
+                hostName = host,
+                ip = null,
+                countryCode = fallback.first,
+                countryName = fallback.second,
+            )
         }
         if (servers.isEmpty()) return null
         val password = parsePassword(html) ?: return null
@@ -420,6 +489,127 @@ object VpnBookFeed {
                 line
             }
         } + "\n"
+    }
+
+    // ------------------------------------------------------------ Outline
+
+    private const val OUTLINE_PAGE_URL =
+        "https://www.vpnbook.com/freevpn/outline-vpn"
+    private const val OUTLINE_CACHE_FILE = "vpnbook-outline.json"
+
+    /** Outline servers (live page 2026-12-12): PL x2 + CA.
+     *  Keys rotate with the shared password every 1-2
+     *  weeks and are fetched from the page at runtime —
+     *  never bundled, same rule as the OpenVPN password. */
+    val OUTLINE_SERVERS: List<VpnBookServer> = listOf(
+        VpnBookServer("pl134.vpnbook.com", null, "PL", "Poland"),
+        VpnBookServer("pl140.vpnbook.com", null, "PL", "Poland"),
+        VpnBookServer("ca225.vpnbook.com", null, "CA", "Canada"),
+    )
+
+    /** One Outline access key (ss:// link) + its server. */
+    data class OutlineKey(
+        val server: VpnBookServer,
+        val link: String,
+        val fromCache: Boolean,
+    )
+
+    /**
+     * Parse ss:// access keys out of the Outline page.
+     * Keys live in the RSC payload (escaped) and/or the
+     * visible copy fields; only keys pointing at a known
+     * Outline host count. Pure — sim-tested.
+     */
+    fun parseOutlineKeys(html: String): List<OutlineKey> {
+        val byHost = linkedMapOf<String, OutlineKey>()
+        val unescaped = html
+            .replace("\\/", "/")
+            .replace("\\u0026", "&")
+        for (match in Regex(
+            """ss://[^\s"'<>\\]+""",
+        ).findAll(unescaped)) {
+            val link = match.value.trimEnd('.', ',', ')', ']')
+            val server = OUTLINE_SERVERS.firstOrNull {
+                link.contains(it.hostName, ignoreCase = true)
+            } ?: continue
+            if (server.hostName !in byHost) {
+                byHost[server.hostName] = OutlineKey(
+                    server, link, fromCache = false,
+                )
+            }
+        }
+        return OUTLINE_SERVERS.mapNotNull { byHost[it.hostName] }
+    }
+
+    /**
+     * Fetch fresh Outline keys from the page; fall back
+     * to the last-good on-device cache. Blocking — IO.
+     */
+    fun fetchOutlineKeys(
+        context: Context,
+        deadlineMs: Long = System.currentTimeMillis() + 60_000,
+    ): List<OutlineKey> {
+        val html = fetchText(OUTLINE_PAGE_URL, deadlineMs) {
+            parseOutlineKeys(it).isNotEmpty()
+        }
+        val fresh = html?.let { parseOutlineKeys(it) }
+            .orEmpty()
+        if (fresh.isNotEmpty()) {
+            saveOutlineCache(context, fresh)
+            DiagLog.log(
+                "vpnbook outline keys parsed",
+                "hosts=${fresh.map { it.server.hostName }}",
+            )
+            return fresh
+        }
+        DiagLog.log("vpnbook outline fetch failed, using cache")
+        return cachedOutlineKeys(context)
+    }
+
+    fun cachedOutlineKeys(context: Context): List<OutlineKey> =
+        try {
+            val file = File(context.filesDir, OUTLINE_CACHE_FILE)
+            if (!file.exists()) {
+                emptyList()
+            } else {
+                val array = JSONArray(file.readText())
+                (0 until array.length()).mapNotNull { i ->
+                    val o = array.optJSONObject(i)
+                        ?: return@mapNotNull null
+                    val server = OUTLINE_SERVERS.firstOrNull {
+                        it.hostName == o.optString("host")
+                    } ?: return@mapNotNull null
+                    val link = o.optString("link")
+                    if (!link.startsWith("ss://")) {
+                        null
+                    } else {
+                        OutlineKey(server, link, fromCache = true)
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+
+    private fun saveOutlineCache(
+        context: Context,
+        keys: List<OutlineKey>,
+    ) {
+        try {
+            val array = JSONArray()
+            keys.forEach { key ->
+                array.put(
+                    JSONObject()
+                        .put("host", key.server.hostName)
+                        .put("link", key.link),
+                )
+            }
+            writeAtomic(
+                File(context.filesDir, OUTLINE_CACHE_FILE),
+                array.toString(),
+            )
+        } catch (_: Throwable) {
+        }
     }
 
     // ------------------------------------------------------------ fetch

@@ -22,6 +22,6 @@
     <color name="ww_gradient_end">#A84300</color>
     <color name="ww_primary_container_pressed">#FFD2A8</color>
     <color name="ww_disabled_container">#E9E2D8</color>
-    <color name="ww_on_disabled">#6E655C</color>
+    <color name="ww_on_disabled">#665C52</color>
     <color name="ww_outline_strong">#CBBFA9</color>
 </resources>

@@ -54,8 +54,11 @@ import javax.net.ssl.X509TrustManager
  * is negotiated as 1 and a welcome that turns compression on or
  * encryption off is refused instead of silently mishandled.
  *
- * Certificate policy mirrors SSTP: volunteers use self-signed
- * certs, so the presented cert is accepted and its SHA-256
+ * Certificate policy mirrors SSTP: volunteers normally present
+ * the shared VPN Gate Let's Encrypt cert (CN=opengw.net, SAN
+ * *.opengw.net; verified live 2026-12-12) but may present
+ * something else, so the presented cert is accepted (expiry
+ * still checked) and its SHA-256
  * fingerprint pinned per host on first successful lease; a changed
  * fingerprint fails that server. Clearing connection memory in
  * Settings clears the pins.
@@ -710,43 +713,42 @@ class SoftEtherRoute(
         private var messageBytes = 0
 
         fun handshake(hostFqdn: String): Boolean {
+            // SoftEther SSL-VPN handshake (live-probe verified
+            // 2026-12-12 against public-vpn-51/52 and opengw;
+            // the previous shape had never been live-tested and
+            // failed every server in ~0.4 s):
+            // 1. POST /vpnsvc/connect.cgi with the signature
+            //    postdata. The server recognises its clients by
+            //    this body and serves a decoy 403 page to
+            //    anything else — the old request sent no body
+            //    with Content-Length 2^64-1 and always got 403.
+            //    The full watermark image also works; the short
+            //    "VPNCONNECT" postdata is accepted by the same
+            //    check and avoids embedding it. Host is the
+            //    server IP (SNI already carried hostFqdn).
+            // 2. Hello PACK in the HTTP response body
+            //    (Content-Length framed, no length prefix, no
+            //    "method" field): hello/version/build/random.
+            // 3. Login PACK POSTed to /vpnsvc/vpn.cgi; welcome
+            //    PACK back the same way (success = no "error"
+            //    field + session_name present; no "method").
+            val signature = "VPNCONNECT".toByteArray(Charsets.US_ASCII)
             val httpRequest = (
                 "POST /vpnsvc/connect.cgi HTTP/1.1\r\n" +
-                    "Host: $hostFqdn\r\n" +
+                    "Host: ${server.ip}\r\n" +
                     "Content-Type: image/jpeg\r\n" +
-                    "Content-Length: 18446744073709551615\r\n" +
                     "Connection: Keep-Alive\r\n" +
-                    "Pragma: no-cache\r\n" +
-                    "Cache-Control: no-cache\r\n" +
-                    "User-Agent: Mozilla/4.0 (compatible; " +
-                    "MSIE 6.0; Windows NT 5.1)\r\n" +
+                    "Content-Length: ${signature.size}\r\n" +
                     "\r\n"
                 ).toByteArray(Charsets.US_ASCII)
             synchronized(writeLock) {
-                output.write(httpRequest); output.flush()
+                output.write(httpRequest)
+                output.write(signature)
+                output.flush()
             }
             lastSendMs = System.currentTimeMillis()
-            val httpResponse = readHttpHeader()
-            val statusLine = httpResponse.lineSequence()
-                .firstOrNull().orEmpty()
-            if (!Regex("^HTTP/1\\.[01] 200( |$)").containsMatchIn(statusLine)) {
-                DiagLog.log(
-                    "softether http rejected",
-                    httpResponse.lineSequence().firstOrNull() ?: "",
-                )
-                failure = "HTTP_REJECTED"
-                return false
-            }
-            val hello = readPack() ?: run {
-                failure = "NO_HELLO"; return false
-            }
-            if (hello.str("method") != "hello") {
-                DiagLog.log(
-                    "softether unexpected hello",
-                    "method=${hello.str("method")} " +
-                        "error=${hello.int("error")}",
-                )
-                failure = "BAD_HELLO"
+            val hello = readHttpPack() ?: run {
+                if (failure == null) failure = "NO_HELLO"
                 return false
             }
             val random = hello.data("random")
@@ -757,6 +759,7 @@ class SoftEtherRoute(
             DiagLog.log(
                 "softether hello",
                 "host=${server.hostName} " +
+                    "hello=${hello.str("hello")} " +
                     "version=${hello.int("version")} " +
                     "build=${hello.int("build")}",
             )
@@ -766,6 +769,15 @@ class SoftEtherRoute(
                 .digest("vpnVPN".toByteArray(Charsets.US_ASCII))
             val secure = MessageDigest.getInstance("SHA-1")
                 .digest(hashed + random)
+            // Login fields mirror the upstream client exactly
+            // (probe-verified: inconsistent hello/client_str/
+            // version fields got a welcome, then the server
+            // dropped the session on the first data block;
+            // client_id is an int, and a random "pencore"
+            // dummy element rides along). unique_id is a hash
+            // of our random per-session MAC, not a device id.
+            val pencore = ByteArray(64)
+            SecureRandom().nextBytes(pencore)
             val login = PackWriter()
                 .str("method", "login")
                 .str("hubname", HUB_NAME)
@@ -773,13 +785,15 @@ class SoftEtherRoute(
                 .int("authtype", 1) // hashed password
                 .data("secure_password", secure)
                 .int("protocol", 0) // TCP
-                .str("client_str", "WallWeb")
-                // Protocol level implemented (SoftEther 4.44);
-                // servers gate old clients on these numbers.
-                .int("client_ver", 444)
-                .int("client_build", 9807)
+                .str("hello", CLIENT_STR)
+                .int("version", CLIENT_VER)
+                .int("build", CLIENT_BUILD)
+                .str("client_str", CLIENT_STR)
+                .int("client_ver", CLIENT_VER)
+                .int("client_build", CLIENT_BUILD)
+                .int("client_id", SecureRandom().nextInt())
                 .data(
-                    "client_id",
+                    "unique_id",
                     MessageDigest.getInstance("SHA-1")
                         .digest(clientMac),
                 )
@@ -790,17 +804,17 @@ class SoftEtherRoute(
                 .int("qos", 0)
                 .int("require_bridge_routing_mode", 0)
                 .int("require_monitor_mode", 0)
-                .int("udp_acceleration", 0)
-            writePack(login)
-            val welcome = readPack() ?: run {
-                failure = "NO_WELCOME"; return false
+                .data("pencore", pencore)
+            postPack(login)
+            val welcome = readHttpPack() ?: run {
+                if (failure == null) failure = "NO_WELCOME"
+                return false
             }
-            if (welcome.str("method") != "welcome") {
-                val error = welcome.int("error") ?: -1
+            val error = welcome.int("error") ?: 0
+            if (error != 0 || welcome.str("session_name") == null) {
                 DiagLog.log(
                     "softether login rejected",
-                    "host=${server.hostName} error=$error " +
-                        "method=${welcome.str("method")}",
+                    "host=${server.hostName} error=$error",
                 )
                 // Auth-shaped server errors sink the host in
                 // ranking; transient ones do not.
@@ -823,7 +837,6 @@ class SoftEtherRoute(
                 "softether welcome",
                 "host=${server.hostName} " +
                     "session=${welcome.str("session_name")} " +
-                    "server=${welcome.str("server_name")} " +
                     "timeout=${welcome.int("timeout")}",
             )
             return true
@@ -1212,12 +1225,15 @@ class SoftEtherRoute(
         }
 
         fun sendKeepAlive() {
-            // One keepalive block: magic size + random payload
-            // the peer skips.
+            // Keepalive message: the magic sits in the
+            // block-COUNT position, then uint32 size + random
+            // payload the peer skips (live-probe verified
+            // 2026-12-12; the old count=1 shape made the
+            // server read a 0xFFFFFFFF block size and drop
+            // the session).
             val payload = ByteArray(16)
             SecureRandom().nextBytes(payload)
             val out = ByteArrayOutputStream()
-            out.write(u32Bytes(1))
             out.write(u32Bytes(KEEPALIVE_MAGIC))
             out.write(u32Bytes(payload.size))
             out.write(payload)
@@ -1249,15 +1265,34 @@ class SoftEtherRoute(
 
         /**
          * One data-channel message: uint32 block count, then per
-         * block uint32 size + Ethernet frame; a size of
-         * 0xFFFFFFFF is a keepalive block (uint32 length +
-         * skipped payload). Null on clean EOF.
+         * block uint32 size + Ethernet frame. A count of
+         * 0xFFFFFFFF is a keepalive message instead (uint32
+         * length + skipped payload; live-probe verified
+         * 2026-12-12 — the old reader treated it as a bad
+         * block count and killed the session). Null on EOF.
          */
         fun readMessage(): List<ByteArray>? {
             partialMessage = false
             messageBytes = 0
             val countBytes = readFullyCounted(4) ?: return null
             val count = u32(countBytes, 0)
+            if (count == KEEPALIVE_MAGIC) {
+                val lenBytes = readFullyCounted(4)
+                    ?: throw IllegalStateException(
+                        "eof in keepalive",
+                    )
+                val len = u32(lenBytes, 0)
+                if (len < 0 || len > MAX_KEEPALIVE_BYTES) {
+                    throw IllegalStateException(
+                        "bad keepalive length $len",
+                    )
+                }
+                if (len > 0) {
+                    discardCounted(len)
+                }
+                lastRecvMs = System.currentTimeMillis()
+                return emptyList()
+            }
             if (count < 0 || count > MAX_BLOCKS_PER_MESSAGE) {
                 throw IllegalStateException(
                     "bad softether block count $count",
@@ -1270,41 +1305,22 @@ class SoftEtherRoute(
                         "eof mid-message",
                     )
                 val size = u32(sizeBytes, 0)
-                if (size == KEEPALIVE_MAGIC) {
-                    val lenBytes = readFullyCounted(4)
+                if (size < 14 || size > MAX_BLOCK_BYTES) {
+                    throw IllegalStateException(
+                        "bad softether frame size $size",
+                    )
+                }
+                if (size <= MAX_FRAME_BYTES) {
+                    frames += readFullyCounted(size)
                         ?: throw IllegalStateException(
-                            "eof in keepalive",
+                            "eof mid-frame",
                         )
-                    val len = u32(lenBytes, 0)
-                    if (len < 0 || len > MAX_KEEPALIVE_BYTES) {
-                        throw IllegalStateException(
-                            "bad keepalive length $len",
-                        )
-                    }
-                    if (len > 0) {
-                        readFullyCounted(len)
-                            ?: throw IllegalStateException(
-                                "eof in keepalive payload",
-                            )
-                    }
                 } else {
-                    if (size < 14 || size > MAX_BLOCK_BYTES) {
-                        throw IllegalStateException(
-                            "bad softether frame size $size",
-                        )
-                    }
-                    if (size <= MAX_FRAME_BYTES) {
-                        frames += readFullyCounted(size)
-                            ?: throw IllegalStateException(
-                                "eof mid-frame",
-                            )
-                    } else {
-                        // Oversize: consume in chunks without
-                        // allocating the frame (PART C audit:
-                        // 64 KB alloc per hostile block).
-                        oversizeDropped++
-                        discardCounted(size)
-                    }
+                    // Oversize: consume in chunks without
+                    // allocating the frame (PART C audit:
+                    // 64 KB alloc per hostile block).
+                    oversizeDropped++
+                    discardCounted(size)
                 }
             }
             lastRecvMs = System.currentTimeMillis()
@@ -1369,23 +1385,80 @@ class SoftEtherRoute(
 
         // ---- PACK ----
 
-        private fun writePack(writer: PackWriter) {
+        /** POST a PACK to /vpnsvc/vpn.cgi (login). The PACK is
+         *  the raw HTTP body — no length prefix. */
+        private fun postPack(writer: PackWriter) {
             val body = writer.bytes()
+            val date = java.text.SimpleDateFormat(
+                "EEE, dd MMM yyyy HH:mm:ss 'GMT'",
+                java.util.Locale.US,
+            ).apply {
+                timeZone = java.util.TimeZone.getTimeZone("GMT")
+            }.format(java.util.Date())
+            val header = (
+                "POST /vpnsvc/vpn.cgi HTTP/1.1\r\n" +
+                    "Date: $date\r\n" +
+                    "Host: ${server.ip}\r\n" +
+                    "Keep-Alive: timeout=15; max=19\r\n" +
+                    "Connection: Keep-Alive\r\n" +
+                    "Content-Type: application/octet-stream\r\n" +
+                    "Content-Length: ${body.size}\r\n" +
+                    "\r\n"
+                ).toByteArray(Charsets.US_ASCII)
             synchronized(writeLock) {
-                output.write(u32Bytes(body.size))
+                output.write(header)
                 output.write(body)
                 output.flush()
             }
             lastSendMs = System.currentTimeMillis()
         }
 
-        private fun readPack(): Pack? {
-            val lenBytes = readFullyPlain(4) ?: return null
-            val len = u32(lenBytes, 0)
-            if (len <= 0 || len > MAX_PACK_BYTES) {
-                throw IllegalStateException("bad pack length $len")
+        /**
+         * Read one HTTP response whose body is a raw PACK
+         * (hello/welcome): status 200, Content-Type
+         * application/octet-stream, Content-Length framing.
+         * Null on EOF/rejection (failure set for rejection).
+         */
+        private fun readHttpPack(): Pack? {
+            val header = readHttpHeader()
+            if (header.isEmpty()) return null
+            val statusLine = header.lineSequence()
+                .firstOrNull().orEmpty()
+            if (!Regex("^HTTP/1\\.[01] 200( |$)").containsMatchIn(statusLine)) {
+                DiagLog.log(
+                    "softether http rejected",
+                    statusLine,
+                )
+                failure = "HTTP_REJECTED"
+                return null
             }
-            val body = readFullyPlain(len) ?: return null
+            var contentLength = -1
+            var octetStream = false
+            for (line in header.lineSequence().drop(1)) {
+                val idx = line.indexOf(':')
+                if (idx <= 0) continue
+                val name = line.substring(0, idx).trim().lowercase()
+                val value = line.substring(idx + 1).trim()
+                when (name) {
+                    "content-length" ->
+                        contentLength = value.toIntOrNull() ?: -1
+                    "content-type" ->
+                        octetStream = value.lowercase()
+                            .startsWith("application/octet-stream")
+                }
+            }
+            if (!octetStream || contentLength <= 0 ||
+                contentLength > MAX_PACK_BYTES
+            ) {
+                DiagLog.log(
+                    "softether bad pack header",
+                    "host=${server.hostName} " +
+                        "octet=$octetStream len=$contentLength",
+                )
+                failure = "BAD_PACK_HEADER"
+                return null
+            }
+            val body = readFullyPlain(contentLength) ?: return null
             lastRecvMs = System.currentTimeMillis()
             return Pack.parse(body)
         }
@@ -1603,6 +1676,13 @@ class SoftEtherRoute(
         private const val TAG = "SoftEtherRoute"
         const val SOFTETHER_PORT = 443
         const val HUB_NAME = "VPNGATE"
+        // Client identity sent in the login PACK. Must be
+        // consistent across hello/client_str and
+        // version/client_ver (see handshake): the protocol
+        // level implemented is SoftEther 4.44.
+        private const val CLIENT_STR = "SoftEther VPN Client"
+        private const val CLIENT_VER = 444
+        private const val CLIENT_BUILD = 9807
         private const val TUN_MTU = 1400
         private const val ETH_IPV4 = 0x0800
         private const val ETH_ARP = 0x0806

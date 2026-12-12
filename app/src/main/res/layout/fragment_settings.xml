@@ -1,432 +1,1272 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Settings tab (redesigned to match the globe home/configs):
+     hero header with version pill, then grouped cards with icon
+     tiles — appearance (theme + language segmented cells),
+     connection (mode segmented, Tor row, ByeDPI), protection &
+     routing, smart connection + memory, DNS, support & about
+     (diagnostics / error log / update / licenses). Every control
+     keeps its old id; rows are whole-row tap targets.
+     All padding/margins use start/end so FA (RTL) mirrors EN. -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
-    android:layout_height="match_parent">
+    android:layout_height="match_parent"
+    android:scrollbars="none">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:paddingStart="@dimen/ww_screen_padding"
-        android:paddingEnd="@dimen/ww_screen_padding"
-        android:paddingTop="@dimen/ww_screen_padding"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:paddingTop="12dp"
         android:paddingBottom="@dimen/ww_screen_padding_bottom">
-
-        <TextView
-            style="@style/TextAppearance.WallWeb.ScreenTitle"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="@string/nav_settings" />
-
-        <!-- Language -->
+        <!-- Hero header, same backdrop as home/configs -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            style="@style/Widget.WallWeb.Card"
-            android:layout_marginTop="16dp"
-            android:orientation="vertical">
+            android:background="@drawable/bg_hero"
+            android:elevation="@dimen/ww_card_elevation"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
+            android:paddingTop="14dp"
+            android:paddingBottom="14dp">
+
+            <ImageView
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/bg_settings_icon_tile"
+                android:contentDescription="@null"
+                android:padding="9dp"
+                android:src="@drawable/ic_settings" />
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    style="@style/TextAppearance.WallWeb.ScreenTitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="@string/nav_settings"
+                    android:textSize="22sp" />
+
+            </LinearLayout>
 
             <TextView
+                android:id="@+id/current_version"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="@string/settings_language"
-                style="@style/TextAppearance.WallWeb.SectionTitle" />
+                android:layout_marginStart="10dp"
+                android:background="@drawable/bg_status_pill"
+                android:ellipsize="end"
+                android:gravity="center"
+                android:maxLines="2"
+                android:maxWidth="130dp"
+                android:minHeight="36dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:paddingTop="6dp"
+                android:paddingBottom="6dp"
+                android:textColor="@color/ww_text"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+        <LinearLayout
+            style="@style/Widget.WallWeb.Card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:orientation="vertical"
+            android:padding="14dp">
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
 
+                <ImageView
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:background="@drawable/bg_settings_icon_tile"
+                    android:contentDescription="@null"
+                    android:padding="9dp"
+                    android:src="@drawable/ic_settings_contrast" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        style="@style/TextAppearance.WallWeb.SectionTitle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_appearance" />
+                </LinearLayout>
+            </LinearLayout>
+            <TextView
+                style="@style/TextAppearance.WallWeb.Caption"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:text="@string/settings_theme"
+                android:textColor="@color/ww_orange"
+                android:textStyle="bold" />
+            <RadioGroup
+                android:id="@+id/theme_group"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <RadioButton
+                    android:id="@+id/theme_system"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_settings_segment"
+                    android:button="@null"
+                    android:drawableTop="@drawable/ic_settings_contrast"
+                    android:drawablePadding="4dp"
+                    android:ellipsize="end"
+                    android:gravity="center"
+                    android:maxLines="2"
+                    android:minHeight="64dp"
+                    android:paddingStart="4dp"
+                    android:paddingEnd="4dp"
+                    android:paddingTop="8dp"
+                    android:paddingBottom="8dp"
+                    android:text="@string/theme_system"
+                    android:textColor="@color/settings_segment_text"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <RadioButton
+                    android:id="@+id/theme_light"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_settings_segment"
+                    android:button="@null"
+                    android:drawableTop="@drawable/ic_settings_sun"
+                    android:drawablePadding="4dp"
+                    android:ellipsize="end"
+                    android:gravity="center"
+                    android:maxLines="2"
+                    android:minHeight="64dp"
+                    android:paddingStart="4dp"
+                    android:paddingEnd="4dp"
+                    android:paddingTop="8dp"
+                    android:paddingBottom="8dp"
+                    android:text="@string/theme_light"
+                    android:textColor="@color/settings_segment_text"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <RadioButton
+                    android:id="@+id/theme_dark"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_settings_segment"
+                    android:button="@null"
+                    android:drawableTop="@drawable/ic_settings_moon"
+                    android:drawablePadding="4dp"
+                    android:ellipsize="end"
+                    android:gravity="center"
+                    android:maxLines="2"
+                    android:minHeight="64dp"
+                    android:paddingStart="4dp"
+                    android:paddingEnd="4dp"
+                    android:paddingTop="8dp"
+                    android:paddingBottom="8dp"
+                    android:text="@string/theme_dark"
+                    android:textColor="@color/settings_segment_text"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+            </RadioGroup>
+            <TextView
+                style="@style/TextAppearance.WallWeb.Caption"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:text="@string/settings_language"
+                android:textColor="@color/ww_orange"
+                android:textStyle="bold" />
             <RadioGroup
                 android:id="@+id/language_group"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp">
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
 
                 <RadioButton
                     android:id="@+id/lang_system"
-                    style="@style/Widget.WallWeb.RadioButton"
+                    android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:text="@string/language_system" />
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_settings_segment"
+                    android:button="@null"
+                    android:ellipsize="end"
+                    android:gravity="center"
+                    android:maxLines="2"
+                    android:minHeight="52dp"
+                    android:paddingStart="4dp"
+                    android:paddingEnd="4dp"
+                    android:paddingTop="8dp"
+                    android:paddingBottom="8dp"
+                    android:text="@string/language_system"
+                    android:textColor="@color/settings_segment_text"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
 
                 <RadioButton
                     android:id="@+id/lang_fa"
-                    style="@style/Widget.WallWeb.RadioButton"
+                    android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:text="@string/language_fa" />
+                    android:layout_weight="1"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_settings_segment"
+                    android:button="@null"
+                    android:ellipsize="end"
+                    android:gravity="center"
+                    android:maxLines="2"
+                    android:minHeight="52dp"
+                    android:paddingStart="4dp"
+                    android:paddingEnd="4dp"
+                    android:paddingTop="8dp"
+                    android:paddingBottom="8dp"
+                    android:text="@string/language_fa"
+                    android:textColor="@color/settings_segment_text"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
 
                 <RadioButton
                     android:id="@+id/lang_en"
-                    style="@style/Widget.WallWeb.RadioButton"
+                    android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:text="@string/language_en" />
+                    android:layout_weight="1"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_settings_segment"
+                    android:button="@null"
+                    android:ellipsize="end"
+                    android:gravity="center"
+                    android:maxLines="2"
+                    android:minHeight="52dp"
+                    android:paddingStart="4dp"
+                    android:paddingEnd="4dp"
+                    android:paddingTop="8dp"
+                    android:paddingBottom="8dp"
+                    android:text="@string/language_en"
+                    android:textColor="@color/settings_segment_text"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
             </RadioGroup>
         </LinearLayout>
-
-        <!-- Connection mode: Auto / WireGuard / MASQUE (Aether core flags) -->
         <LinearLayout
+            style="@style/Widget.WallWeb.Card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            style="@style/Widget.WallWeb.Card"
-            android:layout_marginTop="@dimen/ww_card_gap"
-            android:orientation="vertical">
+            android:layout_marginTop="10dp"
+            android:orientation="vertical"
+            android:padding="14dp">
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
 
+                <ImageView
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:background="@drawable/bg_settings_icon_tile"
+                    android:contentDescription="@null"
+                    android:padding="9dp"
+                    android:src="@drawable/ic_bolt" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        style="@style/TextAppearance.WallWeb.SectionTitle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_connection" />
+
+                    <TextView
+                        style="@style/TextAppearance.WallWeb.Caption"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:lineSpacingMultiplier="1.15"
+                        android:text="@string/settings_mode_desc" />
+                </LinearLayout>
+            </LinearLayout>
             <TextView
+                style="@style/TextAppearance.WallWeb.Caption"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
                 android:text="@string/settings_mode"
-                style="@style/TextAppearance.WallWeb.SectionTitle" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="@string/settings_mode_desc"
-                style="@style/TextAppearance.WallWeb.Caption" />
-
+                android:textColor="@color/ww_orange"
+                android:textStyle="bold" />
             <RadioGroup
                 android:id="@+id/mode_group"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp">
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
 
                 <RadioButton
                     android:id="@+id/mode_auto"
-                    style="@style/Widget.WallWeb.RadioButton"
+                    android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:text="@string/mode_auto" />
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_settings_segment"
+                    android:button="@null"
+                    android:ellipsize="end"
+                    android:gravity="center"
+                    android:maxLines="2"
+                    android:minHeight="52dp"
+                    android:paddingStart="4dp"
+                    android:paddingEnd="4dp"
+                    android:paddingTop="8dp"
+                    android:paddingBottom="8dp"
+                    android:text="@string/mode_auto"
+                    android:textColor="@color/settings_segment_text"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
 
                 <RadioButton
                     android:id="@+id/mode_wg"
-                    style="@style/Widget.WallWeb.RadioButton"
+                    android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:text="@string/mode_wg" />
+                    android:layout_weight="1"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_settings_segment"
+                    android:button="@null"
+                    android:ellipsize="end"
+                    android:gravity="center"
+                    android:maxLines="2"
+                    android:minHeight="52dp"
+                    android:paddingStart="4dp"
+                    android:paddingEnd="4dp"
+                    android:paddingTop="8dp"
+                    android:paddingBottom="8dp"
+                    android:text="@string/mode_wg"
+                    android:textColor="@color/settings_segment_text"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
 
                 <RadioButton
                     android:id="@+id/mode_masque"
-                    style="@style/Widget.WallWeb.RadioButton"
+                    android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:text="@string/mode_masque" />
+                    android:layout_weight="1"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_settings_segment"
+                    android:button="@null"
+                    android:ellipsize="end"
+                    android:gravity="center"
+                    android:maxLines="2"
+                    android:minHeight="52dp"
+                    android:paddingStart="4dp"
+                    android:paddingEnd="4dp"
+                    android:paddingTop="8dp"
+                    android:paddingBottom="8dp"
+                    android:text="@string/mode_masque"
+                    android:textColor="@color/settings_segment_text"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
             </RadioGroup>
-        </LinearLayout>
-
-        <!-- Smart connection: learning memory + auto behaviors -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            style="@style/Widget.WallWeb.Card"
-            android:layout_marginTop="@dimen/ww_card_gap"
-            android:orientation="vertical">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/settings_smart"
-                style="@style/TextAppearance.WallWeb.SectionTitle" />
-
-            <TextView
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="10dp"
+                android:background="@color/ww_outline" />
+            <LinearLayout
+                android:id="@+id/tor_transport_button"
+                android:contentDescription="@string/tor_transport"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="@string/settings_smart_desc"
-                style="@style/TextAppearance.WallWeb.Caption" />
+                android:background="@drawable/bg_settings_action_row"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:minHeight="56dp"
+                android:orientation="horizontal"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp">
 
-            <com.google.android.material.switchmaterial.SwitchMaterial
-                android:id="@+id/ask_after_test_switch"
+                <ImageView
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:background="@drawable/bg_settings_icon_tile"
+                    android:contentDescription="@null"
+                    android:padding="8dp"
+                    android:src="@drawable/ic_settings_tor" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/tor_transport"
+                        android:textColor="@color/ww_text"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+                        <TextView
+                            android:id="@+id/tor_transport_value"
+                            style="@style/TextAppearance.WallWeb.Caption"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:ellipsize="end"
+                            android:maxLines="1" />
+                </LinearLayout>
+
+                <ImageView
+                    android:layout_width="@dimen/ww_icon_size"
+                    android:layout_height="@dimen/ww_icon_size"
+                    android:layout_marginStart="8dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_chevron" />
+            </LinearLayout>
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="6dp"
+                android:background="@color/ww_outline" />
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:gravity="center_vertical"
+                android:minHeight="56dp"
+                android:orientation="horizontal"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_byedpi"
+                        android:textColor="@color/ww_text"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+                        <TextView
+                            style="@style/TextAppearance.WallWeb.Caption"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:lineSpacingMultiplier="1.15"
+                            android:text="@string/settings_byedpi_desc" />
+                </LinearLayout>
+
+                <com.google.android.material.switchmaterial.SwitchMaterial
+                    android:id="@+id/byedpi_switch"
+                    style="@style/Widget.WallWeb.Switch"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:contentDescription="@string/settings_byedpi"
+                    android:minHeight="0dp" />
+            </LinearLayout>
+        </LinearLayout>
+        <LinearLayout
+            style="@style/Widget.WallWeb.Card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:orientation="vertical"
+            android:padding="14dp">
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <ImageView
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:background="@drawable/bg_settings_icon_tile"
+                    android:contentDescription="@null"
+                    android:padding="9dp"
+                    android:src="@drawable/ic_shield" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        style="@style/TextAppearance.WallWeb.SectionTitle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_protection" />
+                </LinearLayout>
+            </LinearLayout>
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:gravity="center_vertical"
+                android:minHeight="56dp"
+                android:orientation="horizontal"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_smart_routing"
+                        android:textColor="@color/ww_text"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+                        <TextView
+                            style="@style/TextAppearance.WallWeb.Caption"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:lineSpacingMultiplier="1.15"
+                            android:text="@string/settings_smart_routing_desc" />
+                </LinearLayout>
+
+                <com.google.android.material.switchmaterial.SwitchMaterial
+                    android:id="@+id/smart_routing_switch"
+                    style="@style/Widget.WallWeb.Switch"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:contentDescription="@string/settings_smart_routing"
+                    android:minHeight="0dp" />
+            </LinearLayout>
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="6dp"
+                android:background="@color/ww_outline" />
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:gravity="center_vertical"
+                android:minHeight="56dp"
+                android:orientation="horizontal"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_kill_switch"
+                        android:textColor="@color/ww_text"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+                        <TextView
+                            style="@style/TextAppearance.WallWeb.Caption"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:lineSpacingMultiplier="1.15"
+                            android:text="@string/settings_kill_switch_desc" />
+                </LinearLayout>
+
+                <com.google.android.material.switchmaterial.SwitchMaterial
+                    android:id="@+id/kill_switch_switch"
+                    style="@style/Widget.WallWeb.Switch"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:contentDescription="@string/settings_kill_switch"
+                    android:minHeight="0dp" />
+            </LinearLayout>
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="6dp"
+                android:background="@color/ww_outline" />
+            <LinearLayout
+                android:id="@+id/always_on_button"
+                android:contentDescription="@string/settings_always_on"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:background="@drawable/bg_settings_action_row"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:minHeight="56dp"
+                android:orientation="horizontal"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp">
+
+                <ImageView
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:background="@drawable/bg_settings_icon_tile"
+                    android:contentDescription="@null"
+                    android:padding="8dp"
+                    android:src="@drawable/ic_power" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_always_on"
+                        android:textColor="@color/ww_text"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+                        <TextView
+                            style="@style/TextAppearance.WallWeb.Caption"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:lineSpacingMultiplier="1.15"
+                            android:text="@string/settings_always_on_desc" />
+                </LinearLayout>
+
+                <ImageView
+                    android:layout_width="@dimen/ww_icon_size"
+                    android:layout_height="@dimen/ww_icon_size"
+                    android:layout_marginStart="8dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_chevron" />
+            </LinearLayout>
+        </LinearLayout>
+        <LinearLayout
+            style="@style/Widget.WallWeb.Card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:orientation="vertical"
+            android:padding="14dp">
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <ImageView
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:background="@drawable/bg_settings_icon_tile"
+                    android:contentDescription="@null"
+                    android:padding="9dp"
+                    android:src="@drawable/ic_settings_spark" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        style="@style/TextAppearance.WallWeb.SectionTitle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_smart" />
+
+                    <TextView
+                        style="@style/TextAppearance.WallWeb.Caption"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:lineSpacingMultiplier="1.15"
+                        android:text="@string/settings_smart_desc" />
+                </LinearLayout>
+            </LinearLayout>
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:gravity="center_vertical"
+                android:minHeight="56dp"
+                android:orientation="horizontal"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_ask_after_test"
+                        android:textColor="@color/ww_text"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+                        <TextView
+                            style="@style/TextAppearance.WallWeb.Caption"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:lineSpacingMultiplier="1.15"
+                            android:text="@string/settings_ask_after_test_desc" />
+                </LinearLayout>
+
+                <com.google.android.material.switchmaterial.SwitchMaterial
+                    android:id="@+id/ask_after_test_switch"
+                    style="@style/Widget.WallWeb.Switch"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:contentDescription="@string/settings_ask_after_test"
+                    android:minHeight="0dp" />
+            </LinearLayout>
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="6dp"
+                android:background="@color/ww_outline" />
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:gravity="center_vertical"
+                android:minHeight="56dp"
+                android:orientation="horizontal"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_smart_auto_switch"
+                        android:textColor="@color/ww_text"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <com.google.android.material.switchmaterial.SwitchMaterial
+                    android:id="@+id/smart_auto_switch_switch"
+                    style="@style/Widget.WallWeb.Switch"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:contentDescription="@string/settings_smart_auto_switch"
+                    android:minHeight="0dp" />
+            </LinearLayout>
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="6dp"
+                android:background="@color/ww_outline" />
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:gravity="center_vertical"
+                android:minHeight="56dp"
+                android:orientation="horizontal"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_smart_network"
+                        android:textColor="@color/ww_text"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <com.google.android.material.switchmaterial.SwitchMaterial
+                    android:id="@+id/smart_network_switch"
+                    style="@style/Widget.WallWeb.Switch"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:contentDescription="@string/settings_smart_network"
+                    android:minHeight="0dp" />
+            </LinearLayout>
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="6dp"
+                android:background="@color/ww_outline" />
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:gravity="center_vertical"
+                android:minHeight="56dp"
+                android:orientation="horizontal"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_battery_aware"
+                        android:textColor="@color/ww_text"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <com.google.android.material.switchmaterial.SwitchMaterial
+                    android:id="@+id/battery_aware_switch"
+                    style="@style/Widget.WallWeb.Switch"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:contentDescription="@string/settings_battery_aware"
+                    android:minHeight="0dp" />
+            </LinearLayout>
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
                 android:layout_marginTop="10dp"
-            style="@style/Widget.WallWeb.Switch"
-                android:text="@string/settings_ask_after_test" />
-
+                android:background="@color/ww_outline" />
             <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/settings_ask_after_test_desc"
-                style="@style/TextAppearance.WallWeb.Caption" />
-
-            <com.google.android.material.switchmaterial.SwitchMaterial
-                android:id="@+id/smart_auto_switch_switch"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-            style="@style/Widget.WallWeb.Switch"
-                android:text="@string/settings_smart_auto_switch" />
-
-            <com.google.android.material.switchmaterial.SwitchMaterial
-                android:id="@+id/smart_network_switch"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-            style="@style/Widget.WallWeb.Switch"
-                android:text="@string/settings_smart_network" />
-
-            <com.google.android.material.switchmaterial.SwitchMaterial
-                android:id="@+id/battery_aware_switch"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-            style="@style/Widget.WallWeb.Switch"
-                android:text="@string/settings_battery_aware" />
-
-            <TextView
+                style="@style/TextAppearance.WallWeb.Caption"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
+                android:layout_marginTop="10dp"
                 android:text="@string/settings_memory"
-                style="@style/TextAppearance.WallWeb.SectionTitle" />
-
+                android:textColor="@color/ww_orange"
+                android:textStyle="bold" />
             <TextView
                 android:id="@+id/memory_list_text"
+                style="@style/TextAppearance.WallWeb.BodyDim"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                style="@style/TextAppearance.WallWeb.BodyDim" />
-
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_settings_inset"
+                android:lineSpacingMultiplier="1.2"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:paddingTop="10dp"
+                android:paddingBottom="10dp" />
             <Button
                 android:id="@+id/clear_memory_button"
                 style="@style/Widget.WallWeb.Button.Outlined"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:text="@string/settings_clear_memory" />
+                android:minHeight="@dimen/ww_touch_min"
+                android:text="@string/settings_clear_memory"
+                android:textSize="14sp"
+                app:icon="@drawable/ic_settings_trash"
+                app:iconSize="20dp" />
         </LinearLayout>
-
-        <!-- Free DNS services: pick, ping-test, auto-fastest, DNS-only mode -->
         <LinearLayout
+            style="@style/Widget.WallWeb.Card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            style="@style/Widget.WallWeb.Card"
-            android:layout_marginTop="@dimen/ww_card_gap"
-            android:orientation="vertical">
-
-            <TextView
-                android:layout_width="wrap_content"
+            android:layout_marginTop="10dp"
+            android:orientation="vertical"
+            android:padding="14dp">
+            <LinearLayout
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/settings_dns"
-                style="@style/TextAppearance.WallWeb.SectionTitle" />
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="@string/settings_dns_desc2"
-                style="@style/TextAppearance.WallWeb.Caption" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
 
+                <ImageView
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:background="@drawable/bg_settings_icon_tile"
+                    android:contentDescription="@null"
+                    android:padding="9dp"
+                    android:src="@drawable/ic_waves" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        style="@style/TextAppearance.WallWeb.SectionTitle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_dns" />
+
+                    <TextView
+                        style="@style/TextAppearance.WallWeb.Caption"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:lineSpacingMultiplier="1.15"
+                        android:text="@string/settings_dns_desc2" />
+                </LinearLayout>
+            </LinearLayout>
             <LinearLayout
                 android:id="@+id/dns_list"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
+                android:layout_marginTop="6dp"
                 android:orientation="vertical" />
-
             <Button
                 android:id="@+id/dns_ping_button"
                 style="@style/Widget.WallWeb.Button.Secondary"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:text="@string/dns_ping_test" />
-
+                android:minHeight="@dimen/ww_touch_min"
+                android:text="@string/dns_ping_test"
+                android:textSize="14sp"
+                app:icon="@drawable/ic_bolt"
+                app:iconSize="20dp" />
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="14dp"
+                android:background="@color/ww_outline" />
             <TextView
-                android:layout_width="wrap_content"
+                style="@style/TextAppearance.WallWeb.Caption"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:text="@string/dns_only_desc"
-                style="@style/TextAppearance.WallWeb.Caption" />
-
+                android:layout_marginTop="10dp"
+                android:lineSpacingMultiplier="1.15"
+                android:text="@string/dns_only_desc" />
             <Button
                 android:id="@+id/dns_only_button"
                 style="@style/Widget.WallWeb.Button.Primary"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:text="@string/dns_only_enable" />
+                android:minHeight="@dimen/ww_touch_min"
+                android:text="@string/dns_only_enable"
+                android:textSize="14sp"
+                app:icon="@drawable/ic_power"
+                app:iconSize="20dp" />
         </LinearLayout>
-
-
-        <!-- Update check (GitHub Releases) -->
         <LinearLayout
+            style="@style/Widget.WallWeb.Card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            style="@style/Widget.WallWeb.Card"
-            android:layout_marginTop="@dimen/ww_card_gap"
-            android:orientation="vertical">
-
-            <TextView
-                android:layout_width="wrap_content"
+            android:layout_marginTop="10dp"
+            android:orientation="vertical"
+            android:padding="14dp">
+            <LinearLayout
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/settings_update"
-                style="@style/TextAppearance.WallWeb.SectionTitle" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
 
-            <TextView
-                android:id="@+id/current_version"
-                android:layout_width="wrap_content"
+                <ImageView
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:background="@drawable/bg_settings_icon_tile"
+                    android:contentDescription="@null"
+                    android:padding="9dp"
+                    android:src="@drawable/ic_diag" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        style="@style/TextAppearance.WallWeb.SectionTitle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_support" />
+                </LinearLayout>
+            </LinearLayout>
+            <LinearLayout
+                android:id="@+id/diagnostics_button"
+                android:contentDescription="@string/settings_diagnostics"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_settings_action_row"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:minHeight="56dp"
+                android:orientation="horizontal"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp">
+
+                <ImageView
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:background="@drawable/bg_settings_icon_tile"
+                    android:contentDescription="@null"
+                    android:padding="8dp"
+                    android:src="@drawable/ic_diag" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_diagnostics"
+                        android:textColor="@color/ww_text"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+                        <TextView
+                            style="@style/TextAppearance.WallWeb.Caption"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:lineSpacingMultiplier="1.15"
+                            android:text="@string/settings_diagnostics_desc" />
+                </LinearLayout>
+
+                <ImageView
+                    android:layout_width="@dimen/ww_icon_size"
+                    android:layout_height="@dimen/ww_icon_size"
+                    android:layout_marginStart="8dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_chevron" />
+            </LinearLayout>
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="6dp"
+                android:background="@color/ww_outline" />
+            <LinearLayout
+                android:id="@+id/error_log_button"
+                android:contentDescription="@string/settings_error_log"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                style="@style/TextAppearance.WallWeb.Caption" />
+                android:background="@drawable/bg_settings_action_row"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:minHeight="56dp"
+                android:orientation="horizontal"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp">
 
+                <ImageView
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:background="@drawable/bg_settings_icon_tile"
+                    android:contentDescription="@null"
+                    android:padding="8dp"
+                    android:src="@drawable/ic_settings_log" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_error_log"
+                        android:textColor="@color/ww_text"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+                        <TextView
+                            style="@style/TextAppearance.WallWeb.Caption"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:lineSpacingMultiplier="1.15"
+                            android:text="@string/settings_error_log_desc" />
+                </LinearLayout>
+
+                <ImageView
+                    android:layout_width="@dimen/ww_icon_size"
+                    android:layout_height="@dimen/ww_icon_size"
+                    android:layout_marginStart="8dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_chevron" />
+            </LinearLayout>
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="10dp"
+                android:background="@color/ww_outline" />
+            <TextView
+                style="@style/TextAppearance.WallWeb.Caption"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="@string/settings_update"
+                android:textColor="@color/ww_orange"
+                android:textStyle="bold" />
             <Button
                 android:id="@+id/check_update_button"
                 style="@style/Widget.WallWeb.Button.Secondary"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:text="@string/check_update" />
-
+                android:layout_marginTop="8dp"
+                android:minHeight="@dimen/ww_touch_min"
+                android:text="@string/check_update"
+                android:textSize="14sp"
+                app:icon="@drawable/ic_configs_refresh"
+                app:iconSize="20dp" />
             <TextView
                 android:id="@+id/update_status"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                style="@style/TextAppearance.WallWeb.BodyDim"
+                android:ellipsize="end"
+                android:maxLines="2"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/bg_status_pill"
+                android:gravity="center"
+                android:minHeight="36dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:paddingTop="7dp"
+                android:paddingBottom="7dp"
+                android:textColor="@color/ww_text_dim"
+                android:textSize="13sp"
                 android:visibility="gone" />
-        </LinearLayout>
-
-        <!-- About -->
-        <!-- Smart routing + ByeDPI light mode -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            style="@style/Widget.WallWeb.Card"
-            android:layout_marginTop="@dimen/ww_card_gap"
-            android:orientation="vertical">
-
-            <com.google.android.material.switchmaterial.SwitchMaterial
-                android:id="@+id/smart_routing_switch"
+            <View
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-            style="@style/Widget.WallWeb.Switch"
-                android:text="@string/settings_smart_routing" />
-
+                android:layout_height="1dp"
+                android:layout_marginTop="14dp"
+                android:background="@color/ww_outline" />
             <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/settings_smart_routing_desc"
-                style="@style/TextAppearance.WallWeb.Caption" />
-
-            <com.google.android.material.switchmaterial.SwitchMaterial
-                android:id="@+id/kill_switch_switch"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-            style="@style/Widget.WallWeb.Switch"
-                android:text="@string/settings_kill_switch" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/settings_kill_switch_desc"
-                style="@style/TextAppearance.WallWeb.Caption" />
-
-            <com.google.android.material.switchmaterial.SwitchMaterial
-                android:id="@+id/byedpi_switch"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-            style="@style/Widget.WallWeb.Switch"
-                android:text="@string/settings_byedpi" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/settings_byedpi_desc"
-                style="@style/TextAppearance.WallWeb.Caption" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            style="@style/Widget.WallWeb.Card"
-            android:layout_marginTop="@dimen/ww_card_gap"
-            android:orientation="vertical">
-
-            <TextView
+                style="@style/TextAppearance.WallWeb.Caption"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
                 android:text="@string/settings_about"
-                style="@style/TextAppearance.WallWeb.SectionTitle" />
-
+                android:textColor="@color/ww_orange"
+                android:textStyle="bold" />
             <TextView
                 android:id="@+id/about_text"
+                style="@style/TextAppearance.WallWeb.Caption"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                style="@style/TextAppearance.WallWeb.Caption" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:text="@string/settings_diagnostics"
-                style="@style/TextAppearance.WallWeb.SectionTitle" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="@string/settings_diagnostics_desc"
-                style="@style/TextAppearance.WallWeb.Caption" />
-
-            <Button
-                android:id="@+id/diagnostics_button"
-                style="@style/Widget.WallWeb.Button.Secondary"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:text="@string/settings_diagnostics" />
-
-            <Button
-                android:id="@+id/tor_transport_button"
-                style="@style/Widget.WallWeb.Button.Secondary"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:text="@string/tor_transport" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="18dp"
-                style="@style/TextAppearance.WallWeb.SectionTitle"
-                android:text="@string/settings_always_on" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="@string/settings_always_on_desc"
-                style="@style/TextAppearance.WallWeb.Caption" />
-
-            <Button
-                android:id="@+id/always_on_button"
-                style="@style/Widget.WallWeb.Button.Outlined"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:text="@string/settings_always_on_button" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:text="@string/settings_error_log"
-                style="@style/TextAppearance.WallWeb.SectionTitle" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="@string/settings_error_log_desc"
-                style="@style/TextAppearance.WallWeb.Caption" />
-
-            <Button
-                android:id="@+id/error_log_button"
-                style="@style/Widget.WallWeb.Button.Outlined"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:text="@string/settings_error_log" />
-
-            <Button
+                android:layout_marginTop="6dp"
+                android:lineSpacingMultiplier="1.2" />
+            <LinearLayout
                 android:id="@+id/licenses_button"
-                style="@style/Widget.WallWeb.Button.Outlined"
+                android:contentDescription="@string/settings_licenses"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:text="@string/settings_licenses" />
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_settings_action_row"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:minHeight="56dp"
+                android:orientation="horizontal"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp">
+
+                <ImageView
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:background="@drawable/bg_settings_icon_tile"
+                    android:contentDescription="@null"
+                    android:padding="8dp"
+                    android:src="@drawable/ic_settings_info" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_licenses"
+                        android:textColor="@color/ww_text"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <ImageView
+                    android:layout_width="@dimen/ww_icon_size"
+                    android:layout_height="@dimen/ww_icon_size"
+                    android:layout_marginStart="8dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_chevron" />
+            </LinearLayout>
         </LinearLayout>
     </LinearLayout>
 </ScrollView>

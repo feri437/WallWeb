@@ -42,6 +42,12 @@ import kotlinx.coroutines.withContext
 
 class SettingsFragment : Fragment() {
 
+    companion object {
+        /** Set by the Protocols DNS card: land on the
+         *  DNS section, not the top of Settings. */
+        @Volatile var pendingScrollToDns: Boolean = false
+    }
+
     /** Mode/DNS changes only take effect on the next connect; say so
      *  instead of letting the tap look like a live switch. */
     private fun hintAppliesNextConnect() {
@@ -53,6 +59,28 @@ class SettingsFragment : Fragment() {
     }
 
     private val dnsPingResults = mutableMapOf<String, Long?>()
+    private var dnsPingAtMs: Long = 0
+
+    /** Age of a historical ping, for honest labelling. */
+    private fun pingAgeText(atMs: Long): String {
+        if (atMs <= 0) return ""
+        val minutes =
+            (System.currentTimeMillis() - atMs).coerceAtLeast(0) / 60_000
+        return when {
+            minutes < 1 -> getString(R.string.method_status_age_now)
+            minutes < 60 -> getString(
+                R.string.method_status_age_minutes, minutes.toInt(),
+            )
+            minutes < 60 * 24 -> getString(
+                R.string.method_status_age_hours,
+                (minutes / 60).toInt(),
+            )
+            else -> getString(
+                R.string.method_status_age_days,
+                (minutes / (60 * 24)).toInt(),
+            )
+        }
+    }
 
     private val dnsPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -90,6 +118,29 @@ class SettingsFragment : Fragment() {
             AppCompatDelegate.setApplicationLocales(locales)
         }
 
+        // Theme: system / light / dark, persisted in Prefs and
+        // applied app-wide (also at startup in WallWebApp).
+        // check() runs before the listener is set, so restoring
+        // the saved choice never re-applies/recreates.
+        val themeGroup = view.findViewById<RadioGroup>(R.id.theme_group)
+        themeGroup.check(
+            when (Prefs.themeMode) {
+                "light" -> R.id.theme_light
+                "dark" -> R.id.theme_dark
+                else -> R.id.theme_system
+            }
+        )
+        themeGroup.setOnCheckedChangeListener { _, checkedId ->
+            val mode = when (checkedId) {
+                R.id.theme_light -> "light"
+                R.id.theme_dark -> "dark"
+                else -> "system"
+            }
+            if (Prefs.themeMode != mode) {
+                Prefs.themeMode = mode
+                Prefs.applyThemeMode()
+            }
+        }
 
         // Real installed version; never a stale hardcoded fallback
         // and never the literal "null" in the UI. (BuildConfig
@@ -105,25 +156,34 @@ class SettingsFragment : Fragment() {
             R.id.smart_routing_switch
         ).apply {
             isChecked = Prefs.smartRouting
-            setOnCheckedChangeListener { _, checked -> Prefs.smartRouting = checked }
+            setOnCheckedChangeListener { _, checked ->
+                Prefs.smartRouting = checked
+                hintAppliesNextConnect()
+            }
         }
         view.findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(
             R.id.kill_switch_switch
         ).apply {
             isChecked = Prefs.killSwitch
-            setOnCheckedChangeListener { _, checked -> Prefs.killSwitch = checked }
+            setOnCheckedChangeListener { _, checked ->
+                Prefs.killSwitch = checked
+                hintAppliesNextConnect()
+            }
         }
         view.findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(
             R.id.byedpi_switch
         ).apply {
             isChecked = Prefs.byeDpiEnabled
-            setOnCheckedChangeListener { _, checked -> Prefs.byeDpiEnabled = checked }
+            setOnCheckedChangeListener { _, checked ->
+                Prefs.byeDpiEnabled = checked
+                hintAppliesNextConnect()
+            }
         }
 
         view.findViewById<TextView>(R.id.about_text).text =
             getString(R.string.about_text, version)
 
-        view.findViewById<Button>(R.id.licenses_button).setOnClickListener {
+        view.findViewById<View>(R.id.licenses_button).setOnClickListener {
             AlertDialog.Builder(requireContext())
                 .setTitle(R.string.settings_licenses)
                 .setMessage(R.string.licenses_body)
@@ -131,25 +191,34 @@ class SettingsFragment : Fragment() {
                 .show()
         }
 
-        view.findViewById<Button>(R.id.error_log_button).setOnClickListener {
+        view.findViewById<View>(R.id.error_log_button).setOnClickListener {
             showErrorLog()
         }
 
-        view.findViewById<Button>(R.id.diagnostics_button).setOnClickListener {
+        view.findViewById<View>(R.id.diagnostics_button).setOnClickListener {
             (activity as? app.wallweb.vpn.MainActivity)?.openDiagnostics()
         }
 
         // Tor PT choice (v0.7.25): preferred transport first,
-        // others stay as fallback; smart note is honest.
-        view.findViewById<Button>(R.id.tor_transport_button)
+        // others stay as fallback; smart note is honest. The
+        // row's value line always names the current choice.
+        val torOptions = listOf(
+            "auto" to getString(R.string.tor_transport_auto),
+            "obfs4" to "obfs4",
+            "webtunnel" to "WebTunnel",
+            "snowflake" to "Snowflake",
+            "dnstt" to "dnstt",
+        )
+        val torValue = view.findViewById<TextView>(R.id.tor_transport_value)
+        fun renderTorValue() {
+            torValue.text = torOptions.firstOrNull {
+                it.first == Prefs.torTransport
+            }?.second ?: torOptions.first().second
+        }
+        renderTorValue()
+        view.findViewById<View>(R.id.tor_transport_button)
             .setOnClickListener {
-                val options = listOf(
-                    "auto" to getString(R.string.tor_transport_auto),
-                    "obfs4" to "obfs4",
-                    "webtunnel" to "WebTunnel",
-                    "snowflake" to "Snowflake",
-                    "dnstt" to "dnstt",
-                )
+                val options = torOptions
                 val current = options.indexOfFirst {
                     it.first == Prefs.torTransport
                 }.coerceAtLeast(0)
@@ -160,6 +229,7 @@ class SettingsFragment : Fragment() {
                         current,
                     ) { dialog, which ->
                         Prefs.torTransport = options[which].first
+                        renderTorValue()
                         hintAppliesNextConnect()
                         dialog.dismiss()
                     }
@@ -167,13 +237,17 @@ class SettingsFragment : Fragment() {
                     .show()
             }
 
-        view.findViewById<Button>(R.id.always_on_button).setOnClickListener {
+        view.findViewById<View>(R.id.always_on_button).setOnClickListener {
             try {
                 startActivity(Intent("android.net.vpn.SETTINGS"))
             } catch (_: Throwable) {
                 try {
                     startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS))
                 } catch (_: Throwable) {
+                    Toast.makeText(
+                        requireContext(), R.string.action_failed,
+                        Toast.LENGTH_LONG,
+                    ).show()
                 }
             }
         }
@@ -198,6 +272,37 @@ class SettingsFragment : Fragment() {
 
         setupSmartSection(view)
         setupDnsSection(view)
+        if (pendingScrollToDns) {
+            pendingScrollToDns = false
+            view.post {
+                if (!isAdded) return@post
+                val target = view.findViewById<View>(
+                    R.id.dns_only_button,
+                )
+                target.requestRectangleOnScreen(
+                    android.graphics.Rect(
+                        0, 0, target.width, target.height,
+                    ),
+                    true,
+                )
+            }
+        }
+
+        // Whole switch row toggles (the switch alone is a small
+        // target); tapping the switch itself still works as
+        // before and does not double-toggle (child consumes it).
+        for (id in listOf(
+            R.id.smart_routing_switch, R.id.kill_switch_switch,
+            R.id.byedpi_switch, R.id.ask_after_test_switch,
+            R.id.smart_auto_switch_switch, R.id.smart_network_switch,
+            R.id.battery_aware_switch,
+        )) {
+            val sw = view.findViewById<
+                com.google.android.material.switchmaterial.SwitchMaterial>(id)
+            (sw.parent as? View)?.setOnClickListener {
+                sw.isChecked = !sw.isChecked
+            }
+        }
 
         // Update check against GitHub Releases.
         view.findViewById<TextView>(R.id.current_version).text =
@@ -217,20 +322,17 @@ class SettingsFragment : Fragment() {
                     is UpdateChecker.Result.UpdateAvailable -> {
                         updateStatus.text =
                             getString(R.string.update_available, result.latestVersion)
-                        context?.let { ctx ->
-                            app.wallweb.vpn.Notifications.alert(
-                                ctx, "update",
-                                getString(R.string.app_name),
-                                getString(
-                                    R.string.notif_update_available,
-                                    result.latestVersion,
-                                ),
-                                minIntervalMs = 24 * 3600_000L,
-                            )
-                        }
-                        val url = result.downloadUrl ?: result.releaseUrl
-                        if (url != null) {
+                        // Manual check: status + dialog here
+                        // are the feedback; a notification on
+                        // top of them was pure duplication.
+                        val url = result.downloadUrl
+                            ?: result.releaseUrl
+                            ?: ("https://github.com/" +
+                                app.wallweb.vpn.Config.GITHUB_REPO +
+                                "/releases")
+                        run {
                             AlertDialog.Builder(requireContext())
+                                .setTitle(R.string.settings_update)
                                 .setMessage(
                                     getString(R.string.update_available, result.latestVersion)
                                 )
@@ -278,7 +380,10 @@ class SettingsFragment : Fragment() {
             R.id.ask_after_test_switch
         ).apply {
             isChecked = Prefs.askAfterTest
-            setOnCheckedChangeListener { _, checked -> Prefs.askAfterTest = checked }
+            setOnCheckedChangeListener { _, checked ->
+                Prefs.askAfterTest = checked
+                hintAppliesNextConnect()
+            }
         }
         view.findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(
             R.id.smart_auto_switch_switch
@@ -310,24 +415,47 @@ class SettingsFragment : Fragment() {
                         "byedpi" -> R.string.method_byedpi
                         else -> Candidates.byId(entry.record.candidateId)?.plainNameRes
                     }
-                    getString(
-                        R.string.settings_memory_line,
-                        entry.record.networkLabel,
-                        methodRes?.let { getString(it) } ?: entry.record.candidateId,
-                        entry.record.pingMs.toInt(),
-                        (entry.record.connectDurationMs / 1000).toInt(),
-                        entry.successes,
-                    )
+                    (if (entry.record.pingMs in 1..600_000) {
+                        getString(
+                            R.string.settings_memory_line,
+                            entry.record.networkLabel,
+                            methodRes?.let { getString(it) }
+                                ?: entry.record.candidateId,
+                            entry.record.pingMs.toInt(),
+                            (entry.record.connectDurationMs / 1000)
+                                .toInt(),
+                            entry.successes,
+                        )
+                    } else {
+                        getString(
+                            R.string.settings_memory_line_no_ping,
+                            entry.record.networkLabel,
+                            methodRes?.let { getString(it) }
+                                ?: entry.record.candidateId,
+                            (entry.record.connectDurationMs / 1000)
+                                .toInt(),
+                            entry.successes,
+                        )
+                    }) + " • " + pingAgeText(entry.record.atMs)
                 }
             }
         }
         renderMemory()
         view.findViewById<Button>(R.id.clear_memory_button).setOnClickListener {
-            Prefs.clearConnectionMemory()
-            renderMemory()
-            Toast.makeText(
-                requireContext(), R.string.settings_memory_cleared, Toast.LENGTH_SHORT
-            ).show()
+            AlertDialog.Builder(requireContext())
+                .setTitle(R.string.settings_clear_memory)
+                .setMessage(R.string.settings_clear_memory_confirm)
+                .setPositiveButton(R.string.settings_clear_memory) { _, _ ->
+                    Prefs.clearConnectionMemory()
+                    renderMemory()
+                    Toast.makeText(
+                        requireContext(),
+                        R.string.settings_memory_cleared,
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
         }
     }
 
@@ -349,10 +477,19 @@ class SettingsFragment : Fragment() {
                         dnsPingResults[service.id] == null ->
                         " • ✕"
                     dnsPingResults[service.id] != null ->
+                        // DNS response time, labelled DNS —
+                        // not tunnel ping — with its age.
                         " • " + getString(
-                            R.string.ping_ms,
+                            R.string.dns_ping_ms,
                             dnsPingResults[service.id]!!.toInt(),
-                        )
+                        ) + if (
+                            System.currentTimeMillis() - dnsPingAtMs >
+                            600_000
+                        ) {
+                            " • " + pingAgeText(dnsPingAtMs)
+                        } else {
+                            ""
+                        }
                     else -> ""
                 }
                 service.id to "${service.name} • ${getString(service.purpose.labelRes)}$ping"
@@ -360,26 +497,51 @@ class SettingsFragment : Fragment() {
             rows.forEach { (id, label) ->
                 val selected = Prefs.dnsServiceId == id
                 val row = TextView(requireContext()).apply {
-                    text = (if (selected) "✓ " else "") + label
-                    textSize = 15f
-                    minHeight = (48 * resources.displayMetrics.density).toInt()
+                    text = label
+                    textSize = 14f
+                    maxLines = 2
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    minHeight = (52 * resources.displayMetrics.density).toInt()
                     gravity = android.view.Gravity.CENTER_VERTICAL
+                    val padH = (14 * resources.displayMetrics.density).toInt()
+                    val padV = (10 * resources.displayMetrics.density).toInt()
+                    setPaddingRelative(padH, padV, padH, padV)
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply {
+                        topMargin =
+                            (6 * resources.displayMetrics.density).toInt()
+                    }
+                    setBackgroundResource(
+                        if (selected) {
+                            R.drawable.bg_settings_dns_row_selected
+                        } else {
+                            R.drawable.bg_settings_dns_row
+                        }
+                    )
+                    if (selected) {
+                        setCompoundDrawablesRelativeWithIntrinsicBounds(
+                            R.drawable.ic_check, 0, 0, 0,
+                        )
+                        compoundDrawablePadding =
+                            (8 * resources.displayMetrics.density).toInt()
+                    }
                     setTextColor(
                         ContextCompat.getColor(
                             requireContext(),
-                            if (selected) R.color.ww_orange else R.color.ww_text
+                            if (selected) {
+                                R.color.ww_on_primary_container
+                            } else {
+                                R.color.ww_text
+                            }
                         )
                     )
                     if (selected) setTypeface(typeface, Typeface.BOLD)
                     isClickable = true
                     isFocusable = true
+                    isSelected = selected
                     contentDescription = label
-                    val ripple = android.util.TypedValue()
-                    context.theme.resolveAttribute(
-                        android.R.attr.selectableItemBackground,
-                        ripple, true,
-                    )
-                    setBackgroundResource(ripple.resourceId)
                     setOnClickListener {
                         Prefs.dnsServiceId = id
                         renderDnsList()
@@ -429,6 +591,7 @@ class SettingsFragment : Fragment() {
                 dnsPingResults.putAll(
                     scored.map { it.first to it.second },
                 )
+                dnsPingAtMs = System.currentTimeMillis()
                 scored.filter { it.second != null }
                     .filter { DnsServices.byId(it.first)?.iranOnly != true }
                     // Auto-pick is encrypted/DoH only
@@ -464,7 +627,13 @@ class SettingsFragment : Fragment() {
             val active = VpnState.info.value.dnsOnly &&
                 VpnState.state.value == ConnectionState.CONNECTED
             dnsOnlyButton.setText(
-                if (active) R.string.dns_only_disable else R.string.dns_only_enable
+                when {
+                    active -> R.string.dns_only_disable
+                    VpnState.state.value ==
+                        ConnectionState.CONNECTING ->
+                        R.string.status_connecting
+                    else -> R.string.dns_only_enable
+                }
             )
         }
         renderDnsOnlyButton()
@@ -484,9 +653,11 @@ class SettingsFragment : Fragment() {
                     requireContext().startService(intent)
                 }
                 VpnState.state.value != ConnectionState.DISCONNECTED -> {
-                    // Full VPN is running; DNS choice already applies inside it.
+                    // Full VPN/connecting: say what to do,
+                    // not just «connected».
                     Toast.makeText(
-                        requireContext(), R.string.status_connected, Toast.LENGTH_SHORT
+                        requireContext(), R.string.dns_only_busy,
+                        Toast.LENGTH_LONG,
                     ).show()
                 }
                 else -> {
@@ -511,6 +682,9 @@ class SettingsFragment : Fragment() {
             } else {
                 ctx.startService(intent)
             }
+            // Home shows status/cancel/disconnect.
+            (activity as? app.wallweb.vpn.MainActivity)
+                ?.openHome()
         } catch (t: Throwable) {
             CrashLog.record("startForegroundService START_DNS", t)
             Toast.makeText(ctx, R.string.error_connect_failed, Toast.LENGTH_LONG).show()

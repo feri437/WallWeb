@@ -44,6 +44,7 @@ object CoreAvailability {
         // can carry it.
         LocationKind.WARP -> aether(context) || amneziaWg(context)
         LocationKind.AMNEZIAWG -> amneziaWg(context)
+        LocationKind.WARP2 -> amneziaWg(context)
         LocationKind.CHAIN -> xray(context) && aether(context)
         LocationKind.CONFIG -> xray(context)
         LocationKind.TOR -> tor(context)

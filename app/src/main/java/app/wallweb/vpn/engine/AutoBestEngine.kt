@@ -28,7 +28,7 @@ import app.wallweb.vpn.WarpMode
  * - Failover: tunnel drop or ping >800 ms for 3 samples -> next candidate.
  * - Manual Settings mode (Auto/WireGuard/MASQUE) always restricts the list.
  */
-enum class CandidateKind { MASQUE_H3, MASQUE_H2, WIREGUARD, AMNEZIAWG, GOOL_FOREIGN, MIM_FOREIGN, OPENVPN_VPNGATE, SSTP_VPNGATE, SOFTETHER_VPNGATE, TOR, XRAY_CONFIG, XRAY_CHAIN, OPENVPN_VPNBOOK }
+enum class CandidateKind { MASQUE_H3, MASQUE_H2, WIREGUARD, AMNEZIAWG, GOOL_FOREIGN, MIM_FOREIGN, OPENVPN_VPNGATE, SSTP_VPNGATE, SOFTETHER_VPNGATE, TOR, XRAY_CONFIG, XRAY_CHAIN, OPENVPN_VPNBOOK, WG_VPNBOOK, OUTLINE_VPNBOOK, WARP_SCAN, WARP_IN_WARP }
 
 val CandidateKind.isAether: Boolean
     get() = this == CandidateKind.MASQUE_H3 ||
@@ -45,12 +45,32 @@ val CandidateKind.isAether: Boolean
  * when MASQUE/plain WG are blocked, not a foreign exit.
  */
 val CandidateKind.isSocksWarp: Boolean
-    get() = isAether || this == CandidateKind.AMNEZIAWG
+    get() = isAether || isAmneziaCore
 
-/** Xray config routes (direct + proxy chain), v0.6.4. */
+/**
+ * Routes running in the AmneziaWG Go core on the shared
+ * SOCKS port 1819 (2026-12-12 round 2): stealth WARP,
+ * bounded endpoint scan, WARP-in-WARP, VPNBook
+ * WireGuard. Same TUN/probe/monitor plumbing as Aether.
+ */
+val CandidateKind.isAmneziaCore: Boolean
+    get() = this == CandidateKind.AMNEZIAWG ||
+        this == CandidateKind.WARP_SCAN ||
+        this == CandidateKind.WARP_IN_WARP ||
+        this == CandidateKind.WG_VPNBOOK
+
+/** Xray routes (config direct/chain + VPNBook Outline
+ *  Shadowsocks keys): SOCKS on the Xray port. */
 val CandidateKind.isXrayConfig: Boolean
     get() = this == CandidateKind.XRAY_CONFIG ||
-        this == CandidateKind.XRAY_CHAIN
+        this == CandidateKind.XRAY_CHAIN ||
+        this == CandidateKind.OUTLINE_VPNBOOK
+
+/** Any VPNBook route (trust warning + explicit-only). */
+val CandidateKind.isVpnBook: Boolean
+    get() = this == CandidateKind.OPENVPN_VPNBOOK ||
+        this == CandidateKind.WG_VPNBOOK ||
+        this == CandidateKind.OUTLINE_VPNBOOK
 
 /** Routes that own their TUN (no Tun2Socks hop). */
 val CandidateKind.isRouteTun: Boolean
@@ -259,12 +279,66 @@ object Candidates {
         emptyList(), budgetMs = 120_000, foreignExit = true,
     )
 
+    /**
+     * VPNBook WireGuard (2026-12-12): 10 servers, 5
+     * countries, UDP incl. 443. Config generation on the
+     * site is check-gated with no documented API, so the
+     * user generates once in the browser (7-day config)
+     * and pastes it in; the app never bypasses the check.
+     * Explicit VPNBook ladder only, first (fastest).
+     */
+    val vpnBookWg = Candidate(
+        "vpnbook_wg", CandidateKind.WG_VPNBOOK,
+        R.string.method_vpnbook_wg,
+        emptyList(), budgetMs = 60_000, foreignExit = true,
+    )
+
+    /**
+     * VPNBook Outline (Shadowsocks keys, PL/CA): keys
+     * fetched from the page at runtime like the OpenVPN
+     * password, run through the Xray core. Explicit
+     * VPNBook ladder only, after WireGuard.
+     */
+    val vpnBookOutline = Candidate(
+        "vpnbook_outline", CandidateKind.OUTLINE_VPNBOOK,
+        R.string.method_vpnbook_outline,
+        emptyList(), budgetMs = 60_000, foreignExit = true,
+    )
+
+    /**
+     * Bounded WARP endpoint scan (2026-12-12): up to 24
+     * endpoints handshake-ranked in the core (kilobytes,
+     * seconds), best cached per network for 7 days.
+     * Rescue route in the WARP ladder after AmneziaWG —
+     * when the default endpoints are blocked/slow on an
+     * operator, a scanned one often answers.
+     */
+    val warpScan = Candidate(
+        "warp_scan", CandidateKind.WARP_SCAN,
+        R.string.method_warp_scan,
+        emptyList(), budgetMs = 90_000,
+    )
+
+    /**
+     * WARP-in-WARP (2026-12-12): two WARP device
+     * registrations, inner tunnel inside the outer.
+     * Exit proof is real (warp=on + country shown) but a
+     * foreign exit is NOT guaranteed — explicit card
+     * only, never in Foreign/Auto ladders.
+     */
+    val warpInWarp = Candidate(
+        "warp_in_warp", CandidateKind.WARP_IN_WARP,
+        R.string.method_warp2,
+        emptyList(), budgetMs = 150_000,
+    )
+
     val all: List<Candidate> =
         listOf(
-            masqueH2, wireGuard, amneziaWg, masqueH3,
+            masqueH2, wireGuard, amneziaWg, warpScan, masqueH3,
             masqueForeign, mimForeign,
             goolForeign, goolClassicForeign, openVpnGate, sstpGate,
-            softEtherGate, vpnBook, tor, configDirect, configChain,
+            softEtherGate, vpnBookWg, vpnBookOutline, vpnBook,
+            warpInWarp, tor, configDirect, configChain,
         )
 
     // xrayConfig is never in a ladder (not in [all]) but a
@@ -318,21 +392,30 @@ object Candidates {
             )
             LocationKind.TOR -> listOf(tor.copy(foreignExit = false))
             LocationKind.WARP -> when (mode) {
-                WarpMode.WIREGUARD -> listOf(wireGuard, amneziaWg)
+                WarpMode.WIREGUARD -> listOf(
+                    wireGuard, amneziaWg, warpScan,
+                )
                 WarpMode.MASQUE -> listOf(masqueH2, masqueH3)
                 // h2 first: QUIC/h3 scans repeatedly find no gateway
                 // on Iranian mobile networks while h2 connects in
                 // seconds (field logs 2026-12-11). AmneziaWG
                 // before h3: if MASQUE is blocked, h3 likely is
                 // too, while the junk-obfuscated WG signature
-                // is a genuinely different path.
+                // is a genuinely different path. Endpoint scan
+                // after AmneziaWG: rescue when known endpoints
+                // are blocked/slow on this operator.
                 WarpMode.AUTO -> listOf(
-                    masqueH2, wireGuard, amneziaWg, masqueH3,
+                    masqueH2, wireGuard, amneziaWg, warpScan,
+                    masqueH3,
                 )
             }
             // Explicit AmneziaWG method: single route, mode
             // setting does not filter it.
             LocationKind.AMNEZIAWG -> listOf(amneziaWg)
+            // WARP-in-WARP explicit only: foreign exit is
+            // possible, not guaranteed, so it never joins
+            // Foreign/Auto ladders.
+            LocationKind.WARP2 -> listOf(warpInWarp)
             // No VPNBook in Auto either (v0.6.5): explicit-only.
             LocationKind.AUTO -> when (mode) {
                 WarpMode.WIREGUARD -> listOf(
@@ -354,7 +437,14 @@ object Candidates {
             // enforced in the probe itself.
             LocationKind.CHAIN -> listOf(configChain)
             LocationKind.CONFIG -> listOf(configDirect)
+            // VPNBook ladder (2026-12-12): WireGuard (if a
+            // config is imported for the picked country),
+            // then Outline keys (PL/CA), then OpenVPN.
+            // Country filtering + exit proof live in the
+            // probes; a route with no server for the picked
+            // country skips fast. Explicit-only throughout.
             LocationKind.VPNBOOK -> listOf(
+                vpnBookWg, vpnBookOutline,
                 vpnBook.copy(foreignExit = false),
             )
             LocationKind.PSIPHON -> emptyList()
@@ -384,7 +474,10 @@ object Candidates {
 data class ProbeResult(
     val candidate: Candidate,
     val success: Boolean,
+    /** Median in-tunnel HTTPS real delay; MAX = unmeasured. */
     val latencyMs: Long = Long.MAX_VALUE,
+    val pingMeasuredAtMs: Long = 0,
+    val pingSamples: Int = 0,
     val throughputKbps: Long = 0,
     val exitCountry: String? = null,
     /** True when this winner came from the fallback ladder. */
@@ -405,8 +498,11 @@ object AutoBestPolicy {
     /** Remembered winner expires after 7 days. */
     const val MEMORY_EXPIRY_MS: Long = 7L * 24 * 60 * 60 * 1000
 
-    /** Failover triggers: tunnel drop, or ping above this for 3 samples. */
-    const val FAILOVER_PING_MS: Long = 800
+    /** Failover triggers: tunnel drop, or real ping above
+     *  this for 3 samples. Calibrated for median HTTPS
+     *  real delay, which runs well above the old TCP RTT
+     *  (156 ms TCP vs ~575 ms real on the same tunnel). */
+    const val FAILOVER_PING_MS: Long = 1_200
     const val FAILOVER_SAMPLES: Int = 3
 
     /** A success faster than this is accepted without probing the rest. */

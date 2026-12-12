@@ -1,104 +1,241 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Configs tab, compact (Farham: controls were huge and the
+     footer cut the list): one slim hero header card holding
+     title, collapsed warning, actions, chain toggle + status;
+     then search, small country chips, and the list. The
+     sources footer is the LAST ROW of the list itself
+     (item_configs_footer), never a fixed bar under it, so it
+     can never overlay or cut a config row.
+     All padding/margins use start/end so FA (RTL) mirrors EN. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:paddingStart="@dimen/ww_screen_padding"
-    android:paddingEnd="@dimen/ww_screen_padding"
-    android:paddingTop="@dimen/ww_screen_padding"
-    android:paddingBottom="@dimen/ww_space_md">
+    android:paddingStart="12dp"
+    android:paddingEnd="12dp"
+    android:paddingTop="10dp"
+    android:paddingBottom="@dimen/ww_space_sm">
 
-    <TextView
-        style="@style/TextAppearance.WallWeb.ScreenTitle"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="@string/configs_title" />
-
-    <TextView
-        style="@style/TextAppearance.WallWeb.Caption"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:text="@string/configs_warning" />
-
-    <!-- Action row 1: refresh (tonal) + chain toggle -->
+    <!-- Compact hero header, same backdrop as home -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
+        android:background="@drawable/bg_hero"
+        android:elevation="@dimen/ww_card_elevation"
+        android:orientation="vertical"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:paddingTop="10dp"
+        android:paddingBottom="10dp">
 
-        <Button
-            android:id="@+id/configs_refresh"
-            style="@style/Widget.WallWeb.Button.Secondary"
-            android:layout_width="0dp"
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="@string/configs_refresh" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-        <CheckBox
-            android:id="@+id/configs_chain"
-            style="@style/Widget.WallWeb.CheckBox"
-            android:layout_width="wrap_content"
+            <ImageView
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:contentDescription="@null"
+                android:src="@drawable/ic_globe" />
+
+            <TextView
+                style="@style/TextAppearance.WallWeb.ScreenTitle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="@string/configs_title"
+                android:textSize="20sp" />
+        </LinearLayout>
+
+        <!-- Warning: one short line, tap to expand the full text -->
+        <LinearLayout
+            android:id="@+id/configs_warning_toggle"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginStart="12dp"
-            android:text="@string/configs_chain" />
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_configs_warning"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:minHeight="48dp"
+            android:orientation="horizontal"
+            android:paddingStart="10dp"
+            android:paddingEnd="6dp"
+            android:paddingTop="6dp"
+            android:paddingBottom="6dp">
+
+            <ImageView
+                android:layout_width="18dp"
+                android:layout_height="18dp"
+                android:contentDescription="@null"
+                android:src="@drawable/ic_shield" />
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="7dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="@string/configs_warning_short"
+                android:textColor="@color/ww_on_primary_container"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <ImageView
+                android:id="@+id/configs_warning_chevron"
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:contentDescription="@null"
+                android:src="@drawable/ic_configs_chevron_down" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/configs_warning_full"
+            style="@style/TextAppearance.WallWeb.Caption"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:lineSpacingMultiplier="1.15"
+            android:paddingStart="4dp"
+            android:paddingEnd="4dp"
+            android:text="@string/configs_warning"
+            android:visibility="gone" />
+
+        <!-- Actions -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/configs_refresh"
+                style="@style/Widget.WallWeb.Button.Primary"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="1"
+                android:minHeight="48dp"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:text="@string/configs_refresh"
+                android:textSize="13sp"
+                app:icon="@drawable/ic_configs_refresh"
+                app:iconSize="18dp" />
+
+            <Button
+                android:id="@+id/configs_real_ping"
+                style="@style/Widget.WallWeb.Button.Secondary"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:minHeight="48dp"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:text="@string/configs_real_ping"
+                android:textSize="13sp"
+                app:icon="@drawable/ic_bolt"
+                app:iconSize="18dp" />
+        </LinearLayout>
+
+        <!-- Chain toggle + status pill on one slim row.
+             No show-dead toggle: dead configs are dropped
+             from the catalog entirely (per-country cap). -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+
+            <LinearLayout
+                android:id="@+id/configs_chain_cell"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:background="@drawable/bg_configs_toggle_cell"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="10dp"
+                android:paddingEnd="6dp">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:maxLines="2"
+                    android:text="@string/configs_chain"
+                    android:textColor="@color/ww_text"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <com.google.android.material.switchmaterial.SwitchMaterial
+                    android:id="@+id/configs_chain"
+                    style="@style/Widget.WallWeb.Switch"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:contentDescription="@string/configs_chain"
+                    android:minHeight="0dp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/configs_status"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1.35"
+                android:background="@drawable/bg_status_pill"
+                android:ellipsize="end"
+                android:gravity="center"
+                android:lineSpacingMultiplier="1.1"
+                android:maxLines="2"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:paddingTop="3dp"
+                android:paddingBottom="3dp"
+                android:textColor="@color/ww_text_dim"
+                android:textSize="12sp" />
+        </LinearLayout>
     </LinearLayout>
-
-    <!-- Action row 2: real ping (tonal) + show-dead toggle -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="@dimen/ww_space_sm"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
-
-        <Button
-            android:id="@+id/configs_real_ping"
-            style="@style/Widget.WallWeb.Button.Secondary"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="@string/configs_real_ping" />
-
-        <CheckBox
-            android:id="@+id/configs_show_dead"
-            style="@style/Widget.WallWeb.CheckBox"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="12dp"
-            android:text="@string/configs_show_dead" />
-    </LinearLayout>
-
-    <TextView
-        android:id="@+id/configs_status"
-        style="@style/TextAppearance.WallWeb.Caption"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp" />
 
     <EditText
         android:id="@+id/configs_search"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
+        android:layout_height="48dp"
         android:layout_marginTop="8dp"
+        android:background="@drawable/bg_configs_search"
+        android:drawableStart="@drawable/ic_configs_search"
+        android:drawablePadding="8dp"
         android:hint="@string/configs_search_hint"
+        android:imeOptions="actionSearch"
         android:importantForAutofill="no"
         android:inputType="text"
         android:maxLines="1"
-        android:minHeight="48dp" />
+        android:minHeight="48dp"
+        android:paddingStart="14dp"
+        android:paddingEnd="14dp"
+        android:textColor="@color/ww_text"
+        android:textColorHint="@color/ww_text_dim"
+        android:textSize="14sp" />
 
-    <!-- Country filter chips (code-created; see Widget.WallWeb.Button.Chip).
-         Vertical padding keeps the 48dp chip touch targets unclipped. -->
+    <!-- Country filter chips (code-created, 48dp touch height). -->
     <HorizontalScrollView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="4dp"
         android:clipToPadding="false"
         android:fadingEdgeLength="24dp"
-        android:paddingTop="4dp"
-        android:paddingBottom="4dp"
+        android:paddingTop="3dp"
+        android:paddingBottom="3dp"
         android:requiresFadingEdge="horizontal"
         android:scrollbars="none">
 
@@ -110,20 +247,14 @@
             android:orientation="horizontal" />
     </HorizontalScrollView>
 
+    <!-- List fills the rest; sources footer is its last row. -->
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/configs_list"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="2dp"
         android:layout_weight="1"
         android:clipToPadding="false"
-        android:paddingBottom="@dimen/ww_space_sm" />
-
-    <TextView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:text="@string/configs_sources"
-        android:textColor="@color/ww_text_dim"
-        android:textSize="11sp" />
+        android:paddingBottom="12dp"
+        android:scrollbars="none" />
 </LinearLayout>

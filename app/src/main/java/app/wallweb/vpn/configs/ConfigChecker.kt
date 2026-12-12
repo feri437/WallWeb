@@ -16,10 +16,13 @@ data class CheckedConfig(
     val config: V2RayConfig,
     /** Resolved server IP (null = DNS failed). */
     val serverIp: String? = null,
-    /** TCP connect time to server:port; null = unreachable/dead. */
+    /** TCP connect time to server:port; null = unreachable/dead.
+     *  A reachability metric only — never "ping", never green. */
     val tcpPingMs: Long? = null,
-    /** Real delay through the config (Xray + HTTPS); null = untested. */
+    val tcpPingAtMs: Long = 0,
+    /** Median HTTPS real delay through the config; null = untested. */
     val realDelayMs: Long? = null,
+    val realDelayAtMs: Long = 0,
     val realDelayFailed: Boolean = false,
     val ipInfo: IpInfo? = null,
     /** False = the check deadline cut this config off untested. */
@@ -50,6 +53,27 @@ data class CheckedConfig(
         get() = pingable &&
             !(config.isUdpTransport && realDelayFailed)
     val countryCode: String? get() = ipInfo?.countryCode
+
+    /** Real delay only while fresh enough to rank/pick by;
+     *  older values display with their age, never as current. */
+    fun freshRealDelayMs(
+        nowMs: Long = System.currentTimeMillis(),
+    ): Long? = realDelayMs?.takeIf {
+        realDelayAtMs > 0 &&
+            nowMs - realDelayAtMs in -60_000..FRESH_MS
+    }
+
+    fun freshTcpPingMs(
+        nowMs: Long = System.currentTimeMillis(),
+    ): Long? = tcpPingMs?.takeIf {
+        tcpPingAtMs > 0 &&
+            nowMs - tcpPingAtMs in -60_000..FRESH_MS
+    }
+
+    companion object {
+        /** Ranking freshness for config measures. */
+        const val FRESH_MS: Long = 6L * 60 * 60 * 1000
+    }
 
     /** Endpoint by resolved IP when known (v0.7.22). */
     val endpointKey: String
@@ -196,7 +220,8 @@ object ConfigChecker {
         // as every other check row.
         val pingCache = java.util.concurrent.ConcurrentHashMap<
             String,
-            java.util.concurrent.CompletableFuture<Long?>,
+            java.util.concurrent.CompletableFuture<
+                Pair<Long?, Long>>,
             >()
         val pool = Executors.newFixedThreadPool(PARALLEL)
         val done = AtomicInteger(0)
@@ -289,7 +314,7 @@ object ConfigChecker {
             return results.sortedWith(
                 compareBy<CheckedConfig> { if (it.alive) 0 else 1 }
                     .thenBy { if (it.config.isUsable) 0 else 1 }
-                    .thenBy { it.tcpPingMs ?: Long.MAX_VALUE },
+                    .thenBy { it.freshTcpPingMs() ?: Long.MAX_VALUE },
             )
         } finally {
             pool.shutdownNow()
@@ -301,7 +326,8 @@ object ConfigChecker {
         resolvedIp: String? = IpInfoLookup.resolveServerIp(config.server),
         pingCache: java.util.concurrent.ConcurrentHashMap<
             String,
-            java.util.concurrent.CompletableFuture<Long?>,
+            java.util.concurrent.CompletableFuture<
+                Pair<Long?, Long>>,
             >? = null,
     ): CheckedConfig {
         val ip = resolvedIp ?: return CheckedConfig(config)
@@ -328,8 +354,11 @@ object ConfigChecker {
                 null
             }
         }
-        val ping = if (pingCache == null) {
-            tcpPing()
+        // (value, measuredAt): rows sharing one endpoint
+        // share the SAME TCP connect, so they share its
+        // timestamp too — labelled TCP with its age.
+        val ping: Pair<Long?, Long> = if (pingCache == null) {
+            tcpPing() to System.currentTimeMillis()
         } else {
             // Wait at most the ping timeout + slack for
             // the owning thread; on timeout this row is
@@ -339,13 +368,14 @@ object ConfigChecker {
             // supplyAsync: the common pool is far
             // narrower than PARALLEL and would serialize
             // every endpoint ping behind ~cores threads).
-            val mine =
-                java.util.concurrent.CompletableFuture<Long?>()
+            val mine = java.util.concurrent
+                .CompletableFuture<Pair<Long?, Long>>()
             val existing = pingCache.putIfAbsent(
                 "$ip:${config.port}", mine,
             )
             if (existing == null) {
-                val own = tcpPing()
+                val own = tcpPing() to
+                    System.currentTimeMillis()
                 mine.complete(own)
                 own
             } else {
@@ -355,11 +385,14 @@ object ConfigChecker {
                         TimeUnit.MILLISECONDS,
                     )
                 } catch (_: Throwable) {
-                    null
+                    null to System.currentTimeMillis()
                 }
             }
         }
-        return CheckedConfig(config, serverIp = ip, tcpPingMs = ping)
+        return CheckedConfig(
+            config, serverIp = ip,
+            tcpPingMs = ping.first, tcpPingAtMs = ping.second,
+        )
     }
 
     /**
@@ -374,8 +407,10 @@ object ConfigChecker {
      * fixed in v0.7.5.
      */
     sealed class RealDelayResult {
-        data class Tested(val delayMs: Long?) :
-            RealDelayResult()
+        data class Tested(
+            val delayMs: Long?,
+            val measuredAtMs: Long = System.currentTimeMillis(),
+        ) : RealDelayResult()
         data class Untested(val reason: String) :
             RealDelayResult()
     }
@@ -465,26 +500,24 @@ object ConfigChecker {
                     RealDelayResult.Tested(null)
                 }
             }
-            // realDelay = timed trace, same definition
-            // as batch (v0.7.13): single used connect-RTT
-            // latency, so single/batch numbers disagreed.
-            var delay = TunnelProber.timedTraceMs(
-                port = port,
-                timeoutMs = (remainingMs() * 3 / 5)
-                    .coerceAtLeast(300).toInt(),
+            // Real delay = median of 3 timed HTTPS
+            // traces, same definition as batch and as
+            // the live tunnel ping. One sample (or a
+            // retry's lucky sample) is not a ping.
+            val delay = TunnelProber.measureRealDelayMs(
+                port = port, deadlineMs = deadlineMs,
             )
-            if (delay == null && remainingMs() >= 300) {
-                delay = TunnelProber.timedTraceMs(
-                    port = port,
-                    timeoutMs = remainingMs().toInt(),
-                )
-            }
             DiagLog.log(
                 "config real delay",
                 "name=${config.name} protocol=${config.protocol} " +
-                    "ok=${delay != null} delay=${delay}ms",
+                    "ok=${delay != null} delay=${delay?.ms}ms " +
+                    "samples=${delay?.samples ?: 0}",
             )
-            return RealDelayResult.Tested(delay)
+            return RealDelayResult.Tested(
+                delay?.ms,
+                delay?.measuredAtMs
+                    ?: System.currentTimeMillis(),
+            )
         } finally {
             xray.stop()
         }
@@ -569,7 +602,8 @@ object ConfigChecker {
      * as failed without entering Xray. A chunk whose instance
      * fails to bind is bisected and retried, isolating the bad
      * config / lost port race instead of failing all 20.
-     * Returns dedupeKey -> delay ms (null = failed/dead).
+     * Returns dedupeKey -> median real delay (null value =
+     * tested and failed; absent = untested/omitted).
      * Blocking — IO dispatcher.
      */
     fun realDelayBatch(
@@ -577,8 +611,9 @@ object ConfigChecker {
         items: List<CheckedConfig>,
         deadlineMs: Long = System.currentTimeMillis() + 240_000,
         onProgress: (Int, Int) -> Unit = { _, _ -> },
-    ): Map<String, Long?> {
-        val result = mutableMapOf<String, Long?>()
+    ): Map<String, TunnelProber.RealDelay?> {
+        val result =
+            mutableMapOf<String, TunnelProber.RealDelay?>()
         val done = AtomicInteger(0)
         fun reportProgress() = onProgress(done.get(), items.size)
 
@@ -762,8 +797,8 @@ object ConfigChecker {
             // probe hit a dead SOCKS port, not a dead
             // config) — successes still count, failures
             // are bisected/retried once, then omitted.
-            val outcomes =
-                mutableListOf<Pair<CheckedConfig, Long?>>()
+            val outcomes = mutableListOf<
+                Pair<CheckedConfig, TunnelProber.RealDelay?>>()
             val suspect = mutableListOf<CheckedConfig>()
             try {
                 val pool = Executors.newFixedThreadPool(chunk.size)
@@ -776,9 +811,14 @@ object ConfigChecker {
                     ).toInt()
                     val futures = chunk.mapIndexed { index, item ->
                         item to pool.submit(Callable {
-                            TunnelProber.timedTraceMs(
+                            // Median of 3 HTTPS traces per
+                            // config, inside the same cap a
+                            // single sample used to get.
+                            TunnelProber.measureRealDelayMs(
                                 port = basePort!! + index,
-                                timeoutMs = probeTimeout,
+                                deadlineMs =
+                                    System.currentTimeMillis() +
+                                        probeTimeout,
                             )
                         })
                     }

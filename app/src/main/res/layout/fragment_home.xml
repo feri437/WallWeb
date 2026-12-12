@@ -1,49 +1,67 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+<!-- One complete page, NO scrolling (Farham 2026-12-12): title/
+     status, globe, route, connect button, protocol card and
+     stats all fit one phone screen. The globe is the flexible
+     element (layout_weight) and absorbs whatever height the
+     fixed rows leave, so optional rows (notice, suggestion,
+     error, tested-methods entry) shrink the globe instead of
+     pushing the connect button off-screen. Tested methods live
+     behind their button (bottom sheet), never inline. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:fillViewport="true">
+    android:background="@drawable/bg_hero"
+    android:orientation="vertical"
+    android:paddingStart="16dp"
+    android:paddingEnd="16dp"
+    android:paddingTop="10dp"
+    android:paddingBottom="10dp">
 
+    <!-- Header: title/tagline start, status pill end, one row. -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_margin="12dp"
-        android:background="@drawable/bg_hero"
-        android:gravity="center_horizontal"
-        android:orientation="vertical"
-        android:paddingStart="20dp"
-        android:paddingEnd="20dp"
-        android:paddingTop="16dp"
-        android:paddingBottom="24dp">
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
 
-        <TextView
-            style="@style/TextAppearance.WallWeb.Display"
-            android:layout_width="wrap_content"
+        <LinearLayout
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:text="@string/app_name" />
+            android:layout_weight="1"
+            android:orientation="vertical">
 
-        <TextView
-            style="@style/TextAppearance.WallWeb.Body"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:text="@string/tagline"
-            android:textColor="@color/ww_text_dim" />
+            <TextView
+                style="@style/TextAppearance.WallWeb.Display"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:maxLines="1"
+                android:text="@string/app_name"
+                android:textSize="26sp" />
+
+            <TextView
+                style="@style/TextAppearance.WallWeb.Caption"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="@string/tagline" />
+        </LinearLayout>
 
         <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:layout_marginStart="10dp"
             android:background="@drawable/bg_status_pill"
             android:elevation="@dimen/ww_card_elevation"
             android:gravity="center_vertical"
-            android:minHeight="44dp"
+            android:maxWidth="212dp"
+            android:minHeight="40dp"
             android:orientation="horizontal"
-            android:paddingStart="16dp"
-            android:paddingEnd="16dp"
-            android:paddingTop="8dp"
-            android:paddingBottom="8dp">
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:paddingTop="6dp"
+            android:paddingBottom="6dp">
 
             <View
                 android:id="@+id/status_dot"
@@ -55,180 +73,192 @@
                 android:id="@+id/status_text"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="10dp"
+                android:layout_marginStart="8dp"
+                android:ellipsize="end"
+                android:maxLines="2"
                 android:text="@string/status_disconnected"
                 android:textColor="@color/ww_text"
-                android:textSize="17sp"
+                android:textSize="14sp"
                 android:textStyle="bold" />
         </LinearLayout>
+    </LinearLayout>
 
-        <app.wallweb.vpn.ui.GlobeView
-            android:id="@+id/home_globe"
+    <!-- Globe: flexible height, real world map; exit pin + arc
+         from Iran while connected (GlobeView). -->
+    <app.wallweb.vpn.ui.GlobeView
+        android:id="@+id/home_globe"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:contentDescription="@null" />
+
+    <!-- Route only: method + exit appear here once (ping lives
+         in the stats card, quality in its caption). -->
+    <TextView
+        android:id="@+id/method_text"
+        style="@style/TextAppearance.WallWeb.BodyDim"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:ellipsize="end"
+        android:gravity="center"
+        android:maxLines="2"
+        android:minHeight="20dp"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/notice_text"
+        style="@style/TextAppearance.WallWeb.BodyDim"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:ellipsize="end"
+        android:gravity="center"
+        android:maxLines="3"
+        android:textColor="@color/ww_orange"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/last_used_text"
+        style="@style/TextAppearance.WallWeb.BodyDim"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:ellipsize="end"
+        android:gravity="center"
+        android:maxLines="1"
+        android:visibility="gone" />
+
+    <!-- One-tap suggestion: fastest learned method on this network. -->
+    <Button
+        android:id="@+id/suggestion_button"
+        style="@style/Widget.WallWeb.Button.Chip"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:ellipsize="end"
+        android:maxLines="3"
+        android:visibility="gone" />
+
+    <!-- One obvious connect action, always fully visible.
+         Ring pulses while connecting. -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="176dp"
+        android:layout_marginTop="4dp">
+
+        <app.wallweb.vpn.ui.OrbitRingView
+            android:id="@+id/connect_orbit"
             android:layout_width="match_parent"
-            android:layout_height="228dp"
-            android:layout_marginTop="4dp"
+            android:layout_height="match_parent"
             android:contentDescription="@null" />
 
-        <TextView
-            android:id="@+id/method_text"
-            style="@style/TextAppearance.WallWeb.BodyDim"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:gravity="center"
-            android:minHeight="20dp"
-            android:visibility="gone" />
+        <View
+            android:id="@+id/connect_ring"
+            android:layout_width="168dp"
+            android:layout_height="168dp"
+            android:layout_gravity="center"
+            android:background="@drawable/bg_connect_ring"
+            android:visibility="invisible" />
 
-        <TextView
-            android:id="@+id/notice_text"
-            style="@style/TextAppearance.WallWeb.BodyDim"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:gravity="center"
-            android:minHeight="20dp"
-            android:textColor="@color/ww_orange"
-            android:visibility="gone" />
+        <com.google.android.material.progressindicator.CircularProgressIndicator
+            android:id="@+id/connect_progress"
+            android:layout_width="160dp"
+            android:layout_height="160dp"
+            android:layout_gravity="center"
+            android:indeterminate="true"
+            android:visibility="invisible"
+            app:indicatorColor="@color/ww_orange"
+            app:indicatorSize="160dp"
+            app:trackColor="@color/ww_outline"
+            app:trackThickness="4dp" />
 
-        <TextView
-            android:id="@+id/quality_text"
-            style="@style/TextAppearance.WallWeb.BodyDim"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:gravity="center"
-            android:minHeight="20dp"
-            android:textStyle="bold"
-            android:visibility="gone" />
-
-        <TextView
-            android:id="@+id/last_used_text"
-            style="@style/TextAppearance.WallWeb.BodyDim"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:gravity="center"
-            android:minHeight="20dp"
-            android:visibility="gone" />
-
-        <!-- One-tap suggestion: fastest learned method on this network.
-             Tonal chip, full width so the long FA sentence wraps
-             inside instead of truncating or overflowing the hero. -->
         <Button
-            android:id="@+id/suggestion_button"
-            style="@style/Widget.WallWeb.Button.Chip"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:maxLines="3"
-            android:visibility="gone" />
+            android:id="@+id/connect_button"
+            style="@style/Widget.WallWeb.Button.Connect"
+            android:layout_width="@dimen/ww_connect_size"
+            android:layout_height="@dimen/ww_connect_size"
+            android:layout_gravity="center"
+            android:gravity="center"
+            android:maxLines="2"
+            android:text="@string/connect" />
+    </FrameLayout>
 
-        <!-- One obvious connect action. Ring pulses while connecting. -->
-        <FrameLayout
-            android:layout_width="match_parent"
-            android:layout_height="240dp"
-            android:layout_marginTop="8dp">
+    <!-- Protocol: method on one line; country + tap hint on the
+         smaller line below (never wraps mid-name). -->
+    <LinearLayout
+        android:id="@+id/location_row"
+        style="@style/Widget.WallWeb.Card.Clickable"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:gravity="center_vertical"
+        android:minHeight="60dp"
+        android:orientation="horizontal"
+        android:paddingTop="10dp"
+        android:paddingBottom="10dp">
 
-            <app.wallweb.vpn.ui.OrbitRingView
-                android:id="@+id/connect_orbit"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:contentDescription="@null" />
+        <ImageView
+            android:id="@+id/location_icon"
+            android:layout_width="26dp"
+            android:layout_height="26dp"
+            android:contentDescription="@string/selected_location" />
 
-            <View
-                android:id="@+id/connect_ring"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:background="@drawable/bg_connect_ring"
-                android:visibility="invisible" />
-
-            <com.google.android.material.progressindicator.CircularProgressIndicator
-                android:id="@+id/connect_progress"
-                android:layout_width="162dp"
-                android:layout_height="162dp"
-                android:layout_gravity="center"
-                android:indeterminate="true"
-                android:visibility="invisible"
-                app:indicatorColor="@color/ww_orange"
-                app:indicatorSize="162dp"
-                app:trackColor="@color/ww_outline"
-                app:trackThickness="4dp" />
-
-            <Button
-                android:id="@+id/connect_button"
-                style="@style/Widget.WallWeb.Button.Connect"
-                android:layout_width="@dimen/ww_connect_size"
-                android:layout_height="@dimen/ww_connect_size"
-                android:layout_gravity="center"
-                android:gravity="center"
-                android:maxLines="2"
-                android:text="@string/connect" />
-        </FrameLayout>
-
-        <!-- Location: two taps max (row -> list). -->
         <LinearLayout
-            android:id="@+id/location_row"
-            style="@style/Widget.WallWeb.Card.Clickable"
-            android:layout_width="match_parent"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:gravity="center_vertical"
-            android:minHeight="@dimen/ww_row_min_height_large"
-            android:orientation="horizontal">
+            android:layout_marginStart="12dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
 
-            <ImageView
-                android:id="@+id/location_icon"
-                android:layout_width="28dp"
-                android:layout_height="28dp"
-                android:contentDescription="@string/selected_location" />
-
-            <LinearLayout
-                android:layout_width="0dp"
+            <TextView
+                style="@style/TextAppearance.WallWeb.Caption"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="14dp"
-                android:layout_weight="1"
-                android:orientation="vertical">
+                android:text="@string/selected_location" />
 
-                <TextView
-                    style="@style/TextAppearance.WallWeb.Caption"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="@string/selected_location" />
+            <TextView
+                android:id="@+id/location_value"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="@color/ww_text"
+                android:textSize="16sp"
+                android:textStyle="bold" />
 
-                <TextView
-                    android:id="@+id/location_value"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:ellipsize="end"
-                    android:maxLines="2"
-                    android:textColor="@color/ww_text"
-                    android:textSize="16sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/location_hint"
-                    style="@style/TextAppearance.WallWeb.Caption"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:ellipsize="end"
-                    android:maxLines="1"
-                    android:visibility="gone" />
-            </LinearLayout>
-
-            <ImageView
-                android:layout_width="@dimen/ww_icon_size"
-                android:layout_height="@dimen/ww_icon_size"
-                android:layout_marginStart="8dp"
-                android:contentDescription="@null"
-                android:src="@drawable/ic_chevron" />
+            <TextView
+                android:id="@+id/location_hint"
+                style="@style/TextAppearance.WallWeb.Caption"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="2"
+                android:visibility="gone" />
         </LinearLayout>
 
-        <!-- Live stats placeholders (wired to core stats in phase 2). -->
+        <ImageView
+            android:layout_width="@dimen/ww_icon_size"
+            android:layout_height="@dimen/ww_icon_size"
+            android:layout_marginStart="8dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_chevron" />
+    </LinearLayout>
+
+    <!-- Live stats: ping appears here once, labelled live;
+         quality word rides in its caption. Session bytes are a
+         caption line inside the same card. -->
+    <LinearLayout
+        style="@style/Widget.WallWeb.Card"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:orientation="vertical"
+        android:paddingTop="10dp"
+        android:paddingBottom="10dp">
+
         <LinearLayout
-            style="@style/Widget.WallWeb.Card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
             android:orientation="horizontal">
 
             <LinearLayout
@@ -244,13 +274,19 @@
                     android:layout_height="wrap_content"
                     android:text="—"
                     android:textColor="@color/ww_text"
+                    android:ellipsize="end"
+                    android:maxLines="1"
                     android:textSize="16sp"
                     android:textStyle="bold" />
 
                 <TextView
+                    android:id="@+id/stat_ping_label"
                     style="@style/TextAppearance.WallWeb.Caption"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:gravity="center"
+                    android:maxLines="2"
                     android:text="@string/stat_ping" />
             </LinearLayout>
 
@@ -267,13 +303,18 @@
                     android:layout_height="wrap_content"
                     android:text="—"
                     android:textColor="@color/ww_text"
+                    android:ellipsize="end"
+                    android:maxLines="1"
                     android:textSize="16sp"
                     android:textStyle="bold" />
 
                 <TextView
                     style="@style/TextAppearance.WallWeb.Caption"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:gravity="center"
+                    android:maxLines="2"
                     android:text="@string/stat_download" />
             </LinearLayout>
 
@@ -290,79 +331,69 @@
                     android:layout_height="wrap_content"
                     android:text="—"
                     android:textColor="@color/ww_text"
+                    android:ellipsize="end"
+                    android:maxLines="1"
                     android:textSize="16sp"
                     android:textStyle="bold" />
 
                 <TextView
                     style="@style/TextAppearance.WallWeb.Caption"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:gravity="center"
+                    android:maxLines="2"
                     android:text="@string/stat_upload" />
             </LinearLayout>
         </LinearLayout>
 
-        <!-- Per-session data counter (all methods; hidden
-             for DNS-only, whose traffic is queries only) -->
+        <!-- Per-session data counter (hidden for DNS-only) -->
         <TextView
             android:id="@+id/stat_session"
-            style="@style/TextAppearance.WallWeb.BodyDim"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:gravity="center"
-            android:visibility="gone" />
-
-        <!-- Tested methods with pings (winner marked) -->
-        <LinearLayout
-            android:id="@+id/probe_results_card"
-            style="@style/Widget.WallWeb.Card"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:orientation="vertical"
-            android:visibility="gone">
-
-            <TextView
-                style="@style/TextAppearance.WallWeb.SectionTitle"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/probe_results_title"
-                android:textSize="15sp" />
-
-            <LinearLayout
-                android:id="@+id/probe_results_list"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:orientation="vertical" />
-        </LinearLayout>
-
-        <!-- Plain-language failure reason + troubleshooting entry -->
-        <TextView
-            android:id="@+id/error_text"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:gravity="center"
-            android:textColor="@color/ww_red"
-            android:textSize="14sp"
-            android:visibility="gone" />
-
-        <Button
-            android:id="@+id/home_diag_button"
-            style="@style/Widget.WallWeb.Button.Outlined"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:text="@string/home_open_diag"
-            android:visibility="gone" />
-
-        <TextView
             style="@style/TextAppearance.WallWeb.Caption"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
+            android:layout_marginTop="4dp"
+            android:ellipsize="end"
             android:gravity="center"
-            android:text="@string/phase1_note" />
+            android:maxLines="1"
+            android:visibility="gone" />
     </LinearLayout>
-</ScrollView>
+
+    <!-- Tested methods behind a tap (bottom sheet): the list
+         never takes home height or truncates inline. -->
+    <Button
+        android:id="@+id/probe_results_button"
+        style="@style/Widget.WallWeb.Button.Chip"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:ellipsize="end"
+        android:maxLines="2"
+        android:minHeight="48dp"
+        android:text="@string/probe_results_title"
+        android:visibility="gone" />
+
+    <!-- Plain-language failure reason + troubleshooting entry -->
+    <TextView
+        android:id="@+id/error_text"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:ellipsize="end"
+        android:gravity="center"
+        android:maxLines="3"
+        android:textColor="@color/ww_red"
+        android:textSize="14sp"
+        android:visibility="gone" />
+
+    <Button
+        android:id="@+id/home_diag_button"
+        style="@style/Widget.WallWeb.Button.Outlined"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:minHeight="48dp"
+        android:text="@string/home_open_diag"
+        android:visibility="gone" />
+</LinearLayout>

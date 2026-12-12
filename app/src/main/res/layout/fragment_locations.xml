@@ -1,132 +1,311 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Protocols tab (redesigned to match the globe home/configs/
+     settings): hero header with the selected-method pill, then the
+     grouped method cards (item_location) under group bars
+     (item_location_header). A method with countries (VPN Gate /
+     Tor / VPNBook) expands its country card below the list; chain
+     and config open the country picker sheet instead. Every old id
+     is kept; the three country sections are now whole cards toggled
+     by updateSections. All padding/margins use start/end so FA
+     (RTL) mirrors EN. -->
 <androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:fillViewport="true">
+    android:fillViewport="true"
+    android:scrollbars="none">
 
 <LinearLayout
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:orientation="vertical"
-    android:paddingStart="@dimen/ww_screen_padding"
-    android:paddingEnd="@dimen/ww_screen_padding"
-    android:paddingTop="@dimen/ww_screen_padding"
+    android:paddingStart="12dp"
+    android:paddingEnd="12dp"
+    android:paddingTop="12dp"
     android:paddingBottom="@dimen/ww_screen_padding_bottom">
 
-    <TextView
-        style="@style/TextAppearance.WallWeb.ScreenTitle"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="@string/nav_locations" />
-
-    <TextView
+    <!-- Hero header, same backdrop as home/configs/settings -->
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        style="@style/TextAppearance.WallWeb.BodyDim"
-        android:text="@string/locations_note" />
+        android:background="@drawable/bg_hero"
+        android:elevation="@dimen/ww_card_elevation"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="16dp"
+        android:paddingEnd="16dp"
+        android:paddingTop="14dp"
+        android:paddingBottom="14dp">
+
+        <ImageView
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="@drawable/bg_settings_icon_tile"
+            android:contentDescription="@null"
+            android:padding="9dp"
+            android:src="@drawable/ic_location" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                style="@style/TextAppearance.WallWeb.ScreenTitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="@string/nav_locations"
+                android:textSize="22sp" />
+
+        </LinearLayout>
+
+        <!-- Current selection, kept in sync by refreshHero -->
+        <TextView
+            android:id="@+id/protocols_selected"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="10dp"
+            android:background="@drawable/bg_status_pill"
+            android:ellipsize="end"
+            android:gravity="center"
+            android:maxLines="2"
+            android:maxWidth="128dp"
+            android:minHeight="36dp"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:paddingTop="6dp"
+            android:paddingBottom="6dp"
+            android:textColor="@color/ww_text"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+    </LinearLayout>
 
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/locations_list"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
+        android:layout_marginTop="4dp"
         android:nestedScrollingEnabled="false" />
 
     <!-- VPN Gate volunteer OpenVPN servers by country (Farham-approved exception) -->
-    <TextView
-        android:id="@+id/vpngate_title"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="24dp"
-        android:text="@string/vpngate_title"
-        style="@style/TextAppearance.WallWeb.Subtitle" />
-
-    <TextView
-        android:id="@+id/vpngate_subtitle"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        style="@style/TextAppearance.WallWeb.Caption"
-        android:text="@string/vpngate_volunteer" />
-
-    <Button
-        android:id="@+id/vpngate_refresh"
-        style="@style/Widget.WallWeb.Button.Secondary"
+    <LinearLayout
+        android:id="@+id/vpngate_section"
+        style="@style/Widget.WallWeb.Card"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="10dp"
-        android:text="@string/vpngate_refresh" />
+        android:orientation="vertical"
+        android:padding="14dp"
+        android:visibility="gone">
 
-    <TextView
-        android:id="@+id/vpngate_status"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        style="@style/TextAppearance.WallWeb.Caption"
-        android:layout_marginTop="6dp"
-        android:visibility="gone" />
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-    <LinearLayout
-        android:id="@+id/vpngate_list"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:orientation="vertical" />
+            <ImageView
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/bg_settings_icon_tile"
+                android:contentDescription="@null"
+                android:padding="9dp"
+                android:src="@drawable/ic_proto_vpngate" />
 
-    <TextView
-        android:id="@+id/vpngate_note"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        style="@style/TextAppearance.WallWeb.Caption"
-        android:text="@string/vpngate_no_smart_routing" />
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/vpngate_title"
+                    style="@style/TextAppearance.WallWeb.SectionTitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="2"
+                    android:text="@string/vpngate_title" />
+
+                <TextView
+                    android:id="@+id/vpngate_subtitle"
+                    style="@style/TextAppearance.WallWeb.Caption"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="1dp"
+                    android:ellipsize="end"
+                    android:maxLines="2"
+                    android:text="@string/vpngate_volunteer" />
+            </LinearLayout>
+
+            <Button
+                android:id="@+id/vpngate_refresh"
+                style="@style/Widget.WallWeb.Button.Secondary"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:layout_marginStart="10dp"
+                android:minHeight="48dp"
+                android:minWidth="0dp"
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
+                android:text="@string/vpngate_refresh"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/vpngate_status"
+            style="@style/TextAppearance.WallWeb.Caption"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/bg_settings_inset"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:paddingTop="8dp"
+            android:paddingBottom="8dp"
+            android:visibility="gone" />
+
+        <LinearLayout
+            android:id="@+id/vpngate_list"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:orientation="vertical" />
+
+        <TextView
+            android:id="@+id/vpngate_note"
+            style="@style/TextAppearance.WallWeb.Caption"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="@string/vpngate_no_smart_routing" />
+    </LinearLayout>
 
     <!-- Tor exit country (Auto + curated list) -->
-    <TextView
-        android:id="@+id/tor_title"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="24dp"
-        android:text="@string/tor_exit_title"
-        style="@style/TextAppearance.WallWeb.Subtitle" />
-
-    <TextView
-        android:id="@+id/tor_subtitle"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        style="@style/TextAppearance.WallWeb.Caption"
-        android:text="@string/tor_exit_desc" />
-
     <LinearLayout
-        android:id="@+id/tor_exit_list"
+        android:id="@+id/tor_section"
+        style="@style/Widget.WallWeb.Card"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:orientation="vertical" />
+        android:layout_marginTop="10dp"
+        android:orientation="vertical"
+        android:padding="14dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageView
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/bg_settings_icon_tile"
+                android:contentDescription="@null"
+                android:padding="9dp"
+                android:src="@drawable/ic_proto_tor" />
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/tor_title"
+                    style="@style/TextAppearance.WallWeb.SectionTitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="2"
+                    android:text="@string/tor_exit_title" />
+
+                <TextView
+                    android:id="@+id/tor_subtitle"
+                    style="@style/TextAppearance.WallWeb.Caption"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="1dp"
+                    android:ellipsize="end"
+                    android:maxLines="2"
+                    android:text="@string/tor_exit_desc" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/tor_exit_list"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:orientation="vertical" />
+    </LinearLayout>
+
     <!-- VPNBook country (free OpenVPN, trust label in subtitle) -->
-    <TextView
-        android:id="@+id/vpnbook_title"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="24dp"
-        android:text="@string/vpnbook_title"
-        style="@style/TextAppearance.WallWeb.Subtitle" />
-
-    <TextView
-        android:id="@+id/vpnbook_subtitle"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        style="@style/TextAppearance.WallWeb.Caption"
-        android:text="@string/vpnbook_desc" />
-
     <LinearLayout
-        android:id="@+id/vpnbook_list"
+        android:id="@+id/vpnbook_section"
+        style="@style/Widget.WallWeb.Card"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:orientation="vertical" />
+        android:layout_marginTop="10dp"
+        android:orientation="vertical"
+        android:padding="14dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageView
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/bg_settings_icon_tile"
+                android:contentDescription="@null"
+                android:padding="9dp"
+                android:src="@drawable/ic_proto_vpnbook" />
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/vpnbook_title"
+                    style="@style/TextAppearance.WallWeb.SectionTitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="2"
+                    android:text="@string/vpnbook_title" />
+
+                <TextView
+                    android:id="@+id/vpnbook_subtitle"
+                    style="@style/TextAppearance.WallWeb.Caption"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="1dp"
+                    android:ellipsize="end"
+                    android:maxLines="3"
+                    android:text="@string/vpnbook_desc" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/vpnbook_list"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:orientation="vertical" />
+    </LinearLayout>
 
 </LinearLayout>
 </androidx.core.widget.NestedScrollView>

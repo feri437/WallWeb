@@ -423,7 +423,13 @@ object MoatFetcher {
             val lines = mutableListOf<String>()
             val strings = bridges.optJSONArray("bridge_strings") ?: JSONArray()
             for (j in 0 until strings.length()) {
-                strings.optString(j).takeIf { it.isNotBlank() }?.let { lines += it }
+                // Same bounds as cached() (all-cores
+                // audit): reject over-long / CR-LF lines
+                // at parse time, not only on cache read.
+                strings.optString(j).trim().takeIf {
+                    it.isNotEmpty() && it.length < 1024 &&
+                        '\n' !in it && '\r' !in it
+                }?.let { lines += it }
             }
             if (lines.isNotEmpty()) {
                 options += BridgeOption(
@@ -442,7 +448,10 @@ object MoatFetcher {
             val array = root.optJSONArray(transport) ?: continue
             val lines = mutableListOf<String>()
             for (i in 0 until array.length()) {
-                array.optString(i).takeIf { it.isNotBlank() }?.let { lines += it }
+                array.optString(i).trim().takeIf {
+                    it.isNotEmpty() && it.length < 1024 &&
+                        '\n' !in it && '\r' !in it
+                }?.let { lines += it }
             }
             if (lines.isNotEmpty()) {
                 options += BridgeOption(transport, lines.take(6), "builtin")

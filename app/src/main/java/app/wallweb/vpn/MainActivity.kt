@@ -91,6 +91,10 @@ class MainActivity : AppCompatActivity() {
                 override fun handleOnBackPressed() {
                     if (showingDiagnostics) {
                         closeDiagnostics()
+                    } else if (currentTabId != R.id.nav_home) {
+                        // Back from Protocols/Configs/Settings
+                        // returns Home; only Home exits.
+                        transitionTo(R.id.nav_home)
                     } else {
                         isEnabled = false
                         onBackPressedDispatcher.onBackPressed()
@@ -118,6 +122,10 @@ class MainActivity : AppCompatActivity() {
 
     /** Switch to the Locations tab (used by the home location row). */
     fun openLocations() = transitionTo(R.id.nav_locations)
+
+    /** Switch Home (config/DNS connect started elsewhere:
+     *  status, cancel and disconnect live there). */
+    fun openHome() = transitionTo(R.id.nav_home)
 
     /** Home location row for chain/config goes straight
      *  to the country picker (v0.7.14): the picker existed
@@ -148,9 +156,18 @@ class MainActivity : AppCompatActivity() {
      * fragment transactions (the old selectedItemId + show() pair
      * fired the nav listener AND a direct transaction).
      */
-    fun openSettings() {
+    fun openSettings(scrollToDns: Boolean = false) {
+        if (scrollToDns) {
+            SettingsFragment.pendingScrollToDns = true
+        }
         if (showingDiagnostics) {
             closeDiagnostics()
+        } else if (scrollToDns &&
+            currentTabId == R.id.nav_settings
+        ) {
+            // Already there: recreate so the pending
+            // scroll is consumed on arrival.
+            show(SettingsFragment())
         } else {
             transitionTo(R.id.nav_settings)
         }

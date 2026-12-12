@@ -3,14 +3,21 @@ package app.wallweb.vpn.ui
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.text.TextPaint
+import android.text.TextUtils
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
-import android.widget.CheckBox
+import android.widget.CompoundButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -18,6 +25,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
+import androidx.core.content.res.ResourcesCompat
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -60,6 +68,30 @@ class ConfigsFragment : Fragment() {
     /** Shared catalog (also feeds Methods picker + connect). */
     private val checked: List<CheckedConfig>
         get() = ConfigCatalog.checked
+
+    /** Age suffix for a ping measure ("" when just measured
+     *  or timestamp unknown — unknown-age values are dropped
+     *  at restore, so a shown value always has an age). */
+    private fun pingAgeSuffix(ctx: Context, atMs: Long): String {
+        if (atMs <= 0) return ""
+        val minutes =
+            (System.currentTimeMillis() - atMs).coerceAtLeast(0) / 60_000
+        if (minutes < 10) return ""
+        val age = when {
+            minutes < 60 -> ctx.getString(
+                R.string.method_status_age_minutes, minutes.toInt(),
+            )
+            minutes < 60 * 24 -> ctx.getString(
+                R.string.method_status_age_hours,
+                (minutes / 60).toInt(),
+            )
+            else -> ctx.getString(
+                R.string.method_status_age_days,
+                (minutes / (60 * 24)).toInt(),
+            )
+        }
+        return " • $age"
+    }
     // null = all, "" = unknown-country chip (v0.7.9),
     // otherwise an ISO country code.
     private var selectedCountry: String?
@@ -68,9 +100,6 @@ class ConfigsFragment : Fragment() {
     private var searchQuery: String
         get() = retainedSearchQuery
         set(value) { retainedSearchQuery = value }
-    private var showDead: Boolean
-        get() = retainedShowDead
-        set(value) { retainedShowDead = value }
     private var pendingConfig: CheckedConfig?
         get() = retainedPendingConfig
         set(value) { retainedPendingConfig = value }
@@ -79,6 +108,12 @@ class ConfigsFragment : Fragment() {
     private var appContext: Context? = null
 
     private var adapter: ConfigAdapter? = null
+
+    /** Chips rebuild guard: recreating ~56 chip buttons on
+     *  every render (each search keystroke included) was a
+     *  main-thread flood; rebuild only when counts or the
+     *  selection actually change. */
+    private var lastChipSignature: String? = null
 
     // Identity tokens so onDestroyView only clears callbacks it set.
     private var myRefresh: (() -> Unit)? = null
@@ -132,9 +167,28 @@ class ConfigsFragment : Fragment() {
         restorePendingConfig()
         val list = view.findViewById<RecyclerView>(R.id.configs_list)
         list.layoutManager = LinearLayoutManager(view.context)
+        // Rows are fixed-height cards; no item animations
+        // on diff updates (scroll/search smoothness).
+        list.setHasFixedSize(true)
+        list.itemAnimator = null
+        list.setItemViewCacheSize(12)
         val configAdapter = ConfigAdapter(emptyList(), ::showDetail)
         adapter = configAdapter
         list.adapter = configAdapter
+        // Sticky country bar: the current group's header stays
+        // pinned to the list top while its rows scroll under it.
+        list.addItemDecoration(
+            StickyCountryHeaderDecoration(view.context, configAdapter),
+        )
+        // Collapsed warning / sources: short bar by default, tap
+        // expands the full text; state survives tab switches.
+        bindExpandable(
+            view, R.id.configs_warning_toggle,
+            R.id.configs_warning_full, R.id.configs_warning_chevron,
+            retainedWarningExpanded,
+        ) { retainedWarningExpanded = it }
+        // Sources footer lives inside the list as its last
+        // row (ConfigRow.Footer), never a fixed bar under it.
         view.findViewById<Button>(R.id.configs_refresh)
             .setOnClickListener { load(forceFetch = true, fromUser = true) }
         view.findViewById<Button>(R.id.configs_real_ping)
@@ -159,26 +213,42 @@ class ConfigsFragment : Fragment() {
                 ) {}
             },
         )
-        val showDeadBox = view.findViewById<CheckBox>(R.id.configs_show_dead)
-        showDeadBox.isChecked = showDead
-        showDeadBox.setOnCheckedChangeListener { _, isChecked ->
-            showDead = isChecked
-            render(view)
-        }
-        val chainBox = view.findViewById<CheckBox>(R.id.configs_chain)
+        // No show-dead toggle: dead configs are dropped
+        // from the catalog entirely (per-country cap).
+        val chainBox = view.findViewById<CompoundButton>(R.id.configs_chain)
         // Two-way sync with the Methods chain/config entries
         // (v0.6.5): the toggle reflects the selected method,
         // and flipping it selects that method — previously it
         // only flipped a flag Home/Connect ignored.
         chainBox.isChecked = chainEnabled()
+        paintToggleCell(
+            view.findViewById(R.id.configs_chain_cell), chainBox.isChecked,
+        )
         chainBox.setOnCheckedChangeListener { _, isChecked ->
+            paintToggleCell(
+                view.findViewById(R.id.configs_chain_cell), isChecked,
+            )
             Prefs.configChainEnabled = isChecked
             if (isChecked) {
                 Prefs.selectedLocationId = "chain"
             } else if (Prefs.selectedLocationId == "chain") {
                 Prefs.selectedLocationId = "config"
             }
+            // The toggle also selects the Home protocol;
+            // say what changed instead of flipping silently.
+            Toast.makeText(
+                requireContext(),
+                if (isChecked) {
+                    R.string.configs_chain_on
+                } else {
+                    R.string.configs_chain_off
+                },
+                Toast.LENGTH_SHORT,
+            ).show()
         }
+        // The whole cell is the tap target, not just the switch.
+        view.findViewById<View>(R.id.configs_chain_cell)
+            .setOnClickListener { chainBox.toggle() }
         // Catalog callbacks point at the currently visible view;
         // progressive partials re-render grouping/chips live.
         // Coalesce renders (v0.7.16): progressive country
@@ -364,6 +434,39 @@ class ConfigsFragment : Fragment() {
         }
     }
 
+    /** Collapsed section: tap the bar to show/hide the full text,
+     *  chevron flips; the choice is retained across tab switches. */
+    private fun bindExpandable(
+        view: View, toggleId: Int, bodyId: Int, chevronId: Int,
+        initiallyExpanded: Boolean, onChange: (Boolean) -> Unit,
+    ) {
+        val body = view.findViewById<View>(bodyId)
+        val chevron = view.findViewById<ImageView>(chevronId)
+        var expanded = initiallyExpanded
+        fun apply() {
+            body.visibility = if (expanded) View.VISIBLE else View.GONE
+            chevron.rotation = if (expanded) 180f else 0f
+        }
+        apply()
+        view.findViewById<View>(toggleId).setOnClickListener {
+            expanded = !expanded
+            apply()
+            onChange(expanded)
+        }
+    }
+
+    /** Toggle cell background follows its switch (tonal + orange
+     *  stroke when on, same selected language as the chips). */
+    private fun paintToggleCell(cell: View, on: Boolean) {
+        cell.setBackgroundResource(
+            if (on) {
+                R.drawable.bg_configs_toggle_cell_on
+            } else {
+                R.drawable.bg_configs_toggle_cell
+            },
+        )
+    }
+
     private fun load(forceFetch: Boolean, fromUser: Boolean) {
         val app = context?.applicationContext ?: appContext ?: return
         val started = ConfigCatalog.load(app, forceFetch)
@@ -412,13 +515,10 @@ class ConfigsFragment : Fragment() {
         // rotated out of the (finished) catalog — reset to
         // All instead of an empty list under a chip that no
         // longer exists. Not during load: partials may not
-        // have published that country yet. Honors showDead
-        // (v0.7.10): with dead rows shown, a country whose
-        // configs all died still has visible rows, so the
-        // selection must not reset away from them.
+        // have published that country yet.
         if (!loading && selectedCountry != null &&
             checked.none {
-                (showDead || it.alive) &&
+                it.alive &&
                     (if (selectedCountry == UNKNOWN_COUNTRY) {
                         it.groupCountryCode == null
                     } else {
@@ -450,17 +550,40 @@ class ConfigsFragment : Fragment() {
                 getString(R.string.configs_loading)
             }
             checked.isEmpty() -> getString(R.string.configs_empty)
-            else -> getString(
-                R.string.configs_counter_line,
-                checked.size,
-                alive,
-                // Dead excludes unchecked/unsupported (v0.6.6).
-                ConfigCatalog.counters.dead, countries,
+            else -> run {
                 // Alive-only, like the country count beside
                 // it (v0.7.9): dead/unchecked unknowns made
                 // the counter line inconsistent with chips.
-                checked.count { it.alive && it.groupCountryCode == null },
-            ) + run {
+                val unknown = checked.count {
+                    it.alive && it.groupCountryCode == null
+                }
+                // Capped catalog holds alive rows only, so
+                // total == alive and dead == 0: print the
+                // clean line, never "0 dead • 0 unknown".
+                // The long forms stay for any legacy state
+                // that still carries dead rows.
+                val dead = ConfigCatalog.counters.dead
+                when {
+                    dead == 0 && unknown == 0 -> getString(
+                        R.string.configs_counter_line_capped,
+                        checked.size, countries,
+                    )
+                    dead == 0 -> getString(
+                        R.string
+                            .configs_counter_line_capped_unknown,
+                        checked.size, countries, unknown,
+                    )
+                    unknown > 0 -> getString(
+                        R.string.configs_counter_line,
+                        checked.size, alive, dead, countries,
+                        unknown,
+                    )
+                    else -> getString(
+                        R.string.configs_counter_line_no_unknown,
+                        checked.size, alive, dead, countries,
+                    )
+                }
+            } + run {
                 // Age label (v0.7.23): a restored saved
                 // list says how old it is instead of
                 // reading as fresh.
@@ -498,7 +621,7 @@ class ConfigsFragment : Fragment() {
                         ).lowercase().contains(query)
                 } == true) ||
                 item.config.server.lowercase().contains(query)) &&
-            (showDead || item.alive) &&
+            item.alive &&
                 (selectedCountry == null ||
                     (selectedCountry == UNKNOWN_COUNTRY &&
                         item.groupCountryCode == null) ||
@@ -512,7 +635,8 @@ class ConfigsFragment : Fragment() {
             compareBy<String?> { if (it == null) 1 else 0 }
                 .thenBy { code ->
                     grouped[code]?.minOfOrNull {
-                        it.realDelayMs ?: it.tcpPingMs ?: Long.MAX_VALUE
+                        it.freshRealDelayMs() ?: it.freshTcpPingMs()
+                            ?: Long.MAX_VALUE
                     } ?: Long.MAX_VALUE
                 }
                 .thenBy { it ?: "ZZ" },
@@ -521,12 +645,13 @@ class ConfigsFragment : Fragment() {
             val items = grouped[code].orEmpty().sortedWith(
                 compareBy<CheckedConfig> {
                     when {
-                        it.realDelayMs != null -> 0
+                        it.freshRealDelayMs() != null -> 0
                         it.realDelayFailed -> 2
                         else -> 1
                     }
                 }.thenBy {
-                    it.realDelayMs ?: it.tcpPingMs ?: Long.MAX_VALUE
+                    it.freshRealDelayMs() ?: it.freshTcpPingMs()
+                        ?: Long.MAX_VALUE
                 }.thenBy { it.config.dedupeKey },
             )
             val flag = code?.let { VpnGateCountry.flagEmoji(it) } ?: "🌐"
@@ -542,14 +667,24 @@ class ConfigsFragment : Fragment() {
                 }
                 app.wallweb.vpn.CountryNames.shortName(it, locale)
             } ?: getString(R.string.configs_unknown_country)
-            rows += ConfigRow.Header("$flag $name (${items.size})")
+            rows += ConfigRow.Header("$flag $name", items.size)
             rows += items.map { ConfigRow.Item(it) }
         }
+        if (visible.isEmpty() && checked.isNotEmpty() &&
+            !loading && !pinging
+        ) {
+            // Search/country filter matched nothing: a
+            // blank list under the total counts read as
+            // a broken tab.
+            status.text = getString(R.string.configs_no_results)
+        }
+        rows += ConfigRow.Footer(retainedSourcesExpanded)
         // Single adapter, rows swapped in place, scroll preserved.
         val list = view.findViewById<RecyclerView>(R.id.configs_list)
         val current = adapter ?: return
         val scrollState = list.layoutManager?.onSaveInstanceState()
         current.submit(rows)
+        list.invalidateItemDecorations()
         if (scrollState != null && rows.isNotEmpty()) {
             list.layoutManager?.onRestoreInstanceState(scrollState)
         }
@@ -560,7 +695,6 @@ class ConfigsFragment : Fragment() {
             R.id.configs_country_chips,
         )
         val ctx = container.context
-        container.removeAllViews()
         val countries = checked.filter { it.alive }
             .groupingBy { it.groupCountryCode }.eachCount()
             .entries.sortedWith(
@@ -568,6 +702,19 @@ class ConfigsFragment : Fragment() {
                     it.value
                 }.thenBy { it.key ?: "ZZ" },
             )
+        val signature = selectedCountry.toString() + "|" +
+            countries.joinToString(",") { "${it.key}:${it.value}" }
+        if (signature == lastChipSignature &&
+            container.childCount > 0
+        ) {
+            return
+        }
+        lastChipSignature = signature
+        // Preserve chip-row scroll across the rebuild so
+        // tapping a far chip does not jump the row home.
+        val chipScroll = container.parent as? View
+        val chipScrollX = chipScroll?.scrollX ?: 0
+        container.removeAllViews()
         fun chip(label: String, code: String?) {
             val button = Button(
                 ctx, null, 0, R.style.Widget_WallWeb_Button_Chip,
@@ -590,12 +737,16 @@ class ConfigsFragment : Fragment() {
                         R.drawable.bg_chip
                     },
                 )
+                val density = resources.displayMetrics.density
+                setPadding(
+                    (12 * density).toInt(), 0, (12 * density).toInt(), 0,
+                )
+                textSize = 13f
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                 ).apply {
-                    marginEnd =
-                        (8 * resources.displayMetrics.density).toInt()
+                    marginEnd = (8 * density).toInt()
                 }
                 if (selectedCountry == code) {
                     setTypeface(
@@ -613,14 +764,27 @@ class ConfigsFragment : Fragment() {
                         },
                     ),
                 )
+                isSelected = selectedCountry == code
                 setOnClickListener {
-                    selectedCountry = code
+                    // Tapping the active country chip again
+                    // clears the filter back to All.
+                    selectedCountry =
+                        if (selectedCountry == code && code != null) {
+                            null
+                        } else {
+                            code
+                        }
                     render(view)
                 }
             }
             container.addView(button)
         }
-        chip(getString(R.string.configs_all_countries), null)
+        val aliveTotal = countries.values.sum()
+        chip(
+            getString(R.string.configs_all_countries) +
+                if (aliveTotal > 0) " · $aliveTotal" else "",
+            null,
+        )
         for ((code, count) in countries) {
             if (code == null) {
                 // Unknown-country chip (v0.7.9): alive
@@ -629,40 +793,62 @@ class ConfigsFragment : Fragment() {
                 chip(
                     "🌐 " + getString(
                         R.string.configs_unknown_country,
-                    ) + " ($count)",
+                    ) + " · $count",
                     UNKNOWN_COUNTRY,
                 )
             } else {
+                // Country name, not just its code: DE/NL/PL
+                // mean nothing to a first-time user.
+                val locale = try {
+                    resources.configuration.locales[0]
+                } catch (_: Throwable) {
+                    java.util.Locale.getDefault()
+                }
+                val name = app.wallweb.vpn.CountryNames
+                    .shortName(code, locale)
                 chip(
-                    "${VpnGateCountry.flagEmoji(code)} $code ($count)",
+                    "${VpnGateCountry.flagEmoji(code)} $name · $count",
                     code,
                 )
             }
+        }
+        if (chipScrollX > 0) {
+            chipScroll?.post { chipScroll.scrollTo(chipScrollX, 0) }
         }
     }
 
     /** ipin.io-style detail card + real-delay test + connect. */
     private fun showDetail(item: CheckedConfig) {
         val ctx = context ?: return
+        val density = resources.displayMetrics.density
         val container = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 24, 48, 8)
+            setPadding(
+                (20 * density).toInt(), (8 * density).toInt(),
+                (20 * density).toInt(), (4 * density).toInt(),
+            )
         }
-        val body = TextView(ctx).apply { textSize = 14f }
+        val body = TextView(ctx).apply {
+            textSize = 14f
+            setLineSpacing(0f, 1.25f)
+            setTextColor(ContextCompat.getColor(ctx, R.color.ww_text))
+        }
         container.addView(body)
         val riskBar = ProgressBar(
             ctx, null, android.R.attr.progressBarStyleHorizontal,
         ).apply {
             max = 100
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 24,
-            ).apply { topMargin = 12 }
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (8 * density).toInt(),
+            ).apply { topMargin = (10 * density).toInt() }
         }
         container.addView(riskBar)
         val note = TextView(ctx).apply {
             text = getString(R.string.ip_risk_note)
-            textSize = 11f
-            setPadding(0, 12, 0, 0)
+            textSize = 12f
+            setTextColor(ContextCompat.getColor(ctx, R.color.ww_text_dim))
+            setPadding(0, (10 * density).toInt(), 0, 0)
         }
         container.addView(note)
 
@@ -670,6 +856,7 @@ class ConfigsFragment : Fragment() {
         // lookup arrive independently and must not erase each other.
         var currentInfo: IpInfo? = item.ipInfo
         var currentDelay: Long? = item.realDelayMs
+        var currentDelayAtMs: Long = item.realDelayAtMs
 
         // IR exit can never leave Iran (v0.7.2): the
         // service proof rejects an IR exit, so Connect
@@ -708,25 +895,43 @@ class ConfigsFragment : Fragment() {
                         nativeLabel(ctx, info?.nativeLabel),
                 )
                 appendLine("ASN: ${info?.asn ?: "?"} ${info?.org ?: ""}")
+                // Cleanliness % headline (ipin-style),
+                // risk label + score beside it; unknown
+                // stays "?", never a fabricated percent.
+                val cleanliness = info?.cleanlinessPercent
                 appendLine(
-                    "${ctx.getString(R.string.ip_risk_score)}: " +
-                        "${info?.riskScore?.takeIf { it >= 0 } ?: "?"} — ${riskLabel(ctx, info)}",
+                    if (cleanliness != null && info != null) {
+                        ctx.getString(
+                            R.string.ip_cleanliness_detail,
+                            cleanliness, riskLabel(ctx, info),
+                            info.riskScore,
+                        )
+                    } else {
+                        ctx.getString(
+                            R.string.ip_cleanliness_unknown,
+                        ) + " • " + riskLabel(ctx, info)
+                    },
                 )
                 currentDelay?.let { delay ->
                     appendLine(
                         ctx.getString(
                             R.string.config_real_delay_result, delay,
-                        ),
+                        ) + pingAgeSuffix(ctx, currentDelayAtMs),
                     )
-                }
+                } ?: appendLine(
+                    ctx.getString(
+                        R.string.config_real_delay_result_unknown,
+                    ),
+                )
                 if (isIrExit()) {
                     appendLine(
                         ctx.getString(R.string.config_ir_no_connect),
                     )
                 }
             }
-            // Unknown risk: empty neutral bar, never a green "0".
-            riskBar.progress = info?.riskScore?.coerceAtLeast(0) ?: 0
+            // Bar shows cleanliness (full = clean);
+            // unknown: empty neutral bar, never green.
+            riskBar.progress = info?.cleanlinessPercent ?: 0
             riskBar.progressTintList = android.content.res.ColorStateList
                 .valueOf(
                     ContextCompat.getColor(
@@ -803,8 +1008,10 @@ class ConfigsFragment : Fragment() {
                         // in the body is cleared the same
                         // way.
                         currentDelay = result.delayMs
+                        currentDelayAtMs = result.measuredAtMs
                         ConfigCatalog.recordRealDelay(
                             item, result.delayMs,
+                            result.measuredAtMs,
                         )
                         renderInfo()
                         if (result.delayMs == null) {
@@ -977,9 +1184,10 @@ class ConfigsFragment : Fragment() {
             } else {
                 ctx.startService(intent)
             }
-            Toast.makeText(
-                ctx, R.string.status_connecting, Toast.LENGTH_SHORT,
-            ).show()
+            // Home shows the connecting state, cancel and
+            // disconnect; staying here left only a toast.
+            (activity as? app.wallweb.vpn.MainActivity)
+                ?.openHome()
         } catch (t: Throwable) {
             CrashLog.record("startForegroundService START_CONFIG", t)
             Toast.makeText(
@@ -1002,14 +1210,16 @@ class ConfigsFragment : Fragment() {
         // empty first result must not re-auto-load on
         // every tab entry — manual refresh only after.
         private var retainedAutoLoadAttempted = false
-        private var retainedShowDead = false
+        private var retainedWarningExpanded = false
+        private var retainedSourcesExpanded = false
         private var retainedSearchQuery = ""
         private var retainedPendingConfig: CheckedConfig? = null
     }
 
     private sealed class ConfigRow {
-        data class Header(val title: String) : ConfigRow()
+        data class Header(val title: String, val count: Int) : ConfigRow()
         data class Item(val checked: CheckedConfig) : ConfigRow()
+        data class Footer(val expanded: Boolean) : ConfigRow()
     }
 
     private inner class ConfigAdapter(
@@ -1020,28 +1230,75 @@ class ConfigsFragment : Fragment() {
         private var rows: List<ConfigRow> = initialRows
 
         fun submit(newRows: List<ConfigRow>) {
+            // Diff instead of notifyDataSetChanged: a full
+            // rebind of every visible row on each publish /
+            // search keystroke was part of the tab hang.
+            val oldRows = rows
+            val diff = androidx.recyclerview.widget.DiffUtil
+                .calculateDiff(
+                    object : androidx.recyclerview.widget
+                        .DiffUtil.Callback() {
+                        override fun getOldListSize() = oldRows.size
+                        override fun getNewListSize() = newRows.size
+                        override fun areItemsTheSame(
+                            oldPos: Int, newPos: Int,
+                        ): Boolean {
+                            val old = oldRows[oldPos]
+                            val new = newRows[newPos]
+                            return when {
+                                old is ConfigRow.Header &&
+                                    new is ConfigRow.Header ->
+                                    old.title == new.title
+                                old is ConfigRow.Item &&
+                                    new is ConfigRow.Item ->
+                                    old.checked.config.dedupeKey ==
+                                        new.checked.config.dedupeKey
+                                old is ConfigRow.Footer &&
+                                    new is ConfigRow.Footer -> true
+                                else -> false
+                            }
+                        }
+                        override fun areContentsTheSame(
+                            oldPos: Int, newPos: Int,
+                        ): Boolean = oldRows[oldPos] == newRows[newPos]
+                    },
+                )
             rows = newRows
-            notifyDataSetChanged()
+            diff.dispatchUpdatesTo(this)
         }
 
+        /** Group header governing [position] (itself or the
+         *  nearest header above it), for the sticky bar. */
+        fun headerAtOrBefore(position: Int): ConfigRow.Header? {
+            var i = position.coerceAtMost(rows.lastIndex)
+            while (i >= 0) {
+                (rows[i] as? ConfigRow.Header)?.let { return it }
+                i--
+            }
+            return null
+        }
+
+        fun isHeader(position: Int): Boolean =
+            rows.getOrNull(position) is ConfigRow.Header
+
         override fun getItemViewType(position: Int): Int =
-            if (rows[position] is ConfigRow.Header) 0 else 1
+            when (rows[position]) {
+                is ConfigRow.Header -> 0
+                is ConfigRow.Item -> 1
+                is ConfigRow.Footer -> 2
+            }
 
         override fun onCreateViewHolder(
             parent: ViewGroup, viewType: Int,
         ): RecyclerView.ViewHolder {
             val inflater = LayoutInflater.from(parent.context)
-            return if (viewType == 0) {
-                val view = inflater.inflate(
-                    R.layout.item_country_header, parent, false,
-                )
-                object : RecyclerView.ViewHolder(view) {}
-            } else {
-                val view = inflater.inflate(
-                    R.layout.item_config, parent, false,
-                )
-                object : RecyclerView.ViewHolder(view) {}
+            val layoutRes = when (viewType) {
+                0 -> R.layout.item_country_header
+                2 -> R.layout.item_configs_footer
+                else -> R.layout.item_config
             }
+            val view = inflater.inflate(layoutRes, parent, false)
+            return object : RecyclerView.ViewHolder(view) {}
         }
 
         override fun getItemCount(): Int = rows.size
@@ -1054,9 +1311,37 @@ class ConfigsFragment : Fragment() {
                     holder.itemView.findViewById<TextView>(
                         R.id.country_header,
                     ).text = row.title
+                    holder.itemView.findViewById<TextView>(
+                        R.id.country_header_count,
+                    ).text = row.count.toString()
                 }
                 is ConfigRow.Item -> bindItem(holder.itemView, row.checked)
+                is ConfigRow.Footer -> bindFooter(holder, row)
             }
+        }
+
+        private fun bindFooter(
+            holder: RecyclerView.ViewHolder, row: ConfigRow.Footer,
+        ) {
+            val view = holder.itemView
+            view.findViewById<View>(R.id.configs_sources_full)
+                .visibility =
+                if (row.expanded) View.VISIBLE else View.GONE
+            view.findViewById<ImageView>(R.id.configs_sources_chevron)
+                .rotation = if (row.expanded) 180f else 0f
+            view.findViewById<View>(R.id.configs_sources_toggle)
+                .setOnClickListener {
+                    retainedSourcesExpanded = !retainedSourcesExpanded
+                    val pos = holder.bindingAdapterPosition
+                    if (pos != RecyclerView.NO_POSITION) {
+                        rows = rows.toMutableList().also {
+                            it[pos] = ConfigRow.Footer(
+                                retainedSourcesExpanded,
+                            )
+                        }
+                        notifyItemChanged(pos)
+                    }
+                }
         }
 
         private fun bindItem(view: View, item: CheckedConfig) {
@@ -1083,23 +1368,12 @@ class ConfigsFragment : Fragment() {
                         )
                         append(" • ")
                     }
-                    // Explicit location in the row meta
-                    // (v0.7.16): flag alone was not read as
-                    // "location" on the phone.
+                    // Country code stays explicit in the row
+                    // (v0.7.16); the full country name lives in
+                    // the sticky group bar above, so repeating
+                    // it per row only crowded the meta line.
                     if (item.countryCode != null) {
                         append(item.countryCode)
-                        val locale = try {
-                            ctx.resources.configuration
-                                .locales[0]
-                        } catch (_: Throwable) {
-                            java.util.Locale.getDefault()
-                        }
-                        append(
-                            " " + app.wallweb.vpn.CountryNames
-                                .shortName(
-                                    item.countryCode, locale,
-                                ),
-                        )
                         append(" • ")
                     }
                     append(item.config.protocol.uppercase())
@@ -1109,17 +1383,27 @@ class ConfigsFragment : Fragment() {
                     // v0.7.25 Tartarus: server IP/host hidden in rows;
                     // detail dialog is the heavy-on-tap place.
                     if (!city.isNullOrEmpty()) append(" • $city")
-                    append(" • ${item.config.source}")
                 }
+            view.findViewById<TextView>(R.id.config_source).text =
+                item.config.source
             val riskView = view.findViewById<TextView>(R.id.config_risk)
             val info = item.ipInfo
+            // Lean badge: cleanliness % + risk label, read
+            // from the cached IpInfo only — rendering a
+            // row never touches the network. Type badge
+            // lives in the detail sheet.
+            riskView.contentDescription =
+                ctx.getString(R.string.ip_risk_note)
             if (info != null) {
-                riskView.text = "${typeLabel(ctx, info.typeBadge)} • " +
-                    if (info.riskScore < 0) {
-                        riskLabel(ctx, info)
-                    } else {
-                        "${riskLabel(ctx, info)} ${info.riskScore}"
-                    }
+                val cleanliness = info.cleanlinessPercent
+                riskView.text = if (cleanliness != null) {
+                    ctx.getString(
+                        R.string.ip_cleanliness_row,
+                        cleanliness, riskLabel(ctx, info),
+                    )
+                } else {
+                    ctx.getString(R.string.ip_cleanliness_unknown)
+                }
                 riskView.setTextColor(
                     ContextCompat.getColor(
                         ctx,
@@ -1133,26 +1417,27 @@ class ConfigsFragment : Fragment() {
                 )
             } else {
                 // Honest unknown, not a blank that looks like "clean".
-                riskView.text = ctx.getString(R.string.ip_risk_unknown)
+                riskView.text =
+                    ctx.getString(R.string.ip_cleanliness_unknown)
                 riskView.setTextColor(
                     ContextCompat.getColor(ctx, R.color.ww_text_dim),
                 )
             }
             val pingView = view.findViewById<TextView>(R.id.config_ping)
-            pingView.setBackgroundResource(R.drawable.bg_badge)
-            riskView.setBackgroundResource(R.drawable.bg_badge)
             when {
                 item.realDelayMs != null -> {
                     pingView.text = ctx.getString(
                         R.string.ping_real_ms, item.realDelayMs.toInt(),
-                    )
+                    ) + pingAgeSuffix(ctx, item.realDelayAtMs)
                     pingView.setTextColor(
                         ContextCompat.getColor(
                             ctx,
                             when {
-                                item.realDelayMs < 230 ->
+                                item.freshRealDelayMs() == null ->
+                                    R.color.ww_text_dim
+                                item.realDelayMs < 400 ->
                                     R.color.ww_green
-                                item.realDelayMs < 800 ->
+                                item.realDelayMs < 900 ->
                                     R.color.ww_orange
                                 else -> R.color.ww_red
                             },
@@ -1166,19 +1451,16 @@ class ConfigsFragment : Fragment() {
                     )
                 }
                 item.tcpPingMs != null -> {
+                    // TCP connect only: labelled TCP, always
+                    // neutral — a 46 ms TCP connect was shown
+                    // green like a proven fast tunnel while
+                    // the real delay was unknown/slow.
                     pingView.text = ctx.getString(
                         R.string.ping_tcp_ms, item.tcpPingMs.toInt(),
-                    )
+                    ) + pingAgeSuffix(ctx, item.tcpPingAtMs)
                     pingView.setTextColor(
                         ContextCompat.getColor(
-                            ctx,
-                            when {
-                                item.tcpPingMs < 230 ->
-                                    R.color.ww_green
-                                item.tcpPingMs < 800 ->
-                                    R.color.ww_orange
-                                else -> R.color.ww_red
-                            },
+                            ctx, R.color.ww_text_dim,
                         ),
                     )
                 }
@@ -1212,6 +1494,155 @@ class ConfigsFragment : Fragment() {
                     ),
                 )
             view.setOnClickListener { onTap(item) }
+        }
+    }
+
+    /**
+     * Sticky country bar: redraws the current group's header
+     * (same shape/colors as item_country_header) pinned to
+     * the list top while its rows scroll under it; the next
+     * group's header pushes it up as it arrives. RTL-aware:
+     * title at start, count pill at end.
+     */
+    private inner class StickyCountryHeaderDecoration(
+        context: Context,
+        private val configAdapter: ConfigAdapter,
+    ) : RecyclerView.ItemDecoration() {
+
+        private val density = context.resources.displayMetrics.density
+        private val headerHeight = 36f * density
+        private val corner = 12f * density
+        private val padStart = 12f * density
+        private val padEnd = 8f * density
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = ContextCompat.getColor(
+                context, R.color.ww_surface_container,
+            )
+        }
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = density
+            color = ContextCompat.getColor(
+                context, R.color.ww_outline,
+            )
+        }
+        private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = ContextCompat.getColor(
+                context, R.color.ww_primary_container,
+            )
+        }
+        private val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = ContextCompat.getColor(context, R.color.ww_orange)
+            textSize = 15f * context.resources.displayMetrics
+                .scaledDensity
+            typeface = try {
+                ResourcesCompat.getFont(context, R.font.vazirmatn)
+                    ?.let { Typeface.create(it, Typeface.BOLD) }
+                    ?: Typeface.DEFAULT_BOLD
+            } catch (_: Throwable) {
+                Typeface.DEFAULT_BOLD
+            }
+        }
+        private val countPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = ContextCompat.getColor(context, R.color.ww_orange)
+            textSize = 12f * context.resources.displayMetrics
+                .scaledDensity
+            typeface = titlePaint.typeface
+            textAlign = Paint.Align.CENTER
+        }
+
+        override fun onDrawOver(
+            canvas: Canvas, parent: RecyclerView,
+            state: RecyclerView.State,
+        ) {
+            if (parent.childCount == 0 ||
+                configAdapter.itemCount == 0
+            ) {
+                return
+            }
+            val firstChild = parent.getChildAt(0) ?: return
+            val firstPos = parent.getChildAdapterPosition(firstChild)
+            if (firstPos == RecyclerView.NO_POSITION) return
+            val header = configAdapter.headerAtOrBefore(firstPos)
+                ?: return
+            // The in-flow header itself is fully visible at
+            // the top: drawing the pinned copy would double it.
+            if (configAdapter.isHeader(firstPos) &&
+                firstChild.top >= 0
+            ) {
+                return
+            }
+            // Push-up: the next header arriving from below
+            // shoves the pinned bar off the top.
+            var translateY = 0f
+            for (i in 0 until parent.childCount) {
+                val child = parent.getChildAt(i)
+                val pos = parent.getChildAdapterPosition(child)
+                if (pos > firstPos &&
+                    configAdapter.isHeader(pos)
+                ) {
+                    if (child.top < headerHeight) {
+                        translateY = child.top - headerHeight
+                    }
+                    break
+                }
+            }
+            val rtl = parent.layoutDirection ==
+                View.LAYOUT_DIRECTION_RTL
+            val left = parent.paddingLeft.toFloat()
+            val right = (parent.width - parent.paddingRight).toFloat()
+            val top = translateY
+            val rect = RectF(left, top, right, top + headerHeight)
+            canvas.drawRoundRect(rect, corner, corner, bgPaint)
+            canvas.drawRoundRect(rect, corner, corner, strokePaint)
+            // Count pill at the end side.
+            val countText = header.count.toString()
+            val countWidth = maxOf(
+                34f * density,
+                countPaint.measureText(countText) + 16f * density,
+            )
+            val pillHeight = 22f * density
+            val pillTop = top + (headerHeight - pillHeight) / 2f
+            val pillLeft = if (rtl) {
+                left + padEnd
+            } else {
+                right - padEnd - countWidth
+            }
+            val pillRect = RectF(
+                pillLeft, pillTop, pillLeft + countWidth,
+                pillTop + pillHeight,
+            )
+            canvas.drawRoundRect(
+                pillRect, pillHeight / 2f, pillHeight / 2f, pillPaint,
+            )
+            val countBaseline = pillTop + pillHeight / 2f -
+                (countPaint.descent() + countPaint.ascent()) / 2f
+            canvas.drawText(
+                countText, pillRect.centerX(), countBaseline,
+                countPaint,
+            )
+            // Title at the start side, ellipsized to fit.
+            val titleMaxWidth = (right - left) - padStart -
+                padEnd - countWidth - 8f * density
+            val title = TextUtils.ellipsize(
+                header.title, titlePaint, titleMaxWidth,
+                TextUtils.TruncateAt.END,
+            ).toString()
+            val titleBaseline = top + headerHeight / 2f -
+                (titlePaint.descent() + titlePaint.ascent()) / 2f
+            if (rtl) {
+                titlePaint.textAlign = Paint.Align.RIGHT
+                canvas.drawText(
+                    title, right - padStart, titleBaseline,
+                    titlePaint,
+                )
+            } else {
+                titlePaint.textAlign = Paint.Align.LEFT
+                canvas.drawText(
+                    title, left + padStart, titleBaseline,
+                    titlePaint,
+                )
+            }
         }
     }
 }

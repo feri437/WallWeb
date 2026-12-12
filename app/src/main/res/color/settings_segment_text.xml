@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Segmented cell label: checked carries the on-container tone
+     (selection is never color alone: fill + stroke + this). -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_checked="true" android:color="@color/ww_on_primary_container"/>
+    <item android:color="@color/ww_text_dim"/>
+</selector>

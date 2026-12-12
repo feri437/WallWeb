@@ -433,7 +433,7 @@ class TorEngine(private val context: Context) {
             TunnelProber.probeOnce(
                 timeoutMs = minOf(25_000L, remaining).toInt(),
                 port = Config.TOR_SOCKS_PORT,
-                latencyAttempts = 4,
+                samples = 4,
             )
         }
         var tries = 0
@@ -450,7 +450,7 @@ class TorEngine(private val context: Context) {
             probe = TunnelProber.probeOnce(
                 timeoutMs = minOf(25_000L, left).toInt(),
                 port = Config.TOR_SOCKS_PORT,
-                latencyAttempts = 4,
+                samples = 4,
             )
             tries++
         }

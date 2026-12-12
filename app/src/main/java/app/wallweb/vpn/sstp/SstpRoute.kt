@@ -50,8 +50,11 @@ import javax.net.ssl.X509TrustManager
  * Open SSTP Client by KOBAYASHI Ittoku (MIT — see
  * assets/licenses/sstp/Open-SSTP-Client-MIT.txt).
  *
- * Certificate policy: VPN Gate volunteers use self-signed certs, so
- * chain validation cannot work. We accept the presented cert, bind
+ * Certificate policy: volunteers normally present the shared
+ * VPN Gate Let's Encrypt cert (CN=opengw.net, SAN *.opengw.net;
+ * verified live 2026-12-12), but individual volunteers may present
+ * something else, so we do not hard-require that chain. We accept
+ * the presented cert (expiry still checked), bind
  * the PPP authentication to it via SSTP crypto binding (that is what
  * it is for), and pin its SHA-256 fingerprint per host on first use;
  * a changed fingerprint fails that server (failover tries the next).
@@ -823,6 +826,15 @@ class SstpRoute(
         private val magic = SecureRandom().nextInt()
         private var chap: MsChapV2? = null
         private var chapChallenges = 0
+        /** Negotiated LCP auth protocol: PPP_PAP or PPP_CHAP. */
+        private var authProtocol = 0
+        private var papSent = false
+        private var papAttempts = 0
+        private var lastPapAt = 0L
+        /** DNS addresses from the server's IPCP Nak, echoed back
+         *  in the next Configure-Request (see handleIpcp). */
+        private var suggestedDns: List<ByteArray> = emptyList()
+        private var ipcpNakCount = 0
         private var lastLcpRequestAt = 0L
         private var lastIpcpRequestAt = 0L
         private var lcpId = 0
@@ -897,6 +909,10 @@ class SstpRoute(
                 // Retransmit our Configure-Requests if unanswered.
                 val now = System.currentTimeMillis()
                 if (!lcpClientAcked && now - lastLcpRequestAt > 3_000) sendLcpRequest()
+                if (papSent && !authDone && now - lastPapAt > 3_000) {
+                    papSent = false
+                    maybeSendPap()
+                }
                 if (authDone && !ipcpClientAcked && now - lastIpcpRequestAt > 3_000) {
                     sendIpcpRequest()
                 }
@@ -932,9 +948,12 @@ class SstpRoute(
         private fun sendLcpRequest() {
             lastLcpRequestAt = System.currentTimeMillis()
             lcpId = ++frameId and 0xFF
-            val options = ByteBuffer.allocate(4 + 6)
+            // MRU only: SoftEther Configure-Rejects the magic-
+            // number option, costing a round trip per server
+            // (live probe 2026-12-12). Echo-Replies still carry
+            // our magic value.
+            val options = ByteBuffer.allocate(4)
                 .put(1).put(4).putShort(TUN_MTU.toShort()) // MRU
-                .put(5).put(6).putInt(magic) // magic number
                 .array()
             sendPpp(PPP_LCP, configFrame(1, lcpId, options))
         }
@@ -952,20 +971,37 @@ class SstpRoute(
                         sendPpp(PPP_LCP, configFrame(4, id, joinOptions(unknown)))
                         return
                     }
-                    // Auth option: MS-CHAPv2 only. PAP would send
-                    // the password in cleartext and gives no HLAK
-                    // for crypto binding — Nak it, never downgrade
-                    // (audit).
+                    // Auth option: accept PAP or MS-CHAPv2.
+                    // SoftEther volunteers offer PAP only in LCP
+                    // (live probe 2026-12-12: Configure-Request
+                    // auth = PAP; Nak-ing to MS-CHAPv2 got a CHAP
+                    // challenge that always failed E=691, because
+                    // SoftEther password users store
+                    // SHA1(password+UPPER(user)), not the NT hash
+                    // MS-CHAPv2 verification needs). The old
+                    // "never downgrade to PAP" audit rule made
+                    // SSTP fail against every volunteer. PAP here
+                    // is safe to accept: the credential is the
+                    // public vpn/vpn, sent inside the TLS session
+                    // to the cert-pinned server — there is no
+                    // secret to leak. PAP yields no HLAK, so the
+                    // Call Connected crypto binding uses a zero
+                    // key (sendCallConnected already falls back);
+                    // SoftEther accepts that (probe-verified).
+                    // Anything else (EAP etc.): Nak suggesting
+                    // PAP, the one method these servers can do.
                     val auth = parsed.firstOrNull { it.first == 3 }
                     if (auth != null) {
                         val proto = if (auth.second.size >= 4) u16(auth.second, 2) else 0
                         val chapAlg = if (auth.second.size >= 5) auth.second[4].toInt() and 0xFF else -1
-                        val ok = proto == PPP_CHAP && chapAlg == 0x81
+                        val ok = proto == PPP_PAP ||
+                            (proto == PPP_CHAP && chapAlg == 0x81)
                         if (!ok) {
-                            val nakAuth = byteArrayOf(3, 5, (PPP_CHAP ushr 8).toByte(), PPP_CHAP.toByte(), 0x81.toByte())
+                            val nakAuth = byteArrayOf(3, 5, (PPP_PAP ushr 8).toByte(), PPP_PAP.toByte())
                             sendPpp(PPP_LCP, configFrame(3, id, nakAuth))
                             return
                         }
+                        authProtocol = proto
                     }
                     // Server MRU = max frame it can receive:
                     // record it (PART C audit; only Nak was
@@ -979,8 +1015,12 @@ class SstpRoute(
                         }
                     sendPpp(PPP_LCP, configFrame(2, id, options))
                     lcpServerAcked = true
+                    maybeSendPap()
                 }
-                2 -> if (id == lcpId) lcpClientAcked = true
+                2 -> if (id == lcpId) {
+                    lcpClientAcked = true
+                    maybeSendPap()
+                }
                 3 -> { // Nak: honour suggested MRU, resend
                     parseOptions(options).forEach { (type, raw) ->
                         if (type == 1 && raw.size >= 4) {
@@ -1069,12 +1109,45 @@ class SstpRoute(
             }
         }
 
+        /**
+         * Send the PAP Authenticate-Request once LCP is up in
+         * both directions (the server waits for it; CHAP servers
+         * drive auth themselves with a Challenge instead).
+         * Public vpn/vpn credential inside TLS — see LCP auth.
+         */
+        private fun maybeSendPap() {
+            if (authProtocol != PPP_PAP || papSent || authDone) return
+            if (!lcpClientAcked || !lcpServerAcked) return
+            if (++papAttempts > 3) {
+                authFailed = true
+                failure = "AUTH_FAILED"
+                return
+            }
+            papSent = true
+            lastPapAt = System.currentTimeMillis()
+            val user = "vpn".toByteArray(Charsets.US_ASCII)
+            val pass = "vpn".toByteArray(Charsets.US_ASCII)
+            val body = ByteBuffer.allocate(2 + user.size + pass.size)
+                .put(user.size.toByte()).put(user)
+                .put(pass.size.toByte()).put(pass)
+                .array()
+            sendPpp(
+                PPP_PAP,
+                configFrame(1, ++frameId and 0xFF, body),
+            )
+            DiagLog.log("sstp pap sent", "host=${server.hostName}")
+        }
+
         private fun handlePap(payload: ByteArray) {
-            // PAP is never accepted (see LCP auth): a server that
-            // insists on it after our CHAP Nak fails the handshake
-            // instead of getting a cleartext password.
-            authFailed = true
-            failure = "PAP_REJECTED"
+            if (payload.size < 4) return
+            when (payload[0].toInt() and 0xFF) {
+                2 -> onAuthDone() // Authenticate-Ack
+                3 -> { // Authenticate-Nak
+                    authFailed = true
+                    failure = "AUTH_FAILED"
+                }
+                else -> { /* ignore */ }
+            }
         }
 
         private fun onAuthDone() {
@@ -1127,8 +1200,16 @@ class SstpRoute(
             val options = ByteBuffer.allocate(6 + if (dnsRejected) 0 else 12)
             options.put(3).put(6).put(localIp) // IP address
             if (!dnsRejected) {
-                options.put(129.toByte()).put(6).put(ByteArray(4)) // primary DNS
-                options.put(131.toByte()).put(6).put(ByteArray(4)) // secondary DNS
+                // Echo the DNS the server Nak-suggested last
+                // time (live probe 2026-12-12: re-sending
+                // 0.0.0.0 after a Nak made SoftEther Nak DNS
+                // forever until the deadline — the second half
+                // of the all-servers-fail bug). First request
+                // still asks with 0.0.0.0.
+                options.put(129.toByte()).put(6)
+                    .put(suggestedDns.getOrElse(0) { ByteArray(4) })
+                options.put(131.toByte()).put(6)
+                    .put(suggestedDns.getOrElse(1) { ByteArray(4) })
             }
             sendPpp(PPP_IPCP, configFrame(1, ipcpId, options.array()))
         }
@@ -1170,6 +1251,7 @@ class SstpRoute(
                 2 -> if (id == ipcpId) ipcpClientAcked = true
                 3 -> { // Nak: adopt suggested IP/DNS, resend
                     val dns = mutableListOf<String>()
+                    val dnsBytes = mutableListOf<ByteArray>()
                     for ((type, raw) in parseOptions(options)) {
                         if (raw.size < 6) continue
                         val addr = raw.copyOfRange(2, 6)
@@ -1177,10 +1259,18 @@ class SstpRoute(
                             3 -> localIp = addr
                             129, 131 -> if (addr.any { it != 0.toByte() }) {
                                 dns += addr.joinToString(".") { (it.toInt() and 0xFF).toString() }
+                                dnsBytes += addr
                             }
                         }
                     }
-                    if (dns.isNotEmpty()) dnsServers = dns
+                    if (dns.isNotEmpty()) {
+                        dnsServers = dns
+                        suggestedDns = dnsBytes
+                    }
+                    // A server that keeps Nak-ing after we echo
+                    // its own suggestions: drop the DNS options
+                    // so IPCP can still converge on the IP.
+                    if (++ipcpNakCount > 4) dnsRejected = true
                     if (!postConnect) sendIpcpRequest()
                 }
                 4 -> { // Reject: drop DNS options if that was it

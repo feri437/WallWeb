@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import app.wallweb.vpn.CorePidFile
 import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.boundedLines
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -159,7 +160,9 @@ object DnsHelperProcess {
             var lastAt = 0L
             var suppressed = 0
             try {
-                started.errorStream.bufferedReader().forEachLine {
+                // Bounded lines (all-cores audit): cap
+                // before allocation, not after take(200).
+                boundedLines(started.errorStream) {
                     val line = it.take(200)
                     val now = System.currentTimeMillis()
                     if (line == lastLine && now - lastAt < 300_000) {
@@ -181,30 +184,39 @@ object DnsHelperProcess {
         }, "dnshelper-stderr").apply { isDaemon = true; start() }
         // READY <port> on stdout, bounded wait.
         val readyPort = try {
-            val reader = started.inputStream.bufferedReader()
-            var line: String? = null
+            @Volatile var line: String? = null
             val deadline = System.currentTimeMillis() + 3_000
             val readThread = Thread {
                 try {
-                    line = reader.readLine()
-                    // Drain stdout for the helper's whole
-                    // life (PART B): nobody read past
-                    // READY, so any later stdout output
-                    // would eventually fill the pipe and
-                    // wedge the helper.
-                    reader.forEachLine { extra ->
-                        DiagLog.log(
-                            "dnshelper-stdout",
-                            extra.take(200),
-                        )
+                    // Bounded lines (all-cores audit):
+                    // first line is READY <port>; drain
+                    // stdout for the helper's whole life
+                    // (PART B) so later output cannot
+                    // fill the pipe and wedge it, and an
+                    // endless line cannot OOM us.
+                    boundedLines(started.inputStream) { extra ->
+                        if (line == null) {
+                            line = extra
+                        } else {
+                            DiagLog.log(
+                                "dnshelper-stdout",
+                                extra.take(200),
+                            )
+                        }
                     }
                 } catch (_: Throwable) {
                 }
             }.apply { isDaemon = true; start() }
-            readThread.join(
-                (deadline - System.currentTimeMillis())
-                    .coerceAtLeast(1),
-            )
+            // Poll for READY instead of joining the
+            // drain thread (all-cores audit): the drain
+            // runs for the helper's whole life, so join
+            // always burned the full 3 s budget even
+            // when READY arrived instantly.
+            while (line == null && readThread.isAlive &&
+                System.currentTimeMillis() < deadline
+            ) {
+                Thread.sleep(10)
+            }
             line?.removePrefix("READY ")?.trim()?.toIntOrNull()
         } catch (_: Throwable) {
             null

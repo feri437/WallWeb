@@ -57,6 +57,16 @@ data class IpInfo(
     /** True if a full lookup was attempted (vs batch partial). */
     val lookupAttempted: Boolean = false,
 ) {
+    /**
+     * Cleanliness percent (ipin.io-style headline):
+     * 100 - riskScore. Null when risk is unknown — the UI
+     * shows "?" then, never a fabricated percent. It is
+     * an estimate from public signals (see riskScore),
+     * labelled as such in the detail sheet.
+     */
+    val cleanlinessPercent: Int?
+        get() = riskScore.takeIf { it >= 0 }?.let { 100 - it }
+
     /** riskScore -1 = unknown (flag source missing, audit). */
     val riskLabel: String
         get() = when {
@@ -1103,6 +1113,183 @@ object IpInfoLookup {
                 "truncated=$truncated",
         )
         return BatchLookupResult(result, truncated)
+    }
+
+    /**
+     * Fill risk/cleanliness for catalog rows whose batch
+     * entry has no flag source (offline-country rows carry
+     * riskScore=-1, so every row badge read "unknown").
+     * One ipwho.is call per distinct IP — its security
+     * object is the same flag source [lookup] uses — for
+     * the CAPPED catalog only (caller passes kept rows),
+     * parallel and deadline-bounded, progressive via
+     * [onProgress]. Results merge into the existing entry
+     * (batch country stays authoritative) and persist in
+     * the 7-day per-IP cache; the caller also persists
+     * them in the catalog file. Row rendering never
+     * touches the network: it reads the cached percent.
+     * A missing security object stays honestly unknown
+     * (attempt remembered for 1 h, like [lookup]).
+     * Returns ip -> merged info for every filled/attempted
+     * IP. Blocking — IO dispatcher.
+     */
+    fun fillRiskBatch(
+        context: Context,
+        infos: Map<String, IpInfo?>,
+        deadlineMs: Long,
+        onProgress: (Map<String, IpInfo>) -> Unit = {},
+    ): Map<String, IpInfo> {
+        val now = System.currentTimeMillis()
+        val targets = infos.filter { (_, info) ->
+            info == null || (info.riskScore < 0 &&
+                !(info.lookupAttempted &&
+                    now - info.fetchedAtMs in
+                    0..INCOMPLETE_REUSE_MS))
+        }.keys.toList()
+        if (targets.isEmpty()) return emptyMap()
+        val pool = java.util.concurrent.Executors
+            .newFixedThreadPool(16)
+        val out = mutableMapOf<String, IpInfo>()
+        try {
+            val futures = targets.map { ip ->
+                ip to pool.submit(
+                    java.util.concurrent.Callable {
+                        fillRiskOne(context, ip, infos[ip], deadlineMs)
+                    },
+                )
+            }
+            for ((ip, future) in futures) {
+                val remaining = deadlineMs -
+                    System.currentTimeMillis()
+                val info = try {
+                    if (future.isDone) {
+                        future.get()
+                    } else if (remaining > 0) {
+                        future.get(
+                            minOf(12_000L, remaining),
+                            java.util.concurrent.TimeUnit.MILLISECONDS,
+                        )
+                    } else {
+                        null
+                    }
+                } catch (_: Throwable) {
+                    null
+                }
+                if (info != null) {
+                    out[ip] = info
+                    if (out.size % 20 == 0) {
+                        onProgress(out.toMap())
+                    }
+                }
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+        if (out.isNotEmpty()) onProgress(out.toMap())
+        DiagLog.log(
+            "ip risk fill",
+            "targets=${targets.size} filled=" +
+                "${out.values.count { it.riskScore >= 0 }} " +
+                "unknown=${out.values.count { it.riskScore < 0 }}",
+        )
+        return out
+    }
+
+    /** One risk fill; null = nothing learned, keep old. */
+    private fun fillRiskOne(
+        context: Context, ip: String, existing: IpInfo?,
+        deadlineMs: Long,
+    ): IpInfo? {
+        val json = getJson(
+            "https://ipwho.is/$ip", deadlineMs = deadlineMs,
+        )?.takeIf { it.optBoolean("success", true) }
+        val security = json?.optJSONObject("security")
+        if (json == null || security == null) {
+            // Honest unknown; remember the attempt so a
+            // refresh within the hour does not refetch
+            // the same flag-less IP.
+            val attempted = existing?.copy(
+                lookupAttempted = true,
+                fetchedAtMs = System.currentTimeMillis(),
+            ) ?: return null
+            try {
+                writeAtomic(
+                    cacheFile(context, ip),
+                    attempted.toJson().toString(),
+                )
+            } catch (_: Throwable) {
+            }
+            return attempted
+        }
+        val hosting = security.optBoolean("hosting")
+        val proxyFlag = security.optBoolean("proxy") ||
+            security.optBoolean("vpn")
+        val org = cleanField(
+            json.optJSONObject("connection")
+                ?.optStringOrEmpty("org"),
+        ) ?: cleanField(
+            json.optJSONObject("connection")
+                ?.optStringOrEmpty("isp"),
+        ) ?: existing?.org
+        val typeBadge = when {
+            hosting -> "Data Center"
+            else -> "Residential"
+        }
+        val info = sanitize(IpInfo(
+            ip = ip,
+            // Batch/offline country stays authoritative;
+            // ipwho only fills a missing code (and then
+            // its name/region/city travel with it).
+            countryCode = existing?.countryCode
+                ?: cleanCountryCode(
+                    json.optStringOrEmpty("country_code"),
+                ),
+            countryName = existing?.countryName
+                ?: if (existing?.countryCode == null) {
+                    cleanField(json.optStringOrEmpty("country"))
+                } else {
+                    null
+                },
+            region = existing?.region
+                ?: if (existing?.countryCode == null) {
+                    cleanField(json.optStringOrEmpty("region"))
+                } else {
+                    null
+                },
+            city = existing?.city
+                ?: cleanField(json.optStringOrEmpty("city")),
+            asn = existing?.asn ?: json.optJSONObject("connection")
+                ?.optLong("asn")?.takeIf { it > 0 }?.toString(),
+            org = org,
+            typeBadge = typeBadge,
+            networkRange = existing?.networkRange,
+            nativeLabel = if (
+                !proxyFlag && typeBadge == "Residential"
+            ) {
+                "Likely Native"
+            } else {
+                "Likely Non-native"
+            },
+            riskScore = riskScore(
+                proxy = proxyFlag,
+                hosting = hosting,
+                // No ip2location open-proxy flag in the
+                // one-call fill; estimate stays labelled.
+                openProxy = false,
+                org = org,
+                residential = typeBadge == "Residential",
+            ),
+            isProxy = proxyFlag,
+            isHosting = hosting,
+            fetchedAtMs = System.currentTimeMillis(),
+            complete = existing?.complete ?: false,
+            lookupAttempted = true,
+        ))
+        try {
+            writeAtomic(cacheFile(context, ip), info.toJson().toString())
+        } catch (_: Throwable) {
+        }
+        return info
     }
 
     /** One country fallback hit; city is NOT a country name. */
