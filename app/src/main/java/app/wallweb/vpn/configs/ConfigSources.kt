@@ -140,18 +140,65 @@ object ConfigSources {
                     "unsupported dropped=${configs.size - usable.size}",
                 )
             }
-            if (usable.isEmpty()) null else FetchResult(
-                configs = usable,
-                perSource = usable.groupingBy { it.source }.eachCount(),
-                fromCache = true,
-                fetchedAtMs = file.lastModified(),
-                // Honest counters from cache too (v0.6.5): a
-                // cached load must not report fetched=0 parsed=0.
-                fetchedLines = lines.size,
-                parsedTotal = configs.size,
-            )
+            if (usable.isEmpty()) {
+                null
+            } else {
+                // Persisted completeness (v0.6.9): a cache
+                // written by a truncated / source-failed
+                // fetch must not be reused as complete.
+                val meta = readCacheMeta(context)
+                FetchResult(
+                    configs = usable,
+                    perSource = usable.groupingBy { it.source }
+                        .eachCount(),
+                    fromCache = true,
+                    fetchedAtMs = file.lastModified(),
+                    // Honest counters from cache too
+                    // (v0.6.5): a cached load must not
+                    // report fetched=0 parsed=0.
+                    fetchedLines = lines.size,
+                    parsedTotal = configs.size,
+                    failures = meta.second,
+                    truncated = meta.first ||
+                        meta.second.isNotEmpty(),
+                )
+            }
         } catch (_: Throwable) {
             null
+        }
+    }
+
+    /**
+     * Cache-meta completeness (v0.6.9): (truncated,
+     * failures) persisted beside the cache by [fetch].
+     * Old caches without the marker lines read as complete
+     * only until the next fetch rewrites the meta.
+     */
+    private fun readCacheMeta(
+        context: Context,
+    ): Pair<Boolean, Map<String, String>> {
+        return try {
+            var truncated = false
+            val failures = linkedMapOf<String, String>()
+            File(context.filesDir, CACHE_META).readLines()
+                .forEach { line ->
+                    when {
+                        line == "__truncated=1" ->
+                            truncated = true
+                        line.startsWith("__failures=") ->
+                            line.removePrefix("__failures=")
+                                .split(";")
+                                .filter { it.contains("|") }
+                                .forEach { entry ->
+                                    failures[
+                                        entry.substringBefore("|")
+                                    ] = entry.substringAfter("|")
+                                }
+                    }
+                }
+            truncated to failures
+        } catch (_: Throwable) {
+            false to emptyMap()
         }
     }
 
@@ -196,7 +243,8 @@ object ConfigSources {
                     "cached=${cachedResult?.configs?.size ?: 0}",
             )
             return@synchronized cachedResult?.copy(
-                failures = mapOf("fetch" to "deadline"),
+                failures = cachedResult.failures +
+                    mapOf("fetch" to "deadline"),
                 truncated = true,
             ) ?: FetchResult(
                 emptyList(), emptyMap(), fromCache = true,
@@ -231,9 +279,15 @@ object ConfigSources {
                 return futures.map { (source, future) ->
                     val remaining = deadline -
                         System.currentTimeMillis()
+                    if (remaining <= 0) {
+                        return@map SourceOutcome(
+                            source, emptyList(), 0, 0,
+                            "deadline",
+                        )
+                    }
                     try {
                         future.get(
-                            remaining.coerceAtLeast(1),
+                            remaining,
                             java.util.concurrent.TimeUnit.MILLISECONDS,
                         )
                     } catch (_: Throwable) {
@@ -319,8 +373,8 @@ object ConfigSources {
             return cachedResult?.copy(
                 fetchedLines = fetchedLines,
                 parsedTotal = parsedTotal,
-                failures = failures,
-                truncated = truncated,
+                failures = cachedResult.failures + failures,
+                truncated = truncated || cachedResult.truncated,
             ) ?: FetchResult(
                 emptyList(), perSource, fromCache = true,
                 fetchedAtMs = 0, fetchedLines = fetchedLines,
@@ -342,21 +396,52 @@ object ConfigSources {
             return cachedResult.copy(
                 fetchedLines = fetchedLines,
                 parsedTotal = parsedTotal,
-                failures = failures,
-                truncated = truncated,
+                failures = cachedResult.failures + failures,
+                truncated = truncated || cachedResult.truncated,
             )
         }
+        // Incomplete fetch (v0.6.9): truncated or any
+        // source failed. Persist the configs + flags so a
+        // cache reuse knows it is incomplete, but do NOT
+        // refresh the cache timestamp — restoring the old
+        // mtime (or epoch when there was no cache) keeps
+        // the age honest, so the next load refetches
+        // instead of reusing a partial list as fresh.
+        val incomplete = truncated || failures.isNotEmpty()
         try {
+            val cacheFile = File(context.filesDir, CACHE_FILE)
             writeAtomic(
-                File(context.filesDir, CACHE_FILE),
+                cacheFile,
                 merged.joinToString("\n") { "${it.source}\t${it.link}" },
             )
             writeAtomic(
                 File(context.filesDir, CACHE_META),
-                perSource.entries.joinToString("\n") {
-                    "${it.key}=${it.value}"
+                buildString {
+                    append(
+                        perSource.entries.joinToString("\n") {
+                            "${it.key}=${it.value}"
+                        },
+                    )
+                    append("\n__truncated=")
+                    append(if (truncated) "1" else "0")
+                    if (failures.isNotEmpty()) {
+                        append("\n__failures=")
+                        append(
+                            failures.entries.joinToString(";") {
+                                "${it.key}|" + it.value
+                                    .replace(";", "_")
+                                    .replace("|", "_")
+                                    .replace("\n", " ")
+                            },
+                        )
+                    }
                 },
             )
+            if (incomplete) {
+                cacheFile.setLastModified(
+                    cachedResult?.fetchedAtMs ?: 1L,
+                )
+            }
         } catch (t: Throwable) {
             Log.w(TAG, "config cache write failed", t)
         }
@@ -498,7 +583,19 @@ object ConfigSources {
                 )?.let { return it }
             }
         }
-        return SourceOutcome(source, emptyList(), 0, 0, lastFailure)
+        // Per-source deadline cut (v0.6.9): the attempt
+        // chain ran out of its own (or the global) budget
+        // — that is truncation, not an unreachable source.
+        // Only a chain exhausted BEFORE the deadline keeps
+        // its real failure reason.
+        val failure = if (
+            System.currentTimeMillis() >= deadline
+        ) {
+            "deadline"
+        } else {
+            lastFailure
+        }
+        return SourceOutcome(source, emptyList(), 0, 0, failure)
     }
 
     /** Write via temp file + rename: no torn cache on kill. */

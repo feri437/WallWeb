@@ -180,17 +180,80 @@ object IpInfoLookup {
             return valid && !ResolverRacer.isPublicIpv4(host)
         }
         if (!host.contains(":")) return false
-        val lower = host.lowercase()
-        return lower == "::" || lower == "::1" ||
-            lower.startsWith("fc") || lower.startsWith("fd") ||
-            lower.startsWith("fe8") || lower.startsWith("fe9") ||
-            lower.startsWith("fea") || lower.startsWith("feb") ||
-            lower.startsWith("ff") ||
-            // Documentation 2001:db8::/32 (v0.6.8): second
-            // hextet EXACTLY db8/0db8 — 2001:db80:: is a
-            // public address, 2001:0db8:: is documentation.
-            lower.startsWith("2001:db8:") ||
-            lower.startsWith("2001:0db8:")
+        // Parse hextets properly (v0.6.9): prefix string
+        // checks missed expanded forms — 0:0:0:0:0:0:0:1
+        // and 0::1 loopback, 00fd:: is NOT ULA, and the
+        // IPv4-mapped ::ffff:127.0.0.1 (or ::ffff:7f00:1)
+        // is as private as the IPv4 it embeds.
+        val (hextets, embeddedV4) = parseIpv6(host) ?: return false
+        val first = hextets[0]
+        // IPv4-mapped ::ffff:a.b.c.d / ::ffff:xxxx:xxxx and
+        // IPv4-compatible ::a.b.c.d: judge the embedded IPv4.
+        val mapped = hextets.take(5).all { it == 0 } &&
+            hextets[5] == 0xffff
+        val compatible = embeddedV4 &&
+            hextets.take(6).all { it == 0 }
+        if (mapped || compatible) {
+            val v4 = "${hextets[6] shr 8}.${hextets[6] and 0xff}." +
+                "${hextets[7] shr 8}.${hextets[7] and 0xff}"
+            return !ResolverRacer.isPublicIpv4(v4)
+        }
+        return hextets.all { it == 0 } || // :: unspecified
+            (hextets.take(7).all { it == 0 } &&
+                hextets[7] == 1) || // ::1 loopback, any form
+            (first and 0xfe00) == 0xfc00 || // fc00::/7 ULA
+            (first and 0xffc0) == 0xfe80 || // fe80::/10 link-local
+            (first and 0xff00) == 0xff00 || // ff00::/8 multicast
+            // Documentation 2001:db8::/32: second hextet
+            // EXACTLY db8 — 2001:db80:: is public.
+            (first == 0x2001 && hextets[1] == 0x0db8)
+    }
+
+    /**
+     * Expand an IPv6 literal to 8 hextets, or null when it
+     * is not a valid literal. Second value: an embedded
+     * dotted IPv4 tail was present (::ffff:127.0.0.1).
+     */
+    private fun parseIpv6(host: String): Pair<List<Int>, Boolean>? {
+        var addr = host.substringBefore('%').lowercase()
+        var embeddedV4 = false
+        if (addr.contains('.')) {
+            val cut = addr.lastIndexOf(':')
+            if (cut < 0) return null
+            val octets = addr.substring(cut + 1).split(".")
+                .map { it.toIntOrNull() ?: return null }
+            if (octets.size != 4 ||
+                octets.any { it !in 0..255 }
+            ) {
+                return null
+            }
+            embeddedV4 = true
+            addr = addr.substring(0, cut + 1) +
+                ((octets[0] shl 8) or octets[1]).toString(16) +
+                ":" +
+                ((octets[2] shl 8) or octets[3]).toString(16)
+        }
+        fun hextet(part: String): Int? =
+            part.takeIf { it.length in 1..4 }
+                ?.toIntOrNull(16)
+        val halves = addr.split("::")
+        if (halves.size > 2) return null
+        val head = if (halves[0].isEmpty()) {
+            emptyList()
+        } else {
+            halves[0].split(":").map { hextet(it) ?: return null }
+        }
+        if (halves.size == 1) {
+            return if (head.size == 8) head to embeddedV4 else null
+        }
+        val tail = if (halves[1].isEmpty()) {
+            emptyList()
+        } else {
+            halves[1].split(":").map { hextet(it) ?: return null }
+        }
+        if (head.size + tail.size >= 8) return null
+        return (head + List(8 - head.size - tail.size) { 0 } +
+            tail) to embeddedV4
     }
 
     fun resolveServerIp(context: Context?, server: String): String? {
@@ -495,7 +558,20 @@ object IpInfoLookup {
         val missing = mutableListOf<String>()
         for (ip in ips.distinct()) {
             val cachedInfo = cached(context, ip)
-            if (cachedInfo != null) result[ip] = cachedInfo
+            if (cachedInfo != null) {
+                // No name/region/city without a code
+                // (v0.6.9): a stale cached "Germany" with
+                // no code grouped/shown as the unknown
+                // country's name.
+                result[ip] = if (cachedInfo.countryCode == null) {
+                    cachedInfo.copy(
+                        countryName = null, region = null,
+                        city = null,
+                    )
+                } else {
+                    cachedInfo
+                }
+            }
             // A cached entry without a country still needs the
             // providers — country is the grouping key (v0.6.4).
             if (cachedInfo?.countryCode == null) missing += ip
@@ -534,18 +610,24 @@ object IpInfoLookup {
                     }
                     val org = item.optString("org").ifEmpty { null }
                         ?: item.optString("isp").ifEmpty { null }
+                    val batchCode0 = cleanCountryCode(
+                        item.optString("countryCode"),
+                    )
                     val batchInfo = IpInfo(
                         ip = ip,
-                        countryCode = cleanCountryCode(
-                            item.optString("countryCode"),
-                        ),
-                        countryName = cleanField(
-                            item.optString("country"),
-                        ),
-                        region = cleanField(
-                            item.optString("regionName"),
-                        ),
-                        city = cleanField(item.optString("city")),
+                        countryCode = batchCode0,
+                        // Name/region/city only WITH a code
+                        // (v0.6.9): a nameless-code partial
+                        // must not carry a country name.
+                        countryName = batchCode0?.let {
+                            cleanField(item.optString("country"))
+                        },
+                        region = batchCode0?.let {
+                            cleanField(item.optString("regionName"))
+                        },
+                        city = batchCode0?.let {
+                            cleanField(item.optString("city"))
+                        },
                         asn = item.optString("as").substringBefore(" ")
                             .removePrefix("AS").ifEmpty { null },
                         org = org ?: result[ip]?.org,
@@ -590,22 +672,32 @@ object IpInfoLookup {
                         existing.copy(
                             countryCode = batchCode
                                 ?: existing.countryCode,
-                            countryName = if (countryChanged) {
-                                batchInfo.countryName
-                            } else {
-                                existing.countryName
+                            countryName = when {
+                                countryChanged ->
+                                    batchInfo.countryName
+                                // No code anywhere: no name
+                                // either (v0.6.9).
+                                batchCode == null &&
+                                    existing.countryCode == null ->
+                                    null
+                                else -> existing.countryName
                                     ?: batchInfo.countryName
                             },
-                            region = if (countryChanged) {
-                                batchInfo.region
-                            } else {
-                                existing.region
+                            region = when {
+                                countryChanged -> batchInfo.region
+                                batchCode == null &&
+                                    existing.countryCode == null ->
+                                    null
+                                else -> existing.region
                                     ?: batchInfo.region
                             },
-                            city = if (countryChanged) {
-                                batchInfo.city
-                            } else {
-                                existing.city ?: batchInfo.city
+                            city = when {
+                                countryChanged -> batchInfo.city
+                                batchCode == null &&
+                                    existing.countryCode == null ->
+                                    null
+                                else -> existing.city
+                                    ?: batchInfo.city
                             },
                         )
                     } else if (existing != null) {
@@ -640,9 +732,15 @@ object IpInfoLookup {
         // v0.6.5: capped + deadline-bound; [ips] arrives
         // alive-first from the catalog, so the cap spends the
         // fallback budget on configs that can actually connect.
-        fun missingCapped(): List<String> = ips.distinct()
+        fun missingAll(): List<String> = ips.distinct()
             .filter { result[it]?.countryCode == null }
-            .take(MAX_FALLBACK_IPS)
+        fun missingCapped(): List<String> =
+            missingAll().take(MAX_FALLBACK_IPS)
+        // Cap exceeded (v0.6.9): IPs past MAX_FALLBACK_IPS
+        // were never offered to a fallback provider; if any
+        // are still country-less at the end that is
+        // truncation, not a provider failure.
+        var fallbackCapExceeded = false
         var stillMissing = missingCapped()
         if (stillMissing.isNotEmpty() &&
             System.currentTimeMillis() >= deadlineMs
@@ -652,6 +750,9 @@ object IpInfoLookup {
         if (stillMissing.isNotEmpty() &&
             System.currentTimeMillis() < deadlineMs
         ) {
+            if (missingAll().size > MAX_FALLBACK_IPS) {
+                fallbackCapExceeded = true
+            }
             val found = parallelCountryLookup(
                 stillMissing, deadlineMs,
             ) { ip ->
@@ -665,7 +766,11 @@ object IpInfoLookup {
                         countryName = cleanField(
                             json?.optString("country_name"),
                         ),
-                        city = null,
+                        // City from the hit (v0.6.9):
+                        // ip2location city_name was dropped.
+                        city = cleanField(
+                            json?.optString("city_name"),
+                        ),
                     )
                 }
             }
@@ -681,6 +786,9 @@ object IpInfoLookup {
         if (stillMissing.isNotEmpty() &&
             System.currentTimeMillis() < deadlineMs
         ) {
+            if (missingAll().size > MAX_FALLBACK_IPS) {
+                fallbackCapExceeded = true
+            }
             val found = parallelCountryLookup(
                 stillMissing, deadlineMs,
             ) { ip ->
@@ -688,28 +796,39 @@ object IpInfoLookup {
                     "https://stat.ripe.net/data/geoloc/data.json" +
                         "?resource=$ip&sourceapp=wallweb",
                 )
-                val locations = json?.optJSONObject("data")
-                    ?.optJSONArray("locations")
+                // Real RIPEstat shape (v0.6.9):
+                // data.located_resources[0].locations[0]
+                // .country — the old data.locations path
+                // never existed, so this fallback never hit.
+                val resources = json?.optJSONObject("data")
+                    ?.optJSONArray("located_resources")
                 var hit: CountryHit? = null
-                if (locations != null) {
-                    for (i in 0 until locations.length()) {
-                        val loc = locations.optJSONObject(i)
+                if (resources != null) {
+                    outer@ for (r in 0 until resources.length()) {
+                        val locations = resources
+                            .optJSONObject(r)
+                            ?.optJSONArray("locations")
                             ?: continue
-                        val code = loc.optString("country")
-                            .ifEmpty { null }
-                            ?.takeIf { it.length == 2 }
-                        if (code != null) {
-                            // RIPE geoloc gives a CITY, not a
-                            // country name (v0.6.5): storing it
-                            // as countryName showed "Frankfurt"
-                            // as the country.
-                            hit = CountryHit(
-                                code = code,
-                                countryName = null,
-                                city = loc.optString("city")
-                                    .ifEmpty { null },
+                        for (i in 0 until locations.length()) {
+                            val loc = locations.optJSONObject(i)
+                                ?: continue
+                            val code = cleanCountryCode(
+                                loc.optString("country"),
                             )
-                            break
+                            if (code != null) {
+                                // RIPE geoloc gives a CITY,
+                                // not a country name: storing
+                                // it as countryName showed
+                                // "Frankfurt" as the country.
+                                hit = CountryHit(
+                                    code = code,
+                                    countryName = null,
+                                    city = cleanField(
+                                        loc.optString("city"),
+                                    ),
+                                )
+                                break@outer
+                            }
                         }
                     }
                 }
@@ -723,6 +842,9 @@ object IpInfoLookup {
             ) {
                 truncated = true
             }
+        }
+        if (fallbackCapExceeded && missingAll().isNotEmpty()) {
+            truncated = true
         }
         val withCountry = result.values.count { it.countryCode != null }
         DiagLog.log(
@@ -806,7 +928,9 @@ object IpInfoLookup {
                 countryCode = hit.code,
                 countryName = hit.countryName,
                 region = null,
-                city = hit.city ?: existing.city,
+                // City from the hit only (v0.6.9): the old
+                // city belonged to no/unknown country.
+                city = hit.city,
             ) ?: IpInfo(
                 ip = ip,
                 countryCode = hit.code,

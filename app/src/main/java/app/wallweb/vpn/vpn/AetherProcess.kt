@@ -367,17 +367,43 @@ object TunnelProber {
      * really travels through the tunnel and proves ping + exit country.
      * Blocking — call on IO dispatcher.
      */
-    fun probeDirect(timeoutMs: Int = 12_000): TunnelProbe {
+    fun probeDirect(
+        timeoutMs: Int = 12_000,
+        deadlineMs: Long = Long.MAX_VALUE,
+    ): TunnelProbe {
         val started = System.currentTimeMillis()
+        // Deadline-capped proof (v0.6.9): connect+read
+        // split the remaining budget instead of each
+        // taking a full timeoutMs past the caller's
+        // deadline, and the latency measure is capped
+        // by what is left after the trace succeeds.
+        val remaining0 = deadlineMs - started
+        if (remaining0 < 300) return TunnelProbe(success = false)
+        val phaseTimeout = if (deadlineMs == Long.MAX_VALUE) {
+            timeoutMs
+        } else {
+            minOf(timeoutMs.toLong(), remaining0 / 2)
+                .toInt().coerceAtLeast(100)
+        }
         return try {
             val conn = URL("https://1.1.1.1/cdn-cgi/trace")
                 .openConnection() as HttpURLConnection
-            conn.connectTimeout = timeoutMs
-            conn.readTimeout = timeoutMs
+            conn.connectTimeout = phaseTimeout
+            conn.readTimeout = phaseTimeout
             conn.setRequestProperty("User-Agent", "WallWeb-Android")
             val body = conn.inputStream.bufferedReader().use { it.readText() }
             val httpsMs = System.currentTimeMillis() - started
-            val latency = measureDirectLatencyMs().takeIf { it > 0 } ?: httpsMs
+            val latencyRemaining = deadlineMs -
+                System.currentTimeMillis()
+            val latency = if (latencyRemaining > 300) {
+                measureDirectLatencyMs(
+                    timeoutMs = minOf(
+                        6_000L, latencyRemaining / 2,
+                    ).toInt().coerceAtLeast(100),
+                ).takeIf { it > 0 } ?: httpsMs
+            } else {
+                httpsMs
+            }
             val fields = body.lineSequence()
                 .mapNotNull { line ->
                     val idx = line.indexOf('=')
@@ -425,14 +451,16 @@ object TunnelProber {
     }
 
     /** Direct TCP RTT to 1.1.1.1:443 (OpenVPN route, app in TUN). IO. */
-    fun measureDirectLatencyMs(): Long {
+    fun measureDirectLatencyMs(timeoutMs: Int = 6_000): Long {
         var best = Long.MAX_VALUE
         repeat(2) {
             val started = System.currentTimeMillis()
             try {
                 java.net.Socket().use { socket ->
                     socket.tcpNoDelay = true
-                    socket.connect(InetSocketAddress("1.1.1.1", 443), 6_000)
+                    socket.connect(
+                        InetSocketAddress("1.1.1.1", 443), timeoutMs,
+                    )
                 }
                 best = minOf(best, System.currentTimeMillis() - started)
             } catch (_: Throwable) {

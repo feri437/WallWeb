@@ -138,6 +138,11 @@ object ConfigChecker {
         )
         val pool = Executors.newFixedThreadPool(PARALLEL)
         val done = AtomicInteger(0)
+        // Late-partial guard (v0.6.9): workers still
+        // running after the deadline/results collection
+        // must not publish partials over the final list.
+        val finished =
+            java.util.concurrent.atomic.AtomicBoolean(false)
         try {
             val partial = java.util.Collections
                 .synchronizedList(mutableListOf<CheckedConfig>())
@@ -153,15 +158,21 @@ object ConfigChecker {
                     }
                     partial += checked
                     val doneNow = done.incrementAndGet()
-                    onProgress(doneNow, configs.size)
-                    // Progressive render: first cards/countries
-                    // appear while the rest still check.
-                    if (doneNow % 25 == 0 ||
-                        doneNow == configs.size
+                    if (!finished.get() &&
+                        System.currentTimeMillis() < deadlineMs
                     ) {
-                        onPartial(synchronized(partial) {
-                            partial.toList()
-                        })
+                        onProgress(doneNow, configs.size)
+                        // Progressive render: first cards/
+                        // countries appear while the rest
+                        // still check — never after the
+                        // deadline or the final publish.
+                        if (doneNow % 25 == 0 ||
+                            doneNow == configs.size
+                        ) {
+                            onPartial(synchronized(partial) {
+                                partial.toList()
+                            })
+                        }
                     }
                     checked
                 })
@@ -189,6 +200,7 @@ object ConfigChecker {
                     )
                 }
             }
+            finished.set(true)
             val alive = results.count { it.alive }
             val unsupported = results.count { !it.config.isUsable }
             val unchecked = results.count { !it.checked }

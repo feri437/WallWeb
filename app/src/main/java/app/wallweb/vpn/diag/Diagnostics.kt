@@ -706,6 +706,13 @@ object Diagnostics {
             emptyList()
         }
         val counters = ConfigCatalog.counters
+        // Truncated/incomplete load (v0.6.9) is partial,
+        // never a PASS — and with no alive rows it cannot
+        // prove FAIL either.
+        val configsIncomplete = counters.truncated ||
+            counters.unchecked > 0 ||
+            counters.sourceFailures.isNotEmpty() ||
+            !ConfigCatalog.loadComplete
         if (checkedLinks.isEmpty()) {
             onStep(
                 DiagStep(
@@ -718,16 +725,27 @@ object Diagnostics {
             onStep(
                 DiagStep(
                     R.string.diag_configs,
-                    if (counters.alive > 0) {
-                        DiagStep.Status.PASS
-                    } else {
-                        DiagStep.Status.FAIL
+                    when {
+                        counters.alive > 0 &&
+                            !configsIncomplete ->
+                            DiagStep.Status.PASS
+                        configsIncomplete ->
+                            DiagStep.Status.SKIP
+                        else -> DiagStep.Status.FAIL
                     },
                     detail = app.getString(
                         R.string.diag_configs_ok,
                         counters.total, counters.alive,
-                    ) + "\n" + counters.logLine(),
-                    techDetail = counters.logLine(),
+                    ) + if (configsIncomplete) {
+                        "\n" + app.getString(
+                            R.string.diag_partial_label,
+                        )
+                    } else {
+                        ""
+                    } + "\n" + counters.logLine(),
+                    techDetail = counters.logLine() +
+                        " loadComplete=" +
+                        ConfigCatalog.loadComplete,
                 )
             )
         }
@@ -844,6 +862,10 @@ object Diagnostics {
                     R.string.method_config_direct
                 }
             val counters = ConfigCatalog.counters
+            val loadIncomplete = counters.truncated ||
+                counters.unchecked > 0 ||
+                counters.sourceFailures.isNotEmpty() ||
+                !ConfigCatalog.loadComplete
             val detail = buildString {
                 appendLine(
                     "country=${country ?: "best"} " +
@@ -875,6 +897,13 @@ object Diagnostics {
                         candidates.isNotEmpty() &&
                             xray.binaryPresent() ->
                             DiagStep.Status.SKIP
+                        // Pinned country absent from a
+                        // truncated/incomplete load
+                        // (v0.6.9) proves nothing: SKIP,
+                        // not FAIL.
+                        candidates.isEmpty() &&
+                            loadIncomplete ->
+                            DiagStep.Status.SKIP
                         ConfigCatalog.checked.isEmpty() ->
                             DiagStep.Status.SKIP
                         else -> DiagStep.Status.FAIL
@@ -886,6 +915,13 @@ object Diagnostics {
                         ) {
                             "\n" + app.getString(
                                 R.string.diag_method_not_live,
+                            )
+                        } else if (!connectedHere &&
+                            candidates.isEmpty() &&
+                            loadIncomplete
+                        ) {
+                            "\n" + app.getString(
+                                R.string.diag_partial_label,
                             )
                         } else {
                             ""

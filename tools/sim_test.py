@@ -896,9 +896,9 @@ check("26 dead strings gone",
 
 # version bump
 _gradle63 = _read("app/build.gradle.kts")
-check("version 0.6.8 code 27",
-      'versionName = "0.6.8"' in _gradle63
-      and "versionCode = 27" in _gradle63)
+check("version 0.6.9 code 28",
+      'versionName = "0.6.9"' in _gradle63
+      and "versionCode = 28" in _gradle63)
 
 
 # --- v0.6.4 chain/config first-class + country P0 + VPNBook
@@ -1623,9 +1623,9 @@ check("67 P3 private-ip literal dead reason",
       and "isPrivateIpLiteral(host)" in _ip67)
 
 # Parity: no new strings this round; EN=FA keys+placeholders
-# already asserted above, version asserted at 0.6.8/27.
+# already asserted above, version asserted at 0.6.9/28.
 check("67 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.6.8") == 1)
+      _read("app/build.gradle.kts").count("0.6.9") == 1)
 
 
 # --- v0.6.8 night pass5 fix round
@@ -1724,13 +1724,13 @@ check("68 P3 lookup fields travel with code provider",
 # C mergeCountryFallback clears region.
 def _fallback68(existing, hit):
     return {**existing, "code": hit[0], "name": hit[1],
-            "region": None, "city": hit[2] or existing["city"]}
+            "region": None, "city": hit[2]}
 check("68 P3 mergeCountryFallback clears region",
       _fallback68({"code": None, "name": "Germany",
                    "region": "Bavaria", "city": "Munich"},
                   ("NL", "Netherlands", None))
       == {"code": "NL", "name": "Netherlands",
-          "region": None, "city": "Munich"}
+          "region": None, "city": None}
       and "region = null," in _ip68.split(
           "private fun mergeCountryFallback")[1])
 
@@ -1745,15 +1745,203 @@ check("68 doc prefix exact db8/0db8 only",
       and not _doc68("2001:db80::1")
       and not _doc68("2001:db8")
       and not _doc68("2001:4860:4860::8888")
-      and 'lower.startsWith("2001:db8:")' in _ip68
-      and 'lower.startsWith("2001:0db8:")' in _ip68
-      and 'lower.startsWith("2001:db8")' not in _ip68)
+      and "first == 0x2001 && hextets[1] == 0x0db8" in _ip68
+      and 'startsWith("2001:db8")' not in _ip68)
 
 # Parity: no new strings this round; EN=FA keys+placeholders
-# already asserted above, version asserted at 0.6.8/27.
+# already asserted above, version asserted at 0.6.9/28.
 check("68 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.6.8") == 1
-      and "versionCode = 27" in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.6.9") == 1
+      and "versionCode = 28" in _read("app/build.gradle.kts"))
+
+
+# --- v0.6.9 night pass6 fix round
+_cat69 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigCatalog.kt")
+_chk69 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigChecker.kt")
+_ip69 = _read("app/src/main/java/app/wallweb/vpn/configs/IpInfo.kt")
+_src69 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigSources.kt")
+_diag69 = _read("app/src/main/java/app/wallweb/vpn/diag/Diagnostics.kt")
+_svc69 = _read("app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt")
+_aether69 = _read("app/src/main/java/app/wallweb/vpn/vpn/AetherProcess.kt")
+
+# 1 RIPEstat geoloc real shape + cleanCountryCode uppercase.
+def _ripe69(payload):
+    def clean(v):
+        v = (v or "").strip()
+        if not v or v == "-":
+            return None
+        v = v.upper()
+        return v if len(v) == 2 and v.isalpha() else None
+    for res in payload.get("data", {}).get("located_resources", []):
+        for loc in res.get("locations", []):
+            code = clean(loc.get("country"))
+            if code:
+                return code, loc.get("city") or None
+    return None
+check("69 P2 RIPEstat located_resources parse",
+      _ripe69({"data": {"located_resources": [
+          {"locations": [{"country": "de",
+                          "city": "Frankfurt"}]}]}})
+      == ("DE", "Frankfurt")
+      and _ripe69({"data": {"locations": [
+          {"country": "DE"}]}}) is None
+      and _ripe69({"data": {"located_resources": [
+          {"locations": [{"country": "-"}]},
+          {"locations": [{"country": "nl",
+                          "city": "Amsterdam"}]}]}})
+      == ("NL", "Amsterdam")
+      and '"located_resources"' in _ip69
+      and "cleanCountryCode(" in _ip69.split(
+          '"located_resources")')[1]
+      and 'optJSONArray("locations")' in _ip69)
+
+# 2 truncated/failed fetch: meta flags persisted, cache
+# timestamp not refreshed, reuse not complete; per-source
+# deadline cut flags truncated.
+def _cache69(truncated, failures, old_mtime):
+    incomplete = truncated or bool(failures)
+    return {"mtime": old_mtime if incomplete else "now",
+            "meta_truncated": truncated,
+            "meta_failures": failures,
+            "reuse_complete": not incomplete}
+check("69 P2 truncated fetch keeps cache timestamp+flags",
+      _cache69(True, {}, 111) == {
+          "mtime": 111, "meta_truncated": True,
+          "meta_failures": {}, "reuse_complete": False}
+      and _cache69(False, {"Alirewa": "unreachable"}, 111)
+          ["reuse_complete"] is False
+      and _cache69(False, {}, 111)["mtime"] == "now"
+      and "__truncated=" in _src69
+      and "__failures=" in _src69
+      and "readCacheMeta" in _src69
+      and "meta.first ||" in _src69
+      and "cacheFile.setLastModified(" in _src69
+      and "cachedResult?.fetchedAtMs ?: 1L" in _src69
+      and "val incomplete = truncated || failures.isNotEmpty()"
+          in _src69
+      and "fresh.failures.isNotEmpty()" in _cat69)
+def _srcfail69(now, deadline, last):
+    return "deadline" if now >= deadline else last
+check("69 P2 per-source deadline cut is truncated",
+      _srcfail69(100, 100, "unreachable") == "deadline"
+      and _srcfail69(99, 100, "unreachable") == "unreachable"
+      and "Per-source deadline cut" in _src69
+      and 'outcomes.any { it.failure == "deadline" }' in _src69)
+
+# 3 late checkAll onPartial ignored after deadline/final.
+def _partial69(finished, now, deadline):
+    return not finished and now < deadline
+check("69 P2 late onPartial guard generation+finished",
+      _partial69(False, 50, 100)
+      and not _partial69(True, 50, 100)
+      and not _partial69(False, 100, 100)
+      and "val checkFinished" in _cat69
+      and "checkFinished.set(true)" in _cat69
+      and "checkFinished.get()" in _cat69
+      and "return@onPartial" in _cat69
+      and "finished.set(true)" in _chk69
+      and "!finished.get()" in _chk69)
+
+# 4 merge city from hit; batch partial no name w/o code.
+def _batch69(code, name, region, city):
+    if not code:
+        return (None, None, None, None)
+    return (code, name, region, city)
+check("69 P3 city from hit, no name without code",
+      _batch69(None, "Germany", "Bavaria", "Munich")
+      == (None, None, None, None)
+      and _batch69("DE", "Germany", "Bavaria", "Munich")[1]
+      == "Germany"
+      and 'json?.optString("city_name")' in _ip69
+      and "city = hit.city," in _ip69
+      and "city = hit.city ?: existing.city" not in _ip69
+      and "val batchCode0 = cleanCountryCode" in _ip69
+      and _ip69.count("batchCode0?.let") == 3)
+
+# 6 private IPv6 expanded/mapped forms (mirror of hextet
+# parse; ipaddress agrees on these).
+def _priv69(host):
+    h = host.strip().strip("[]")
+    try:
+        ip = ipaddress.ip_address(h)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        return not is_public(str(ip.ipv4_mapped))
+    return (ip.is_private or ip.is_loopback
+            or ip.is_link_local or ip.is_multicast
+            or ip.is_unspecified
+            or ip in ipaddress.ip_network("2001:db8::/32"))
+check("69 P3 private IPv6 expanded loopback+mapped",
+      _priv69("0:0:0:0:0:0:0:1") and _priv69("0::1")
+      and _priv69("::ffff:127.0.0.1")
+      and _priv69("::ffff:10.0.0.5")
+      and not _priv69("::ffff:8.8.8.8")
+      and _priv69("00fd::1") is False
+      and _priv69("fd00::1") and _priv69("fe80::1")
+      and _priv69("2001:0db8::1")
+      and not _priv69("2001:db80::1")
+      and "parseIpv6" in _ip69
+      and "hextets[5] == 0xffff" in _ip69
+      and "hextets.take(7).all { it == 0 }" in _ip69)
+
+# 7 diagnostics truncated = SKIP/partial; pinned absent
+# in truncated load = SKIP not FAIL.
+def _diagcfg69(alive, incomplete):
+    if alive > 0 and not incomplete:
+        return "PASS"
+    return "SKIP" if incomplete else "FAIL"
+def _diagpin69(candidates, incomplete, checked_empty):
+    if candidates:
+        return "SKIP"  # readiness, not live proof
+    if incomplete or checked_empty:
+        return "SKIP"
+    return "FAIL"
+check("69 P3 diagnostics truncated SKIP not PASS/FAIL",
+      _diagcfg69(5, True) == "SKIP"
+      and _diagcfg69(5, False) == "PASS"
+      and _diagcfg69(0, True) == "SKIP"
+      and _diagcfg69(0, False) == "FAIL"
+      and _diagpin69(0, True, False) == "SKIP"
+      and _diagpin69(0, False, False) == "FAIL"
+      and "configsIncomplete" in _diag69
+      and "loadIncomplete" in _diag69
+      and "counters.truncated" in _diag69
+      and "val truncated: Boolean = false" in _cat69)
+
+# 8 fallback cap exceeded = truncated (only if still
+# country-less at the end; provider failure alone is not).
+def _cap69(cap_exceeded, still_missing, deadline_cut):
+    return deadline_cut or (cap_exceeded and still_missing > 0)
+check("69 P3 fallback cap exceeded is truncated",
+      _cap69(True, 3, False) and not _cap69(True, 0, False)
+      and not _cap69(False, 3, False)
+      and "fallbackCapExceeded" in _ip69
+      and "missingAll().size > MAX_FALLBACK_IPS" in _ip69
+      and "if (fallbackCapExceeded && missingAll().isNotEmpty())"
+          in _ip69)
+
+# 9 VPNBook/Gate/SSTP proof probes deadline-capped.
+def _proof69(now, deadline, timeout=8_000):
+    remaining = deadline - now
+    if remaining < 300:
+        return None
+    return min(timeout, remaining // 2)
+check("69 P3 proof probes deadline-capped",
+      _proof69(0, 20_000) == 8_000
+      and _proof69(0, 4_000) == 2_000
+      and _proof69(0, 200) is None
+      and _svc69.count("deadlineMs = deadline") >= 6
+      and "timeoutMs = 8_000)" not in _svc69
+      and "deadlineMs: Long = Long.MAX_VALUE" in _aether69
+      and "remaining0 / 2" in _aether69
+      and "measureDirectLatencyMs(" in _aether69)
+
+# Parity: no new strings this round; EN=FA keys+placeholders
+# already asserted above, version asserted at 0.6.9/28.
+check("69 parity no new string keys needed",
+      _read("app/build.gradle.kts").count("0.6.9") == 1
+      and "versionCode = 28" in _read("app/build.gradle.kts"))
 
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

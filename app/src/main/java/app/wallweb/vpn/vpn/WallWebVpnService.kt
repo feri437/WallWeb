@@ -1766,7 +1766,9 @@ class WallWebVpnService : VpnService() {
                 // only while CONNECTED, exit != IR for a foreign
                 // server, and TUN byte counters actually move.
                 val statsBefore = openVpnRoute.stats()
-                var probe = TunnelProber.probeDirect(timeoutMs = 8_000)
+                var probe = TunnelProber.probeDirect(
+                    timeoutMs = 8_000, deadlineMs = deadline,
+                )
                 var tries = 0
                 fun proofValid(p: TunnelProbe): Boolean {
                     val after = openVpnRoute.stats()
@@ -1791,8 +1793,18 @@ class WallWebVpnService : VpnService() {
                     !openVpnRoute.decryptFailed && !openVpnRoute.authFailed &&
                     System.currentTimeMillis() < deadline
                 ) {
-                    Thread.sleep(1_000)
-                    probe = TunnelProber.probeDirect(timeoutMs = 8_000)
+                    // Sleep capped by the deadline too.
+                    Thread.sleep(
+                        minOf(
+                            1_000L,
+                            (deadline -
+                                System.currentTimeMillis())
+                                .coerceAtLeast(0),
+                        ),
+                    )
+                    probe = TunnelProber.probeDirect(
+                        timeoutMs = 8_000, deadlineMs = deadline,
+                    )
                     tries++
                 }
                 if (proofValid(probe)) {
@@ -2009,7 +2021,9 @@ class WallWebVpnService : VpnService() {
             }
             if (connected && !stale(generation)) {
                 val statsBefore = sstpRoute.stats()
-                var probe = TunnelProber.probeDirect(timeoutMs = 8_000)
+                var probe = TunnelProber.probeDirect(
+                    timeoutMs = 8_000, deadlineMs = deadline,
+                )
                 var tries = 0
                 fun proofValid(pr: TunnelProbe): Boolean {
                     val after = sstpRoute.stats()
@@ -2025,8 +2039,18 @@ class WallWebVpnService : VpnService() {
                 while (!proofValid(probe) && tries < 3 && !stale(generation) &&
                     System.currentTimeMillis() < deadline
                 ) {
-                    Thread.sleep(1_000)
-                    probe = TunnelProber.probeDirect(timeoutMs = 8_000)
+                    // Sleep capped by the deadline too.
+                    Thread.sleep(
+                        minOf(
+                            1_000L,
+                            (deadline -
+                                System.currentTimeMillis())
+                                .coerceAtLeast(0),
+                        ),
+                    )
+                    probe = TunnelProber.probeDirect(
+                        timeoutMs = 8_000, deadlineMs = deadline,
+                    )
                     tries++
                 }
                 if (proofValid(probe)) {
@@ -3591,7 +3615,7 @@ class WallWebVpnService : VpnService() {
                 }
                 val statsBefore = openVpnRoute.stats()
                 var probe = TunnelProber.probeDirect(
-                    timeoutMs = 8_000,
+                    timeoutMs = 8_000, deadlineMs = deadline,
                 )
                 fun proofValid(p: TunnelProbe): Boolean {
                     val after = openVpnRoute.stats()
@@ -3615,9 +3639,17 @@ class WallWebVpnService : VpnService() {
                     !openVpnRoute.authFailed &&
                     System.currentTimeMillis() < deadline
                 ) {
-                    Thread.sleep(1_000)
+                    // Sleep capped by the deadline too.
+                    Thread.sleep(
+                        minOf(
+                            1_000L,
+                            (deadline -
+                                System.currentTimeMillis())
+                                .coerceAtLeast(0),
+                        ),
+                    )
                     probe = TunnelProber.probeDirect(
-                        timeoutMs = 8_000,
+                        timeoutMs = 8_000, deadlineMs = deadline,
                     )
                     tries++
                 }

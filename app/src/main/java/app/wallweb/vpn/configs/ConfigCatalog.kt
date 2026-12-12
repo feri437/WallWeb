@@ -40,6 +40,8 @@ object ConfigCatalog {
         val deadReasons: Map<String, Int> = emptyMap(),
         val sourceFailures: Map<String, String> = emptyMap(),
         val fromCache: Boolean = false,
+        /** Any stage truncated / source failed (v0.6.9). */
+        val truncated: Boolean = false,
     ) {
         fun logLine(): String =
             "fetched=$fetchedLines parsed=$parsed total=$total " +
@@ -47,7 +49,7 @@ object ConfigCatalog {
                 "unknown=$unknown alive=$alive dead=$dead " +
                 "unchecked=$unchecked unsupported=$unsupported " +
                 "deadReasons=$deadReasons sourceFailures=$sourceFailures " +
-                "fromCache=$fromCache"
+                "fromCache=$fromCache truncated=$truncated"
     }
 
     data class CountryGroup(
@@ -326,6 +328,11 @@ object ConfigCatalog {
                     parsed = fresh.parsedTotal,
                     sourceFailures = fresh.failures,
                     fromCache = fresh.fromCache,
+                    // Cache reuse of a truncated/failed
+                    // fetch is incomplete too (v0.6.9):
+                    // fresh carries the persisted flags.
+                    truncated = fresh.truncated ||
+                        fresh.failures.isNotEmpty(),
                 )
             }
             if (fresh.configs.isEmpty()) {
@@ -335,12 +342,20 @@ object ConfigCatalog {
             // Truncation tracked across every stage
             // (v0.6.8): fetch flag, unchecked check rows,
             // batch flag — any one blocks loadComplete.
-            var truncated = fresh.truncated
+            var truncated = fresh.truncated ||
+                fresh.failures.isNotEmpty()
             // Progressive: partial checked rows first (no
             // country yet), then country chunks merge in.
             // Partials publish under the generation, but
             // loadComplete stays false until the pipeline
             // finishes, so connect waits for the full list.
+            // Late-partial guard (v0.6.9): once checkAll
+            // returns (final publish below) or the deadline
+            // passes, a straggler worker's partial must
+            // never overwrite the final list. Generation
+            // alone did not stop same-generation stragglers.
+            val checkFinished =
+                java.util.concurrent.atomic.AtomicBoolean(false)
             var current: List<CheckedConfig> =
                 ConfigChecker.checkAll(
                     fresh.configs,
@@ -351,7 +366,12 @@ object ConfigCatalog {
                             done, total, false,
                         )
                     },
-                    onPartial = { partial ->
+                    onPartial = onPartial@{ partial ->
+                        if (checkFinished.get() ||
+                            System.currentTimeMillis() >= deadlineMs
+                        ) {
+                            return@onPartial
+                        }
                         // Keep country info already merged,
                         // read+written atomically under lock.
                         mutateChecked(generation) { oldList ->
@@ -376,8 +396,12 @@ object ConfigCatalog {
                         }
                     },
                 )
+            checkFinished.set(true)
             updateChecked(current, generation)
             if (current.any { !it.checked }) truncated = true
+            synchronized(lock) {
+                counters = counters.copy(truncated = truncated)
+            }
             // Alive IPs first: the country-fallback cap/
             // deadline spends its budget on connectable
             // configs.
@@ -397,6 +421,11 @@ object ConfigCatalog {
                     updateChecked(current, generation)
                 }
                 if (batch.truncated) truncated = true
+                synchronized(lock) {
+                    counters = counters.copy(
+                        truncated = truncated,
+                    )
+                }
                 current = current.map { item ->
                     item.copy(
                         ipInfo = item.serverIp
