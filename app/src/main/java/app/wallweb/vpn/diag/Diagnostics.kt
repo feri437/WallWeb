@@ -139,7 +139,8 @@ object Diagnostics {
         onStep(DiagStep(R.string.diag_internet, DiagStep.Status.RUNNING))
         val internet = try {
             val started = System.currentTimeMillis()
-            val conn = URL("https://www.cloudflare.com/cdn-cgi/trace")
+            // IP-literal trace (v0.7.13): no system DNS.
+            val conn = URL("https://1.1.1.1/cdn-cgi/trace")
                 .openConnection() as HttpURLConnection
             conn.connectTimeout = 8_000
             conn.readTimeout = 8_000
@@ -218,7 +219,16 @@ object Diagnostics {
                     } else {
                         ""
                     },
-                techDetail = dnsResults.joinToString("\n") {
+                techDetail = (if (
+                    stateNow() == ConnectionState.CONNECTED &&
+                    !VpnState.info.value.dnsOnly
+                ) {
+                    // App excluded from TUN on SOCKS routes:
+                    // these pings are DIRECT, not tunnel DNS.
+                    "direct (app excluded from TUN)\n"
+                } else {
+                    "direct\n"
+                }) + dnsResults.joinToString("\n") {
                     "${it.first}: ${it.second?.let { ms -> "${ms}ms" } ?: "no answer"}"
                 },
             )
@@ -1501,14 +1511,18 @@ object Diagnostics {
                 val dnsService = DnsServices.byId(Prefs.dnsServiceId)
                 val result = ForwarderSelfTest.run(
                     proxyPort = port,
+                    // Chosen service only, no Cloudflare
+                    // substitution (v0.7.13).
                     dnsDohUrl = if (methodRes == R.string.method_tor) null
-                        else dnsService?.dohUrl
-                            ?: "https://cloudflare-dns.com/dns-query",
+                        else dnsService?.dohUrl,
                     dnsDohIp = if (methodRes == R.string.method_tor) {
                         null
                     } else {
-                        dnsService?.primary ?: "1.1.1.1"
+                        dnsService?.dohIp ?: dnsService?.primary
                     },
+                    dnsResolverIp = if (
+                        methodRes == R.string.method_tor
+                    ) null else dnsService?.primary,
                     dnsUdpPort = if (methodRes == R.string.method_tor) {
                         Config.TOR_DNS_PORT
                     } else {

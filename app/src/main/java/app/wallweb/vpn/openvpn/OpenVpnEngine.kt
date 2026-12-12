@@ -290,39 +290,53 @@ class OpenVpnEngine(private val host: Host) {
             // must never bypass the TUN (v0.7.11 audit P1):
             // route ... net_gateway, dhcp-option DNS <sink>,
             // route-nopull etc. were passing the denylist.
+            // Directive NAMES (v0.7.13): matched case- and
+            // tab-insensitively on the first token, with
+            // optional -- prefix; "ROUTE\t..." / "--route"
+            // used to slip the prefix denylist.
             val stripDanger = listOf(
-                "route ", "route-nopull", "dhcp-option",
+                "route", "route-nopull", "dhcp-option",
                 "block-outside-dns", "script-security",
-                "up ", "down ", "plugin", "management",
+                "up", "down", "plugin", "management",
                 "iproute", "route-gateway", "redirect-private",
+                "route-ipv6", "redirect-gateway-ipv6",
                 // Replaced by our own insertion below (core
                 // audit P1): a feed profile must not weaken
                 // server-cert verification. verify-x509-name
                 // is KEPT when present (stronger, not weaker).
                 "remote-cert-tls", "ns-cert-type",
             )
-            val strip = stripDanger + if (genericProfile) {
+            val strip = (stripDanger + if (genericProfile) {
                 listOf(
                     "auth-user-pass", "persist-tun", "persist-key",
-                    "resolv-retry", "redirect-gateway", "ping ",
+                    "resolv-retry", "redirect-gateway", "ping",
                     "ping-restart", "keepalive", "tun-mtu", "mssfix",
                     "comp-lzo", "compress", "allow-compression",
-                    "dev ", "fast-io", "route-delay",
+                    "dev", "fast-io", "route-delay",
                 )
             } else {
                 listOf(
                     "auth-user-pass", "persist-tun", "persist-key",
-                    "resolv-retry", "redirect-gateway", "ping ",
+                    "resolv-retry", "redirect-gateway", "ping",
                     "ping-restart", "keepalive", "tun-mtu", "mssfix",
-                    "cipher ", "data-ciphers", "auth ", "comp-lzo",
+                    "cipher", "data-ciphers", "auth", "comp-lzo",
                     "compress", "allow-compression",
                 )
-            }
-            val lines = rawLines
-                .filterNot { line ->
-                    val t = line.trim().trimStart('#', ';', ' ')
-                    strip.any { t.startsWith(it) }
+            }).toSet()
+            var inInlineBlock = false
+            val lines = rawLines.filterNot { line ->
+                val t = line.trim()
+                if (t.startsWith("<") && t.endsWith(">")) {
+                    inInlineBlock = !t.startsWith("</")
+                    return@filterNot false
                 }
+                if (inInlineBlock) return@filterNot false
+                val name = t.trimStart('#', ';', ' ', '\t')
+                    .removePrefix("--")
+                    .split(Regex("[ \t]+"))
+                    .firstOrNull()?.lowercase() ?: ""
+                name in strip
+            }
             val insertAt = lines.indexOfFirst {
                 it.trim().startsWith("<ca>") || it.trim().startsWith("<cert>")
             }.let { if (it < 0) lines.size else it }
@@ -345,6 +359,8 @@ class OpenVpnEngine(private val host: Host) {
                         "redirect-gateway def1",
                         "ping 10",
                         "ping-restart 60",
+                        "tun-mtu 1400",
+                        "mssfix 1360",
                     )
                 } else if (classicProfile) {
                     // Classic fallback (v0.6.1): SoftEther's
@@ -363,6 +379,8 @@ class OpenVpnEngine(private val host: Host) {
                         "redirect-gateway def1",
                         "ping 10",
                         "ping-restart 60",
+                        "tun-mtu 1400",
+                        "mssfix 1360",
                     )
                 } else {
                     listOf(
@@ -377,6 +395,8 @@ class OpenVpnEngine(private val host: Host) {
                         "redirect-gateway def1",
                         "ping 10",
                         "ping-restart 60",
+                        "tun-mtu 1400",
+                        "mssfix 1360",
                     )
                 },
             )
@@ -405,6 +425,9 @@ class OpenVpnEngine(private val host: Host) {
 class VpnServiceOpenVpnHost(
     private val service: VpnService,
     private val fallbackDns: List<String>,
+    /** Probe TUN (v0.7.13): only our own package rides
+     *  the unproven volunteer; winner rebuilds full. */
+    private val probeOnly: Boolean = false,
     private val onEvent: (name: String, info: String, error: Boolean, fatal: Boolean) -> Unit,
     private val onLog: (String) -> Unit = { Log.i(TAG, it.trim()) },
 ) : OpenVpnEngine.Host {
@@ -446,9 +469,17 @@ class VpnServiceOpenVpnHost(
         sawV6LowHalf = false
         sawV6HighHalf = false
         routeLog.clear()
-        // No addDisallowedApplication here: protect() guards the transport
-        // socket, and the app must be able to probe through the tunnel
-        // (see class doc).
+        if (probeOnly) {
+            try {
+                builder?.addAllowedApplication(service.packageName)
+            } catch (e: Exception) {
+                Log.w(TAG, "probe addAllowedApplication failed", e)
+                return false
+            }
+        }
+        // Winner: no addDisallowedApplication: protect()
+        // guards the transport socket, and the app must be
+        // able to probe through the tunnel (see class doc).
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder?.setMetered(false)
         }
@@ -530,6 +561,43 @@ class VpnServiceOpenVpnHost(
         }
 
     override fun tunExcludeRoute(address: String, prefixLength: Int, ipv6: Boolean): Boolean {
+        // Refuse exclusions covering the default route or
+        // our DNS servers (v0.7.13): a volunteer pushing
+        // exclude 0.0.0.0/1 or the resolver /32 would leak
+        // traffic/DNS outside while claiming connected.
+        val coversDns = (fallbackDns + dnsServers).any { dns ->
+            try {
+                val a = java.net.InetAddress.getByName(address)
+                    .address
+                val d = java.net.InetAddress.getByName(dns)
+                    .address
+                if (a.size != d.size) false else {
+                    val bits = prefixLength.coerceIn(0, a.size * 8)
+                    var ok = true
+                    for (i in a.indices) {
+                        val byteBits = (bits - i * 8)
+                            .coerceIn(0, 8)
+                        val mask = if (byteBits == 0) 0
+                        else (0xFF shl (8 - byteBits)) and 0xFF
+                        if ((a[i].toInt() and mask) !=
+                            (d[i].toInt() and mask)
+                        ) { ok = false; break }
+                    }
+                    ok
+                }
+            } catch (_: Throwable) { false }
+        }
+        if (prefixLength <= 1 || coversDns) {
+            Log.w(
+                TAG,
+                "refusing excludeRoute $address/$prefixLength",
+            )
+            app.wallweb.vpn.DiagLog.log(
+                "openvpn exclude-route refused",
+                "$address/$prefixLength coversDns=$coversDns",
+            )
+            return false
+        }
         // Builder.excludeRoute exists on API 33+. Below that the core's
         // route emulation (enableRouteEmulation=true in native glue)
         // already turned exclusions into complementary addRoute calls,
@@ -558,7 +626,7 @@ class VpnServiceOpenVpnHost(
 
     override fun tunSetMtu(mtu: Int): Boolean = try {
         // Clamp server-pushed MTU (core audit P3).
-        if (mtu > 0) builder?.setMtu(mtu.coerceIn(576, 1500))
+        if (mtu > 0) builder?.setMtu(mtu.coerceIn(1280, 1500))
         true
     } catch (e: Exception) {
         false
@@ -648,10 +716,28 @@ class VpnServiceOpenVpnHost(
         // Pushed DNS validated (v0.7.11): sinkhole/private
         // entries dropped; none surviving = fallback, never
         // a TUN with no DNS (system resolver leak).
-        val dns = dnsServers.filter {
+        // Chosen service DNS first (v0.7.13): volunteer-
+        // pushed DNS is labelled and only a fallback —
+        // the volunteer must not silently become the
+        // resolver. Pushed v6 DNS dropped when v6 is
+        // blackholed (no pushed v6 default route).
+        val pushedV6Route = sawV6DefaultRoute
+        val volunteerDns = dnsServers.filter {
             app.wallweb.vpn.dns.ResolverRacer.isPublicIpv4(it) ||
-                app.wallweb.vpn.dns.ResolverRacer.isPublicIpv6(it)
-        }.ifEmpty { fallbackDns }
+                (pushedV6Route &&
+                    app.wallweb.vpn.dns.ResolverRacer
+                        .isPublicIpv6(it))
+        }
+        val chosenDns = fallbackDns.filter {
+            app.wallweb.vpn.dns.ResolverRacer.isPublicIpv4(it)
+        }
+        val dns = chosenDns.ifEmpty { volunteerDns }
+        if (chosenDns.isEmpty() && volunteerDns.isNotEmpty()) {
+            app.wallweb.vpn.DiagLog.log(
+                "openvpn volunteer DNS in use",
+                "dns=$volunteerDns (chosen service unavailable)",
+            )
+        }
         app.wallweb.vpn.DiagLog.log(
             "openvpn tun",
             routeLog.joinToString(" ") + " dns=$dns",

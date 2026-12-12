@@ -24,6 +24,54 @@ object DiagLog {
     @Volatile
     private var appContext: Context? = null
 
+    // Async file writer (v0.7.13): log() did file IO on
+    // the caller's thread (often main/connect path).
+    private val writeQueue =
+        java.util.concurrent.LinkedBlockingQueue<String>(512)
+    @Volatile private var writerStarted = false
+
+    private fun ensureWriter() {
+        if (writerStarted) return
+        synchronized(this) {
+            if (writerStarted) return
+            writerStarted = true
+            Thread({
+                while (true) {
+                    try {
+                        val line = writeQueue.take()
+                        val ctx = appContext ?: continue
+                        synchronized(this) {
+                            val file = File(ctx.filesDir, FILE_NAME)
+                            if (file.exists() &&
+                                file.length() > MAX_BYTES
+                            ) {
+                                // Line-safe truncation: drop
+                                // to the next newline.
+                                val old = file.readText()
+                                val half = old.substring(
+                                    old.length / 2,
+                                )
+                                val nl = half.indexOf('\n')
+                                file.writeText(
+                                    if (nl >= 0) {
+                                        half.substring(nl + 1)
+                                    } else half,
+                                )
+                            }
+                            file.appendText(line + "\n")
+                        }
+                    } catch (_: InterruptedException) {
+                        break
+                    } catch (_: Throwable) {
+                    }
+                }
+            }, "diaglog-writer").apply {
+                isDaemon = true
+                start()
+            }
+        }
+    }
+
     private val memory = ArrayDeque<String>()
 
     fun init(context: Context) {
@@ -45,14 +93,13 @@ object DiagLog {
                 memory.addLast(line)
                 while (memory.size > MAX_MEMORY_LINES) memory.removeFirst()
             }
-            val ctx = appContext ?: return
-            synchronized(this) {
-                val file = File(ctx.filesDir, FILE_NAME)
-                if (file.exists() && file.length() > MAX_BYTES) {
-                    val old = file.readText()
-                    file.writeText(old.substring(old.length / 2))
-                }
-                file.appendText(line + "\n")
+            if (appContext == null) return
+            ensureWriter()
+            // Bounded queue: drop oldest under flood
+            // rather than block the caller.
+            if (!writeQueue.offer(line)) {
+                writeQueue.poll()
+                writeQueue.offer(line)
             }
         } catch (_: Throwable) {
         }
@@ -126,6 +173,11 @@ object DiagLog {
         }
         val sb = StringBuilder()
         sb.append("WallWeb ").append(version).append(" — diagnostic report\n")
+        sb.append(
+            "WARNING: this report can contain IP addresses " +
+                "and server hostnames. Share only with " +
+                "someone you trust.\n",
+        )
         sb.append(
             "Android ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})" +
                 " | ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}" +

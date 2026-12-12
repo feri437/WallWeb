@@ -90,6 +90,10 @@ class SstpRoute(
     @Volatile private var readerThread: Thread? = null
     @Volatile private var pumpThread: Thread? = null
     @Volatile private var generation = 0
+    private val stateLock = Any()
+    val sessionToken: Int get() = generation
+    @Volatile var oversizeDropped: Long = 0
+        private set
 
     val isRunning: Boolean get() = running.get()
 
@@ -101,9 +105,12 @@ class SstpRoute(
      * up, TUN established and pumps running. On false everything is
      * already torn down; caller may try the next server.
      */
-    fun connect(server: VpnGateServer, timeoutMs: Long, port: Int = SSTP_PORT): Boolean {
+    fun connect(
+        server: VpnGateServer, timeoutMs: Long,
+        port: Int = SSTP_PORT, probeOnly: Boolean = false,
+    ): Boolean {
         stop()
-        val gen = ++generation
+        val gen = synchronized(stateLock) { ++generation }
         this.server = server
         authFailed = false
         isConnected = false
@@ -113,8 +120,20 @@ class SstpRoute(
         val deadline = System.currentTimeMillis() + timeoutMs
         fun remaining(): Long = deadline - System.currentTimeMillis()
         try {
-            val hostFqdn = if (server.hostName.contains('.')) server.hostName
-                else "${server.hostName}.opengw.net"
+            // Hostname sanitize (v0.7.13): feed data goes
+            // into SNI + HTTP Host header — CRLF/space
+            // would be header injection.
+            val cleanHost = server.hostName.trim()
+                .lowercase()
+            if (!cleanHost.matches(
+                    Regex("[a-z0-9][a-z0-9.-]*[a-z0-9]"),
+                ) || cleanHost.contains("..")
+            ) {
+                lastEvent = "BAD_HOSTNAME"
+                return false
+            }
+            val hostFqdn = if (cleanHost.contains('.')) cleanHost
+                else "$cleanHost.opengw.net"
             DiagLog.log(
                 "sstp connecting",
                 "host=${server.hostName} ip=${server.ip} country=${server.countryShort} port=$port",
@@ -157,6 +176,19 @@ class SstpRoute(
             val cert = peerCert
                 ?: (tls.session.peerCertificates.firstOrNull() as? X509Certificate)
                 ?: throw IllegalStateException("no peer certificate")
+            // Pin expiry (v0.7.13): an expired cert is
+            // rejected even when its pin matches.
+            try {
+                cert.checkValidity()
+            } catch (e: Exception) {
+                DiagLog.log(
+                    "sstp cert expired/invalid",
+                    "host=${server.hostName} $e",
+                )
+                lastEvent = "CERT_EXPIRED"
+                stopIfCurrent(gen)
+                return false
+            }
             val fingerprint = MessageDigest.getInstance("SHA-256")
                 .digest(cert.encoded).joinToString("") { "%02x".format(it) }
             val pinned = Prefs.sstpCertPin(server.hostName)
@@ -219,10 +251,25 @@ class SstpRoute(
             }
 
             // --- TUN ---
-            val dns = session.dnsServers.filter {
+            // Chosen DNS first; volunteer IPCP DNS is a
+            // labelled fallback only (v0.7.13).
+            val volunteerDns = session.dnsServers.filter {
                 app.wallweb.vpn.dns.ResolverRacer.isPublicIpv4(it)
-            }.ifEmpty {
-                try { fallbackDns() } catch (_: Throwable) { listOf("1.1.1.1", "8.8.8.8") }
+            }
+            val chosenDns = try {
+                fallbackDns()
+            } catch (_: Throwable) {
+                emptyList()
+            }.filter {
+                app.wallweb.vpn.dns.ResolverRacer.isPublicIpv4(it)
+            }
+            val dns = chosenDns.ifEmpty { volunteerDns }
+                .ifEmpty { listOf("1.1.1.1", "8.8.8.8") }
+            if (chosenDns.isEmpty() && volunteerDns.isNotEmpty()) {
+                DiagLog.log(
+                    "sstp volunteer DNS in use",
+                    "dns=$volunteerDns",
+                )
             }
             val builder = service.Builder()
                 .setSession("WallWeb")
@@ -235,6 +282,23 @@ class SstpRoute(
                 .addRoute("::", 0)
                 .setBlocking(true)
             dns.take(2).forEach { runCatching { builder.addDnsServer(it) } }
+            if (probeOnly) {
+                // Only our package rides the unproven
+                // volunteer during probe (v0.7.13).
+                try {
+                    builder.addAllowedApplication(
+                        service.packageName,
+                    )
+                } catch (e: Exception) {
+                    DiagLog.log(
+                        "sstp probe allowed-app failed",
+                        e.toString(),
+                    )
+                    lastEvent = "TUN_FAILED"
+                    stopIfCurrent(gen)
+                    return false
+                }
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) builder.setMetered(false)
             val fd = builder.establish()
             if (fd == null) {
@@ -328,8 +392,15 @@ class SstpRoute(
         }
     }
 
+    fun stopIfCurrentToken(token: Int) {
+        synchronized(stateLock) {
+            if (token != generation) return
+        }
+        stop()
+    }
+
     fun stop() {
-        generation++
+        synchronized(stateLock) { generation++ }
         val wasConnected = isConnected
         isConnected = false
         running.set(false)
@@ -496,7 +567,43 @@ class SstpRoute(
             while (running.get() && gen == generation) {
                 val read = tunIn.read(buffer)
                 if (read <= 0) break
-                if ((buffer[0].toInt() ushr 4) != 4) continue // IPv6 dropped
+                if ((buffer[0].toInt() ushr 4) == 6) {
+                    // IPv6 fast-reject (v0.7.13): RST /
+                    // ICMPv6 unreachable into the TUN so
+                    // apps fall back to IPv4 at once
+                    // instead of hanging on silent drop.
+                    val reply = ipv6Reject(
+                        buffer.copyOf(read),
+                    )
+                    if (reply != null) {
+                        tunWriteLock.withLock {
+                            if (running.get() &&
+                                gen == generation
+                            ) {
+                                try {
+                                    FileOutputStream(
+                                        fd.fileDescriptor,
+                                    ).write(reply)
+                                } catch (_: Throwable) {}
+                            }
+                        }
+                    }
+                    continue
+                }
+                if ((buffer[0].toInt() ushr 4) != 4) continue
+                // Oversize: drop + count, never die
+                // (v0.7.13). Honour peer MRU from LCP Nak.
+                val limit = minOf(TUN_MTU, session.peerMru)
+                if (read > limit) {
+                    oversizeDropped++
+                    if (oversizeDropped % 100L == 1L) {
+                        DiagLog.log(
+                            "sstp oversize dropped",
+                            "count=$oversizeDropped limit=$limit",
+                        )
+                    }
+                    continue
+                }
                 session.sendPpp(PPP_IP, buffer.copyOf(read))
                 bytesUp.addAndGet(read.toLong())
             }
@@ -506,6 +613,84 @@ class SstpRoute(
             }
         } finally {
             onPumpDeath(fd, sock, gen)
+        }
+    }
+
+    private fun ipv6Reject(packet: ByteArray): ByteArray? {
+        if (packet.size < 40) return null
+        val nextHeader = packet[6].toInt() and 0xFF
+        fun header(total: Int, nh: Int): ByteArray {
+            val out = ByteArray(total)
+            out[0] = 0x60
+            out[4] = ((total - 40) ushr 8).toByte()
+            out[5] = (total - 40).toByte()
+            out[6] = nh.toByte()
+            out[7] = 64
+            packet.copyInto(out, 8, 24, 40)
+            packet.copyInto(out, 24, 8, 24)
+            return out
+        }
+        fun csum(p: ByteArray, nh: Int, off: Int, len: Int): Int {
+            var sum = 0L
+            var i = 8
+            while (i < 40) {
+                sum += ((p[i].toInt() and 0xFF) shl 8) or
+                    (p[i + 1].toInt() and 0xFF)
+                i += 2
+            }
+            sum += len + nh
+            i = off
+            while (i + 1 < off + len) {
+                sum += ((p[i].toInt() and 0xFF) shl 8) or
+                    (p[i + 1].toInt() and 0xFF)
+                i += 2
+            }
+            if (i < off + len) {
+                sum += (p[i].toInt() and 0xFF) shl 8
+            }
+            while (sum shr 16 != 0L) {
+                sum = (sum and 0xFFFF) + (sum shr 16)
+            }
+            return (sum.inv() and 0xFFFF).toInt()
+        }
+        return when (nextHeader) {
+            6 -> {
+                if (packet.size < 60) return null
+                val out = header(60, 6)
+                val srcPort = u16(packet, 40)
+                val dstPort = u16(packet, 42)
+                val seq = ((packet[44].toInt() and 0xFF) shl 24) or
+                    ((packet[45].toInt() and 0xFF) shl 16) or
+                    ((packet[46].toInt() and 0xFF) shl 8) or
+                    (packet[47].toInt() and 0xFF)
+                out[40] = (dstPort ushr 8).toByte()
+                out[41] = dstPort.toByte()
+                out[42] = (srcPort ushr 8).toByte()
+                out[43] = srcPort.toByte()
+                val ack = seq + 1
+                out[48] = (ack ushr 24).toByte()
+                out[49] = (ack ushr 16).toByte()
+                out[50] = (ack ushr 8).toByte()
+                out[51] = ack.toByte()
+                out[52] = (5 shl 4).toByte()
+                out[53] = 0x14 // RST+ACK
+                val c = csum(out, 6, 40, 20)
+                out[56] = (c ushr 8).toByte()
+                out[57] = c.toByte()
+                out
+            }
+            17 -> {
+                val quote = minOf(packet.size, 1232)
+                val out = header(48 + quote, 58)
+                out[40] = 1
+                out[41] = 4
+                packet.copyInto(out, 48, 0, quote)
+                val c = csum(out, 58, 40, 8 + quote)
+                out[42] = (c ushr 8).toByte()
+                out[43] = c.toByte()
+                out
+            }
+            else -> null
         }
     }
 
@@ -533,6 +718,8 @@ class SstpRoute(
         var authFailed = false
         var localIp = ByteArray(4)
         var dnsServers: List<String> = emptyList()
+        /** Peer MRU honoured from LCP Nak (v0.7.13). */
+        @Volatile var peerMru: Int = TUN_MTU
 
         private var nonce = ByteArray(32)
         private var hashProtocol: Byte = 2 // SHA-256
@@ -695,7 +882,15 @@ class SstpRoute(
                     lcpServerAcked = true
                 }
                 2 -> if (id == lcpId) lcpClientAcked = true
-                3 -> { /* Nak: accept defaults, resend */ if (!postConnect) sendLcpRequest() }
+                3 -> { // Nak: honour suggested MRU, resend
+                    parseOptions(options).forEach { (type, raw) ->
+                        if (type == 1 && raw.size >= 4) {
+                            peerMru = u16(raw, 2)
+                                .coerceIn(576, TUN_MTU)
+                        }
+                    }
+                    if (!postConnect) sendLcpRequest()
+                }
                 4 -> { /* Reject: resend without options */ if (!postConnect) {
                     lastLcpRequestAt = System.currentTimeMillis()
                     lcpId = ++frameId and 0xFF

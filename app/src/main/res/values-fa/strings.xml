@@ -56,6 +56,11 @@
     <string name="method_byedpi">ByeDPI</string>
     <string name="current_method">روش اتصال: %1$s</string>
 
+    <string name="settings_kill_switch">کیل‌سوییچ (مسدود کردن ترافیک هنگام اتصال دوباره)</string>
+    <string name="settings_kill_switch_desc">هنگام اتصال دوباره یا جابه‌جایی، ترافیک به‌جای مستقیم رفتن مسدود می‌شود. فقط وقتی خاموشش کن که برنامه‌ای باید در این فاصله آنلاین بماند.</string>
+    <string name="notice_kill_switch_blocking">در حال اتصال دوباره — تا برگشتن تونل ترافیک مسدود است. برای مستقیم شدن «قطع اتصال» را بزن.</string>
+    <string name="notice_reconnect_unprotected">در حال اتصال دوباره — تا برگشتن تونل ممکن است ترافیک مستقیم برود.</string>
+    <string name="notice_private_dns">DNS خصوصی اندروید روشن است: در حالت فقط-DNS می‌تواند از DNS انتخابی رد شود. برای اعمال کامل سرویس انتخابی، در تنظیمات شبکه اندروید خاموشش کن.</string>
     <string name="error_connect_failed">اتصال ممکن نشد. اینترنتت را چک کن و دوباره تلاش کن.</string>
     <string name="error_tun_failed">تونل وی‌پی‌ان روی این گوشی شروع نشد.</string>
     <string name="notif_connecting">وال‌وب در حال اتصال است…</string>
@@ -134,7 +139,6 @@
     <string name="diag_share_report">اشتراک گزارش</string>
     <string name="home_open_diag">عیب‌یابی</string>
     <string name="error_no_internet">اتصال اینترنت نیست. وای‌فای یا اینترنت سیم‌کارت را چک کن و دوباره تلاش کن.</string>
-    <string name="error_core_failed">هسته اتصال روی این گوشی شروع نشد. عیب‌یابی را باز کن و گزارش را بفرست.</string>
     <string name="error_all_routes_failed">هیچ مسیری روی این شبکه وصل نشد. دوباره تلاش کن، حالت اتصال را در تنظیمات عوض کن یا عیب‌یابی را باز کن.</string>
     <string name="stage_trying_route">در حال امتحان %1$s (%2$d از %3$d)…</string>
     <string name="stage_fallback_route">خارج از ایران نشد — در حال امتحان %1$s (%2$d از %3$d)…</string>
@@ -300,7 +304,6 @@
     <string name="configs_real_ping_running">پینگ واقعی… %1$d/%2$d</string>
     <string name="config_ping_failed">ناموفق</string>
     <string name="configs_chain">زنجیره‌ای با اتر</string>
-    <string name="configs_chain_desc">پروکسی زنجیره‌ای: اول اتر ماسک، بعد این کانفیگ — خروجی لوکیشن کانفیگ است.</string>
     <string name="applies_next_connect">ذخیره شد — از اتصال بعدی اعمال می‌شود</string>
     <string name="diag_already_running">عیب‌یابی از قبل در حال اجراست — صبر کن تمام شود</string>
     <string name="diag_budget_exceeded">زمان عیب‌یابی تمام شد — بقیه مراحل رد شد</string>

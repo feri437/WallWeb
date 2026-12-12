@@ -22,7 +22,7 @@
 
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode|locale|layoutDirection"
             android:exported="true"
             android:launchMode="singleTop">
             <intent-filter>

@@ -719,6 +719,14 @@ object ConfigCatalog {
         context: Context,
         deadlineMs: Long = System.currentTimeMillis() + 240_000,
     ): List<CheckedConfig> {
+        // Resolver cache invalidation on config refresh
+        // entry (v0.7.13).
+        try {
+            app.wallweb.vpn.dns.ResolverRacer.noteNetworkKey(
+                app.wallweb.vpn.NetworkIdentity
+                    .snapshot(context).key,
+            )
+        } catch (_: Throwable) {}
         // A partial publish is NOT enough (v0.6.6): country
         // grouping/connect need the completed list, so wait
         // for loadComplete, bounded by the deadline.

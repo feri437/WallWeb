@@ -24,7 +24,7 @@ add_subdirectory(${DEPS_DIR}/fmt-11.0.2 fmt EXCLUDE_FROM_ALL)
 set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
 set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
 set(MBEDTLS_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
-add_subdirectory(${DEPS_DIR}/mbedtls-3.6.2 mbedtls EXCLUDE_FROM_ALL)
+add_subdirectory(${DEPS_DIR}/mbedtls-3.6.8 mbedtls EXCLUDE_FROM_ALL)
 
 # lz4: compile the single-file library directly (its CMake is optional).
 add_library(lz4_static STATIC ${DEPS_DIR}/lz4-1.10.0/lib/lz4.c)

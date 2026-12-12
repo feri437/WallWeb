@@ -72,7 +72,15 @@ class TorEngine(private val context: Context) {
     private val circuitEstablished = AtomicBoolean(false)
 
     val isBound: Boolean get() = boundService != null
-    val isAlive: Boolean get() = boundService != null && control != null
+    // isAlive checks the connect worker thread too
+    // (v0.7.13) while a connect is in flight.
+    @Volatile private var connectThread: Thread? = null
+    val isAlive: Boolean
+        get() = boundService != null && control != null &&
+            (connectThread?.isAlive != false ||
+                bootstrapPct >= 100)
+    val sessionToken: Int get() = sessionGeneration.get()
+    private val stateLock = Any()
 
     private val rawListener = RawEventListener { keyword, data ->
         try {
@@ -100,6 +108,7 @@ class TorEngine(private val context: Context) {
         cancelled: AtomicBoolean,
         progress: Progress,
     ): TunnelProbe {
+        connectThread = Thread.currentThread()
         val deadline = System.currentTimeMillis() + budgetMs
         exitCountry = exitCountryCode
         try {
@@ -537,6 +546,13 @@ class TorEngine(private val context: Context) {
         return null
     }
 
+    fun stopIfCurrent(token: Int) {
+        synchronized(stateLock) {
+            if (token != sessionGeneration.get()) return
+        }
+        stop()
+    }
+
     /** Stop Tor + PT. Safe from any thread; never throws. */
     fun stop() {
         // Capture-and-null first: a reconnect may start a new session
@@ -565,6 +581,18 @@ class TorEngine(private val context: Context) {
         try {
             capturedControl?.shutdownTor("SHUTDOWN")
         } catch (_: Throwable) {
+        }
+        // Close the control connection and bounded-wait
+        // for the SOCKS port to free (v0.7.13): stop used
+        // to return while tor still held the ports.
+        // (TorControlConnection has no close(); SHUTDOWN + port-free wait below is the bounded exit proof.)
+        val stopDeadline = System.currentTimeMillis() + 3_000
+        while (System.currentTimeMillis() < stopDeadline &&
+            app.wallweb.vpn.CorePidFile.portBound(
+                app.wallweb.vpn.Config.TOR_SOCKS_PORT,
+            )
+        ) {
+            Thread.sleep(100)
         }
         if (conn != null) {
             try {
@@ -624,6 +652,14 @@ class TorEngine(private val context: Context) {
     ): Boolean {
         val geoip = File(context.filesDir, "tor/geoip")
         val logFile = File(context.filesDir, "tor/tor.log")
+        // Log rotation (v0.7.13): tor.log grew unbounded.
+        try {
+            if (logFile.length() > 1_048_576) {
+                val old = File(context.filesDir, "tor/tor.log.1")
+                old.delete()
+                logFile.renameTo(old)
+            }
+        } catch (_: Throwable) {}
         val lines = mutableListOf(
             // SOCKSPort/HTTPTunnelPort/DisableNetwork live in the defaults
             // torrc (TorService.setDefaultProxyPorts) — SOCKSPort lines

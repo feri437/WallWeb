@@ -25,6 +25,10 @@ data class DnsService(
     val primary: String,
     val secondary: String,
     val dohUrl: String? = null,
+    /** IP literal the DoH endpoint is dialed at (SNI/Host carry
+     *  the name). Per-service: Shecan's DoH answers on its
+     *  secondary 185.51.200.2, not the primary (v0.7.13). */
+    val dohIp: String? = null,
     /**
      * Iranian anti-sanction/gaming resolver: only works queried
      * directly from inside Iran (answers are transparent-proxy IPs).
@@ -52,15 +56,15 @@ object DnsServices {
     val all: List<DnsService> = listOf(
         DnsService(
             "cloudflare", "Cloudflare", DnsPurpose.PUBLIC,
-            "1.1.1.1", "1.0.0.1", "https://cloudflare-dns.com/dns-query",
+            "1.1.1.1", "1.0.0.1", "https://cloudflare-dns.com/dns-query", dohIp = "1.1.1.1",
         ),
         DnsService(
             "google", "Google", DnsPurpose.PUBLIC,
-            "8.8.8.8", "8.8.4.4", "https://dns.google/dns-query",
+            "8.8.8.8", "8.8.4.4", "https://dns.google/dns-query", dohIp = "8.8.8.8",
         ),
         DnsService(
             "adguard", "AdGuard", DnsPurpose.ADS,
-            "94.140.14.14", "94.140.15.15", "https://dns.adguard-dns.com/dns-query",
+            "94.140.14.14", "94.140.15.15", "https://dns.adguard-dns.com/dns-query", dohIp = "94.140.14.14",
         ),
         DnsService(
             "quad9", "Quad9", DnsPurpose.SECURITY,
@@ -77,12 +81,12 @@ object DnsServices {
         DnsService(
             "electro", "Electro", DnsPurpose.GAMING,
             "78.157.42.100", "78.157.42.101",
-            "https://dns.electrotm.org/dns-query", iranOnly = true,
+            "https://dns.electrotm.org/dns-query", dohIp = "78.157.42.100", iranOnly = true,
         ),
         DnsService(
             "shecan", "Shecan", DnsPurpose.ANTI_SANCTION,
             "178.22.122.100", "185.51.200.2",
-            "https://free.shecan.ir/dns-query", iranOnly = true,
+            "https://free.shecan.ir/dns-query", dohIp = "185.51.200.2", iranOnly = true,
         ),
     )
 
@@ -108,12 +112,21 @@ object DnsServices {
  */
 internal object DnsResponseCheck {
 
-    fun isValid(query: ByteArray, response: ByteArray): Boolean {
+    /** [requireComplete] (probe/ping): a TC=1 answer proves
+     *  nothing about usable resolution — reject it there.
+     *  Forwarding paths accept TC so the stub retries TCP. */
+    fun isValid(
+        query: ByteArray, response: ByteArray,
+        requireComplete: Boolean = false,
+    ): Boolean {
         if (response.size < 12 || query.size < 12) return false
         if (response[0] != query[0] || response[1] != query[1]) {
             return false
         }
         if (response[2].toInt() and 0x80 == 0) return false // QR
+        if (requireComplete &&
+            response[2].toInt() and 0x02 != 0
+        ) return false // TC: probe/ping need a full answer
         val queryQuestions = u16(query, 4)
         val responseQuestions = u16(response, 4)
         if (queryQuestions < 1 || responseQuestions < 1) return false
@@ -124,8 +137,27 @@ internal object DnsResponseCheck {
         val questionEnd = questionEnd(query, 12) ?: return false
         val questionLength = questionEnd - 12
         if (response.size < 12 + questionLength) return false
-        for (i in 0 until questionLength) {
-            if (response[12 + i] != query[12 + i]) return false
+        // Case-insensitive label compare (0x20 randomization:
+        // resolvers may echo different case); length bytes and
+        // qtype/qclass stay exact.
+        var qi = 12
+        val qEnd = 12 + questionLength
+        while (qi < qEnd - 4) {
+            val labelLen = query[qi].toInt() and 0xFF
+            if (response[qi] != query[qi]) return false
+            if (labelLen == 0) { qi++; break }
+            if (labelLen and 0xC0 != 0) return false
+            for (j in 1..labelLen) {
+                val a = query[qi + j].toInt() and 0xFF
+                val b = response[qi + j].toInt() and 0xFF
+                val la = if (a in 65..90) a + 32 else a
+                val lb = if (b in 65..90) b + 32 else b
+                if (la != lb) return false
+            }
+            qi += 1 + labelLen
+        }
+        for (i in qEnd - 4 until qEnd) {
+            if (response[i] != query[i]) return false
         }
         // Answer walk: skip every question, then scan A
         // records for the sink range. Compression pointers
@@ -134,7 +166,10 @@ internal object DnsResponseCheck {
         repeat(responseQuestions) {
             pos = questionEnd(response, pos) ?: return false
         }
-        val answers = u16(response, 6)
+        // Scan answer + authority + additional: a sink A
+        // hidden in additional (glue) is still a hijack.
+        val answers = u16(response, 6) + u16(response, 8) +
+            u16(response, 10)
         val truncated = response[2].toInt() and 0x02 != 0
         repeat(answers) {
             pos = skipName(response, pos) ?: return truncated
@@ -153,6 +188,51 @@ internal object DnsResponseCheck {
             pos = rdata + rdLength
         }
         return true
+    }
+
+    /** SERVFAIL echoing the query (header+question only,
+     *  counts zeroed): upstream failure must answer fast so
+     *  the stub retries another resolver instead of hanging
+     *  to its own timeout (v0.7.13). Null if unparseable. */
+    fun servfail(query: ByteArray): ByteArray? =
+        synthesize(query, rcode = 2, truncated = false)
+
+    /** Proper TC truncation: header (TC set) + question
+     *  only, AN/NS/AR zeroed — never a mid-record cut,
+     *  which stubs reject as malformed (v0.7.13). */
+    fun truncated(queryOrResponse: ByteArray): ByteArray? =
+        synthesize(queryOrResponse, rcode = -1, truncated = true)
+
+    /** Fit [response] to [maxPayload]: oversize becomes a
+     *  proper TC answer built from its own question. */
+    fun fit(response: ByteArray, maxPayload: Int): ByteArray {
+        if (response.size <= maxPayload) return response
+        return truncated(response) ?: response.copyOf(
+            minOf(maxPayload, response.size),
+        ).also {
+            if (it.size >= 3) {
+                it[2] = (it[2].toInt() or 0x02).toByte()
+            }
+        }
+    }
+
+    private fun synthesize(
+        source: ByteArray, rcode: Int, truncated: Boolean,
+    ): ByteArray? {
+        if (source.size < 12) return null
+        val qd = u16(source, 4)
+        if (qd < 1) return null
+        var pos = 12
+        repeat(qd) { pos = questionEnd(source, pos) ?: return null }
+        val out = source.copyOf(pos)
+        out[2] = ((out[2].toInt() and 0x01) or 0x80 or
+            if (truncated) 0x02 else 0).toByte() // QR+RD(+TC)
+        val oldRcode = out[3].toInt() and 0x0F
+        out[3] = ((out[3].toInt() and 0x70) or 0x80 or
+            if (rcode >= 0) rcode else oldRcode).toByte() // RA
+        out[6] = 0; out[7] = 0; out[8] = 0; out[9] = 0
+        out[10] = 0; out[11] = 0
+        return out
     }
 
     private fun u16(bytes: ByteArray, offset: Int): Int =
@@ -219,7 +299,7 @@ object DnsPing {
                 // filtered/SERVFAIL/spoofed reply must not win
                 // auto-pick (audit; sink check v0.7.7).
                 val bytes = buffer.copyOf(response.length)
-                val valid = DnsResponseCheck.isValid(query, bytes) &&
+                val valid = DnsResponseCheck.isValid(query, bytes, requireComplete = true) &&
                     (bytes[3].toInt() and 0x0F) == 0 &&
                     (((bytes[6].toInt() and 0xFF) shl 8) or
                         (bytes[7].toInt() and 0xFF)) > 0
@@ -228,6 +308,34 @@ object DnsPing {
         } catch (e: Exception) {
             null
         }
+    }
+
+    /** Time an actual DoH round trip (auto-pick, v0.7.13):
+     *  plain-UDP ping ranked resolvers whose DoH — the
+     *  transport the tunnel actually uses — was dead/slow.
+     *  Median of [samples]; null = DoH unusable. */
+    fun measureDohMs(
+        service: DnsService, samples: Int = 2,
+        timeoutMs: Int = 3_000,
+    ): Long? {
+        val url = service.dohUrl ?: return null
+        val ip = service.dohIp ?: service.primary
+        val times = mutableListOf<Long>()
+        repeat(samples) {
+            val query = buildQuery("cloudflare.com")
+            val started = System.currentTimeMillis()
+            val body = DohIp.post(url, ip, query, timeoutMs)
+            if (body != null &&
+                DnsResponseCheck.isValid(
+                    query, body, requireComplete = true,
+                ) && (body[3].toInt() and 0x0F) == 0
+            ) {
+                times.add(System.currentTimeMillis() - started)
+            }
+        }
+        if (times.isEmpty()) return null
+        times.sort()
+        return times[times.size / 2]
     }
 
     private fun buildQuery(hostname: String): ByteArray {
@@ -262,6 +370,64 @@ object DnsPing {
  * Returns the wire-format response body or null. Blocking.
  */
 object DohIp {
+    // Shared SSLSocketFactory per DoH host (v0.7.13 speed):
+    // a fresh factory per query defeated HttpsURLConnection
+    // connection pooling — every DNS query paid TCP+TLS.
+    // Keyed by host (SNI is baked into the factory), bounded.
+    private val factories =
+        java.util.concurrent.ConcurrentHashMap<
+            String, javax.net.ssl.SSLSocketFactory,
+            >()
+
+    private fun factoryFor(
+        host: String,
+    ): javax.net.ssl.SSLSocketFactory {
+        if (factories.size > 16) factories.clear()
+        return factories.getOrPut(host) {
+            val defaultFactory =
+                javax.net.ssl.SSLSocketFactory.getDefault()
+                    as javax.net.ssl.SSLSocketFactory
+            object : javax.net.ssl.SSLSocketFactory() {
+                override fun getDefaultCipherSuites() =
+                    defaultFactory.defaultCipherSuites
+                override fun getSupportedCipherSuites() =
+                    defaultFactory.supportedCipherSuites
+                override fun createSocket(
+                    s: java.net.Socket, h: String,
+                    port: Int, autoClose: Boolean,
+                ): java.net.Socket {
+                    val socket = defaultFactory.createSocket(
+                        s, h, port, autoClose,
+                    ) as javax.net.ssl.SSLSocket
+                    socket.sslParameters =
+                        javax.net.ssl.SSLParameters().apply {
+                            serverNames = listOf(
+                                javax.net.ssl.SNIHostName(host),
+                            )
+                        }
+                    return socket
+                }
+                override fun createSocket(h: String, port: Int) =
+                    defaultFactory.createSocket(h, port)
+                override fun createSocket(
+                    h: String, port: Int,
+                    localHost: InetAddress, localPort: Int,
+                ) = defaultFactory.createSocket(
+                    h, port, localHost, localPort,
+                )
+                override fun createSocket(
+                    address: InetAddress, port: Int,
+                ) = defaultFactory.createSocket(address, port)
+                override fun createSocket(
+                    address: InetAddress, port: Int,
+                    localAddress: InetAddress, localPort: Int,
+                ) = defaultFactory.createSocket(
+                    address, port, localAddress, localPort,
+                )
+            }
+        }
+    }
+
     fun post(
         dohUrl: String,
         dohIp: String,
@@ -291,49 +457,8 @@ object DohIp {
                 "Accept", "application/dns-message",
             )
             conn.setRequestProperty("Host", host)
-            val defaultFactory =
-                javax.net.ssl.SSLSocketFactory.getDefault()
-                    as javax.net.ssl.SSLSocketFactory
-            conn.sslSocketFactory =
-                object : javax.net.ssl.SSLSocketFactory() {
-                    override fun getDefaultCipherSuites() =
-                        defaultFactory.defaultCipherSuites
-                    override fun getSupportedCipherSuites() =
-                        defaultFactory.supportedCipherSuites
-                    override fun createSocket(
-                        s: java.net.Socket, h: String,
-                        port: Int, autoClose: Boolean,
-                    ): java.net.Socket {
-                        val socket = defaultFactory.createSocket(
-                            s, h, port, autoClose,
-                        ) as javax.net.ssl.SSLSocket
-                        socket.sslParameters =
-                            javax.net.ssl.SSLParameters().apply {
-                                serverNames = listOf(
-                                    javax.net.ssl.SNIHostName(host),
-                                )
-                            }
-                        return socket
-                    }
-                    override fun createSocket(
-                        h: String, port: Int,
-                    ) = defaultFactory.createSocket(h, port)
-                    override fun createSocket(
-                        h: String, port: Int,
-                        localHost: InetAddress, localPort: Int,
-                    ) = defaultFactory.createSocket(
-                        h, port, localHost, localPort,
-                    )
-                    override fun createSocket(
-                        address: InetAddress, port: Int,
-                    ) = defaultFactory.createSocket(address, port)
-                    override fun createSocket(
-                        address: InetAddress, port: Int,
-                        localAddress: InetAddress, localPort: Int,
-                    ) = defaultFactory.createSocket(
-                        address, port, localAddress, localPort,
-                    )
-                }
+            conn.sslSocketFactory = factoryFor(host)
+            conn.setRequestProperty("Connection", "keep-alive")
             // Certificate is issued for the hostname, not the IP.
             conn.hostnameVerifier =
                 javax.net.ssl.HostnameVerifier { _, session ->

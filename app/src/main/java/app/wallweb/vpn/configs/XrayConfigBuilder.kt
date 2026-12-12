@@ -23,7 +23,23 @@ object XrayConfigBuilder {
         socksPort: Int,
         serverIpOverride: String? = null,
         chainSocksPort: Int? = null,
+        // Chosen DNS service (v0.7.13): was hardcoded
+        // Cloudflare regardless of the user's pick.
+        dnsDohUrl: String? = "https://1.1.1.1/dns-query",
+        dnsPrimary: String = "1.1.1.1",
     ): String {
+        // Assert the override (v0.7.13): a hostname server
+        // with no override must be a deliberate chain-mode
+        // choice (resolved via first hop), never silent
+        // system-resolver fallback in direct mode. Callers
+        // enforce; here we only accept IP literals.
+        require(
+            serverIpOverride == null ||
+                app.wallweb.vpn.dns.ResolverRacer
+                    .isPublicIpv4(serverIpOverride) ||
+                app.wallweb.vpn.dns.ResolverRacer
+                    .isPublicIpv6(serverIpOverride),
+        ) { "serverIpOverride must be a public IP literal" }
         val root = JSONObject()
         root.put(
             "log",
@@ -46,13 +62,26 @@ object XrayConfigBuilder {
             ),
         )
         root.put(
+            "policy",
+            JSONObject().put(
+                "levels",
+                JSONObject().put(
+                    "0",
+                    JSONObject()
+                        .put("bufferSize", 512)
+                        .put("connIdle", 300),
+                ),
+            ),
+        )
+        root.put(
             "dns",
             JSONObject()
                 .put(
                     "servers",
-                    JSONArray()
-                        .put("https://1.1.1.1/dns-query")
-                        .put("1.1.1.1"),
+                    JSONArray().apply {
+                        if (dnsDohUrl != null) put(dnsDohUrl)
+                        put(dnsPrimary)
+                    },
                 )
                 .put("queryStrategy", "UseIPv4")
                 // DNS through the config/chain outbound, never
@@ -301,6 +330,9 @@ object XrayConfigBuilder {
                         config.serviceName.ifEmpty { config.path.trim('/') },
                     )
                     .put("multiMode", config.grpcMultiMode)
+                    .put("idle_timeout", 60)
+                    .put("health_check_timeout", 20)
+                    .put("permit_without_stream", false)
                     .apply {
                         if (config.grpcAuthority.isNotEmpty()) {
                             put("authority", config.grpcAuthority)
@@ -330,6 +362,16 @@ object XrayConfigBuilder {
                         ) {
                             put("mode", config.xhttpMode)
                         }
+                        put(
+                            "xmux",
+                            JSONObject()
+                                .put("maxConcurrency", "16-32")
+                                .put("maxConnections", 0)
+                                .put("cMaxReuseTimes", 0)
+                                .put("hMaxRequestTimes", "600-900")
+                                .put("hMaxReusableSecs", "1800-3000")
+                                .put("hKeepAlivePeriod", 0),
+                        )
                     },
             )
             "kcp" -> stream.put(
@@ -347,6 +389,13 @@ object XrayConfigBuilder {
                             } ?: "none",
                         ),
                     )
+                    .put("mtu", 1350)
+                    .put("tti", 20)
+                    .put("uplinkCapacity", 12)
+                    .put("downlinkCapacity", 100)
+                    .put("congestion", true)
+                    .put("readBufferSize", 2)
+                    .put("writeBufferSize", 2)
                     .apply {
                         if (config.seed.isNotEmpty()) {
                             put("seed", config.seed)
@@ -479,12 +528,19 @@ object XrayConfigBuilder {
         ) {
             stream.put("packetEncoding", config.packetEncoding)
         }
-        if (dialerProxyTag != null) {
-            stream.put(
-                "sockopt",
-                JSONObject().put("dialerProxy", dialerProxyTag),
-            )
+        // sockopt (v0.7.13 speed): tcpNoDelay +
+        // keepAlive on TCP-family transports; kcp is UDP
+        // (no tcpNoDelay) but keepAlive still applies.
+        val sockopt = JSONObject()
+            .put("tcpKeepAliveInterval", 30)
+            .put("tcpKeepAliveIdle", 60)
+        if (network != "kcp") {
+            sockopt.put("tcpNoDelay", true)
         }
+        if (dialerProxyTag != null) {
+            sockopt.put("dialerProxy", dialerProxyTag)
+        }
+        stream.put("sockopt", sockopt)
         return stream
     }
 
@@ -500,6 +556,8 @@ object XrayConfigBuilder {
         configs: List<V2RayConfig>,
         serverIps: List<String?>,
         basePort: Int,
+        dnsDohUrl: String? = "https://1.1.1.1/dns-query",
+        dnsPrimary: String = "1.1.1.1",
     ): String {
         val root = JSONObject()
         root.put("log", JSONObject().put("loglevel", "warning"))
@@ -508,11 +566,15 @@ object XrayConfigBuilder {
             JSONObject()
                 .put(
                     "servers",
-                    JSONArray()
-                        .put("https://1.1.1.1/dns-query")
-                        .put("1.1.1.1"),
+                    JSONArray().apply {
+                        if (dnsDohUrl != null) put(dnsDohUrl)
+                        put(dnsPrimary)
+                    },
                 )
-                .put("queryStrategy", "UseIPv4"),
+                .put("queryStrategy", "UseIPv4")
+                // Explicit tag (v0.7.13): batch DNS must
+                // not fall through the first outbound.
+                .put("tag", "dns-out"),
         )
         val inbounds = JSONArray()
         val outbounds = JSONArray()
@@ -539,6 +601,12 @@ object XrayConfigBuilder {
                     .put("outboundTag", "proxy-$index"),
             )
         }
+        rules.put(
+            JSONObject()
+                .put("type", "field")
+                .put("inboundTag", JSONArray().put("dns-out"))
+                .put("outboundTag", "direct"),
+        )
         outbounds
             .put(JSONObject().put("tag", "direct").put("protocol", "freedom"))
             .put(JSONObject().put("tag", "block").put("protocol", "blackhole"))

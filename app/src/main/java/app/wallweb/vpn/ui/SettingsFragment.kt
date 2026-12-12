@@ -108,6 +108,12 @@ class SettingsFragment : Fragment() {
             setOnCheckedChangeListener { _, checked -> Prefs.smartRouting = checked }
         }
         view.findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(
+            R.id.kill_switch_switch
+        ).apply {
+            isChecked = Prefs.killSwitch
+            setOnCheckedChangeListener { _, checked -> Prefs.killSwitch = checked }
+        }
+        view.findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(
             R.id.byedpi_switch
         ).apply {
             isChecked = Prefs.byeDpiEnabled
@@ -291,9 +297,17 @@ class SettingsFragment : Fragment() {
             val rows = listOf<Pair<String, String>>(
                 DnsServices.AUTO_ID to getString(R.string.dns_auto)
             ) + DnsServices.all.map { service ->
-                val ping = dnsPingResults[service.id]?.let {
-                    " • " + getString(R.string.ping_ms, it.toInt())
-                } ?: ""
+                val ping = when {
+                    dnsPingResults.containsKey(service.id) &&
+                        dnsPingResults[service.id] == null ->
+                        " • ✕"
+                    dnsPingResults[service.id] != null ->
+                        " • " + getString(
+                            R.string.ping_ms,
+                            dnsPingResults[service.id]!!.toInt(),
+                        )
+                    else -> ""
+                }
                 service.id to "${service.name} • ${getString(service.purpose.labelRes)}$ping"
             }
             rows.forEach { (id, label) ->
@@ -310,6 +324,15 @@ class SettingsFragment : Fragment() {
                         )
                     )
                     if (selected) setTypeface(typeface, Typeface.BOLD)
+                    isClickable = true
+                    isFocusable = true
+                    contentDescription = label
+                    val ripple = android.util.TypedValue()
+                    context.theme.resolveAttribute(
+                        android.R.attr.selectableItemBackground,
+                        ripple, true,
+                    )
+                    setBackgroundResource(ripple.resourceId)
                     setOnClickListener {
                         Prefs.dnsServiceId = id
                         renderDnsList()
@@ -325,18 +348,36 @@ class SettingsFragment : Fragment() {
             pingButton.isEnabled = false
             pingButton.setText(R.string.dns_pinging)
             viewLifecycleOwner.lifecycleScope.launch {
-                val results = withContext(Dispatchers.IO) {
+                // Auto-pick by actual DoH transport timing
+                // (v0.7.13), preferring DoH-capable
+                // services: plain-UDP ping ranked resolvers
+                // whose DoH (what the tunnel uses) was dead.
+                // Display ping = DoH ms, else plain ms.
+                val scored = withContext(Dispatchers.IO) {
                     DnsServices.all.map { service ->
-                        async { service.id to DnsPing.measureMs(service.primary) }
+                        async {
+                            val doh = DnsPing.measureDohMs(service)
+                            val plain = if (doh == null) {
+                                DnsPing.measureMs(service.primary)
+                            } else null
+                            Triple(
+                                service.id,
+                                doh ?: plain,
+                                // DoH-capable sorts first.
+                                if (doh != null) doh
+                                else (plain ?: Long.MAX_VALUE) +
+                                    100_000,
+                            )
+                        }
                     }.awaitAll()
                 }
                 dnsPingResults.clear()
-                dnsPingResults.putAll(results)
-                // Auto = fastest responding service.
-                // Iranian resolvers are never auto-picked (direct-only).
-                results.filter { it.second != null }
+                dnsPingResults.putAll(
+                    scored.map { it.first to it.second },
+                )
+                scored.filter { it.second != null }
                     .filter { DnsServices.byId(it.first)?.iranOnly != true }
-                    .minByOrNull { it.second!! }
+                    .minByOrNull { it.third }
                     ?.let { Prefs.dnsAutoPickedId = it.first }
                 renderDnsList()
                 pingButton.isEnabled = true

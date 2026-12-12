@@ -365,30 +365,26 @@ object ConfigChecker {
                     RealDelayResult.Tested(null)
                 }
             }
-            // First probe gets 3/5 of what remains so a
-            // retry still fits inside the budget.
-            var probe = TunnelProber.probeOnce(
+            // realDelay = timed trace, same definition
+            // as batch (v0.7.13): single used connect-RTT
+            // latency, so single/batch numbers disagreed.
+            var delay = TunnelProber.timedTraceMs(
+                port = port,
                 timeoutMs = (remainingMs() * 3 / 5)
                     .coerceAtLeast(300).toInt(),
-                port = port,
-                latencyAttempts = 2,
             )
-            if (!probe.success && remainingMs() >= 300) {
-                probe = TunnelProber.probeOnce(
-                    timeoutMs = remainingMs().toInt(),
+            if (delay == null && remainingMs() >= 300) {
+                delay = TunnelProber.timedTraceMs(
                     port = port,
-                    latencyAttempts = 2,
+                    timeoutMs = remainingMs().toInt(),
                 )
             }
             DiagLog.log(
                 "config real delay",
                 "name=${config.name} protocol=${config.protocol} " +
-                    "ok=${probe.success} delay=${probe.latencyMs}ms " +
-                    "exit=${probe.exitCountry}",
+                    "ok=${delay != null} delay=${delay}ms",
             )
-            return RealDelayResult.Tested(
-                if (probe.success) probe.latencyMs else null,
-            )
+            return RealDelayResult.Tested(delay)
         } finally {
             xray.stop()
         }

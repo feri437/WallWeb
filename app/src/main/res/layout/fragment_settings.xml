@@ -353,6 +353,23 @@
                 android:textSize="12sp" />
 
             <com.google.android.material.switchmaterial.SwitchMaterial
+                android:id="@+id/kill_switch_switch"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:minHeight="48dp"
+                android:text="@string/settings_kill_switch"
+                android:textColor="@color/ww_text"
+                android:textSize="15sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/settings_kill_switch_desc"
+                android:textColor="@color/ww_text_dim"
+                android:textSize="12sp" />
+
+            <com.google.android.material.switchmaterial.SwitchMaterial
                 android:id="@+id/byedpi_switch"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"

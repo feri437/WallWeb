@@ -27,6 +27,16 @@ class MainActivity : AppCompatActivity() {
     /** Guards programmatic nav selection from re-entering the listener. */
     private var suppressNavListener = false
 
+    // uiMode/locale/layoutDirection in configChanges
+    // (v0.7.13): handle by recreating so theme/RTL apply
+    // without losing the VPN session (service-owned).
+    override fun onConfigurationChanged(
+        newConfig: android.content.res.Configuration,
+    ) {
+        super.onConfigurationChanged(newConfig)
+        recreate()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)

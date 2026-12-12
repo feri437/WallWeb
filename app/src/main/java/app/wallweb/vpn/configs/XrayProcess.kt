@@ -64,6 +64,19 @@ class XrayProcess(private val context: Context) {
             )
             return false
         }
+        val socksPort = Regex("\"port\"\\s*:\\s*(\\d+)")
+            .find(configJson)?.groupValues?.get(1)?.toIntOrNull()
+        if (socksPort != null &&
+            !app.wallweb.vpn.CorePidFile.reapOrphan(
+                context, "xray-$tag", socksPort, "libxray.so",
+            )
+        ) {
+            DiagLog.log(
+                "xray start aborted",
+                "SOCKS port $socksPort held by unknown owner tag=$tag",
+            )
+            return false
+        }
         val binary = binaryFile()
         if (!binaryPresent()) {
             DiagLog.log("xray binary missing", "path=${binary.absolutePath}")
@@ -102,7 +115,14 @@ class XrayProcess(private val context: Context) {
             builder.redirectErrorStream(true)
             builder.environment()["XRAY_LOCATION_ASSET"] = dir.absolutePath
             val proc = builder.start()
+            try { proc.outputStream.close() } catch (_: Throwable) {}
             process = proc
+            if (socksPort != null) {
+                app.wallweb.vpn.CorePidFile.record(
+                    context, "xray-$tag", proc, socksPort,
+                    "libxray.so",
+                )
+            }
             running.set(true)
             Thread({
                 try {

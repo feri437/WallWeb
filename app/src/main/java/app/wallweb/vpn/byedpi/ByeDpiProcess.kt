@@ -26,11 +26,30 @@ class ByeDpiProcess(private val context: Context) {
     /** Identity of the current core, for proof re-checks (audit). */
     val processToken: Any? get() = process
 
-    @Synchronized
     fun start(strategy: String, port: Int = Config.BYEDPI_SOCKS_PORT): Boolean {
+        val started = synchronized(this) {
+            startLocked(strategy, port)
+        } ?: return false
+        // Readiness poll OUTSIDE the lock (v0.7.13): the
+        // old fixed 400 ms sleep inside @Synchronized
+        // blocked stop() and every strategy switch.
+        val deadline = System.currentTimeMillis() + 1_500
+        while (System.currentTimeMillis() < deadline) {
+            if (process !== started || !started.isAlive) {
+                return false
+            }
+            if (app.wallweb.vpn.CorePidFile.portBound(port)) {
+                return process === started && isRunning
+            }
+            Thread.sleep(50)
+        }
+        return process === started && isRunning
+    }
+
+    private fun startLocked(strategy: String, port: Int): Process? {
         if (!ByeDpiStrategies.isAllowedStrategy(strategy)) {
             Log.w(TAG, "ciadpi strategy rejected by allowlist")
-            return false
+            return null
         }
         stop()
         if (isRunning) {
@@ -38,12 +57,19 @@ class ByeDpiProcess(private val context: Context) {
             // the same port would bind-fail and the old strategy
             // would answer this strategy's probe (audit).
             Log.w(TAG, "ciadpi start aborted: previous core still running")
-            return false
+            return null
+        }
+        if (!app.wallweb.vpn.CorePidFile.reapOrphan(
+                context, "byedpi", port, "libbyedpi.so",
+            )
+        ) {
+            Log.w(TAG, "ciadpi port held by unknown owner")
+            return null
         }
         val binary = File(context.applicationInfo.nativeLibraryDir, "libbyedpi.so")
         if (!binary.exists()) {
             Log.w(TAG, "libbyedpi.so missing for this ABI")
-            return false
+            return null
         }
         val args = mutableListOf(binary.absolutePath, "-i", "127.0.0.1", "-p", port.toString())
         args.addAll(ByeDpiStrategies.argv(strategy))
@@ -51,6 +77,14 @@ class ByeDpiProcess(private val context: Context) {
             process = ProcessBuilder(args)
                 .redirectErrorStream(true)
                 .start()
+            try {
+                process?.outputStream?.close()
+            } catch (_: Throwable) {}
+            process?.let {
+                app.wallweb.vpn.CorePidFile.record(
+                    context, "byedpi", it, port, "libbyedpi.so",
+                )
+            }
             // Drain output so the pipe never blocks the core.
             val started = process
             Thread {
@@ -60,13 +94,11 @@ class ByeDpiProcess(private val context: Context) {
                 } catch (_: Throwable) {
                 }
             }.apply { isDaemon = true }.start()
-            Thread.sleep(400)
-            // The process we started, still alive — not a leftover.
-            process === started && isRunning
+            started
         } catch (t: Throwable) {
             Log.w(TAG, "ciadpi start failed", t)
             CrashLog.record("ByeDPI exec", t)
-            false
+            null
         }
     }
 

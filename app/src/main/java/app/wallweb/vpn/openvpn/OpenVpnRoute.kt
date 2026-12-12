@@ -31,6 +31,11 @@ class OpenVpnRoute(
     // Session generation: stale threads/events from a previous session
     // must not corrupt the new session's state (audit V5).
     private val generation = java.util.concurrent.atomic.AtomicInteger(0)
+    // Session token + serialize lock (v0.7.13, PtController
+    // pattern): stop(token) only stops its own session;
+    // connect/stop state transitions are atomic.
+    private val stateLock = Any()
+    val sessionToken: Int get() = generation.get()
     private val everConnected = AtomicBoolean(false)
 
     /** True after the core reported CONNECTED and before final teardown. */
@@ -125,13 +130,14 @@ class OpenVpnRoute(
         server: VpnGateServer,
         timeoutMs: Long,
         forceClassic: Boolean = false,
+        probeOnly: Boolean = false,
     ): Boolean {
         val startedAt = System.currentTimeMillis()
         val first = connectOnce(
             server.configText, "vpn", "vpn", server.hostName,
             server.countryShort, server.usesUdp, timeoutMs,
             classicProfile = forceClassic, genericProfile = false,
-            vpnGateServer = server,
+            vpnGateServer = server, probeOnly = probeOnly,
         )
         if (forceClassic) return first
         if (first || !decryptFailed) return first
@@ -161,7 +167,7 @@ class OpenVpnRoute(
             server.countryShort, server.usesUdp,
             retryMs,
             classicProfile = true, genericProfile = false,
-            vpnGateServer = server,
+            vpnGateServer = server, probeOnly = probeOnly,
         )
     }
 
@@ -179,10 +185,12 @@ class OpenVpnRoute(
         countryShort: String?,
         usesUdp: Boolean,
         timeoutMs: Long,
+        probeOnly: Boolean = false,
     ): Boolean = connectOnce(
         configText, username, password, hostLabel, countryShort,
         usesUdp, timeoutMs, classicProfile = false,
         genericProfile = true, vpnGateServer = null,
+        probeOnly = probeOnly,
     )
 
     private fun connectOnce(
@@ -196,6 +204,7 @@ class OpenVpnRoute(
         classicProfile: Boolean,
         genericProfile: Boolean,
         vpnGateServer: VpnGateServer?,
+        probeOnly: Boolean = false,
     ): Boolean {
         stop(waitMs = 3_000)
         if (thread?.isAlive == true) {
@@ -227,6 +236,7 @@ class OpenVpnRoute(
         val latch = CountDownLatch(1)
         val host = VpnServiceOpenVpnHost(
             service = service,
+            probeOnly = probeOnly,
             fallbackDns = try {
                 fallbackDns()
             } catch (_: Throwable) {
@@ -409,8 +419,16 @@ class OpenVpnRoute(
      * server/route — only call that from a background thread. From the
      * main thread use waitMs = 0; the daemon thread cleans up async.
      */
+    /** Stop only if [token] is still current (v0.7.13). */
+    fun stopIfCurrent(token: Int, waitMs: Long = 0) {
+        synchronized(stateLock) {
+            if (token != generation.get()) return
+        }
+        stop(waitMs)
+    }
+
     fun stop(waitMs: Long = 0) {
-        generation.incrementAndGet()
+        synchronized(stateLock) { generation.incrementAndGet() }
         val currentEngine = engine
         val currentThread = thread
         isConnected = false

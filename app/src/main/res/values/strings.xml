@@ -56,6 +56,11 @@
     <string name="method_byedpi">ByeDPI</string>
     <string name="current_method">Method: %1$s</string>
 
+    <string name="settings_kill_switch">Kill switch (block traffic while reconnecting)</string>
+    <string name="settings_kill_switch_desc">While reconnecting or switching, traffic is blocked instead of going direct. Turn off only if an app must stay online during reconnects.</string>
+    <string name="notice_kill_switch_blocking">Reconnecting — traffic is blocked until the tunnel is back. Tap Disconnect to go direct.</string>
+    <string name="notice_reconnect_unprotected">Reconnecting — traffic may go direct until the tunnel is back.</string>
+    <string name="notice_private_dns">Android Private DNS is on: it can bypass the chosen DNS in DNS-only mode. Turn it off in Android network settings for the chosen service to apply everywhere.</string>
     <string name="error_connect_failed">Could not connect. Check your internet and try again.</string>
     <string name="error_tun_failed">Could not start the VPN tunnel on this device.</string>
     <string name="notif_connecting">WallWeb is connecting…</string>
@@ -134,7 +139,6 @@
     <string name="diag_share_report">Share report</string>
     <string name="home_open_diag">Troubleshooting</string>
     <string name="error_no_internet">No internet connection. Check Wi-Fi or mobile data and try again.</string>
-    <string name="error_core_failed">The connection core could not start on this phone. Open Troubleshooting and share the report.</string>
     <string name="error_all_routes_failed">No route connected on this network. Try again, switch the connection mode in Settings, or open Troubleshooting.</string>
     <string name="stage_trying_route">Trying %1$s (%2$d of %3$d)…</string>
     <string name="stage_fallback_route">Outside Iran did not connect — trying %1$s (%2$d of %3$d)…</string>
@@ -300,7 +304,6 @@
     <string name="configs_real_ping_running">Real ping… %1$d/%2$d</string>
     <string name="config_ping_failed">failed</string>
     <string name="configs_chain">Chain via Aether</string>
-    <string name="configs_chain_desc">Proxy chain: Aether MASQUE first, then this config — exit is the config location.</string>
     <string name="applies_next_connect">Saved — applies on next connect</string>
     <string name="diag_already_running">Diagnostics is already running — wait for it to finish</string>
     <string name="diag_budget_exceeded">Diagnostics time budget reached — remaining steps skipped</string>

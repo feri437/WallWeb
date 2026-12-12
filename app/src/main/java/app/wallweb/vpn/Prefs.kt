@@ -649,6 +649,11 @@ object Prefs {
         set(value) = prefs.edit().putString("dns_auto_picked", value).apply()
 
     /** Smart Iran routing: domestic traffic direct, foreign via tunnel. */
+    /** Kill switch placeholder during reconnect/switch. */
+    var killSwitch: Boolean
+        get() = prefs.getBoolean("kill_switch", true)
+        set(value) = prefs.edit().putBoolean("kill_switch", value).apply()
+
     var smartRouting: Boolean
         get() = prefs.getBoolean("smart_routing", true)
         set(value) = prefs.edit().putBoolean("smart_routing", value).apply()
@@ -663,6 +668,13 @@ object Prefs {
 
     fun rememberByeDpiBest(networkKey: String, strategy: String) {
         prefs.edit().putString("byedpi_best_$networkKey", strategy).apply()
+    }
+
+    /** Expire the remembered strategy on failure
+     *  (v0.7.13): a dead winner was retried first on
+     *  every connect forever. */
+    fun forgetByeDpiBest(networkKey: String) {
+        prefs.edit().remove("byedpi_best_$networkKey").apply()
     }
 
     /** Selected VPN Gate country (ISO code), null = best server overall. */
@@ -813,6 +825,24 @@ object Prefs {
         }
     } catch (_: Throwable) {
         null
+    }
+
+    /** Sticky-restore crash-loop quarantine (v0.7.13):
+     *  >=3 restores in 10 min without a successful
+     *  connect clears the session instead of looping. */
+    fun noteRestoreAttempt(): Boolean {
+        val now = System.currentTimeMillis()
+        val recent = (prefs.getString("restore_attempts", "")
+            ?: "").split(",").mapNotNull { it.toLongOrNull() }
+            .filter { now - it < 600_000 } + now
+        prefs.edit().putString(
+            "restore_attempts", recent.joinToString(","),
+        ).commit()
+        return recent.size >= 3
+    }
+
+    fun clearRestoreAttempts() {
+        prefs.edit().remove("restore_attempts").apply()
     }
 
     fun clearPersistedSession() {

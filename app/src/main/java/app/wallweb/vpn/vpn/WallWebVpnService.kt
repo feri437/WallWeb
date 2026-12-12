@@ -60,6 +60,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -130,6 +131,10 @@ class WallWebVpnService : VpnService() {
     @Volatile private var lastVpnBookHost: String? = null
     private var tunFd: ParcelFileDescriptor? = null
     private var tun2Socks: Tun2Socks? = null
+    // Kill-switch placeholder (v0.7.13 phase 1).
+    @Volatile private var blockingTunFd: ParcelFileDescriptor? = null
+    @Volatile private var blockingForwarder: Tun2Socks? = null
+    @Volatile private var blockingActive: Boolean = false
     private var dnsForwarder: DnsOnlyForwarder? = null
     private var byeDpi: ByeDpiProcess? = null
     private var activeCandidate: Candidate? = null
@@ -173,6 +178,9 @@ class WallWebVpnService : VpnService() {
         app.wallweb.vpn.WarpMode =
         app.wallweb.vpn.WarpMode.AUTO
     @Volatile private var sessionByeDpiEnabled: Boolean = false
+    // Smart-routing snapshot at connect (v0.7.13).
+    @Volatile private var sessionSmartRouting: Boolean = false
+    @Volatile private var sessionDnsServiceId: String? = null
 
     private fun captureSessionSnapshot() {
         sessionLocationId = Prefs.selectedLocationId
@@ -183,6 +191,8 @@ class WallWebVpnService : VpnService() {
         sessionTorExitCountry = Prefs.torExitCountry
         sessionWarpMode = Prefs.warpModeEnum
         sessionByeDpiEnabled = Prefs.byeDpiEnabled
+        sessionSmartRouting = Prefs.smartRouting
+        sessionDnsServiceId = Prefs.dnsServiceId
     }
 
     @Volatile private var connectGeneration = 0
@@ -349,10 +359,32 @@ class WallWebVpnService : VpnService() {
             // (failed methods demoted, so the next protocol gets its
             // turn); state stays CONNECTING + notice visible between
             // attempts; user Disconnect cancels the loop.
-            val backoffsMs = longArrayOf(400, 5_000, 15_000, 30_000, 60_000, 120_000)
+            val screenOff = try {
+                val pm = getSystemService(
+                    android.os.PowerManager::class.java,
+                )
+                pm?.isInteractive == false
+            } catch (_: Throwable) { false }
+            // Fewer attempts when screen-off/battery-
+            // constrained (v0.7.13); placeholder keeps
+            // blocking after exhaustion either way.
+            val backoffsMs = if (screenOff ||
+                NetworkIdentity.batteryConstrained(this@WallWebVpnService)
+            ) {
+                longArrayOf(400, 15_000, 60_000)
+            } else {
+                longArrayOf(400, 5_000, 15_000, 30_000, 60_000, 120_000)
+            }
             try {
                 for ((attempt, backoff) in backoffsMs.withIndex()) {
+                    val wasDnsOnly = VpnState.info.value.dnsOnly
+                    val wasByeDpi = activeByeDpi
                     teardownConnection(stopService = false)
+                    if (!wasDnsOnly && !wasByeDpi) {
+                        establishBlockingTun(
+                            "reconnect attempt ${attempt + 1}",
+                        )
+                    }
                     VpnState.set(ConnectionState.CONNECTING)
                     VpnState.updateInfo {
                         it.copy(
@@ -413,8 +445,25 @@ class WallWebVpnService : VpnService() {
                 }
                 reconnectLoopActive = false
                 DiagLog.log("auto-reconnect exhausted", "attempts=${backoffsMs.size}")
-                VpnState.updateInfo { it.copy(errorRes = R.string.error_connect_failed) }
-                stopTunnel(userInitiated = false)
+                // Exhaustion: KEEP blocking (kill switch)
+                // with Disconnect in the notification,
+                // instead of silently going direct.
+                if (blockingActive) {
+                    VpnState.set(ConnectionState.CONNECTING)
+                    VpnState.updateInfo {
+                        it.copy(
+                            errorRes =
+                                R.string.error_connect_timeout,
+                            noticeRes =
+                                R.string.notice_kill_switch_blocking,
+                            reconnecting = false,
+                        )
+                    }
+                    updateReconnectNotification(0, 0)
+                } else {
+                    VpnState.updateInfo { it.copy(errorRes = R.string.error_connect_failed) }
+                    stopTunnel(userInitiated = false)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -544,6 +593,20 @@ class WallWebVpnService : VpnService() {
      * the old auto behavior.
      */
     private fun restorePersistedSession() {
+        if (Prefs.noteRestoreAttempt()) {
+            DiagLog.log(
+                "sticky restore quarantined",
+                "crash loop: 3 restores in 10 min",
+            )
+            Prefs.clearPersistedSession()
+            Prefs.clearRestoreAttempts()
+            VpnState.updateInfo {
+                it.copy(errorRes = R.string.error_connect_failed)
+            }
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return
+        }
         val persisted = Prefs.persistedSession()
         DiagLog.log(
             "sticky restart restore",
@@ -704,9 +767,16 @@ class WallWebVpnService : VpnService() {
         reconnectJob = null
         try { networkCheckJob?.cancel() } catch (_: Throwable) {}
         userStopped.set(false)
+        val wasDnsOnly = VpnState.info.value.dnsOnly
+        val wasByeDpi = activeByeDpi
         activeConfig = null // config starter re-sets it from its capture
         val oldConnect = connectJob
         teardownConnection(stopService = false)
+        // Kill-switch placeholder for the switch gap
+        // (never ByeDPI/DNS-only predecessors).
+        if (!wasDnsOnly && !wasByeDpi) {
+            establishBlockingTun("switch")
+        }
         VpnState.set(ConnectionState.CONNECTING)
         switchJob = scope.launch {
             try {
@@ -900,6 +970,7 @@ class WallWebVpnService : VpnService() {
                             )
                         }
                     } else {
+                        Prefs.forgetByeDpiBest(activeNetworkKey)
                         // Trace failed: do not leave ciadpi running
                         // while Aether probes (port/state confusion).
                         try { probed.first.stop() } catch (_: Throwable) {}
@@ -922,7 +993,7 @@ class WallWebVpnService : VpnService() {
                         ) {
                             return@launch
                         }
-                        if (!establishTun(Config.BYEDPI_SOCKS_PORT)) {
+                        if (!establishTun(Config.BYEDPI_SOCKS_PORT, iranBypassAllowed = true)) {
                             VpnState.updateInfo { it.copy(errorRes = R.string.error_tun_failed) }
                             stopTunnel(userInitiated = false)
                             return@launch
@@ -976,7 +1047,7 @@ class WallWebVpnService : VpnService() {
             if (cancelled.get() || generation != connectGeneration) return@launch
             if (outcome.useByeDpi) {
                 val byeProbe = byeProbeResult
-                if (!establishTun(Config.BYEDPI_SOCKS_PORT)) {
+                if (!establishTun(Config.BYEDPI_SOCKS_PORT, iranBypassAllowed = true)) {
                     VpnState.updateInfo { it.copy(errorRes = R.string.error_tun_failed) }
                     stopTunnel(userInitiated = false)
                     return@launch
@@ -1044,7 +1115,18 @@ class WallWebVpnService : VpnService() {
                     establishTunTor()
                 winner.candidate.kind.isXrayConfig ->
                     establishTun(Config.XRAY_SOCKS_PORT)
-                else -> establishTun()
+                else -> establishTun(
+                    iranBypassAllowed =
+                        !winner.candidate.foreignExit,
+                )
+            }
+            if (tunOk && (winner.candidate.kind.isOpenVpn ||
+                    winner.candidate.kind ==
+                    CandidateKind.SSTP_VPNGATE)
+            ) {
+                // Winner TUN replaced the placeholder
+                // interface; drop our placeholder fd.
+                stopBlockingTun()
             }
             if (!tunOk) {
                 VpnState.updateInfo { it.copy(errorRes = R.string.error_tun_failed) }
@@ -1550,10 +1632,24 @@ class WallWebVpnService : VpnService() {
                     awaitingChoice = false,
                 )
             }
-            // Winner restart gets its full method budget (scan included);
-            // quick-reconnect endpoint cache usually makes it fast.
-            val restartBudget = maxOf(
-                RESTART_BUDGET_MS, choice.candidate.budgetMs,
+            // Winner restart within the REMAINING hard
+            // budget (v0.7.13): full method budget on top
+            // of probing+choice overshot the total.
+            val remainingHard = hardDeadline -
+                System.currentTimeMillis()
+            if (remainingHard < MIN_ROUTE_BUDGET_MS) {
+                DiagLog.log(
+                    "winner restart skipped",
+                    "remaining=${remainingHard}ms",
+                )
+                continue
+            }
+            val restartBudget = minOf(
+                maxOf(
+                    RESTART_BUDGET_MS,
+                    choice.candidate.budgetMs,
+                ),
+                remainingHard,
             )
             val restarted = probeCandidate(
                 choice.candidate, restartBudget, generation, keepConnected = true,
@@ -1845,6 +1941,10 @@ class WallWebVpnService : VpnService() {
     private fun tcpReachablePorts(
         candidates: List<Pair<app.wallweb.vpn.vpngate.VpnGateServer, List<Int>>>,
         timeoutMs: Int = 2_500,
+        // Return once firstK hosts answer (v0.7.13):
+        // waiting for every dead volunteer burned the
+        // full timeout even with plenty reachable.
+        firstK: Int = 4,
     ): Map<String, Int> {
         val jobs = candidates.flatMap { (srv, ports) ->
             ports.distinct().filter { it > 0 }.mapIndexed { index, port ->
@@ -1879,9 +1979,18 @@ class WallWebVpnService : VpnService() {
                 }
             }, "vpngate-reach").apply { isDaemon = true }.start()
         }
-        try {
-            latch.await(timeoutMs + 500L, java.util.concurrent.TimeUnit.MILLISECONDS)
-        } catch (_: InterruptedException) {
+        val reachDeadline = System.currentTimeMillis() +
+            timeoutMs + 500L
+        while (System.currentTimeMillis() < reachDeadline) {
+            if (reachable.size >= firstK) break
+            try {
+                if (latch.await(
+                        50, java.util.concurrent.TimeUnit.MILLISECONDS,
+                    )
+                ) break
+            } catch (_: InterruptedException) {
+                break
+            }
         }
         return reachable
     }
@@ -1903,6 +2012,7 @@ class WallWebVpnService : VpnService() {
         generation: Int = connectGeneration,
         excludeHost: String? = null,
     ): ProbeResult {
+        val blockingWasActive = blockingActive
         val attemptStartedAt = System.currentTimeMillis()
         val deadline = attemptStartedAt + budgetMs
         DiagLog.log(
@@ -2044,6 +2154,7 @@ class WallWebVpnService : VpnService() {
             val connected = try {
                 openVpnRoute.connect(
                     server, perServerMs, forceClassic = classic,
+                    probeOnly = !keepConnected,
                 )
             } catch (t: Throwable) {
                 Log.e(TAG, "openvpn connect threw", t)
@@ -2068,7 +2179,7 @@ class WallWebVpnService : VpnService() {
                     ) break
                     if (openVpnRoute.isConnected &&
                         System.currentTimeMillis() -
-                        openVpnRoute.lastConnectedAtMs >= 3_000
+                        openVpnRoute.lastConnectedAtMs >= 1_000
                     ) break
                     Thread.sleep(250)
                 }
@@ -2131,7 +2242,14 @@ class WallWebVpnService : VpnService() {
                         "openvpn connected",
                         "host=${server.hostName} ping=${probe.latencyMs}ms exit=$exit",
                     )
-                    if (!keepConnected) openVpnRoute.stop(waitMs = 3_000)
+                    if (!keepConnected) {
+                        openVpnRoute.stop(waitMs = 3_000)
+                        // Probe TUN replaced the placeholder;
+                        // re-arm it for the rest of the ladder.
+                        if (blockingWasActive) {
+                            establishBlockingTun("after openvpn probe")
+                        }
+                    }
                     return ProbeResult(
                         candidate = candidate,
                         success = true,
@@ -2222,6 +2340,7 @@ class WallWebVpnService : VpnService() {
         generation: Int = connectGeneration,
         excludeHost: String? = null,
     ): ProbeResult {
+        val blockingWasActive = blockingActive
         val attemptStartedAt = System.currentTimeMillis()
         val deadline = attemptStartedAt + budgetMs
         DiagLog.log(
@@ -2325,7 +2444,7 @@ class WallWebVpnService : VpnService() {
                     "port=$sstpPort attempt=${index + 1}/${attempts.size} budget=${perServerMs}ms",
             )
             val connected = try {
-                sstpRoute.connect(server, perServerMs, sstpPort)
+                sstpRoute.connect(server, perServerMs, sstpPort, probeOnly = !keepConnected)
             } catch (t: Throwable) {
                 Log.e(TAG, "sstp connect threw", t)
                 CrashLog.record("probeSstp", t)
@@ -2374,7 +2493,12 @@ class WallWebVpnService : VpnService() {
                         "sstp connected",
                         "host=${server.hostName} ping=${probe.latencyMs}ms exit=${probe.exitCountry}",
                     )
-                    if (!keepConnected) sstpRoute.stop()
+                    if (!keepConnected) {
+                        sstpRoute.stop()
+                        if (blockingWasActive) {
+                            establishBlockingTun("after sstp probe")
+                        }
+                    }
                     return ProbeResult(
                         candidate = candidate,
                         success = true,
@@ -2560,8 +2684,94 @@ class WallWebVpnService : VpnService() {
         }
     }
 
-    private fun establishTun(proxyPort: Int = Config.AETHER_SOCKS_PORT): Boolean {
+    /**
+     * Kill-switch placeholder TUN (v0.7.13 phase 1):
+     * during reconnect/switch of a full-tunnel session,
+     * all traffic enters a blocking forwarder (TCP RST,
+     * DNS SERVFAIL, UDP ICMP unreachable) instead of
+     * leaking direct. Own package disallowed so cores/
+     * probes still work; session DNS snapshot; no Iran
+     * bypass. Never for ByeDPI/DNS-only sessions.
+     * Returns true when blocking is up.
+     */
+    private fun establishBlockingTun(reason: String): Boolean {
+        if (!Prefs.killSwitch || blockingActive) {
+            return blockingActive
+        }
+        if (VpnState.info.value.dnsOnly || activeByeDpi) {
+            return false
+        }
+        return try {
+            val svc = dnsService()
+            val builder = Builder()
+                .setSession(getString(R.string.app_name))
+                .setMtu(TUN_MTU)
+                .addAddress(TUN_ADDRESS, 32)
+                .addRoute("0.0.0.0", 0)
+                .addAddress(TUN_ADDRESS_V6, 128)
+                .addRoute("::", 0)
+                .addDnsServer(svc.primary)
+                .addDnsServer(svc.secondary)
+                .setBlocking(true)
+            builder.addDisallowedApplication(packageName)
+            if (Build.VERSION.SDK_INT >=
+                Build.VERSION_CODES.Q
+            ) {
+                builder.setMetered(false)
+            }
+            val fd = builder.establish() ?: return false
+            blockingTunFd = fd
+            blockingForwarder = Tun2Socks(
+                fd, "127.0.0.1", 0,
+                blockingOnly = true,
+                dnsResolverIp = svc.primary,
+            ).also { it.start() }
+            blockingActive = true
+            DiagLog.log("kill-switch blocking TUN up", reason)
+            VpnState.updateInfo {
+                it.copy(
+                    noticeRes =
+                        R.string.notice_kill_switch_blocking,
+                )
+            }
+            true
+        } catch (t: Throwable) {
+            DiagLog.log(
+                "kill-switch placeholder failed",
+                "$reason $t",
+            )
+            VpnState.updateInfo {
+                it.copy(
+                    noticeRes =
+                        R.string.notice_reconnect_unprotected,
+                )
+            }
+            false
+        }
+    }
+
+    /** Winner handover: drop the placeholder just before
+     *  the real TUN establishes (retarget). */
+    private fun stopBlockingTun() {
+        if (!blockingActive && blockingTunFd == null) return
+        blockingActive = false
+        try { blockingForwarder?.stop() } catch (_: Throwable) {}
+        blockingForwarder = null
+        try { blockingTunFd?.close() } catch (_: Throwable) {}
+        blockingTunFd = null
+        DiagLog.log("kill-switch blocking TUN down")
+    }
+
+    private fun establishTun(
+        proxyPort: Int = Config.AETHER_SOCKS_PORT,
+        // Iran bypass only for nearest/Auto-class routes
+        // (v0.7.13): chain/config/foreign keep LAN-only
+        // direct, so a pinned foreign exit never leaks
+        // Iranian destinations direct.
+        iranBypassAllowed: Boolean = false,
+    ): Boolean {
       return try {
+        stopBlockingTun()
         val builder = Builder()
             .setSession(getString(R.string.app_name))
             .setMtu(TUN_MTU)
@@ -2595,16 +2805,24 @@ class WallWebVpnService : VpnService() {
         tun2Socks = Tun2Socks(
             fd, "127.0.0.1", proxyPort,
             directBypass = { address ->
-                // LAN/private always direct (printer/router/NAS must
-                // keep working); Iranian ranges direct when smart
-                // routing is on.
-                address.isSiteLocalAddress || address.isLinkLocalAddress ||
-                    (Prefs.smartRouting && IranRoutes.isIranian(address))
+                // LAN/private direct only under smart
+                // routing snapshot (v0.7.13); Iranian
+                // ranges only on nearest/Auto routes.
+                sessionSmartRouting && (
+                    address.isSiteLocalAddress ||
+                        address.isLinkLocalAddress ||
+                        (iranBypassAllowed &&
+                            IranRoutes.isIranian(address))
+                    )
             },
             // No substitution: OpenDNS has no DoH; queries then go
             // DNS-over-TCP to the chosen resolver, not Cloudflare.
             dnsDohUrl = dnsService().dohUrl,
-            dnsDohIp = dnsService().primary,
+            dnsDohIp = dnsService().dohIp ?: dnsService().primary,
+            smartRouting = sessionSmartRouting,
+            dnsResolverIp = dnsService().primary,
+            dnsDohOnly = proxyPort ==
+                Config.BYEDPI_SOCKS_PORT,
         ).also { it.start() }
         DiagLog.log("TUN established", "proxyPort=$proxyPort")
         true
@@ -2624,6 +2842,7 @@ class WallWebVpnService : VpnService() {
      */
     private fun establishTunTor(): Boolean {
       return try {
+        stopBlockingTun()
         val builder = Builder()
             .setSession(getString(R.string.app_name))
             .setMtu(TUN_MTU)
@@ -2679,23 +2898,25 @@ class WallWebVpnService : VpnService() {
                 var attempt = ForwarderSelfTest.run(
                     proxyPort = proxyPort,
                     dnsDohUrl = if (torMode) null else dnsService().dohUrl,
-                    dnsDohIp = if (torMode) null else dnsService().primary,
+                    dnsDohIp = if (torMode) null else dnsService().dohIp ?: dnsService().primary,
+                    dnsResolverIp = if (torMode) null else dnsService().primary,
                     dnsUdpPort = if (torMode) Config.TOR_DNS_PORT else null,
                     timeoutMs = selfTestTimeout,
                 )
                 if (!attempt.ok && !cancelled.get()) {
                     delay(3_000)
+                    // Retry the CHOSEN service only
+                    // (v0.7.13): substituting Cloudflare
+                    // masked a dead chosen resolver.
                     attempt = ForwarderSelfTest.run(
                         proxyPort = proxyPort,
                         dnsDohUrl = if (torMode) null
-                            else dnsService().dohUrl
-                                ?: "https://cloudflare-dns.com/dns-query",
+                            else dnsService().dohUrl,
                         dnsDohIp = if (torMode) null
-                            else if (dnsService().dohUrl != null) {
-                                dnsService().primary
-                            } else {
-                                "1.1.1.1"
-                            },
+                            else dnsService().dohIp
+                                ?: dnsService().primary,
+                        dnsResolverIp = if (torMode) null
+                            else dnsService().primary,
                         dnsUdpPort = if (torMode) Config.TOR_DNS_PORT else null,
                         timeoutMs = selfTestTimeout,
                     )
@@ -2733,6 +2954,7 @@ class WallWebVpnService : VpnService() {
         monitorJob = scope.launch {
             var badSamples = 0
             var failures = 0
+            var lastTraceMs = 0L
             while (isActive && !cancelled.get() &&
                 generation == connectGeneration
             ) {
@@ -2740,14 +2962,60 @@ class WallWebVpnService : VpnService() {
                 // Battery-aware: monitor half as often on low battery/saver.
                 val constrained = Prefs.batteryAware &&
                     NetworkIdentity.batteryConstrained(this@WallWebVpnService)
-                delay(if (constrained) MONITOR_INTERVAL_BATTERY_MS else MONITOR_INTERVAL_MS)
+                val screenOff = try {
+                    getSystemService(
+                        android.os.PowerManager::class.java,
+                    )?.isInteractive == false
+                } catch (_: Throwable) { false }
+                delay(
+                    (if (constrained) {
+                        MONITOR_INTERVAL_BATTERY_MS
+                    } else MONITOR_INTERVAL_MS) *
+                        if (screenOff) 3 else 1,
+                )
                 if (generation != connectGeneration) break
                 if (VpnState.state.value != ConnectionState.CONNECTED) continue
                 val activeKind = activeCandidate?.kind
                 // Ping via HTTPS through the active tunnel: Aether/Tor via
                 // their SOCKS5, OpenVPN direct (app rides its TUN).
+                // Cheap connect-RTT most cycles; full
+                // trace every 60 s or after a failure
+                // (v0.7.13 speed/battery).
+                val traceDue = System.currentTimeMillis() -
+                    lastTraceMs >= 60_000 || failures > 0
                 val probe = withContext(Dispatchers.IO) {
-                    when (activeKind) {
+                    if (!traceDue) {
+                        val rtt = when (activeKind) {
+                            CandidateKind.TOR ->
+                                TunnelProber.measureLatencyMs(
+                                    Config.TOR_SOCKS_PORT, 2,
+                                )
+                            CandidateKind.XRAY_CONFIG,
+                            CandidateKind.XRAY_CHAIN ->
+                                TunnelProber.measureLatencyMs(
+                                    Config.XRAY_SOCKS_PORT, 2,
+                                )
+                            CandidateKind.OPENVPN_VPNGATE,
+                            CandidateKind.OPENVPN_VPNBOOK,
+                            CandidateKind.SSTP_VPNGATE ->
+                                TunnelProber
+                                    .measureDirectLatencyMs()
+                            else -> TunnelProber.measureLatencyMs(
+                                if (activeByeDpi) {
+                                    Config.BYEDPI_SOCKS_PORT
+                                } else {
+                                    Config.AETHER_SOCKS_PORT
+                                }, 2,
+                            )
+                        }
+                        TunnelProbe(
+                            success = rtt > 0,
+                            latencyMs = if (rtt > 0) rtt
+                            else Long.MAX_VALUE,
+                            exitCountry =
+                                VpnState.info.value.exitCountry,
+                        )
+                    } else when (activeKind) {
                         CandidateKind.TOR -> TunnelProber.probeOnce(
                             timeoutMs = 15_000, port = Config.TOR_SOCKS_PORT,
                             latencyAttempts = 4,
@@ -2769,6 +3037,9 @@ class WallWebVpnService : VpnService() {
                             timeoutMs = if (constrained) 6_000 else 10_000,
                         )
                     }
+                }
+                if (traceDue) {
+                    lastTraceMs = System.currentTimeMillis()
                 }
                 if (cancelled.get() || generation != connectGeneration) break
                 // OpenVPN proof must stay foreign: exit=IR means
@@ -3381,6 +3652,7 @@ class WallWebVpnService : VpnService() {
     @Volatile private var lastNotifText: String? = null
 
     private fun startStats() {
+        Prefs.clearRestoreAttempts()
         synchronized(trafficLock) {
             sessionTrafficActive = true
         }
@@ -3462,15 +3734,29 @@ class WallWebVpnService : VpnService() {
                                     elapsedSec)
                             // EMA smoothing: no 1 s
                             // jitter/flicker in UI/notif.
+                            // EMA tau from elapsed dt
+                            // (v0.7.13): fixed 0.35 at 3 s
+                            // cadence lagged 3x longer.
+                            val alpha = 1.0 - kotlin.math.exp(
+                                -elapsedSec / 2.0,
+                            )
                             emaUp = if (emaUp == 0.0) {
                                 rawUp
                             } else {
-                                emaUp * 0.65 + rawUp * 0.35
+                                emaUp * (1 - alpha) +
+                                    rawUp * alpha
                             }
                             emaDown = if (emaDown == 0.0) {
                                 rawDown
                             } else {
-                                emaDown * 0.65 + rawDown * 0.35
+                                emaDown * (1 - alpha) +
+                                    rawDown * alpha
+                            }
+                            if (rawUp == 0.0 && emaUp < 1024) {
+                                emaUp = 0.0
+                            }
+                            if (rawDown == 0.0 && emaDown < 1024) {
+                                emaDown = 0.0
                             }
                             val totalUp = sessionBaseUp + up
                             val totalDown =
@@ -3519,6 +3805,7 @@ class WallWebVpnService : VpnService() {
 
     private fun stopTunnel(userInitiated: Boolean) {
         if (userInitiated) {
+            stopBlockingTun()
             userStopped.set(true)
             // User stop ends the persisted session
             // (v0.7.8): a later sticky/always-on restart
@@ -3779,6 +4066,16 @@ class WallWebVpnService : VpnService() {
             } else {
                 null
             },
+            dnsDohUrl = dnsService().dohUrl?.let {
+                // Xray dials DoH by name through the
+                // outbound; use IP-literal form when the
+                // service has one to avoid a DNS bootstrap.
+                val ip = dnsService().dohIp
+                if (ip != null) {
+                    "https://$ip/dns-query"
+                } else it
+            },
+            dnsPrimary = dnsService().primary,
         )
         if (!xrayProcess.start(json)) {
             DiagLog.log(
@@ -3809,6 +4106,7 @@ class WallWebVpnService : VpnService() {
                     .coerceAtLeast(500).toInt(),
                 port = Config.XRAY_SOCKS_PORT,
                 latencyAttempts = 2,
+                fastAccept = true,
             )
             if (attempt.success) {
                 result = attempt
@@ -3816,7 +4114,7 @@ class WallWebVpnService : VpnService() {
             }
             if (!xrayProcess.isRunning) break
             val delayMs = minOf(
-                1_500L,
+                300L,
                 deadline - System.currentTimeMillis(),
             )
             if (delayMs <= 0) break
@@ -3924,6 +4222,14 @@ class WallWebVpnService : VpnService() {
                     System.currentTimeMillis() - startedAt,
             )
         }
+        // Chain first hop CONCURRENT with catalog load
+        // (v0.7.13 speed): sequential hop+catalog wasted
+        // the hop's whole connect time.
+        val hopDeferred = if (chain) {
+            scope.async(Dispatchers.IO) {
+                startChainFirstHop(generation, deadline)
+            }
+        } else null
         // Wait for a UI load already in flight to COMPLETE
         // (v0.6.6), not its first partial publish: country
         // candidates from a partial list miss most configs.
@@ -3947,6 +4253,10 @@ class WallWebVpnService : VpnService() {
         )
         var candidates = ConfigCatalog.candidatesFor(country)
         if (candidates.isEmpty()) {
+            hopDeferred?.cancel()
+            if (chain) {
+                withContext(Dispatchers.IO) { aether.stop() }
+            }
             return ProbeResult(
                 candidate, success = false,
                 failureReasonRes = if (country != null) {
@@ -3975,7 +4285,8 @@ class WallWebVpnService : VpnService() {
             )
             candidates = ConfigCatalog.candidatesFor(country)
         }
-        var hopUp = false
+        var hopUp = hopDeferred?.await() != null &&
+            aether.isRunning
         var lastFailure: Int? = null
         val tries = candidates.take(5)
         for ((index, item) in tries.withIndex()) {
@@ -4197,6 +4508,7 @@ class WallWebVpnService : VpnService() {
                     countryShort = server.countryCode,
                     usesUdp = protocol.startsWith("udp"),
                     timeoutMs = perAttemptMs,
+                    probeOnly = !keepConnected,
                 )
             } catch (t: Throwable) {
                 Log.e(TAG, "vpnbook connect threw", t)
@@ -4220,7 +4532,7 @@ class WallWebVpnService : VpnService() {
                     }
                     if (openVpnRoute.isConnected &&
                         System.currentTimeMillis() -
-                        openVpnRoute.lastConnectedAtMs >= 3_000
+                        openVpnRoute.lastConnectedAtMs >= 1_000
                     ) {
                         break
                     }
@@ -4690,12 +5002,43 @@ class WallWebVpnService : VpnService() {
         VpnState.clearError()
         VpnState.set(ConnectionState.CONNECTING)
         val service = dnsOnlyService()
+        // Private DNS (DoT) detection (v0.7.13): Android
+        // Private DNS bypasses the chosen resolver for
+        // system queries; warn honestly. Well-known
+        // resolver /32s are routed into the TUN and
+        // answered from the CHOSEN service, so apps with
+        // hardcoded DNS still get the chosen resolver.
+        val privateDnsActive = try {
+            val cm = getSystemService(
+                ConnectivityManager::class.java,
+            )
+            val net = cm?.activeNetwork
+            val lp = net?.let { cm.getLinkProperties(it) }
+            lp?.isPrivateDnsActive == true
+        } catch (_: Throwable) { false }
+        if (privateDnsActive) {
+            DiagLog.log("dns-only private DNS active")
+            VpnState.updateInfo {
+                it.copy(
+                    noticeRes = R.string.notice_private_dns,
+                )
+            }
+        }
         val builder = Builder()
             .setSession(getString(R.string.app_name))
             .setMtu(TUN_MTU)
             .addAddress(TUN_ADDRESS, 32)
             .addRoute(service.primary, 32)
             .addRoute(service.secondary, 32)
+        listOf(
+            "1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4",
+            "9.9.9.9", "149.112.112.112", "94.140.14.14",
+            "94.140.15.15", "208.67.222.222",
+            "208.67.220.220",
+        ).forEach { ip ->
+            try { builder.addRoute(ip, 32) } catch (_: Throwable) {}
+        }
+        builder
             // IPv6 into the TUN and dropped (v0.7.11 audit):
             // without it, dual-stack networks leaked DNS to
             // the ISP's v6 resolver while DNS-only claimed
@@ -4731,7 +5074,7 @@ class WallWebVpnService : VpnService() {
         }
         tunFd = fd
         val forwarder = try {
-            DnsOnlyForwarder(fd, service.primary, service.secondary, service.dohUrl, service.primary).also { it.start() }
+            DnsOnlyForwarder(fd, service.primary, service.secondary, service.dohUrl, service.dohIp ?: service.primary).also { it.start() }
         } catch (t: Throwable) {
             Log.e(TAG, "DNS-only forwarder failed", t)
             CrashLog.record("startDnsOnly forwarder", t)
@@ -4857,18 +5200,26 @@ class WallWebVpnService : VpnService() {
         try { connectJob?.cancel() } catch (_: Throwable) {}
         try { monitorJob?.cancel() } catch (_: Throwable) {}
         try { statsJob?.cancel() } catch (_: Throwable) {}
+        // TUN close synchronously first (traffic stops
+        // now); core stops off the main thread (v0.7.13:
+        // onDestroy blocked main on process waits).
+        try { blockingForwarder?.stop() } catch (_: Throwable) {}
+        try { blockingTunFd?.close() } catch (_: Throwable) {}
+        blockingActive = false
         try { tun2Socks?.stop() } catch (_: Throwable) {}
         try { dnsForwarder?.stop() } catch (_: Throwable) {}
         try { tunFd?.close() } catch (_: Throwable) {}
-        try { if (::aether.isInitialized) aether.stop() } catch (_: Throwable) {}
-        try { if (::torEngine.isInitialized) torEngine.stop() } catch (_: Throwable) {}
-        try { if (::openVpnRoute.isInitialized) openVpnRoute.stop(waitMs = 0) } catch (_: Throwable) {}
-        try { if (::sstpRoute.isInitialized) sstpRoute.stop() } catch (_: Throwable) {}
-        // xrayProcess was missing here: a config session's core
-        // survived service destruction holding its SOCKS port.
-        try { if (::xrayProcess.isInitialized) xrayProcess.stop() } catch (_: Throwable) {}
-        try { byeDpi?.stop() } catch (_: Throwable) {}
+        val bye = byeDpi
         byeDpi = null
+        Thread({
+            try { if (::aether.isInitialized) aether.stop() } catch (_: Throwable) {}
+            try { if (::torEngine.isInitialized) torEngine.stop() } catch (_: Throwable) {}
+            try { if (::openVpnRoute.isInitialized) openVpnRoute.stop(waitMs = 3_000) } catch (_: Throwable) {}
+            try { if (::sstpRoute.isInitialized) sstpRoute.stop() } catch (_: Throwable) {}
+            try { if (::xrayProcess.isInitialized) xrayProcess.stop() } catch (_: Throwable) {}
+            try { bye?.stop() } catch (_: Throwable) {}
+        }, "wallweb-ondestroy").apply { isDaemon = true }.start()
+        try { scope.coroutineContext[kotlinx.coroutines.Job]?.cancel() } catch (_: Throwable) {}
         if (VpnState.state.value != ConnectionState.DISCONNECTED) {
             VpnState.set(ConnectionState.DISCONNECTED)
         }

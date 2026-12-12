@@ -73,6 +73,17 @@ class AetherProcess(private val context: Context) {
         // diagnostics / "all routes failed") mixed lines
         // from every previous core and misled the read.
         synchronized(logLock) { recentLog.clear() }
+        if (!app.wallweb.vpn.CorePidFile.reapOrphan(
+                context, "aether", Config.AETHER_SOCKS_PORT,
+                "libaether.so",
+            )
+        ) {
+            DiagLog.log(
+                "aether start aborted",
+                "SOCKS port held by unknown owner",
+            )
+            return false
+        }
         val binary = binaryFile()
         if (!binary.exists()) {
             Log.e(TAG, "Aether binary missing at ${binary.absolutePath}")
@@ -107,8 +118,13 @@ class AetherProcess(private val context: Context) {
             "--scan", scanMode,
             "--dual",
             "--quick-reconnect",
-            "--dns", "1.1.1.1,1.0.0.1",
-            "--log-level", "info",
+            // Chosen DNS service (v0.7.13), not hardcoded
+            // Cloudflare; Iranian services fall back to
+            // Cloudflare inside the tunnel.
+            "--dns", chosenDnsArg(),
+            // warning, not info (v0.7.13): info logging
+            // costs CPU/battery and floods the ring.
+            "--log-level", "warning",
         )
         if (exitLoc != null) {
             args += listOf("--exit-loc", exitLoc)
@@ -121,7 +137,12 @@ class AetherProcess(private val context: Context) {
             builder.environment()["HOME"] = dir.absolutePath
             builder.environment()["TMPDIR"] = context.cacheDir.absolutePath
             val started = builder.start()
+            try { started.outputStream.close() } catch (_: Throwable) {}
             process = started
+            app.wallweb.vpn.CorePidFile.record(
+                context, "aether", started,
+                Config.AETHER_SOCKS_PORT, "libaether.so",
+            )
             Thread({
                 try { drainLog(started) } catch (_: Throwable) {}
             }, "aether-log").apply { isDaemon = true }.start()
@@ -132,6 +153,21 @@ class AetherProcess(private val context: Context) {
             CrashLog.record("Aether exec ${modeArgs.joinToString(" ")}", t)
             false
         }
+    }
+
+    private fun chosenDnsArg(): String = try {
+        val svc = app.wallweb.vpn.dns.DnsServices.effective(
+            app.wallweb.vpn.Prefs.dnsServiceId,
+            app.wallweb.vpn.Prefs.dnsAutoPickedId,
+        ).let {
+            if (it.iranOnly) {
+                app.wallweb.vpn.dns.DnsServices
+                    .byId("cloudflare") ?: it
+            } else it
+        }
+        "${svc.primary},${svc.secondary}"
+    } catch (_: Throwable) {
+        "1.1.1.1,1.0.0.1"
     }
 
     @Volatile
@@ -353,6 +389,10 @@ object TunnelProber {
         timeoutMs: Int = 12_000,
         port: Int = Config.AETHER_SOCKS_PORT,
         latencyAttempts: Int = 2,
+        // Fast-accept (v0.7.13 speed): trace-200 is the
+        // proof; latency RTT measure runs async in the
+        // monitor instead of gating the winner.
+        fastAccept: Boolean = false,
     ): TunnelProbe {
         val started = System.currentTimeMillis()
         // timeoutMs is the TOTAL deadline (v0.7.5),
@@ -392,7 +432,9 @@ object TunnelProber {
             // starved measure falls back to httpsMs.
             val latencyRemaining = deadlineMs -
                 System.currentTimeMillis()
-            val latency = if (latencyRemaining > 300) {
+            val latency = if (!fastAccept &&
+                latencyRemaining > 300
+            ) {
                 measureLatencyMs(
                     port, latencyAttempts,
                     deadlineMs = deadlineMs,
@@ -659,11 +701,16 @@ object TunnelProber {
             if (remaining <= 0) break
             if (!stillAlive()) break
             // Never let one probe overshoot the route budget.
-            last = probeOnce(timeoutMs = minOf(4_000L, remaining).toInt().coerceAtLeast(500))
+            last = probeOnce(
+                timeoutMs = minOf(4_000L, remaining)
+                    .toInt().coerceAtLeast(500),
+                fastAccept = true,
+            )
             if (last.success) return@withContext last
             val left = deadline - System.currentTimeMillis()
             if (left <= 0) break
-            delay(minOf(400L, left))
+            // Cheap readiness poll 75 ms (v0.7.13).
+            delay(minOf(75L, left))
         }
         last
     }

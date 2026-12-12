@@ -49,11 +49,13 @@ class DnsOnlyForwarder(
         java.util.concurrent.SynchronousQueue(),
     ) { r -> Thread(r, "dns-only-worker").apply { isDaemon = true } }
 
+    @Volatile private var readerThread: Thread? = null
+
     fun start() {
         if (!running.compareAndSet(false, true)) return
-        Thread({
+        readerThread = Thread({
             try { readerLoop() } catch (t: Throwable) { Log.w(TAG, "DNS reader died", t) }
-        }, "dns-only-tun").apply { isDaemon = true }.start()
+        }, "dns-only-tun").apply { isDaemon = true; start() }
     }
 
     fun stop() {
@@ -70,6 +72,14 @@ class DnsOnlyForwarder(
             Thread.currentThread().interrupt()
         }
         executor.shutdownNow()
+        try { tunIn.close() } catch (_: Throwable) {}
+        try { tunOut.close() } catch (_: Throwable) {}
+        val t = readerThread
+        if (t != null && t !== Thread.currentThread()) {
+            try { t.join(500) } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
     }
 
     /**
@@ -92,7 +102,7 @@ class DnsOnlyForwarder(
             0, 0x00, 0x01, 0x00, 0x01,
         )
         fun valid(response: ByteArray?): Boolean {
-            if (response == null || !validResponse(query, response)) {
+            if (response == null || !validComplete(query, response)) {
                 return false
             }
             val rcode = response[3].toInt() and 0x0F
@@ -162,28 +172,20 @@ class DnsOnlyForwarder(
                     }
                 } catch (t: Throwable) {
                     Log.w(TAG, "DNS pool rejected task", t)
+                    DnsResponseCheck.servfail(query)?.let {
+                        writeTun(buildUdpReply(srcIp, srcPort, dstIp, it))
+                    }
                 }
             }
             6 -> {
-                // TCP DNS (core audit P1): RST instead of
-                // silent drop, so a stub resolver that fell
-                // back to TCP after TC fails fast to UDP
-                // instead of hanging to timeout.
+                // TCP DNS forwarding (v0.7.13): minimal
+                // server emulation — SYN/SYN-ACK, collect
+                // the length-prefixed query, answer via
+                // the same upstream chain, FIN. A stub
+                // that fell back to TCP after TC now gets
+                // a real answer instead of RST.
                 if (totalLength < ihl + 20) return
-                val srcPort = Tun2Socks.u16(packet, ihl)
-                val dstPort = Tun2Socks.u16(packet, ihl + 2)
-                val seq = Tun2Socks.i32(packet, ihl + 4)
-                val flags = packet[ihl + 13].toInt() and 0xFF
-                if (flags and 0x04 != 0) return // RST
-                val dataOffset =
-                    ((packet[ihl + 12].toInt() shr 4) and 0xF) * 4
-                val payloadLen =
-                    (totalLength - ihl - dataOffset).coerceAtLeast(0)
-                val ack = seq + payloadLen +
-                    if (flags and 0x02 != 0) 1 else 0
-                writeTun(
-                    buildTcpRst(srcIp, srcPort, dstIp, dstPort, ack),
-                )
+                handleTcpDns(packet, ihl, totalLength, srcIp, dstIp)
             }
             else -> Unit
         }
@@ -196,43 +198,110 @@ class DnsOnlyForwarder(
         java.util.concurrent.CompletableFuture<ByteArray?>,
         >()
 
-    private fun forwardUdp(clientIp: Int, clientPort: Int, queriedIp: Int, query: ByteArray) {
-        // Answer from the exact IP the client queried (primary or secondary).
-        val resolver = Tun2Socks.ipToString(queriedIp)
-        // One 8 s total deadline (core audit P1: the old
-        // sequential chain ran ~16 s/query).
-        val deadlineMs = System.currentTimeMillis() + 8_000
-        fun upstream(): ByteArray? {
-            fun remaining(): Long =
-                deadlineMs - System.currentTimeMillis()
-            if (remaining() > 300) {
-                queryViaDoh(
-                    query, minOf(4_000L, remaining()).toInt(),
-                )?.let { return it }
-            }
-            if (remaining() > 300) {
-                queryResolver(
-                    resolver, query,
-                    minOf(2_500L, remaining()).toInt(),
-                )?.let { return it }
-            }
-            if (remaining() > 300) {
-                return queryResolver(
-                    if (resolver == resolverPrimary) {
-                        resolverSecondary
-                    } else {
-                        resolverPrimary
-                    },
-                    query, remaining().toInt(),
-                )
-            }
-            return null
-        }
-        val key = if (query.size > 2) {
+    // Answer cache with real TTL (v0.7.13 speed): DNS-only
+    // paid a full DoH/UDP round trip per query. Cap 512.
+    private data class CacheEntry(
+        val response: ByteArray, val expiresAtMs: Long,
+        val storedAtMs: Long,
+    )
+    private val cache =
+        java.util.concurrent.ConcurrentHashMap<String, CacheEntry>()
+
+    private fun cacheKeyOf(query: ByteArray): String? =
+        if (query.size > 2) {
             query.copyOfRange(2, query.size)
                 .joinToString("") { "%02x".format(it) }
-        } else {
-            null
+        } else null
+
+    private fun minTtlSeconds(response: ByteArray): Long {
+        if (response.size < 12) return 0
+        if ((response[3].toInt() and 0x0F) != 0) return 0
+        if (response[2].toInt() and 0x02 != 0) return 0
+        val qd = Tun2Socks.u16(response, 4)
+        val an = Tun2Socks.u16(response, 6)
+        if (an == 0) return 0
+        var off = 12
+        fun skip(start: Int): Int {
+            var i = start
+            while (i < response.size) {
+                val len = response[i].toInt() and 0xFF
+                if (len == 0) return i + 1
+                if (len and 0xC0 == 0xC0) return i + 2
+                i += len + 1
+            }
+            return i
+        }
+        repeat(qd) { off = skip(off) + 4 }
+        var min = Long.MAX_VALUE
+        repeat(an) {
+            off = skip(off)
+            if (off + 10 > response.size) return@repeat
+            val ttl = Tun2Socks.i32(response, off + 4)
+                .toLong() and 0xFFFFFFFFL
+            if (ttl < min) min = ttl
+            off += 10 + Tun2Socks.u16(response, off + 8)
+        }
+        return if (min == Long.MAX_VALUE) 0
+        else min.coerceIn(0, 600)
+    }
+
+    /** Shared upstream resolution (UDP + TCP DNS). */
+    private fun resolveUpstream(
+        queriedIp: Int, query: ByteArray,
+    ): ByteArray? {
+        // Well-known hardcoded resolver IPs routed here
+        // are answered from the CHOSEN service, never by
+        // querying that resolver directly (v0.7.13).
+        val queried = Tun2Socks.ipToString(queriedIp)
+        val resolver = if (queried == resolverPrimary ||
+            queried == resolverSecondary
+        ) queried else resolverPrimary
+        val deadlineMs = System.currentTimeMillis() + 8_000
+        fun remaining(): Long =
+            deadlineMs - System.currentTimeMillis()
+        if (remaining() > 300) {
+            queryViaDoh(
+                query, minOf(4_000L, remaining()).toInt(),
+            )?.let { return it }
+        }
+        if (remaining() > 300) {
+            queryResolver(
+                resolver, query,
+                minOf(2_500L, remaining()).toInt(),
+            )?.let { return it }
+        }
+        if (remaining() > 300) {
+            return queryResolver(
+                if (resolver == resolverPrimary) {
+                    resolverSecondary
+                } else resolverPrimary,
+                query, remaining().toInt(),
+            )
+        }
+        return null
+    }
+
+    private fun forwardUdp(clientIp: Int, clientPort: Int, queriedIp: Int, query: ByteArray) {
+        // Answer from the exact IP the client queried (primary or secondary).
+        val deadlineMs = System.currentTimeMillis() + 8_000
+        fun upstream(): ByteArray? =
+            resolveUpstream(queriedIp, query)
+        val key = cacheKeyOf(query)
+        if (key != null) {
+            val hit = cache[key]
+            val now = System.currentTimeMillis()
+            if (hit != null && hit.expiresAtMs > now) {
+                val cached = hit.response.copyOf()
+                if (cached.size >= 2 && query.size >= 2) {
+                    cached[0] = query[0]; cached[1] = query[1]
+                }
+                writeTun(
+                    buildUdpReply(
+                        clientIp, clientPort, queriedIp, cached,
+                    ),
+                )
+                return
+            }
         }
         val response: ByteArray?
         if (key == null) {
@@ -263,7 +332,32 @@ class DnsOnlyForwarder(
                 }
             }
         }
-        if (response == null) return
+        if (response == null) {
+            // SERVFAIL fast (v0.7.13), never blackhole.
+            DnsResponseCheck.servfail(query)?.let {
+                writeTun(
+                    buildUdpReply(
+                        clientIp, clientPort, queriedIp, it,
+                    ),
+                )
+            }
+            return
+        }
+        if (key != null && response.size <= 8_192) {
+            val ttl = minTtlSeconds(response)
+            if (ttl > 0) {
+                while (cache.size >= 512) {
+                    val oldest = cache.entries
+                        .minByOrNull { it.value.storedAtMs }
+                        ?: break
+                    cache.remove(oldest.key, oldest.value)
+                }
+                val now = System.currentTimeMillis()
+                cache[key] = CacheEntry(
+                    response.copyOf(), now + ttl * 1000, now,
+                )
+            }
+        }
         val reply = response.copyOf()
         if (reply.size >= 2 && query.size >= 2) {
             reply[0] = query[0]
@@ -302,6 +396,12 @@ class DnsOnlyForwarder(
     private fun validResponse(query: ByteArray, response: ByteArray): Boolean =
         DnsResponseCheck.isValid(query, response)
 
+    private fun validComplete(
+        query: ByteArray, response: ByteArray,
+    ): Boolean = DnsResponseCheck.isValid(
+        query, response, requireComplete = true,
+    )
+
     private fun queryResolver(
         resolver: String, query: ByteArray, timeoutMs: Int,
     ): ByteArray? {
@@ -310,11 +410,13 @@ class DnsOnlyForwarder(
             DatagramSocket().use { socket ->
                 socket.soTimeout = (timeoutMs * 3 / 5).coerceAtLeast(300)
                 val address = InetAddress.getByName(resolver)
+                // connect() BEFORE send (v0.7.13): only the
+                // resolver's replies are accepted, and an
+                // ICMP error surfaces on this socket.
+                socket.connect(address, 53)
                 socket.send(DatagramPacket(query, query.size, address, 53))
                 val buffer = ByteArray(4096)
                 val packet = DatagramPacket(buffer, buffer.size)
-                // connect() so only the resolver's replies are accepted.
-                socket.connect(address, 53)
                 socket.receive(packet)
                 val response = buffer.copyOf(packet.length)
                 val valid = response.takeIf {
@@ -363,6 +465,174 @@ class DnsOnlyForwarder(
             Log.d(TAG, "TCP DNS to $resolver failed: ${e.message}")
             null
         }
+    }
+
+    // ---- TCP DNS server emulation (v0.7.13) ----
+    private class TcpDnsFlow(
+        val clientIp: Int, val clientPort: Int,
+        val serverIp: Int,
+        var clientSeqNext: Int, var serverSeqNext: Int,
+    ) {
+        val buffer = java.io.ByteArrayOutputStream()
+        var lastMs = System.currentTimeMillis()
+        var answered = false
+    }
+    private val tcpDnsFlows =
+        java.util.concurrent.ConcurrentHashMap<Long, TcpDnsFlow>()
+
+    private fun handleTcpDns(
+        packet: ByteArray, ihl: Int, totalLength: Int,
+        srcIp: Int, dstIp: Int,
+    ) {
+        val srcPort = Tun2Socks.u16(packet, ihl)
+        val dstPort = Tun2Socks.u16(packet, ihl + 2)
+        if (dstPort != 53) {
+            val seq0 = Tun2Socks.i32(packet, ihl + 4)
+            writeTun(buildTcpRst(srcIp, srcPort, dstIp, dstPort, seq0 + 1))
+            return
+        }
+        val seq = Tun2Socks.i32(packet, ihl + 4)
+        val flags = packet[ihl + 13].toInt() and 0xFF
+        val dataOffset =
+            ((packet[ihl + 12].toInt() shr 4) and 0xF) * 4
+        if (dataOffset < 20) return
+        val payloadStart = ihl + dataOffset
+        val payloadLen =
+            (totalLength - payloadStart).coerceAtLeast(0)
+        val key = (srcIp.toLong() shl 32) or
+            (srcPort.toLong() and 0xFFFF)
+        if (flags and 0x04 != 0) { // RST
+            tcpDnsFlows.remove(key)
+            return
+        }
+        if (flags and 0x02 != 0 && flags and 0x10 == 0) {
+            if (tcpDnsFlows.size >= 64) {
+                writeTun(buildTcpRst(srcIp, srcPort, dstIp, 53, seq + 1))
+                return
+            }
+            val flow = TcpDnsFlow(
+                srcIp, srcPort, dstIp,
+                clientSeqNext = seq + 1,
+                serverSeqNext = Random.nextInt(),
+            )
+            tcpDnsFlows[key] = flow
+            writeTun(buildTcpSegment(flow, 0x02 or 0x10, null))
+            flow.serverSeqNext += 1
+            return
+        }
+        val flow = tcpDnsFlows[key] ?: run {
+            writeTun(buildTcpRst(srcIp, srcPort, dstIp, 53, seq + payloadLen))
+            return
+        }
+        flow.lastMs = System.currentTimeMillis()
+        if (payloadLen > 0 && seq == flow.clientSeqNext &&
+            !flow.answered
+        ) {
+            flow.buffer.write(packet, payloadStart, payloadLen)
+            flow.clientSeqNext += payloadLen
+            writeTun(buildTcpSegment(flow, 0x10, null))
+            val data = flow.buffer.toByteArray()
+            if (data.size >= 2) {
+                val qlen = Tun2Socks.u16(data, 0)
+                if (qlen in 12..65535 && data.size >= 2 + qlen) {
+                    flow.answered = true
+                    val query = data.copyOfRange(2, 2 + qlen)
+                    try {
+                        executor.execute {
+                            val response =
+                                resolveUpstream(flow.serverIp, query)
+                                    ?: DnsResponseCheck.servfail(query)
+                            if (response != null && running.get()) {
+                                val framed = ByteArray(2 + response.size)
+                                Tun2Socks.put16(framed, 0, response.size)
+                                response.copyInto(framed, 2)
+                                // Segment at MSS.
+                                var off = 0
+                                while (off < framed.size) {
+                                    val chunk = framed.copyOfRange(
+                                        off,
+                                        minOf(framed.size, off + 1360),
+                                    )
+                                    writeTun(
+                                        buildTcpSegment(
+                                            flow, 0x18, chunk,
+                                        ),
+                                    )
+                                    flow.serverSeqNext += chunk.size
+                                    off += chunk.size
+                                }
+                                writeTun(
+                                    buildTcpSegment(flow, 0x11, null),
+                                )
+                                flow.serverSeqNext += 1
+                            }
+                            tcpDnsFlows.remove(key, flow)
+                        }
+                    } catch (_: Throwable) {
+                        tcpDnsFlows.remove(key, flow)
+                        writeTun(buildTcpRst(srcIp, srcPort, dstIp, 53, flow.clientSeqNext))
+                    }
+                } else if (data.size > 65537) {
+                    tcpDnsFlows.remove(key, flow)
+                    writeTun(buildTcpRst(srcIp, srcPort, dstIp, 53, flow.clientSeqNext))
+                }
+            }
+        } else if (payloadLen > 0) {
+            writeTun(buildTcpSegment(flow, 0x10, null))
+        }
+        if (flags and 0x01 != 0) { // FIN
+            if (seq + payloadLen == flow.clientSeqNext) {
+                flow.clientSeqNext += 1
+            }
+            writeTun(buildTcpSegment(flow, 0x10, null))
+            if (flow.answered) tcpDnsFlows.remove(key, flow)
+        }
+    }
+
+    private fun buildTcpSegment(
+        flow: TcpDnsFlow, flags: Int, payload: ByteArray?,
+    ): ByteArray {
+        val payloadLen = payload?.size ?: 0
+        val total = 20 + 20 + payloadLen
+        val packet = ByteArray(total)
+        packet[0] = 0x45
+        Tun2Socks.put16(packet, 2, total)
+        Tun2Socks.put16(packet, 4, ipId.incrementAndGet() and 0xFFFF)
+        Tun2Socks.put16(packet, 6, 0x4000)
+        packet[8] = 64
+        packet[9] = 6
+        Tun2Socks.put32(packet, 12, flow.serverIp)
+        Tun2Socks.put32(packet, 16, flow.clientIp)
+        Tun2Socks.put16(packet, 10, ipChecksum(packet))
+        val t = 20
+        Tun2Socks.put16(packet, t, 53)
+        Tun2Socks.put16(packet, t + 2, flow.clientPort)
+        Tun2Socks.put32(packet, t + 4, flow.serverSeqNext)
+        Tun2Socks.put32(packet, t + 8, flow.clientSeqNext)
+        packet[t + 12] = (5 shl 4).toByte()
+        packet[t + 13] = flags.toByte()
+        Tun2Socks.put16(packet, t + 14, 65535)
+        payload?.copyInto(packet, t + 20)
+        var sum = 0L
+        sum += (flow.serverIp ushr 16) and 0xFFFF
+        sum += flow.serverIp and 0xFFFF
+        sum += (flow.clientIp ushr 16) and 0xFFFF
+        sum += flow.clientIp and 0xFFFF
+        sum += 6
+        sum += 20 + payloadLen
+        var i = t
+        while (i + 1 < total) {
+            sum += Tun2Socks.u16(packet, i)
+            i += 2
+        }
+        if (i < total) sum += (packet[i].toInt() and 0xFF) shl 8
+        while (sum shr 16 != 0L) {
+            sum = (sum and 0xFFFF) + (sum shr 16)
+        }
+        Tun2Socks.put16(
+            packet, t + 16, (sum.inv() and 0xFFFF).toInt(),
+        )
+        return packet
     }
 
     // ---- IPv6 fast-reject + TCP RST (core audit P1) ----
@@ -517,16 +787,11 @@ class DnsOnlyForwarder(
         // answers (EDNS/DNSSEC/TXT) written with DF vanished
         // and the client retried identically forever.
         // Truncate with TC so the resolver retries smaller.
-        val maxPayload = 1400 - 20 - 8
-        val payload = if (rawPayload.size <= maxPayload) {
-            rawPayload
-        } else {
-            rawPayload.copyOf(maxPayload).also {
-                if (it.size >= 4) {
-                    it[2] = (it[2].toInt() or 0x02).toByte() // TC
-                }
-            }
-        }
+        // Proper TC truncation (header+question, counts
+        // zeroed), never a mid-record cut (v0.7.13).
+        val payload = DnsResponseCheck.fit(
+            rawPayload, 1400 - 20 - 8,
+        )
         val total = 20 + 8 + payload.size
         val packet = ByteArray(total)
         packet[0] = 0x45

@@ -6,6 +6,8 @@ import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
 import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.dns.DnsResponseCheck
+import app.wallweb.vpn.dns.ResolverRacer
 import java.io.FileDescriptor
 import java.nio.ByteBuffer
 
@@ -44,6 +46,10 @@ object ForwarderSelfTest {
         dnsDohIp: String? = null,
         dnsUdpPort: Int? = null,
         timeoutMs: Long = 20_000,
+        /** Chosen service primary: the query goes to THIS
+         *  resolver (v0.7.13) — no silent Cloudflare
+         *  substitution masking a dead chosen service. */
+        dnsResolverIp: String? = null,
     ): Result {
         val startedAt = System.currentTimeMillis()
         var forwarder: Tun2Socks? = null
@@ -67,13 +73,19 @@ object ForwarderSelfTest {
                 dnsUdpPort = dnsUdpPort,
                 dnsDohUrl = dnsDohUrl,
                 dnsDohIp = dnsDohIp,
+                dnsResolverIp = dnsResolverIp,
             ).also { it.start() }
+            val dnsTargetIp = dnsResolverIp?.let { ip ->
+                ip.split(".").mapNotNull { it.toIntOrNull() }
+                    .takeIf { it.size == 4 }
+                    ?.fold(0) { acc, o -> (acc shl 8) or o }
+            } ?: DNS_IP
 
             val deadline = startedAt + timeoutMs
 
             // 1) DNS query for example.com through the forwarder.
             val query = buildDnsQuery("example.com", 0x4242)
-            writePacket(peerFd, udpPacket(CLIENT_IP, CLIENT_PORT, DNS_IP, 53, query))
+            writePacket(peerFd, udpPacket(CLIENT_IP, CLIENT_PORT, dnsTargetIp, 53, query))
             var resolvedIp: Int? = null
             var dnsOk = false
             while (System.currentTimeMillis() < deadline && !dnsOk) {
@@ -83,15 +95,24 @@ object ForwarderSelfTest {
                 if ((payload[0].toInt() and 0xFF) != 0x42 ||
                     (payload[1].toInt() and 0xFF) != 0x42
                 ) continue
+                // Validated + public A only (v0.7.13):
+                // sink/private answers are DNS-dead, and
+                // SERVFAIL/TC never count as success.
+                if (!DnsResponseCheck.isValid(
+                        query, payload, requireComplete = true,
+                    ) || (payload[3].toInt() and 0x0F) != 0
+                ) continue
                 resolvedIp = parseFirstA(payload)
-                dnsOk = resolvedIp != null
+                dnsOk = resolvedIp != null &&
+                    ResolverRacer.isPublicIpv4(
+                        Tun2Socks.ipToString(resolvedIp),
+                    )
             }
-            if (!dnsOk) {
-                return finish(
-                    Result(false, false, elapsed(startedAt), "dns: no answer"),
-                )
-            }
-            val targetIp = resolvedIp ?: DNS_IP
+            // DNS dead != tunnel dead: still prove TCP so
+            // the label can say tunnel-ok/DNS-dead.
+            val targetIp = if (dnsOk) {
+                resolvedIp ?: DNS_IP
+            } else DNS_IP
 
             // 2) TCP SYN -> SYN-ACK -> ACK + HTTP GET -> response data.
             val clientSeq = 1000
@@ -133,11 +154,16 @@ object ForwarderSelfTest {
             }
             finish(
                 Result(
-                    dnsOk = true,
+                    dnsOk = dnsOk,
                     tcpOk = tcpOk,
                     latencyMs = elapsed(startedAt),
-                    detail = "dns=ok tcp=${if (tcpOk) "ok" else "no-data"} " +
-                        "target=${Tun2Socks.ipToString(targetIp)}",
+                    detail = when {
+                        dnsOk && tcpOk -> "dns=ok tcp=ok"
+                        !dnsOk && tcpOk ->
+                            "tunnel-ok/DNS-dead"
+                        dnsOk -> "dns=ok tcp=no-data"
+                        else -> "dns=no-answer tcp=no-data"
+                    } + " target=${Tun2Socks.ipToString(targetIp)}",
                 )
             )
         } catch (t: Throwable) {
