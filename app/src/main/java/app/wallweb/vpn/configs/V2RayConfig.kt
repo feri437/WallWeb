@@ -249,8 +249,16 @@ data class V2RayConfig(
             if (addr.contains('.')) {
                 val cut = addr.lastIndexOf(':')
                 if (cut < 0) return false
+                // Digits only (v0.7.4): toIntOrNull
+                // accepts a sign, so ::ffff:+1.2.3.4
+                // passed as a valid embedded IPv4.
                 val octets = addr.substring(cut + 1).split(".")
-                    .map { it.toIntOrNull() ?: return false }
+                    .map { part ->
+                        part.takeIf {
+                            it.length in 1..3 &&
+                                it.all { c -> c.isDigit() }
+                        }?.toIntOrNull() ?: return false
+                    }
                 if (octets.size != 4 ||
                     octets.any { it !in 0..255 }
                 ) {
@@ -799,7 +807,10 @@ object V2RayConfigParser {
             link = link,
             protocol = "ss",
             name = name,
-            server = host,
+            // Stored trimmed (v0.7.4): validation
+            // trimmed but the stored host kept the
+            // decoded body's padding spaces.
+            server = host.trim(),
             port = port,
             source = source,
             method = cred.substring(0, colon).trim().lowercase(),

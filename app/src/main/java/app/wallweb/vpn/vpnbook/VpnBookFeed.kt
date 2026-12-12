@@ -354,7 +354,8 @@ object VpnBookFeed {
             } catch (_: Throwable) {
             }
             return VpnBookProfile(
-                pinRemote(profile, server), fromCache = false,
+                pinRemote(profile, server, deadlineMs),
+                fromCache = false,
             )
         }
         DiagLog.log(
@@ -365,7 +366,10 @@ object VpnBookFeed {
         return try {
             if (cacheFile.exists()) {
                 VpnBookProfile(
-                    pinRemote(cacheFile.readText(), server),
+                    pinRemote(
+                        cacheFile.readText(), server,
+                        deadlineMs,
+                    ),
                     fromCache = true,
                 )
             } else {
@@ -376,13 +380,24 @@ object VpnBookFeed {
         }
     }
 
-    /** Replace remote hostname with its IP (page IP / DoH). */
+    /**
+     * Replace remote hostname with its IP (page IP /
+     * DoH). Deadline-threaded (v0.7.4): pinning used
+     * to resolve with no bound after a deadline-capped
+     * profile fetch, so the probe budget blew here.
+     * A starved resolve leaves the hostname remote —
+     * OpenVPN resolves it itself.
+     */
     private fun pinRemote(
         profile: String,
         server: VpnBookServer,
+        deadlineMs: Long,
     ): String {
         val ip = server.ip
-            ?: IpInfoLookup.resolveServerIp(server.hostName)
+            ?: IpInfoLookup.resolveServerIp(
+                null, server.hostName,
+                deadlineMs = deadlineMs,
+            )
             ?: return profile
         return profile.lineSequence().joinToString("\n") { line ->
             val trimmed = line.trim()
@@ -482,15 +497,18 @@ object VpnBookFeed {
         conn: HttpURLConnection,
         deadlineMs: Long,
     ): String? {
-        // Connect+read split the remaining budget (v0.6.6):
-        // connect gets half, the body read gets whatever is
-        // left after headers — total never 2x the attempt cap.
+        // Connect gets its cap, the read gets what
+        // remains after connect (v0.7.4) — not half
+        // the budget each, which failed slow-but-in-
+        // budget connects and slow headers alike.
         val remaining = deadlineMs - System.currentTimeMillis()
         if (remaining < 300) return null
-        val phaseTimeout = (remaining / 2).toInt()
-            .coerceAtLeast(100)
-        conn.connectTimeout = phaseTimeout
-        conn.readTimeout = phaseTimeout
+        conn.connectTimeout = minOf(
+            TIMEOUT_MS.toLong(), remaining,
+        ).toInt()
+        conn.readTimeout = minOf(
+            TIMEOUT_MS.toLong(), remaining,
+        ).toInt()
         conn.setRequestProperty(
             "User-Agent",
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
@@ -498,15 +516,30 @@ object VpnBookFeed {
         )
         conn.setRequestProperty("Referer", PAGE_URL)
         conn.instanceFollowRedirects = true
+        conn.connect()
+        val headerRemaining =
+            deadlineMs - System.currentTimeMillis()
+        if (headerRemaining < 100) return null
+        conn.readTimeout = minOf(
+            TIMEOUT_MS.toLong(), headerRemaining,
+        ).toInt()
         if (conn.responseCode != 200) return null
         val readRemaining =
             deadlineMs - System.currentTimeMillis()
         if (readRemaining < 100) return null
-        conn.readTimeout = readRemaining.toInt()
+        conn.readTimeout = minOf(
+            TIMEOUT_MS.toLong(), readRemaining,
+        ).toInt()
         val body = conn.inputStream.use { input ->
             val out = java.io.ByteArrayOutputStream()
             val buffer = ByteArray(8192)
             while (true) {
+                // Per-chunk deadline (v0.7.4):
+                // readTimeout is inactivity only, a
+                // trickling body ran past the bound.
+                if (System.currentTimeMillis() >= deadlineMs) {
+                    return null
+                }
                 val read = input.read(buffer)
                 if (read < 0) break
                 out.write(buffer, 0, read)

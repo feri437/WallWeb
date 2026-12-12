@@ -210,20 +210,45 @@ object VpnGateFeed {
                 val saved = cached(context)
                 if (saved.isNotEmpty()) return@synchronized saved
             }
+            val previousAttemptMs = lastFetchAttemptMs
             lastFetchAttemptMs = now
             saveThrottle(context)
-            val fresh = try {
+            val outcome = try {
                 fetchLocked(context)
             } catch (t: Throwable) {
                 saveThrottle(context)
                 throw t
             }
-            lastFetchOkMs = System.currentTimeMillis()
+            if (outcome.salvagedPartial) {
+                // Usable partial feed (v0.7.4): neither
+                // fresh-complete (no lastFetchOk, so no
+                // 12 h pin) nor a failure (restore the
+                // pre-attempt throttle, so no 30 min
+                // backoff blocks the next try for the
+                // complete feed).
+                lastFetchAttemptMs = previousAttemptMs
+            } else {
+                lastFetchOkMs = System.currentTimeMillis()
+            }
             saveThrottle(context)
-            fresh
+            outcome.servers
         }
 
-    private fun fetchLocked(context: Context): List<VpnGateServer> {
+    /** [salvagedPartial]: rows salvaged from a feed
+     *  cut off mid-body — usable, never fresh. */
+    private data class FetchOutcome(
+        val servers: List<VpnGateServer>,
+        val salvagedPartial: Boolean,
+    )
+
+    /** One attempt's body; [complete] false = cut off
+     *  mid-body (deadline / reset / size cap). */
+    private data class FeedBody(
+        val text: String,
+        val complete: Boolean,
+    )
+
+    private fun fetchLocked(context: Context): FetchOutcome {
         val deadline = System.currentTimeMillis() + FETCH_DEADLINE_MS
         // HTTPS phase ends early enough that the HTTP
         // fallback always gets its reserved slice.
@@ -247,7 +272,7 @@ object VpnGateFeed {
         }
         DiagLog.log("vpngate feed fetch", "dohIps=${ips.size}")
         val attempts =
-            mutableListOf<Triple<String, Boolean, (Long) -> String>>()
+            mutableListOf<Triple<String, Boolean, (Long) -> FeedBody>>()
         // Through an already-running tunnel FIRST (Aether/Tor/ByeDPI
         // SOCKS): field logs show direct https-ip read-timeouts and
         // plain https hitting Iran's filtered 10.10.34.35, while the
@@ -297,6 +322,12 @@ object VpnGateFeed {
             fetchPlain("http://vpngate.net$FEED_PATH", it)
         }
         val failedAttempts = mutableListOf<String>()
+        // Best partial salvage so far (v0.7.4): a feed
+        // cut off mid-body still carries complete rows.
+        // Keep trying for a COMPLETE feed (the HTTP
+        // reserve may still deliver one); the salvage
+        // is only the fallback when nothing completes.
+        var salvaged: List<VpnGateServer> = emptyList()
         for ((name, isHttp, attempt) in attempts) {
             // Per-attempt phase deadline (v0.7.3): HTTPS
             // attempts stop at httpsDeadline so the HTTP
@@ -312,15 +343,40 @@ object VpnGateFeed {
                 continue
             }
             try {
-                val text = attempt(phaseDeadline)
-                val servers = parse(text)
+                val body = attempt(phaseDeadline)
+                if (!body.complete) {
+                    // Drop the last line: it may be torn
+                    // mid-row (a truncated config can
+                    // still pass the length check and
+                    // decode to garbage). substringBefore
+                    // Last keeps a row that ended exactly
+                    // at a newline.
+                    val rows = parse(
+                        body.text.substringBeforeLast(
+                            '\n', missingDelimiterValue = "",
+                        ),
+                    )
+                    if (rows.size > salvaged.size) {
+                        salvaged = rows
+                    }
+                    DiagLog.log(
+                        "vpngate feed partial",
+                        "via=$name salvaged=${rows.size}",
+                    )
+                    continue
+                }
+                val servers = parse(body.text)
                 if (servers.isNotEmpty()) {
                     try {
                         // Atomic cache write: tmp + rename.
+                        // Complete feeds only — a partial
+                        // must never be cached as fresh
+                        // complete (v0.7.4), nor overwrite
+                        // an older complete cache.
                         val tmp = File(context.filesDir, "$CACHE_FILE.tmp")
-                        tmp.writeText(text)
+                        tmp.writeText(body.text)
                         if (!tmp.renameTo(File(context.filesDir, CACHE_FILE))) {
-                            File(context.filesDir, CACHE_FILE).writeText(text)
+                            File(context.filesDir, CACHE_FILE).writeText(body.text)
                             tmp.delete()
                         }
                     } catch (e: Exception) {
@@ -330,7 +386,7 @@ object VpnGateFeed {
                         "vpngate feed ok",
                         "via=$name servers=${servers.size}",
                     )
-                    return servers
+                    return FetchOutcome(servers, false)
                 }
                 DiagLog.log("vpngate feed empty", "via=$name")
             } catch (t: Throwable) {
@@ -344,6 +400,13 @@ object VpnGateFeed {
                 failedAttempts += name
             }
         }
+        if (salvaged.isNotEmpty()) {
+            DiagLog.log(
+                "vpngate feed salvaged",
+                "servers=${salvaged.size} attempts=$failedAttempts",
+            )
+            return FetchOutcome(salvaged, true)
+        }
         DiagLog.log(
             "vpngate feed failed",
             "attempts=$failedAttempts error=${lastError?.javaClass?.simpleName}",
@@ -352,32 +415,41 @@ object VpnGateFeed {
     }
 
     /**
-     * Read [conn]'s body inside [deadlineMs] (v0.7.3):
-     * connect+read split the remaining budget (never
-     * 2x), each phase capped at its old timeout, and
-     * the body read checks the deadline per chunk —
+     * Read [conn]'s body inside [deadlineMs]
+     * (v0.7.3, v0.7.4): connect gets its cap, the
+     * read gets what remains after connect, and the
+     * body read checks the deadline per chunk —
      * readTimeout alone is inactivity, so a trickling
-     * feed could hold the fetch thread past the bound.
+     * feed could hold the fetch thread past the
+     * bound. A body cut off mid-read (deadline,
+     * reset, size cap, short Content-Length) returns
+     * as [FeedBody] complete=false for row salvage
+     * instead of being thrown away whole.
      */
     private fun readFeed(
         conn: HttpURLConnection,
         deadlineMs: Long,
         readCapMs: Int,
-    ): String {
+    ): FeedBody {
         val remaining0 = (deadlineMs -
             System.currentTimeMillis()).coerceAtLeast(100)
-        val phaseTimeout = minOf(
-            6_000L, remaining0 / 2,
-        ).toInt().coerceAtLeast(100)
-        conn.connectTimeout = phaseTimeout
-        // Header wait bounded by what connect leaves:
-        // connect+headers never exceed the deadline.
+        conn.connectTimeout = minOf(
+            6_000L, remaining0,
+        ).toInt()
         conn.readTimeout = minOf(
-            readCapMs.toLong(),
-            (remaining0 - phaseTimeout).coerceAtLeast(100),
+            readCapMs.toLong(), remaining0,
         ).toInt()
         conn.setRequestProperty("User-Agent", "WallWeb-Android")
         try {
+            conn.connect()
+            val headerRemaining = deadlineMs -
+                System.currentTimeMillis()
+            if (headerRemaining < 100) {
+                throw IllegalStateException("feed deadline")
+            }
+            conn.readTimeout = minOf(
+                readCapMs.toLong(), headerRemaining,
+            ).toInt()
             if (conn.responseCode != 200) {
                 throw IllegalStateException(
                     "feed HTTP ${conn.responseCode}",
@@ -391,27 +463,50 @@ object VpnGateFeed {
             conn.readTimeout = minOf(
                 readCapMs.toLong(), readRemaining,
             ).toInt()
-            return conn.inputStream.use { input ->
-                val out = java.io.ByteArrayOutputStream()
-                val buffer = ByteArray(8192)
-                while (true) {
-                    if (System.currentTimeMillis() >= deadlineMs) {
-                        throw IllegalStateException("feed deadline")
+            val expectedBytes = conn.contentLengthLong
+            val out = java.io.ByteArrayOutputStream()
+            var complete = true
+            try {
+                conn.inputStream.use { input ->
+                    val buffer = ByteArray(8192)
+                    while (true) {
+                        if (System.currentTimeMillis() >=
+                            deadlineMs
+                        ) {
+                            complete = false
+                            break
+                        }
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        out.write(buffer, 0, read)
+                        if (out.size() > 4 * 1024 * 1024) {
+                            complete = false
+                            break
+                        }
                     }
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    out.write(buffer, 0, read)
-                    if (out.size() > 4 * 1024 * 1024) break
                 }
-                String(out.toByteArray(), Charsets.UTF_8)
+            } catch (t: Throwable) {
+                // Mid-body failure with rows already in
+                // hand is salvage, not a lost feed.
+                if (out.size() == 0) throw t
+                complete = false
             }
+            if (expectedBytes > 0 &&
+                out.size().toLong() < expectedBytes
+            ) {
+                complete = false
+            }
+            return FeedBody(
+                String(out.toByteArray(), Charsets.UTF_8),
+                complete,
+            )
         } finally {
             conn.disconnect()
         }
     }
 
     /** Fetch through a local SOCKS5 (running tunnel); hostname resolved by proxy. */
-    private fun fetchViaSocks(port: Int, deadlineMs: Long): String {
+    private fun fetchViaSocks(port: Int, deadlineMs: Long): FeedBody {
         val proxy = Proxy(
             Proxy.Type.SOCKS,
             InetSocketAddress.createUnresolved("127.0.0.1", port),
@@ -421,7 +516,7 @@ object VpnGateFeed {
         return readFeed(conn, deadlineMs, readCapMs = 15_000)
     }
 
-    private fun fetchPlain(url: String, deadlineMs: Long): String {
+    private fun fetchPlain(url: String, deadlineMs: Long): FeedBody {
         val conn = URL(url).openConnection() as HttpURLConnection
         return readFeed(conn, deadlineMs, readCapMs = 10_000)
     }
@@ -431,7 +526,7 @@ object VpnGateFeed {
         ip: String,
         https: Boolean,
         deadlineMs: Long,
-    ): String {
+    ): FeedBody {
         val scheme = if (https) "https" else "http"
         val conn = URL("$scheme://$ip$FEED_PATH")
             .openConnection() as HttpURLConnection

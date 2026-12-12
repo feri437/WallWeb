@@ -103,7 +103,18 @@ object ConfigChecker {
         val hostIps = try {
             hosts.map { host ->
                 host to resolvePool.submit(Callable {
-                    IpInfoLookup.resolveServerIp(context, host)
+                    // Phase-capped by the check deadline
+                    // (v0.7.4), not just future.get-capped:
+                    // pool threads no longer linger past
+                    // it in SOCKS/system phases.
+                    IpInfoLookup.resolveServerIp(
+                        context, host,
+                        deadlineMs = minOf(
+                            deadlineMs,
+                            System.currentTimeMillis() +
+                                20_000,
+                        ),
+                    )
                 })
             }.associate { (host, future) ->
                 host to try {

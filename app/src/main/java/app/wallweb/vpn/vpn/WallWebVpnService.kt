@@ -165,6 +165,14 @@ class WallWebVpnService : VpnService() {
     @Volatile private var sessionVpnGateCountry: String? = null
     @Volatile private var sessionVpnBookCountry: String? = null
     @Volatile private var sessionTorExitCountry: String? = null
+    // Warp mode + ByeDPI join the snapshot (v0.7.4):
+    // a mid-session toggle used to re-aim recovery
+    // reconnects (which reuse the snapshot) at the
+    // new mode / light-mode setting.
+    @Volatile private var sessionWarpMode:
+        app.wallweb.vpn.WarpMode =
+        app.wallweb.vpn.WarpMode.AUTO
+    @Volatile private var sessionByeDpiEnabled: Boolean = false
 
     private fun captureSessionSnapshot() {
         sessionLocationId = Prefs.selectedLocationId
@@ -173,6 +181,8 @@ class WallWebVpnService : VpnService() {
         sessionVpnGateCountry = Prefs.vpnGateCountry
         sessionVpnBookCountry = Prefs.vpnBookCountry
         sessionTorExitCountry = Prefs.torExitCountry
+        sessionWarpMode = Prefs.warpModeEnum
+        sessionByeDpiEnabled = Prefs.byeDpiEnabled
     }
 
     @Volatile private var connectGeneration = 0
@@ -574,7 +584,8 @@ class WallWebVpnService : VpnService() {
         VpnState.set(ConnectionState.CONNECTING)
         DiagLog.log(
             "connect tapped",
-            "location=$sessionLocationId mode=${Prefs.warpMode} byedpi=${Prefs.byeDpiEnabled}"
+            "location=$sessionLocationId mode=$sessionWarpMode " +
+                "byedpi=$sessionByeDpiEnabled"
         )
         val snapshot = NetworkIdentity.snapshot(this)
         if (snapshot.key == "none" || !snapshot.hasInternetCapability) {
@@ -592,10 +603,10 @@ class WallWebVpnService : VpnService() {
             return
         }
         val location = Locations.byId(sessionLocationId)
-        val mode = Prefs.warpModeEnum
+        val mode = sessionWarpMode
         val candidates = Candidates.forSelection(location.kind, mode)
         val fallbackCandidates = Candidates.fallbackFor(location.kind, mode)
-        if (!Prefs.byeDpiEnabled && !aether.binaryFile().exists() &&
+        if (!sessionByeDpiEnabled && !aether.binaryFile().exists() &&
             candidates.all { it.kind.isAether }
         ) {
             // No arm64 Aether binary on this device (armv7/x86) and the
@@ -636,7 +647,7 @@ class WallWebVpnService : VpnService() {
             // ByeDPI only on Auto location AND Auto mode (v0.6.3):
             // a manual WG/MASQUE mode choice must not be pre-empted
             // by light mode either.
-            val byeDpiApplies = Prefs.byeDpiEnabled &&
+            val byeDpiApplies = sessionByeDpiEnabled &&
                 location.kind == LocationKind.AUTO &&
                 mode == app.wallweb.vpn.WarpMode.AUTO
             if (byeDpiApplies) {
@@ -2930,6 +2941,9 @@ class WallWebVpnService : VpnService() {
     // base. Fields survive the job; teardown folds them.
     @Volatile private var sessionLastUp = -1L
     @Volatile private var sessionLastDown = -1L
+    /** Serializes stats-job counter mutation against
+     *  teardown's fold/reset (v0.7.4). */
+    private val trafficLock = Any()
 
     /** Current core counters, same source pick as stats. */
     private fun currentTrafficCounters(): Pair<Long, Long>? = try {
@@ -2964,27 +2978,32 @@ class WallWebVpnService : VpnService() {
      * second teardown cannot double-count.
      */
     private fun foldSessionTraffic() {
-        if (sessionLastUp < 0 && sessionLastDown < 0) return
-        val (up, down) = currentTrafficCounters()
-            ?: (sessionLastUp.coerceAtLeast(0) to
-                sessionLastDown.coerceAtLeast(0))
-        // A counter below the last sample already reset
-        // (in-place recovery the stats job had not seen):
-        // the sample is the old core's total and the live
-        // value is the new core's — teardown stops that
-        // core too, so fold both.
-        sessionBaseUp += if (up < sessionLastUp) {
-            sessionLastUp + up
-        } else {
-            up
+        synchronized(trafficLock) {
+            if (sessionLastUp < 0 && sessionLastDown < 0) {
+                return
+            }
+            val (up, down) = currentTrafficCounters()
+                ?: (sessionLastUp.coerceAtLeast(0) to
+                    sessionLastDown.coerceAtLeast(0))
+            // A counter below the last sample already
+            // reset (in-place recovery the stats job
+            // had not seen): the sample is the old
+            // core's total and the live value is the
+            // new core's — teardown stops that core
+            // too, so fold both.
+            sessionBaseUp += if (up < sessionLastUp) {
+                sessionLastUp + up
+            } else {
+                up
+            }
+            sessionBaseDown += if (down < sessionLastDown) {
+                sessionLastDown + down
+            } else {
+                down
+            }
+            sessionLastUp = -1L
+            sessionLastDown = -1L
         }
-        sessionBaseDown += if (down < sessionLastDown) {
-            sessionLastDown + down
-        } else {
-            down
-        }
-        sessionLastUp = -1L
-        sessionLastDown = -1L
     }
     @Volatile private var lastNotifText: String? = null
 
@@ -3020,49 +3039,88 @@ class WallWebVpnService : VpnService() {
                     // speed/total froze at zero.
                     val (up, down) =
                         currentTrafficCounters() ?: continue
-                    // A teardown/reconnect may have folded
-                    // and superseded this job mid-sample:
-                    // never publish over the new session.
-                    if (generation != connectGeneration) break
-                    val now = System.currentTimeMillis()
-                    val elapsedSec = ((now - lastAt) / 1000.0).coerceAtLeast(0.1)
-                    if (sessionLastUp < 0) {
-                        sessionLastUp = up
-                        sessionLastDown = down
-                    }
-                    // Counter reset (route switch / in-place
-                    // recovery): fold old totals into the
-                    // session base instead of dropping to 0.
-                    if (up < sessionLastUp) {
-                        sessionBaseUp += sessionLastUp
-                    }
-                    if (down < sessionLastDown) {
-                        sessionBaseDown += sessionLastDown
-                    }
-                    val rawUp = ((up - sessionLastUp)
-                        .coerceAtLeast(0) / elapsedSec)
-                    val rawDown = ((down - sessionLastDown)
-                        .coerceAtLeast(0) / elapsedSec)
-                    // EMA smoothing: no 1 s jitter/flicker in UI/notif.
-                    emaUp = if (emaUp == 0.0) rawUp else emaUp * 0.65 + rawUp * 0.35
-                    emaDown = if (emaDown == 0.0) rawDown else emaDown * 0.65 + rawDown * 0.35
-                    val totalUp = sessionBaseUp + up
-                    val totalDown = sessionBaseDown + down
-                    VpnState.updateInfo {
-                        it.copy(
-                            bytesUp = totalUp,
-                            bytesDown = totalDown,
-                            upBps = emaUp.toLong(),
-                            downBps = emaDown.toLong(),
-                        )
-                    }
-                    sessionLastUp = up
-                    sessionLastDown = down
-                    lastAt = now
+                    // Generation recheck INSIDE the
+                    // traffic lock, before any fold /
+                    // sessionLast write (v0.7.4): a
+                    // teardown that folded and reset
+                    // mid-sample used to be overwritten
+                    // by this job's stale sessionLast,
+                    // double-counting the old core in
+                    // the next session. Teardown folds
+                    // under the same lock, so either
+                    // this write lands first (and the
+                    // fold includes it) or the recheck
+                    // sees the new generation and
+                    // nothing is written.
+                    val totals = synchronized(trafficLock) {
+                        if (generation != connectGeneration) {
+                            null
+                        } else {
+                            val now =
+                                System.currentTimeMillis()
+                            val elapsedSec =
+                                ((now - lastAt) / 1000.0)
+                                    .coerceAtLeast(0.1)
+                            if (sessionLastUp < 0) {
+                                sessionLastUp = up
+                                sessionLastDown = down
+                            }
+                            // Counter reset (route switch
+                            // / in-place recovery): fold
+                            // old totals into the session
+                            // base instead of dropping to 0.
+                            if (up < sessionLastUp) {
+                                sessionBaseUp += sessionLastUp
+                            }
+                            if (down < sessionLastDown) {
+                                sessionBaseDown +=
+                                    sessionLastDown
+                            }
+                            val rawUp =
+                                ((up - sessionLastUp)
+                                    .coerceAtLeast(0) /
+                                    elapsedSec)
+                            val rawDown =
+                                ((down - sessionLastDown)
+                                    .coerceAtLeast(0) /
+                                    elapsedSec)
+                            // EMA smoothing: no 1 s
+                            // jitter/flicker in UI/notif.
+                            emaUp = if (emaUp == 0.0) {
+                                rawUp
+                            } else {
+                                emaUp * 0.65 + rawUp * 0.35
+                            }
+                            emaDown = if (emaDown == 0.0) {
+                                rawDown
+                            } else {
+                                emaDown * 0.65 + rawDown * 0.35
+                            }
+                            val totalUp = sessionBaseUp + up
+                            val totalDown =
+                                sessionBaseDown + down
+                            VpnState.updateInfo {
+                                it.copy(
+                                    bytesUp = totalUp,
+                                    bytesDown = totalDown,
+                                    upBps = emaUp.toLong(),
+                                    downBps = emaDown.toLong(),
+                                )
+                            }
+                            sessionLastUp = up
+                            sessionLastDown = down
+                            lastAt = now
+                            totalUp to totalDown
+                        }
+                    } ?: break
+                    val (totalUp, totalDown) = totals
                     // v2rayNG-style persistent notification with live
                     // speed (Farham's request). Loop cadence is 1 s
                     // (3 s battery-constrained) — no extra wakeups.
-                    if (VpnState.state.value == ConnectionState.CONNECTED) {
+                    if (generation == connectGeneration &&
+                        VpnState.state.value ==
+                        ConnectionState.CONNECTED
+                    ) {
                         updateSpeedNotification(
                             upBps = VpnState.info.value.upBps,
                             downBps = VpnState.info.value.downBps,
@@ -3165,10 +3223,12 @@ class WallWebVpnService : VpnService() {
         if (stopService) activeConfig = null
         activeByeDpi = false
         if (stopService) {
-            sessionBaseUp = 0L
-            sessionBaseDown = 0L
-            sessionLastUp = -1L
-            sessionLastDown = -1L
+            synchronized(trafficLock) {
+                sessionBaseUp = 0L
+                sessionBaseDown = 0L
+                sessionLastUp = -1L
+                sessionLastDown = -1L
+            }
             lastNotifText = null
         }
         VpnState.set(ConnectionState.DISCONNECTED)
@@ -3277,9 +3337,22 @@ class WallWebVpnService : VpnService() {
             }
             hopUp = true
         }
+        // Deadline-threaded resolve (v0.7.4): capped
+        // at 12 s and always leaving 8 s of the
+        // caller's budget for the Xray proof below —
+        // an unbounded resolve could eat the whole
+        // method budget before Xray even started. A
+        // null here is not fatal: Xray then resolves
+        // the hostname through the outbound itself.
         val serverIp = item?.serverIp
             ?: app.wallweb.vpn.configs.IpInfoLookup
-                .resolveServerIp(this, config.server)
+                .resolveServerIp(
+                    this, config.server,
+                    deadlineMs = minOf(
+                        deadlineMs - 8_000,
+                        System.currentTimeMillis() + 12_000,
+                    ),
+                )
         DiagLog.log(
             "config stage resolved",
             "name=${config.name} protocol=${config.protocol} " +

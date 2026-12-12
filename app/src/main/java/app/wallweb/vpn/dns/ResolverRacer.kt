@@ -11,6 +11,8 @@ import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLParameters
@@ -57,7 +59,8 @@ object ResolverRacer {
     // failures 60 s; concurrent lookups of one host share one race.
     private data class CacheEntry(val ips: List<String>, val expiresAtMs: Long)
     private val cache = ConcurrentHashMap<String, CacheEntry>()
-    private val inFlight = ConcurrentHashMap<String, Any>()
+    private val inFlight =
+        ConcurrentHashMap<String, ReentrantLock>()
 
     /**
      * Shared bounded pool: checkAll resolves up to 16 hosts at once,
@@ -97,14 +100,22 @@ object ResolverRacer {
         val dohTasks = mutableListOf<Pair<String, Callable<Result?>>>()
         for (endpoint in dohEndpoints) {
             dohTasks.add(
-                "doh-nosni:${endpoint.host}" to
-                    Callable { dohQuery(endpoint, query, sendSni = false) },
+                "doh-nosni:${endpoint.host}" to Callable {
+                    dohQuery(
+                        endpoint, query, sendSni = false,
+                        deadlineMs = deadline,
+                    )
+                },
             )
         }
         for (endpoint in dohEndpoints) {
             dohTasks.add(
-                "doh:${endpoint.host}" to
-                    Callable { dohQuery(endpoint, query, sendSni = true) },
+                "doh:${endpoint.host}" to Callable {
+                    dohQuery(
+                        endpoint, query, sendSni = true,
+                        deadlineMs = deadline,
+                    )
+                },
             )
         }
         val dohWinner = raceTasks(dohTasks, deadline)
@@ -114,7 +125,9 @@ object ResolverRacer {
         // (and plain-DNS exposure) into every lookup.
         if (System.currentTimeMillis() >= deadline) return null
         val plainTasks = plainServers.map { server ->
-            "plain:$server" to Callable { plainQuery(server, query) }
+            "plain:$server" to Callable {
+                plainQuery(server, query, deadline)
+            }
         }
         val winner = raceTasks(plainTasks, deadline)
         if (winner == null) {
@@ -177,61 +190,123 @@ object ResolverRacer {
      */
     fun resolveA(hostname: String, timeoutMs: Long = 9_000): List<String> {
         val key = hostname.lowercase()
-        cache[key]?.takeIf { it.expiresAtMs > System.currentTimeMillis() }
-            ?.let { return it.ips }
-        val lock = inFlight.computeIfAbsent(key) { Any() }
-        synchronized(lock) {
+        // ONE total deadline for both phases (v0.7.4):
+        // DoH-JSON used to run up to its own cap and
+        // then the wire race got a FRESH full timeoutMs,
+        // so a 9 s budget could block ~15 s and blow
+        // every caller's batch/connect deadline. The
+        // JSON phase gets a fraction of the budget; the
+        // wire race gets whatever actually remains
+        // (all of it when JSON fails fast).
+        val deadline = System.currentTimeMillis() +
+            timeoutMs.coerceAtLeast(0)
+        while (true) {
+            cache[key]?.takeIf {
+                it.expiresAtMs > System.currentTimeMillis()
+            }?.let { return it.ips }
+            val waitMs = deadline - System.currentTimeMillis()
+            if (waitMs <= 0) return emptyList()
+            val lock = inFlight.computeIfAbsent(key) {
+                ReentrantLock()
+            }
+            // Deadline-aware single-flight wait (v0.7.4):
+            // a waiter with 1 s left used to park behind
+            // the leader's whole race. Timing out here
+            // returns empty and writes NO cache entry.
+            val acquired = try {
+                lock.tryLock(waitMs, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return emptyList()
+            }
+            if (!acquired) return emptyList()
             try {
+                // Leader finished and removed its lock
+                // before unlocking: loop to re-read the
+                // cache (or become the leader with what
+                // budget remains when it cached nothing).
+                if (inFlight[key] !== lock) continue
                 cache[key]?.takeIf {
                     it.expiresAtMs > System.currentTimeMillis()
                 }?.let { return it.ips }
-                // v0.6.1: DoH JSON by IP literal first. 1.1.1.1 /
-                // 8.8.8.8 serve valid certs for their IPs,
-                // so no SNI/hostname is exposed and no wire-format
-                // parsing is involved; field log shows Cloudflare
-                // DoH answering from Iran while most wire endpoints
+                val budget = deadline -
+                    System.currentTimeMillis()
+                if (budget < 300) return emptyList()
+                // v0.6.1: DoH JSON by IP literal first.
+                // 1.1.1.1 / 8.8.8.8 serve valid certs for
+                // their IPs, so no SNI/hostname is exposed
+                // and no wire-format parsing is involved;
+                // field log shows Cloudflare DoH answering
+                // from Iran while most wire endpoints
                 // fail. Wire race remains the fallback.
-                val jsonIps = dohJsonResolve(hostname, timeoutMs)
+                val jsonDeadline = System.currentTimeMillis() +
+                    minOf(6_000L, budget * 3 / 5)
+                val jsonIps = dohJsonResolve(
+                    hostname, jsonDeadline,
+                )
                 val ips = if (jsonIps.isNotEmpty()) {
                     jsonIps
                 } else {
-                    val result = resolve(hostname, timeoutMs)
-                    if (result == null) {
+                    val wireBudget = deadline -
+                        System.currentTimeMillis()
+                    if (wireBudget < 300) {
                         emptyList()
                     } else {
-                        parseARecords(result.response)
-                            .filter { isPublicIpv4(it) }
+                        val result = resolve(
+                            hostname, wireBudget,
+                        )
+                        if (result == null) {
+                            emptyList()
+                        } else {
+                            parseARecords(result.response)
+                                .filter { isPublicIpv4(it) }
+                        }
                     }
                 }
-                cache[key] = CacheEntry(
-                    ips,
-                    System.currentTimeMillis() +
-                        if (ips.isEmpty()) 60_000 else 600_000,
-                )
+                // Negative-cache only a full-budget
+                // failure (v0.7.4): a deadline-starved
+                // call (batch tail, single-flight wait
+                // ate the budget) failing in a few
+                // hundred ms must not poison the host
+                // for 60 s against the next caller with
+                // a real budget. Positive always caches.
+                if (ips.isNotEmpty() || budget >= 4_000) {
+                    cache[key] = CacheEntry(
+                        ips,
+                        System.currentTimeMillis() +
+                            if (ips.isEmpty()) {
+                                60_000
+                            } else {
+                                600_000
+                            },
+                    )
+                }
                 return ips
             } finally {
                 inFlight.remove(key, lock)
+                lock.unlock()
             }
         }
     }
 
     /**
-     * DoH JSON (application/dns-json) against IP-literal endpoints
-     * in parallel; first public A answer wins. Empty = all failed
-     * or NXDOMAIN. Blocking — IO.
+     * DoH JSON (application/dns-json) against IP-literal
+     * endpoints in parallel; first public A answer wins.
+     * Empty = all failed or NXDOMAIN. [deadlineMs] is
+     * the JSON phase's slice of resolveA's one total
+     * deadline (v0.7.4). Blocking — IO.
      */
     private fun dohJsonResolve(
         hostname: String,
-        timeoutMs: Long = 9_000,
+        deadlineMs: Long,
     ): List<String> {
-        // Caller deadline bound (v0.7.3): timeoutMs used
-        // to bound only the wire race below, while this
-        // DoH phase always ran its full 6 s — a batch
-        // fetch deadline could be blown here alone.
-        if (timeoutMs < 300) return emptyList()
-        // Cloudflare pair serves dns-json on /dns-query; Google
-        // 8.8.8.8 serves it on /resolve only. 9.9.9.9 has no JSON
-        // API at all (audit) — dropped instead of always failing.
+        if (deadlineMs - System.currentTimeMillis() < 300) {
+            return emptyList()
+        }
+        // Cloudflare pair serves dns-json on /dns-query;
+        // Google 8.8.8.8 serves it on /resolve only.
+        // 9.9.9.9 has no JSON API at all (audit) —
+        // dropped instead of always failing.
         val endpoints = listOf(
             "1.1.1.1" to "/dns-query",
             "1.0.0.1" to "/dns-query",
@@ -242,35 +317,73 @@ object ResolverRacer {
                 try {
                     val url = URL(
                         "https://$ip$path?name=" +
-                            java.net.URLEncoder.encode(hostname, "UTF-8") +
-                            "&type=A",
+                            java.net.URLEncoder.encode(
+                                hostname, "UTF-8",
+                            ) + "&type=A",
                     )
-                    val conn = url.openConnection() as HttpsURLConnection
-                    val phaseTimeout = minOf(
-                        5_000L,
-                        (timeoutMs * 2 / 3).coerceAtLeast(100),
+                    val conn = url.openConnection()
+                        as HttpsURLConnection
+                    // Connect gets its cap, the read gets
+                    // what remains after connect (v0.7.4)
+                    // — not a halved phase each, which
+                    // failed slow-but-in-budget connects
+                    // and fast-connect slow headers alike.
+                    val remaining0 = deadlineMs -
+                        System.currentTimeMillis()
+                    if (remaining0 < 100) {
+                        return@Callable emptyList<String>()
+                    }
+                    conn.connectTimeout = minOf(
+                        5_000L, remaining0,
                     ).toInt()
-                    conn.connectTimeout = phaseTimeout
-                    conn.readTimeout = phaseTimeout
+                    conn.readTimeout = remaining0.toInt()
                     conn.setRequestProperty(
                         "Accept", "application/dns-json",
                     )
-                    conn.setRequestProperty("User-Agent", "WallWeb-Android")
+                    conn.setRequestProperty(
+                        "User-Agent", "WallWeb-Android",
+                    )
+                    conn.connect()
+                    val readRemaining = deadlineMs -
+                        System.currentTimeMillis()
+                    if (readRemaining < 100) {
+                        return@Callable emptyList<String>()
+                    }
+                    conn.readTimeout = readRemaining.toInt()
                     if (conn.responseCode != 200) {
                         emptyList()
                     } else {
-                        val text = conn.inputStream.bufferedReader()
-                            .use { it.readText() }
+                        val out = ByteArrayOutputStream()
+                        conn.inputStream.use { input ->
+                            val buffer = ByteArray(4096)
+                            while (true) {
+                                if (System.currentTimeMillis() >=
+                                    deadlineMs
+                                ) {
+                                    break
+                                }
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                out.write(buffer, 0, read)
+                                if (out.size() > 65_536) break
+                            }
+                        }
+                        val text = String(
+                            out.toByteArray(), Charsets.UTF_8,
+                        )
                         val answers = org.json.JSONObject(text)
                             .optJSONArray("Answer")
                         val ips = mutableListOf<String>()
                         if (answers != null) {
                             for (i in 0 until answers.length()) {
-                                val item = answers.optJSONObject(i)
-                                    ?: continue
+                                val item = answers
+                                    .optJSONObject(i) ?: continue
                                 if (item.optInt("type") == 1) {
-                                    val data = item.optString("data")
-                                    if (isPublicIpv4(data)) ips += data
+                                    val data =
+                                        item.optString("data")
+                                    if (isPublicIpv4(data)) {
+                                        ips += data
+                                    }
                                 }
                             }
                         }
@@ -282,13 +395,12 @@ object ResolverRacer {
             })
         }
         try {
-            // First COMPLETION with a public answer wins — waiting
-            // in endpoint order let a slow/dead 1.1.1.1 block a fast
-            // 8.8.8.8 answer for its full timeout.
-            val deadline = System.currentTimeMillis() +
-                minOf(6_000L, timeoutMs)
+            // First COMPLETION with a public answer wins
+            // — waiting in endpoint order let a slow/dead
+            // 1.1.1.1 block a fast 8.8.8.8 answer for its
+            // full timeout.
             val seen = mutableSetOf<Int>()
-            while (System.currentTimeMillis() < deadline) {
+            while (System.currentTimeMillis() < deadlineMs) {
                 var allDone = true
                 for ((index, future) in futures.withIndex()) {
                     if (!future.isDone) {
@@ -322,20 +434,34 @@ object ResolverRacer {
         socksPort: Int,
         timeoutMs: Int = 4_000,
     ): List<String> {
+        // timeoutMs is the TOTAL budget (v0.7.4), not a
+        // per-read allowance: greeting + CONNECT + query
+        // + response each used to get a fresh full
+        // soTimeout, so one dead port could hold a
+        // resolveServerIp phase for many multiples.
+        val deadlineMs = System.currentTimeMillis() +
+            timeoutMs.coerceAtLeast(0)
         return try {
             java.net.Socket().use { socket ->
+                val connectMs = deadlineMs -
+                    System.currentTimeMillis()
+                if (connectMs < 100) return emptyList()
                 socket.connect(
-                    java.net.InetSocketAddress("127.0.0.1", socksPort),
-                    timeoutMs,
+                    java.net.InetSocketAddress(
+                        "127.0.0.1", socksPort,
+                    ),
+                    connectMs.toInt(),
                 )
-                socket.soTimeout = timeoutMs
+                socket.soTimeout = (deadlineMs -
+                    System.currentTimeMillis())
+                    .coerceAtLeast(100).toInt()
                 val out = socket.getOutputStream()
                 val input = socket.getInputStream()
                 // SOCKS5 greeting: no-auth.
                 out.write(byteArrayOf(5, 1, 0))
                 out.flush()
                 val greeting = ByteArray(2)
-                if (!readFully(input, greeting) ||
+                if (!readFully(socket, input, deadlineMs, greeting) ||
                     greeting[0].toInt() != 5 ||
                     greeting[1].toInt() != 0
                 ) {
@@ -349,7 +475,7 @@ object ResolverRacer {
                 )
                 out.flush()
                 val head = ByteArray(4)
-                if (!readFully(input, head) ||
+                if (!readFully(socket, input, deadlineMs, head) ||
                     head[1].toInt() != 0
                 ) {
                     return emptyList()
@@ -357,6 +483,13 @@ object ResolverRacer {
                 val addrLen = when (head[3].toInt()) {
                     1 -> 4
                     3 -> {
+                        val lenRemaining = deadlineMs -
+                            System.currentTimeMillis()
+                        if (lenRemaining < 50) {
+                            return emptyList()
+                        }
+                        socket.soTimeout =
+                            lenRemaining.toInt()
                         val lenByte = input.read()
                         if (lenByte < 0) return emptyList()
                         lenByte
@@ -364,7 +497,7 @@ object ResolverRacer {
                     4 -> 16
                     else -> return emptyList()
                 }
-                if (!readFully(input, ByteArray(addrLen + 2))) {
+                if (!readFully(socket, input, deadlineMs, ByteArray(addrLen + 2))) {
                     return emptyList()
                 }
                 val query = buildQuery(hostname)
@@ -377,12 +510,12 @@ object ResolverRacer {
                 out.write(query)
                 out.flush()
                 val lenBytes = ByteArray(2)
-                if (!readFully(input, lenBytes)) return emptyList()
+                if (!readFully(socket, input, deadlineMs, lenBytes)) return emptyList()
                 val respLen = ((lenBytes[0].toInt() and 0xFF) shl 8) or
                     (lenBytes[1].toInt() and 0xFF)
                 if (respLen <= 0 || respLen > 8192) return emptyList()
                 val response = ByteArray(respLen)
-                if (!readFully(input, response)) return emptyList()
+                if (!readFully(socket, input, deadlineMs, response)) return emptyList()
                 parseARecords(response).filter { isPublicIpv4(it) }
             }
         } catch (_: Throwable) {
@@ -391,12 +524,20 @@ object ResolverRacer {
     }
 
     private fun readFully(
+        socket: java.net.Socket,
         input: java.io.InputStream,
+        deadlineMs: Long,
         buffer: ByteArray,
     ): Boolean {
         var offset = 0
         while (offset < buffer.size) {
-            val read = input.read(buffer, offset, buffer.size - offset)
+            val remaining = deadlineMs -
+                System.currentTimeMillis()
+            if (remaining < 50) return false
+            socket.soTimeout = remaining.toInt()
+            val read = input.read(
+                buffer, offset, buffer.size - offset,
+            )
             if (read < 0) return false
             offset += read
         }
@@ -469,15 +610,28 @@ object ResolverRacer {
         }
     }
 
-    private fun dohQuery(endpoint: DohEndpoint, query: ByteArray, sendSni: Boolean): Result? {
+    private fun dohQuery(
+        endpoint: DohEndpoint,
+        query: ByteArray,
+        sendSni: Boolean,
+        deadlineMs: Long,
+    ): Result? {
         val started = System.currentTimeMillis()
         return try {
             // Connect by IP; Host header carries the name. Dropping SNI
             // avoids DPI filtering on the resolver hostname.
+            val remaining0 = deadlineMs -
+                System.currentTimeMillis()
+            if (remaining0 < 100) return null
             val url = URL("https://${endpoint.ip}${endpoint.path}")
             val conn = url.openConnection() as HttpsURLConnection
-            conn.connectTimeout = 6_000
-            conn.readTimeout = 6_000
+            // Connect cap + read gets the remainder
+            // (v0.7.4): fixed 6 s + 6 s phases outlived
+            // the race deadline on pool threads.
+            conn.connectTimeout = minOf(
+                6_000L, remaining0,
+            ).toInt()
+            conn.readTimeout = remaining0.toInt()
             conn.requestMethod = "POST"
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/dns-message")
@@ -513,6 +667,10 @@ object ResolverRacer {
                     .verify(endpoint.host, session)
             }
             conn.outputStream.use { it.write(query) }
+            val readRemaining = deadlineMs -
+                System.currentTimeMillis()
+            if (readRemaining < 100) return null
+            conn.readTimeout = readRemaining.toInt()
             if (conn.responseCode != 200) return null
             val response = conn.inputStream.use { it.readBytes() }
             if (!isValidResponse(query, response)) return null
@@ -527,13 +685,19 @@ object ResolverRacer {
         }
     }
 
-    private fun plainQuery(serverIp: String, query: ByteArray): Result? {
+    private fun plainQuery(
+        serverIp: String,
+        query: ByteArray,
+        raceDeadlineMs: Long,
+    ): Result? {
         val started = System.currentTimeMillis()
         return try {
             DatagramSocket().use { socket ->
                 val address = InetAddress.getByName(serverIp)
                 socket.send(DatagramPacket(query, query.size, address, 53))
-                val deadline = started + 3_000
+                val deadline = minOf(
+                    started + 3_000, raceDeadlineMs,
+                )
                 val buffer = ByteArray(2048)
                 // Validate source IP/port, txid, QR bit and the
                 // echoed question; spoofed/hijacked/stale datagrams

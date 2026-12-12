@@ -294,8 +294,16 @@ object IpInfoLookup {
         if (addr.contains('.')) {
             val cut = addr.lastIndexOf(':')
             if (cut < 0) return null
+            // Digits only (v0.7.4): toIntOrNull accepts
+            // a sign, so ::ffff:+1.2.3.4 parsed as a
+            // valid embedded IPv4.
             val octets = addr.substring(cut + 1).split(".")
-                .map { it.toIntOrNull() ?: return null }
+                .map { part ->
+                    part.takeIf {
+                        it.length in 1..3 &&
+                            it.all { c -> c.isDigit() }
+                    }?.toIntOrNull() ?: return null
+                }
             if (octets.size != 4 ||
                 octets.any { it !in 0..255 }
             ) {
@@ -330,7 +338,22 @@ object IpInfoLookup {
             tail) to embeddedV4
     }
 
-    fun resolveServerIp(context: Context?, server: String): String? {
+    /**
+     * [deadlineMs] bounds every phase (v0.7.4): the
+     * racer, each tunnel-SOCKS port and the system
+     * fallback used to run back-to-back at full
+     * nominal timeouts (6 s + 4x4 s + unbounded
+     * system) inside callers that had already given
+     * this lookup a deadline — tryConfigOnce and
+     * VpnBook pinRemote among them. Default keeps a
+     * 20 s total cap for deadline-less callers.
+     */
+    fun resolveServerIp(
+        context: Context?,
+        server: String,
+        deadlineMs: Long =
+            System.currentTimeMillis() + 20_000,
+    ): String? {
         val host = server.trim().trim('[', ']')
         if (host.matches(Regex("""\d{1,3}(\.\d{1,3}){3}"""))) {
             // IP literal: country needs zero DNS, but a
@@ -342,26 +365,53 @@ object IpInfoLookup {
             return if (isPrivateIpLiteral(host)) null else host
         }
         context?.let { hostCacheRead(it, host) }?.let { return it.second }
+        fun remaining(): Long =
+            deadlineMs - System.currentTimeMillis()
+        val startBudget = remaining()
         var resolved: String? = null
-        try {
-            resolved = ResolverRacer.resolveA(host, timeoutMs = 6_000)
-                .firstOrNull()
-        } catch (_: Throwable) {
+        if (startBudget >= 300) {
+            try {
+                // Racer gets 3/5 of the budget (capped at
+                // its old 6 s) so the SOCKS/system phases
+                // below still get a real slice instead of
+                // whatever a full-length race leaves.
+                resolved = ResolverRacer.resolveA(
+                    host,
+                    timeoutMs = minOf(
+                        6_000L, startBudget * 3 / 5,
+                    ).coerceAtLeast(300),
+                ).firstOrNull()
+            } catch (_: Throwable) {
+            }
         }
         if (resolved == null) {
-            // Tunnel SOCKS DNS (only ports that answer quickly).
-            for (port in listOf(
+            // Tunnel SOCKS DNS (only ports that answer
+            // quickly), each port capped by its fair
+            // share of what remains.
+            val ports = listOf(
                 app.wallweb.vpn.Config.AETHER_SOCKS_PORT,
                 app.wallweb.vpn.Config.TOR_SOCKS_PORT,
                 app.wallweb.vpn.Config.BYEDPI_SOCKS_PORT,
                 app.wallweb.vpn.Config.XRAY_SOCKS_PORT,
-            )) {
-                resolved = ResolverRacer.resolveViaSocks(host, port)
-                    .firstOrNull()
+            )
+            for ((index, port) in ports.withIndex()) {
+                val left = remaining()
+                if (left < 300) break
+                val share = left / (ports.size - index + 1)
+                resolved = ResolverRacer.resolveViaSocks(
+                    host, port,
+                    timeoutMs = minOf(2_500L, share)
+                        .coerceAtLeast(200).toInt(),
+                ).firstOrNull()
                 if (resolved != null) break
             }
         }
-        if (resolved == null) {
+        if (resolved == null && remaining() >= 1_000) {
+            // System resolver last, and never started
+            // with <1 s left (v0.7.4): it has no timeout
+            // knob, so a starved start only guarantees
+            // blowing the caller's deadline for an
+            // answer that arrives too late to use.
             resolved = try {
                 InetAddress.getByName(host).hostAddress
                     ?.takeIf { ResolverRacer.isPublicIpv4(it) }
@@ -369,7 +419,13 @@ object IpInfoLookup {
                 null
             }
         }
-        context?.let { hostCacheWrite(it, host, resolved) }
+        // Negative host-cache only on a full-budget
+        // failure, same rule as the racer (v0.7.4): a
+        // deadline-starved miss must not pin the host
+        // as dead for 10 min.
+        if (resolved != null || startBudget >= 4_000) {
+            context?.let { hostCacheWrite(it, host, resolved) }
+        }
         return resolved
     }
 
@@ -1141,16 +1197,20 @@ object IpInfoLookup {
                     parsed.file.ifEmpty { "/" },
                 )
                 val conn = targetUrl.openConnection() as HttpURLConnection
-                // Connect+read split the remaining budget
-                // (never 2x the deadline), each phase also
-                // capped at the old TIMEOUT_MS.
-                val phaseTimeout = minOf(
-                    TIMEOUT_MS.toLong(),
-                    (deadlineMs - System.currentTimeMillis())
-                        .coerceAtLeast(100) / 2,
-                ).toInt().coerceAtLeast(100)
-                conn.connectTimeout = phaseTimeout
-                conn.readTimeout = phaseTimeout
+                // Connect gets its cap, the read gets
+                // what remains after connect (v0.7.4) —
+                // halving the budget per phase failed
+                // slow-but-in-budget connects and
+                // fast-connect slow headers alike.
+                val remaining1 = deadlineMs -
+                    System.currentTimeMillis()
+                if (remaining1 < 100) return null
+                conn.connectTimeout = minOf(
+                    TIMEOUT_MS.toLong(), remaining1,
+                ).toInt()
+                conn.readTimeout = minOf(
+                    TIMEOUT_MS.toLong(), remaining1,
+                ).toInt()
                 conn.setRequestProperty("User-Agent", "WallWeb-Android")
                 conn.setRequestProperty("Host", host)
                 if (conn is javax.net.ssl.HttpsURLConnection &&
@@ -1210,7 +1270,15 @@ object IpInfoLookup {
                     conn.outputStream.use {
                         it.write(postBody.toByteArray())
                     }
+                } else {
+                    conn.connect()
                 }
+                val headerRemaining = deadlineMs -
+                    System.currentTimeMillis()
+                if (headerRemaining < 100) return null
+                conn.readTimeout = minOf(
+                    TIMEOUT_MS.toLong(), headerRemaining,
+                ).toInt()
                 if (conn.responseCode != 200) continue
                 val readRemaining =
                     deadlineMs - System.currentTimeMillis()
@@ -1278,19 +1346,23 @@ object IpInfoLookup {
             }
             val result = try {
                 Socket().use { socket ->
-                    // Connect+read split the remaining
-                    // budget (v0.7.3), old cap preserved.
-                    val phaseTimeout = minOf(
-                        TIMEOUT_MS.toLong(),
-                        (deadlineMs -
-                            System.currentTimeMillis())
-                            .coerceAtLeast(100) / 2,
-                    ).toInt().coerceAtLeast(100)
+                    // Connect cap + read gets the
+                    // remainder (v0.7.4), old cap kept.
+                    val remaining1 = deadlineMs -
+                        System.currentTimeMillis()
+                    if (remaining1 < 100) return@use null
                     socket.connect(
                         InetSocketAddress(target, port),
-                        phaseTimeout,
+                        minOf(
+                            TIMEOUT_MS.toLong(), remaining1,
+                        ).toInt(),
                     )
-                    socket.soTimeout = phaseTimeout
+                    val readRemaining = deadlineMs -
+                        System.currentTimeMillis()
+                    if (readRemaining < 100) return@use null
+                    socket.soTimeout = minOf(
+                        TIMEOUT_MS.toLong(), readRemaining,
+                    ).toInt()
                     val bodyBytes = postBody?.toByteArray(Charsets.UTF_8)
                     val request = buildString {
                         append(

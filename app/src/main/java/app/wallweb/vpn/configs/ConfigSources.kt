@@ -662,17 +662,27 @@ object ConfigSources {
         conn: HttpURLConnection,
         deadlineMs: Long,
     ): String? {
-        // Connect+read split the remaining budget (v0.6.6):
-        // each phase capped, total never 2x the deadline.
+        // Connect gets its cap, the read gets what
+        // remains after connect (v0.7.4) — not half
+        // the budget each, which failed slow-but-in-
+        // budget connects and slow headers alike.
         val remaining = deadlineMs - System.currentTimeMillis()
         if (remaining < 300) return null
-        val phaseTimeout = minOf(
-            FETCH_TIMEOUT_MS.toLong(), remaining / 2,
-        ).toInt().coerceAtLeast(100)
-        conn.connectTimeout = phaseTimeout
-        conn.readTimeout = phaseTimeout
+        conn.connectTimeout = minOf(
+            FETCH_TIMEOUT_MS.toLong(), remaining,
+        ).toInt()
+        conn.readTimeout = minOf(
+            FETCH_TIMEOUT_MS.toLong(), remaining,
+        ).toInt()
         conn.setRequestProperty("User-Agent", "WallWeb-Android")
         conn.instanceFollowRedirects = true
+        conn.connect()
+        val headerRemaining =
+            deadlineMs - System.currentTimeMillis()
+        if (headerRemaining < 100) return null
+        conn.readTimeout = minOf(
+            FETCH_TIMEOUT_MS.toLong(), headerRemaining,
+        ).toInt()
         if (conn.responseCode != 200) return null
         val readRemaining =
             deadlineMs - System.currentTimeMillis()
@@ -685,6 +695,12 @@ object ConfigSources {
             val out = java.io.ByteArrayOutputStream()
             val buffer = ByteArray(8192)
             while (true) {
+                // Per-chunk deadline (v0.7.4):
+                // readTimeout is inactivity only, a
+                // trickling body ran past the bound.
+                if (System.currentTimeMillis() >= deadlineMs) {
+                    return null
+                }
                 val read = input.read(buffer)
                 if (read < 0) break
                 out.write(buffer, 0, read)

@@ -896,9 +896,9 @@ check("26 dead strings gone",
 
 # version bump
 _gradle63 = _read("app/build.gradle.kts")
-check("version 0.7.3 code 32",
-      'versionName = "0.7.3"' in _gradle63
-      and "versionCode = 32" in _gradle63)
+check("version 0.7.4 code 33",
+      'versionName = "0.7.4"' in _gradle63
+      and "versionCode = 33" in _gradle63)
 
 
 # --- v0.6.4 chain/config first-class + country P0 + VPNBook
@@ -1459,9 +1459,12 @@ check("66 P2 tryConfigOnce deadline hop+proof+realping",
       and "deadlineMs: Long" in _chk66)
 check("66 P2 vpnbook readBody connect+read split remaining",
       "attemptDeadline" in _vb66
-      and "remaining / 2" in _vb66
+      # v0.7.4: connect cap + read gets remaining,
+      # no halved phase split.
+      and "remaining / 2" not in _vb66
+      and "conn.connect()" in _vb66
       and "readRemaining" in _vb66
-      and "conn.readTimeout = readRemaining.toInt()" in _vb66)
+      and "headerRemaining" in _vb66)
 # P3 deadline DNS reason + dead counter
 check("66 P3 deadline-cut DNS = check-deadline, dead excludes",
       "deadlineCutHosts" in _chk66
@@ -1623,9 +1626,9 @@ check("67 P3 private-ip literal dead reason",
       and "isPrivateIpLiteral(host)" in _ip67)
 
 # Parity: no new strings this round; EN=FA keys+placeholders
-# already asserted above, version asserted at 0.7.3/32.
+# already asserted above, version asserted at 0.7.4/33.
 check("67 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.3") == 1)
+      _read("app/build.gradle.kts").count("0.7.4") == 1)
 
 
 # --- v0.6.8 night pass5 fix round
@@ -1749,10 +1752,10 @@ check("68 doc prefix exact db8/0db8 only",
       and 'startsWith("2001:db8")' not in _ip68)
 
 # Parity: no new strings this round; EN=FA keys+placeholders
-# already asserted above, version asserted at 0.7.3/32.
+# already asserted above, version asserted at 0.7.4/33.
 check("68 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.3") == 1
-      and "versionCode = 32" in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.7.4") == 1
+      and "versionCode = 33" in _read("app/build.gradle.kts"))
 
 
 # --- v0.6.9 night pass6 fix round
@@ -1924,26 +1927,32 @@ check("69 P3 fallback cap exceeded is truncated",
           in _ip69)
 
 # 9 VPNBook/Gate/SSTP proof probes deadline-capped.
-def _proof69(now, deadline, timeout=8_000):
+def _proof69(now, deadline, timeout=8_000,
+             connect_elapsed=0):
+    # v0.7.4: connect cap + read gets the remainder
+    # after connect, not remaining/2 each.
     remaining = deadline - now
     if remaining < 300:
         return None
-    return min(timeout, remaining // 2)
+    return (min(timeout, remaining),
+            min(timeout, remaining - connect_elapsed))
 check("69 P3 proof probes deadline-capped",
-      _proof69(0, 20_000) == 8_000
-      and _proof69(0, 4_000) == 2_000
+      _proof69(0, 20_000) == (8_000, 8_000)
+      and _proof69(0, 4_000, connect_elapsed=3_000)
+          == (4_000, 1_000)
       and _proof69(0, 200) is None
       and _svc69.count("deadlineMs = deadline") >= 6
       and "timeoutMs = 8_000)" not in _svc69
       and "deadlineMs: Long = Long.MAX_VALUE" in _aether69
-      and "remaining0 / 2" in _aether69
+      and "remaining0 / 2" not in _aether69
+      and "conn.connect()" in _aether69
       and "measureDirectLatencyMs(" in _aether69)
 
 # Parity: no new strings this round; EN=FA keys+placeholders
-# already asserted above, version asserted at 0.7.3/32.
+# already asserted above, version asserted at 0.7.4/33.
 check("69 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.3") == 1
-      and "versionCode = 32" in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.7.4") == 1
+      and "versionCode = 33" in _read("app/build.gradle.kts"))
 
 
 # --- v0.7.0 night pass7 fix round
@@ -2048,10 +2057,10 @@ check("70 P3 ipinfo sanitize + header first-non-null/Locale",
 
 # Parity: no new strings this round (diag_partial_label
 # reused); EN=FA keys+placeholders asserted above.
-check("70 parity no new string keys, version 0.7.3/32",
-      _read("app/build.gradle.kts").count("0.7.3") == 1
-      and "versionCode = 32" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.3"' in _read("app/build.gradle.kts"))
+check("70 parity no new string keys, version 0.7.4/33",
+      _read("app/build.gradle.kts").count("0.7.4") == 1
+      and "versionCode = 33" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.4"' in _read("app/build.gradle.kts"))
 
 # --- v0.7.1 night pass8 fix round
 _cat71 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigCatalog.kt")
@@ -2184,10 +2193,10 @@ check("71 diag atomic snapshot, no torn catalog reads",
 
 # Parity: no new strings this round (diag_partial_label
 # reused); EN=FA keys+placeholders asserted above.
-check("71 parity no new string keys, version 0.7.3/32",
-      _read("app/build.gradle.kts").count("0.7.3") == 1
-      and "versionCode = 32" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.3"' in _read("app/build.gradle.kts"))
+check("71 parity no new string keys, version 0.7.4/33",
+      _read("app/build.gradle.kts").count("0.7.4") == 1
+      and "versionCode = 33" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.4"' in _read("app/build.gradle.kts"))
 
 # --- v0.7.2 night pass9 fix round
 _loc72 = _read("app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt")
@@ -2297,13 +2306,13 @@ check("72 P3 diag methods all-skipped SKIP, mixed partial",
       and '"skipped=$skipCount"' in _diag72)
 
 # Parity: one new string key both locales (EN=FA keys +
-# placeholders asserted above); version 0.7.3/32.
-check("72 parity new IR string + version 0.7.3/32",
+# placeholders asserted above); version 0.7.4/33.
+check("72 parity new IR string + version 0.7.4/33",
       _en72.count('name="config_ir_no_connect"') == 1
       and _fa72.count('name="config_ir_no_connect"') == 1
-      and _read("app/build.gradle.kts").count("0.7.3") == 1
-      and "versionCode = 32" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.3"' in _read("app/build.gradle.kts"))
+      and _read("app/build.gradle.kts").count("0.7.4") == 1
+      and "versionCode = 33" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.4"' in _read("app/build.gradle.kts"))
 
 # --- v0.7.3 night pass11+12 fix round
 _home73 = _read("app/src/main/java/app/wallweb/vpn/ui/HomeFragment.kt")
@@ -2363,21 +2372,25 @@ check("73 P2 vpngate HTTP reserve + attempt deadline",
 
 # 3 IpInfo batch deadline threaded through
 # fetchText/getJson/fetchHttpRaw + resolveA cap.
-def _split73(remaining, cap=5_000):
+def _split73(remaining, cap=5_000, connect_elapsed=0):
+    # v0.7.4: connect gets its cap, read gets the
+    # remainder after connect (not remaining/2 each).
     if remaining < 300:
         return None
-    return min(cap, max(100, remaining) // 2)
+    return (min(cap, remaining),
+            min(cap, remaining - connect_elapsed))
 check("73 P2 ipinfo batch deadline through fetchText/getJson",
-      _split73(20_000) == 5_000
-      and _split73(4_000) == 2_000
+      _split73(20_000) == (5_000, 5_000)
+      and _split73(4_000, connect_elapsed=3_000)
+          == (4_000, 1_000)
       and _split73(200) is None
       and _ip73.count("deadlineMs = deadlineMs") >= 3
       and "deadlineMs: Long = Long.MAX_VALUE" in _ip73
       and "fetchHttpRaw(parsed, host, postBody, deadlineMs)"
           in _ip73
       and _ip73.count("ResolverRacer.resolveA(") >= 2
-      and "dohJsonResolve(hostname, timeoutMs)" in _racer73
-      and "minOf(6_000L, timeoutMs)" in _racer73)
+      and "dohJsonResolve(" in _racer73
+      and "jsonDeadline" in _racer73)
 
 # 4 session snapshot at connect: Prefs location/country
 # read ONLY in capture; ranking/failover/recovery/
@@ -2455,9 +2468,10 @@ check("73 P3 diag methods detail honest reason",
 def _picker73(loading, pinging, checked, complete,
               truncated, failures, unchecked):
     refresh = not loading and not pinging
-    incomplete = (not loading and not pinging and checked > 0
-                  and (not complete or truncated
-                       or bool(failures) or unchecked > 0))
+    incomplete = (not loading and not pinging
+                  and (truncated or bool(failures)
+                       or unchecked > 0
+                       or (checked > 0 and not complete)))
     return refresh, incomplete
 check("73 P3 picker refresh off in ping + incomplete label",
       _picker73(False, True, 10, True, False, {}, 0)
@@ -2564,17 +2578,221 @@ check("73 P3 detail real-delay failure recorded",
           < _cfg73.index("R.string.config_real_delay_failed"))
 
 # Parity: two new string keys both locales (EN=FA keys +
-# placeholders asserted above); version 0.7.3/32.
-check("73 parity new strings + version 0.7.3/32",
+# placeholders asserted above); version 0.7.4/33.
+check("73 parity new strings + version 0.7.4/33",
       _en73.count('name="diag_skip_connecting"') == 1
       and _fa73.count('name="diag_skip_connecting"') == 1
       and _en73.count('name="country_picker_incomplete"') == 1
       and _fa73.count('name="country_picker_incomplete"') == 1
-      and _read("app/build.gradle.kts").count("0.7.3") == 1
-      and "versionCode = 32" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.3"'
+      and _read("app/build.gradle.kts").count("0.7.4") == 1
+      and "versionCode = 33" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.4"'
           in _read("app/build.gradle.kts"))
 
+
+
+# --- v0.7.4 night pass13+14 fix round
+_racer74 = _read("app/src/main/java/app/wallweb/vpn/dns/ResolverRacer.kt")
+_ip74 = _read("app/src/main/java/app/wallweb/vpn/configs/IpInfo.kt")
+_svc74 = _read("app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt")
+_gate74 = _read("app/src/main/java/app/wallweb/vpn/vpngate/VpnGateFeed.kt")
+_book74 = _read("app/src/main/java/app/wallweb/vpn/vpnbook/VpnBookFeed.kt")
+_src74 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigSources.kt")
+_chk74 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigChecker.kt")
+_aether74 = _read("app/src/main/java/app/wallweb/vpn/vpn/AetherProcess.kt")
+_loc74 = _read("app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt")
+_parser74 = _read("app/src/main/java/app/wallweb/vpn/configs/V2RayConfig.kt")
+
+# 1 resolveA ONE total deadline: JSON gets 3/5
+# (cap 6 s), wire gets the actual remainder (all
+# of it when JSON fails fast); negative cache only
+# on a full-budget failure; single-flight wait is
+# deadline-aware (tryLock with the wait budget).
+def _resolve_a74(budget, json_elapsed):
+    json_slice = min(6_000, budget * 3 // 5)
+    wire = budget - min(json_elapsed, json_slice)
+    return json_slice, wire
+def _neg_cache74(budget, ips):
+    return bool(ips) or budget >= 4_000
+check("74 P2 resolveA total deadline + neg-cache gate",
+      _resolve_a74(9_000, 5_400) == (5_400, 3_600)
+      and _resolve_a74(9_000, 200) == (5_400, 8_800)
+      and _resolve_a74(6_000, 3_600) == (3_600, 2_400)
+      and _resolve_a74(1_000, 600) == (600, 400)
+      and _neg_cache74(9_000, [])
+      and _neg_cache74(4_000, [])
+      and not _neg_cache74(3_999, [])
+      and not _neg_cache74(400, [])
+      and _neg_cache74(400, ["1.2.3.4"])
+      and "budget * 3 / 5" in _racer74
+      and "val wireBudget = deadline -" in _racer74
+      and "budget >= 4_000" in _racer74
+      and "lock.tryLock(waitMs, TimeUnit.MILLISECONDS)"
+          in _racer74
+      and "inFlight[key] !== lock" in _racer74
+      and "ConcurrentHashMap<String, ReentrantLock>()"
+          in _racer74
+      and "dohJsonResolve(hostname, timeoutMs)"
+          not in _racer74)
+
+# 2 resolveServerIp deadline-threaded, phases
+# capped, system fallback skipped under 1 s;
+# tryConfigOnce reserves proof time; VpnBook
+# pinRemote threads the profile deadline.
+def _server_ip74(budget):
+    racer = min(6_000, max(300, budget * 3 // 5)) \
+        if budget >= 300 else 0
+    return racer, budget >= 1_000
+check("74 P2 resolveServerIp deadline phases",
+      _server_ip74(20_000) == (6_000, True)
+      and _server_ip74(12_000) == (6_000, True)
+      and _server_ip74(6_000) == (3_600, True)
+      and _server_ip74(900) == (540, False)
+      and _server_ip74(200) == (0, False)
+      and "deadlineMs: Long =" in _ip74
+      and "startBudget * 3 / 5" in _ip74
+      and "val share = left / (ports.size - index + 1)"
+          in _ip74
+      and "remaining() >= 1_000" in _ip74
+      and "startBudget >= 4_000" in _ip74
+      and "deadlineMs - 8_000" in _svc74
+      and "System.currentTimeMillis() + 12_000" in _svc74
+      and "pinRemote(profile, server, deadlineMs)"
+          in _book74
+      and "null, server.hostName," in _book74
+      and "deadlineMs = deadlineMs," in _book74
+      and "deadlineMs = minOf(" in _chk74)
+
+# 3 VPN Gate partial salvage: complete rows kept,
+# torn last line dropped, partial never cached as
+# fresh complete, no failure backoff when salvaged
+# usable, complete attempts still preferred.
+def _salvage74(text):
+    body = text.rsplit("\n", 1)[0] if "\n" in text else ""
+    return [l for l in body.splitlines()
+            if l and not l.startswith(("*", "#"))]
+def _throttle74(salvaged, prev_attempt, ok_ms):
+    # salvaged: attempt restored, ok untouched;
+    # complete: ok stamped (12 h fresh pin).
+    return (prev_attempt, ok_ms) if salvaged \
+        else (prev_attempt, "now")
+check("74 P3 vpngate partial salvage complete rows",
+      _salvage74("*hdr\nrow1\nrow2\nrow3-torn")
+          == ["row1", "row2"]
+      and _salvage74("*hdr\nrow1\nrow2\n")
+          == ["row1", "row2"]
+      and _salvage74("only-torn-line") == []
+      and _throttle74(True, 100, 50) == (100, 50)
+      and _throttle74(False, 100, 50) == (100, "now")
+      and "substringBeforeLast(" in _gate74
+      and "salvagedPartial" in _gate74
+      and "previousAttemptMs" in _gate74
+      and "lastFetchAttemptMs = previousAttemptMs"
+          in _gate74
+      and "Complete feeds only" in _gate74
+      and "complete = false" in _gate74
+      and "contentLengthLong" in _gate74
+      and "FetchOutcome(salvaged, true)" in _gate74)
+
+# 4 connect cap + read gets remaining everywhere
+# the halved phase split lived; no phaseTimeout
+# remains in those files.
+def _conn_read74(remaining, cap, connect_elapsed):
+    return (min(cap, remaining),
+            min(cap, remaining - connect_elapsed))
+check("74 P3 connect cap + read remaining",
+      _conn_read74(4_000, 5_000, 3_500) == (4_000, 500)
+      and _conn_read74(4_000, 5_000, 100) == (4_000, 3_900)
+      and _conn_read74(20_000, 5_000, 100)
+          == (5_000, 5_000)
+      and all("phaseTimeout" not in f for f in (
+          _racer74, _ip74, _gate74, _book74, _src74,
+          _aether74))
+      and "conn.connect()" in _racer74
+      and "conn.connect()" in _ip74
+      and "conn.connect()" in _gate74
+      and "conn.connect()" in _book74
+      and "conn.connect()" in _src74
+      and "conn.connect()" in _aether74
+      and "headerRemaining" in _ip74
+      and "headerRemaining" in _gate74)
+
+# 5 picker incomplete label on an EMPTY truncated
+# load; never-loaded empty stays unlabelled.
+def _picker74(loading, pinging, checked, complete,
+              truncated, failures, unchecked):
+    return (not loading and not pinging
+            and (truncated or bool(failures)
+                 or unchecked > 0
+                 or (checked > 0 and not complete)))
+check("74 P3 picker incomplete empty truncated",
+      _picker74(False, False, 0, False, True, {}, 0)
+      and _picker74(False, False, 0, False, False,
+                    {"s": "x"}, 0)
+      and not _picker74(False, False, 0, False, False,
+                        {}, 0)
+      and not _picker74(True, False, 0, False, True,
+                        {}, 0)
+      and _picker74(False, False, 10, False, False,
+                    {}, 0)
+      and not _picker74(False, False, 10, True, False,
+                        {}, 0)
+      and "snap.checked.isNotEmpty() &&" in _loc74
+      and "snap.counters.truncated ||" in _loc74)
+
+# 6 parser: embedded IPv4 sign rejected (both
+# parsers); SS legacy stored host trimmed.
+def _embedded74(tail):
+    parts = tail.split(".")
+    return (len(parts) == 4 and all(
+        1 <= len(p) <= 3 and p.isdigit()
+        and 0 <= int(p) <= 255 for p in parts))
+check("74 P3 parser embedded sign + ss legacy trim",
+      _embedded74("1.2.3.4")
+      and not _embedded74("+1.2.3.4")
+      and not _embedded74("-1.2.3.4")
+      and not _embedded74("1.2.3.+4")
+      and not _embedded74("1.2.3.256")
+      and "it.all { c -> c.isDigit() }" in _parser74
+      and "it.all { c -> c.isDigit() }" in _ip74
+      and "server = host.trim()," in _parser74
+      and " example.com ".strip() == "example.com")
+
+# 7 traffic fold generation recheck before the
+# sessionLast write (under trafficLock, fold and
+# teardown reset under the same lock); warpMode +
+# byeDpi snapshotted in the session.
+def _stats_write74(gen, current, base, last, live):
+    if gen != current:
+        return base, last, False
+    if live < last:
+        base += last
+    return base, live, True
+check("74 P3 traffic gen recheck + warp/bye snapshot",
+      _stats_write74(1, 2, 0, -1, 500) == (0, -1, False)
+      and _stats_write74(2, 2, 0, 400, 500)
+          == (0, 500, True)
+      and _stats_write74(2, 2, 0, 400, 10)
+          == (400, 10, True)
+      and "private val trafficLock = Any()" in _svc74
+      and _svc74.count("synchronized(trafficLock)") >= 3
+      and "if (generation != connectGeneration) {"
+          in _svc74
+      and "sessionWarpMode" in _svc74
+      and "sessionByeDpiEnabled" in _svc74
+      and _svc74.count("Prefs.warpModeEnum") == 1
+      and _svc74.count("Prefs.byeDpiEnabled") == 1
+      and "val mode = sessionWarpMode" in _svc74
+      and "val byeDpiApplies = sessionByeDpiEnabled"
+          in _svc74)
+
+# Parity: no new string keys this round (EN=FA keys
+# + placeholders asserted above); version 0.7.4/33.
+check("74 parity no new strings, version 0.7.4/33",
+      _read("app/build.gradle.kts").count("0.7.4") == 1
+      and "versionCode = 33" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.4"'
+          in _read("app/build.gradle.kts"))
 
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

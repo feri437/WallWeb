@@ -372,25 +372,32 @@ object TunnelProber {
         deadlineMs: Long = Long.MAX_VALUE,
     ): TunnelProbe {
         val started = System.currentTimeMillis()
-        // Deadline-capped proof (v0.6.9): connect+read
-        // split the remaining budget instead of each
-        // taking a full timeoutMs past the caller's
-        // deadline, and the latency measure is capped
-        // by what is left after the trace succeeds.
+        // Deadline-capped proof (v0.6.9, v0.7.4):
+        // connect gets its cap, the read gets what
+        // remains after connect — not half the budget
+        // each. The latency measure is capped by what
+        // is left after the trace succeeds.
         val remaining0 = deadlineMs - started
         if (remaining0 < 300) return TunnelProbe(success = false)
-        val phaseTimeout = if (deadlineMs == Long.MAX_VALUE) {
-            timeoutMs
-        } else {
-            minOf(timeoutMs.toLong(), remaining0 / 2)
-                .toInt().coerceAtLeast(100)
-        }
         return try {
             val conn = URL("https://1.1.1.1/cdn-cgi/trace")
                 .openConnection() as HttpURLConnection
-            conn.connectTimeout = phaseTimeout
-            conn.readTimeout = phaseTimeout
+            conn.connectTimeout = minOf(
+                timeoutMs.toLong(), remaining0,
+            ).toInt()
+            conn.readTimeout = minOf(
+                timeoutMs.toLong(), remaining0,
+            ).toInt()
             conn.setRequestProperty("User-Agent", "WallWeb-Android")
+            conn.connect()
+            val readRemaining = deadlineMs -
+                System.currentTimeMillis()
+            if (readRemaining < 100) {
+                return TunnelProbe(success = false)
+            }
+            conn.readTimeout = minOf(
+                timeoutMs.toLong(), readRemaining,
+            ).toInt()
             val body = conn.inputStream.bufferedReader().use { it.readText() }
             val httpsMs = System.currentTimeMillis() - started
             val latencyRemaining = deadlineMs -

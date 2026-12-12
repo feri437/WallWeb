@@ -251,13 +251,22 @@ class LocationsFragment : Fragment() {
             // vanished from a truncated list must not read
             // as the full picture. Atomic snapshot so the
             // flag/counters pair with the same publish.
+            // Empty truncated load counts too (v0.7.4):
+            // checked-empty used to suppress the label,
+            // so a fetch that died truncated read as a
+            // plain "no configs". Truncation evidence
+            // (truncated/failures/unchecked) labels even
+            // empty; bare !loadComplete only labels a
+            // non-empty list, so the never-loaded state
+            // stays unlabelled.
             val snap = ConfigCatalog.snapshot()
             val incomplete = !ConfigCatalog.loading &&
                 !ConfigCatalog.pinging &&
-                snap.checked.isNotEmpty() &&
-                (!snap.loadComplete || snap.counters.truncated ||
+                (snap.counters.truncated ||
                     snap.counters.sourceFailures.isNotEmpty() ||
-                    snap.counters.unchecked > 0)
+                    snap.counters.unchecked > 0 ||
+                    (snap.checked.isNotEmpty() &&
+                        !snap.loadComplete))
             status.text = (when {
                 // Loading label only while actually loading/
                 // pinging (v0.7.2): an empty/failed load
