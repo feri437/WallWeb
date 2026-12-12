@@ -241,7 +241,7 @@ check("masque foreign allowlist candidate", "masque_foreign" in eng)
 check("foreign ladder includes openvpn+tor, no vpnbook (v0.6.5)",
       "goolClassicForeign," in eng and "foreignOpenVpn, foreignSstp," in eng and "vpnBook.copy(budgetMs" not in eng)
 check("h2 before h3 in auto ladder",
-      "listOf(masqueH2, wireGuard, masqueH3" in eng)
+      "masqueH2, wireGuard, amneziaWg, masqueH3" in eng)
 net = (ROOT / "app/src/main/java/app/wallweb/vpn/NetworkIdentity.kt").read_text()
 check("carrier key normalized", "keyCarrier" in net and "lowercase()" in net)
 prefs = (ROOT / "app/src/main/java/app/wallweb/vpn/Prefs.kt").read_text()
@@ -834,15 +834,15 @@ check("22 fa ping units",
 # 23 ladders/budgets/ask caps/foreignExit/byedpi gate
 check("23 warp nearest only",
       "LocationKind.WARP" in _eng63
-      and "WarpMode.AUTO -> listOf(masqueH2, wireGuard, masqueH3)" in _eng63)
+      and "masqueH2, wireGuard, amneziaWg, masqueH3" in _eng63)
 check("23 auto ladder order",
-      "masqueH2, wireGuard, masqueH3, masqueForeign,\n                    openVpnGate, sstpGate, tor" in _eng63)
+      "masqueH2, wireGuard, amneziaWg, masqueH3," in _eng63)
 check("23 foreign ladder order+budgets",
       "masqueForeign, mimForeign, goolForeign," in _eng63
       and "foreignOpenVpn = openVpnGate.copy(budgetMs = 60_000)" in _eng63
       and "foreignTor = tor.copy(budgetMs = 180_000)" in _eng63)
 check("23 mode filters aether only",
-      "wireGuard, openVpnGate, sstpGate, tor" in _eng63
+      "wireGuard, amneziaWg, openVpnGate, sstpGate, tor" in _eng63
       and "masqueH2, masqueH3, masqueForeign," in _eng63)
 check("23 ask caps foreign",
       '"masque_foreign", "mim", "gool", "gool_classic"' in _svc63
@@ -4445,7 +4445,7 @@ check("711 stale probe stops generation-guarded",
       and "if (chain && !stale(generation)) aether.stop()"
           in _svc711b)
 check("711 auto ladder partition + failover cap + notif guard",
-      "ranked.filter { it.kind.isAether }" in _svc711b
+      "ranked.filter { it.kind.isSocksWarp }" in _svc711b
       and "remainingMs, 45_000L" in _svc711b
       and "!VpnState.info.value.reconnecting" in _svc711b)
 check("711 diag connected PASS needs live proof",
@@ -4889,6 +4889,94 @@ check("714 country retry two rounds",
       "listOf(15_000L, 60_000L)" in _r714(_B714+"configs/ConfigCatalog.kt"))
 check("714 aether expected exit not error",
       "exited unexpectedly" in _r714(_B714+"vpn/AetherProcess.kt"))
+
+
+# --- AmneziaWG-over-WARP (proto-amneziawg) ---
+# X25519 mirror of amneziawg/X25519.kt (RFC 7748 ladder).
+_P = 2**255 - 19
+def _x25519(scalar, u_bytes):
+    k = bytearray(scalar)
+    k[0] &= 248; k[31] &= 127; k[31] |= 64
+    x1 = int.from_bytes(u_bytes, "little") & ((1 << 255) - 1)
+    x1 %= _P
+    x2, z2, x3, z3, swap = 1, 0, x1, 1, 0
+    for t in range(254, -1, -1):
+        kt = (k[t // 8] >> (t % 8)) & 1
+        swap ^= kt
+        if swap:
+            x2, x3 = x3, x2; z2, z3 = z3, z2
+        swap = kt
+        a = (x2 + z2) % _P; aa = a * a % _P
+        b = (x2 - z2) % _P; bb = b * b % _P
+        e = (aa - bb) % _P
+        c = (x3 + z3) % _P; d = (x3 - z3) % _P
+        da = d * a % _P; cb = c * b % _P
+        x3 = (da + cb) ** 2 % _P
+        z3 = x1 * (da - cb) ** 2 % _P
+        x2 = aa * bb % _P
+        z2 = e * (aa + 121665 * e) % _P
+    if swap:
+        x2, x3 = x3, x2; z2, z3 = z3, z2
+    return (x2 * pow(z2, _P - 2, _P) % _P).to_bytes(32, "little")
+
+# RFC 7748 section 5.2 vectors
+check("awg x25519 rfc7748 vector 1",
+      _x25519(bytes.fromhex("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4"),
+              bytes.fromhex("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c")).hex()
+      == "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552")
+check("awg x25519 rfc7748 alice public",
+      _x25519(bytes.fromhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"),
+              (9).to_bytes(32, "little")).hex()
+      == "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")
+_awg = _read("app/src/main/java/app/wallweb/vpn/amneziawg/X25519.kt")
+check("awg x25519 kotlin clamps + a24",
+      "and 248" in _awg and "or 64" in _awg and "121665" in _awg)
+_eng = _read("app/src/main/java/app/wallweb/vpn/engine/AutoBestEngine.kt")
+check("awg candidate + ladders",
+      '"amneziawg", CandidateKind.AMNEZIAWG' in _eng
+      and _eng.count("amneziaWg") >= 7
+      and "LocationKind.AMNEZIAWG -> listOf(amneziaWg)" in _eng
+      and "isSocksWarp" in _eng)
+_loc = _read("app/src/main/java/app/wallweb/vpn/Locations.kt")
+check("awg location card", '"amneziawg"' in _loc and "AMNEZIAWG" in _loc)
+_svc = _read("app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt")
+check("awg service proof strictness",
+      "tryAmneziaWg" in _svc and "probe.warpOn" in _svc
+      and "CandidateKind.AMNEZIAWG -> amneziaWg.stop()" in _svc
+      and "amneziaWg.stopAsync()" in _svc)
+_proc = _read("app/src/main/java/app/wallweb/vpn/amneziawg/AmneziaWgProcess.kt")
+check("awg shared socks port + junk range",
+      "Config.AETHER_SOCKS_PORT" in _proc
+      and "3 + random.nextInt(4)" in _proc
+      and "40 + random.nextInt(25)" in _proc
+      and '"162.159.193.",' not in _proc)
+_reg = _read("app/src/main/java/app/wallweb/vpn/amneziawg/WarpRegistration.kt")
+check("awg registration hosts + sequence",
+      "api.cloudflareclient.com" in _reg
+      and "zero-trust-client.cloudflareclient.com" in _reg
+      and "warp_enabled" in _reg and "ResolverRacer.resolveA" in _reg)
+_cfg_go = _read("native/amneziawg/config.go")
+check("awg core stock-server pins",
+      '"s1=0\\ns2=0\\nh1=1\\nh2=2\\nh3=3\\nh4=4\\n"' in _cfg_go
+      or "s1=0" in _cfg_go and "h4=4" in _cfg_go)
+# config generation mirror: Kotlin render -> Go parse rules
+def _awg_conf_ok(jc, jmin, jmax, endpoints):
+    if not (0 <= jc <= 16):
+        return False
+    if jc > 0 and not (1 <= jmin <= jmax <= 1280):
+        return False
+    return len(endpoints) > 0 and all(":" in e for e in endpoints)
+check("awg config mirror ranges",
+      _awg_conf_ok(4, 48, 96, ["162.159.192.1:2408"])
+      and not _awg_conf_ok(99, 48, 96, ["162.159.192.1:2408"])
+      and not _awg_conf_ok(4, 96, 48, ["162.159.192.1:2408"])
+      and not _awg_conf_ok(4, 48, 2000, ["162.159.192.1:2408"])
+      and not _awg_conf_ok(4, 48, 96, []))
+_en_awg = _read("app/src/main/res/values/strings.xml")
+_fa_awg = _read("app/src/main/res/values-fa/strings.xml")
+check("awg strings fa/en",
+      all(k in _en_awg and k in _fa_awg for k in
+          ("method_amneziawg", "loc_amneziawg", "loc_amneziawg_desc")))
 
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

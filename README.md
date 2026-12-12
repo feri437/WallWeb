@@ -27,6 +27,7 @@ source ~/workspace/tools/env.sh   # JDK 17 + Android SDK
 
 # Native cores (binaries in jniLibs are gitignored):
 ./tools-build-aether.sh     # libaether.so (arm64)
+./tools-build-amneziawg.sh  # libamneziawg.so (all ABIs, stealth WARP)
 ./tools-build-byedpi.sh     # libbyedpi.so
 ./tools-build-openvpn.sh    # libwallwebovpn.so (OpenVPN3 core + JNI glue)
 ./tools-fetch-tor.sh        # libtor.so + geoip (tor-android AAR, pinned)
@@ -35,7 +36,7 @@ source ~/workspace/tools/env.sh   # JDK 17 + Android SDK
 ## License
 
 AGPL-3.0 — see [LICENSE](LICENSE). Bundled Vazirmatn font is SIL OFL 1.1
-(see `licenses/Vazirmatn-OFL.txt`). Aether core © CluvexStudio (AGPL-3.0).
+(see `licenses/Vazirmatn-OFL.txt`). Aether core © CluvexStudio (AGPL-3.0). AmneziaWG core: amneziawg-go (MIT).
 OpenVPN3 core MPL-2.0; Tor BSD-3-Clause (tor-android/jtorctl, Guardian
 Project); pluggable transports via IPtProxy (MIT) / Lyrebird (GPL-3.0) /
 Snowflake (BSD-3-Clause). Full texts in `app/src/main/assets/licenses/`.

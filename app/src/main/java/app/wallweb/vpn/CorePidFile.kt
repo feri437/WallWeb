@@ -61,6 +61,26 @@ object CorePidFile {
     }
 
     /**
+     * Reap a recorded orphan for any of [cores] (name to
+     * binary) sharing [port] — Aether and AmneziaWG share
+     * the SOCKS port and never run at once, so each start
+     * must be able to reap the other's orphan. True when
+     * the port is free to bind.
+     */
+    fun reapOrphanAny(
+        context: Context, port: Int,
+        cores: List<Pair<String, String>>,
+    ): Boolean {
+        if (!portBound(port)) return true
+        for ((name, binary) in cores) {
+            if (reapOrphan(context, name, port, binary)) {
+                return true
+            }
+        }
+        return !portBound(port)
+    }
+
+    /**
      * Reap a recorded orphan for [name]/[port]. True when
      * the port is free to bind; false when an unknown
      * owner holds it.

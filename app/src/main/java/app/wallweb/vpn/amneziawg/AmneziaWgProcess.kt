@@ -1,0 +1,370 @@
+package app.wallweb.vpn.amneziawg
+
+import android.content.Context
+import android.util.Log
+import app.wallweb.vpn.Config
+import app.wallweb.vpn.CorePidFile
+import app.wallweb.vpn.CrashLog
+import app.wallweb.vpn.DiagLog
+import java.io.File
+import java.security.SecureRandom
+
+/**
+ * Runs the AmneziaWG core (libamneziawg.so, amneziawg-go +
+ * netstack + SOCKS5) as a child process, same pattern as
+ * AetherProcess. It deliberately listens on the SAME SOCKS5
+ * port as Aether (1819): the two cores never run at once,
+ * so TUN/Tun2Socks, proof probes, monitor and in-place
+ * failover need no port switching when the winner changes
+ * between Aether and AmneziaWG.
+ *
+ * Identity lives in filesDir/amneziawg/ and is NEVER wiped
+ * (Cloudflare rate-limits re-registration): one WARP device
+ * per install, registered on first use.
+ */
+class AmneziaWgProcess(private val context: Context) {
+
+    @Volatile
+    private var process: Process? = null
+
+    private val logLock = Any()
+    private val recentLog = ArrayDeque<String>()
+
+    val isRunning: Boolean
+        get() = process?.let {
+            runCatching { it.exitValue() }.isFailure
+        } ?: false
+
+    /** Identity of the current core process (proof re-checks,
+     *  same audit rule as AetherProcess.processToken). */
+    val processToken: Any? get() = process
+
+    fun logTail(): List<String> =
+        synchronized(logLock) { recentLog.toList() }
+
+    fun binaryFile(): File = File(
+        context.applicationInfo.nativeLibraryDir, "libamneziawg.so",
+    )
+
+    fun identityDir(): File =
+        File(context.filesDir, "amneziawg").apply { mkdirs() }
+
+    /**
+     * Ensure a registered device exists, registering on first
+     * use within [budgetMs]. Blocking — IO thread. Returns
+     * the device or null (registration unreachable/refused).
+     */
+    fun ensureDevice(budgetMs: Long): WarpDevice? {
+        val file = File(identityDir(), "device.json")
+        if (file.exists()) {
+            WarpDevice.fromJson(
+                runCatching { file.readText() }.getOrDefault(""),
+            )?.let { return it }
+            // Corrupt identity: keep it for forensics, do not
+            // silently burn a fresh registration over it more
+            // than once — rename, then register below.
+            DiagLog.log("amneziawg device file corrupt, re-registering")
+            runCatching {
+                file.renameTo(File(identityDir(), "device.json.corrupt"))
+            }
+        }
+        val deadline = System.currentTimeMillis() + budgetMs
+        val device = WarpRegistration.register(deadline) ?: return null
+        try {
+            val tmp = File(identityDir(), "device.json.tmp")
+            tmp.writeText(device.toJson())
+            tmp.renameTo(file)
+        } catch (t: Throwable) {
+            Log.w(TAG, "device persist failed", t)
+            // Still usable this session; next start re-registers.
+        }
+        return device
+    }
+
+    /**
+     * Obfuscation params, randomized once per install in the
+     * proven WARP range (ByeByeRKN LIGHT preset: Jc 3..6,
+     * Jmin 40..64, Jmax = Jmin+20..60; S1/S2=0, H=1..4 are
+     * pinned in the core). Per-install numbers mean no fixed
+     * junk pattern for DPI to learn.
+     */
+    fun obfuscationParams(): Triple<Int, Int, Int> {
+        val file = File(identityDir(), "params.txt")
+        try {
+            val parts = file.readText().trim().split(",")
+                .map { it.toInt() }
+            if (parts.size == 3 && parts[0] in 3..6 &&
+                parts[1] in 40..64 &&
+                parts[2] in (parts[1] + 20)..(parts[1] + 60)
+            ) {
+                return Triple(parts[0], parts[1], parts[2])
+            }
+        } catch (_: Throwable) {
+        }
+        val random = SecureRandom()
+        val jc = 3 + random.nextInt(4)
+        val jmin = 40 + random.nextInt(25)
+        val jmax = jmin + 20 + random.nextInt(41)
+        runCatching { file.writeText("$jc,$jmin,$jmax") }
+        return Triple(jc, jmin, jmax)
+    }
+
+    /**
+     * Endpoint list for one start: last proven endpoint
+     * first (fast path), then well-known WARP endpoints,
+     * then sampled prefix/port combinations. Every address
+     * in these /24s answers as a WARP endpoint (measured by
+     * ByeByeRKN); 162.159.193.x is Zero Trust and excluded.
+     * Sampling spreads users over addresses/ports instead of
+     * hammering the few public-generator defaults.
+     */
+    fun endpointList(): List<String> {
+        val out = LinkedHashSet<String>()
+        lastGoodEndpoint()?.let { out += it }
+        out += WELL_KNOWN
+        val random = SecureRandom()
+        val prefixes = PREFIXES.shuffled(random)
+        var i = 0
+        while (out.size < MAX_ENDPOINTS && i < 64) {
+            val prefix = prefixes[i % prefixes.size]
+            val host = 1 + random.nextInt(254)
+            val port = PORTS[random.nextInt(PORTS.size)]
+            out += "$prefix$host:$port"
+            i++
+        }
+        return out.toList()
+    }
+
+    private fun lastGoodEndpoint(): String? = try {
+        File(identityDir(), "last-endpoint.txt").readText()
+            .trim().takeIf { it.isNotBlank() }
+    } catch (_: Throwable) {
+        null
+    }
+
+    /** Remember the endpoint the core proved (parsed from its
+     *  log by the caller after a successful proof). */
+    fun rememberEndpoint(endpoint: String) {
+        runCatching {
+            File(identityDir(), "last-endpoint.txt")
+                .writeText(endpoint)
+        }
+    }
+
+    /** Endpoint from the core's "proven" log line, if any. */
+    fun provenEndpoint(): String? {
+        val line = logTail().lastOrNull {
+            it.contains(" proven warp=on ")
+        } ?: return null
+        return Regex("""endpoint (\S+) proven""")
+            .find(line)?.groupValues?.get(1)
+    }
+
+    /**
+     * Start the core for [device]. Returns false if the
+     * binary is missing or a predecessor still holds the
+     * SOCKS port. Does not wait for tunnel readiness — the
+     * core rotates endpoints and self-proves; the service's
+     * HTTPS proof through SOCKS5 is the final gate.
+     */
+    @Synchronized
+    fun start(device: WarpDevice): Boolean {
+        stop()
+        if (isRunning) {
+            DiagLog.log(
+                "amneziawg start aborted",
+                "previous core still running",
+            )
+            return false
+        }
+        synchronized(logLock) { recentLog.clear() }
+        // Shared port with Aether: reap either core's orphan.
+        if (!CorePidFile.reapOrphanAny(
+                context, Config.AETHER_SOCKS_PORT,
+                listOf(
+                    "amneziawg" to "libamneziawg.so",
+                    "aether" to "libaether.so",
+                ),
+            )
+        ) {
+            DiagLog.log(
+                "amneziawg start aborted",
+                "SOCKS port held by unknown owner",
+            )
+            return false
+        }
+        val binary = binaryFile()
+        if (!binary.exists()) {
+            CrashLog.note(
+                "libamneziawg.so missing at ${binary.absolutePath} " +
+                    "abis=" + android.os.Build.SUPPORTED_ABIS
+                    .joinToString(","),
+            )
+            return false
+        }
+        val (jc, jmin, jmax) = obfuscationParams()
+        val dns = chosenDns()
+        val configText = buildString {
+            appendLine("# WallWeb AmneziaWG core config")
+            appendLine("private_key=${device.privateKeyB64}")
+            appendLine("peer_public_key=${device.peerPublicKeyB64}")
+            appendLine("address_v4=${device.addressV4}")
+            if (device.addressV6.isNotBlank()) {
+                appendLine("address_v6=${device.addressV6}")
+            }
+            endpointList().forEach { appendLine("endpoint=$it") }
+            appendLine("jc=$jc")
+            appendLine("jmin=$jmin")
+            appendLine("jmax=$jmax")
+            appendLine("mtu=1280")
+            appendLine("socks_port=${Config.AETHER_SOCKS_PORT}")
+            appendLine("dns=$dns")
+            appendLine("first_budget_ms=9000")
+            appendLine("budget_ms=6000")
+        }
+        val dir = identityDir()
+        val configFile = File(dir, "core.conf")
+        try {
+            configFile.writeText(configText)
+        } catch (t: Throwable) {
+            CrashLog.record("amneziawg config write", t)
+            return false
+        }
+        CrashLog.note(
+            "starting AmneziaWG jc=$jc jmin=$jmin jmax=$jmax " +
+                "binary=${binary.length()}B",
+        )
+        return try {
+            val builder = ProcessBuilder(
+                binary.absolutePath,
+                "--config", configFile.absolutePath,
+            ).directory(dir).redirectErrorStream(true)
+            builder.environment()["HOME"] = dir.absolutePath
+            builder.environment()["TMPDIR"] =
+                context.cacheDir.absolutePath
+            val started = builder.start()
+            try { started.outputStream.close() } catch (_: Throwable) {}
+            process = started
+            CorePidFile.record(
+                context, "amneziawg", started,
+                Config.AETHER_SOCKS_PORT, "libamneziawg.so",
+            )
+            Thread({
+                try { drainLog(started) } catch (_: Throwable) {}
+            }, "amneziawg-log").apply { isDaemon = true }.start()
+            true
+        } catch (t: Throwable) {
+            Log.e(TAG, "failed to exec AmneziaWG", t)
+            CrashLog.record("AmneziaWG exec", t)
+            false
+        }
+    }
+
+    /** Chosen DNS service for in-tunnel domain resolution,
+     *  same rule as AetherProcess (Iranian services fall
+     *  back to Cloudflare inside the tunnel). */
+    private fun chosenDns(): String = try {
+        val svc = app.wallweb.vpn.dns.DnsServices.effective(
+            app.wallweb.vpn.Prefs.dnsServiceId,
+            app.wallweb.vpn.Prefs.dnsAutoPickedId,
+        ).let {
+            if (it.iranOnly) {
+                app.wallweb.vpn.dns.DnsServices
+                    .byId("cloudflare") ?: it
+            } else it
+        }
+        "${svc.primary},${svc.secondary}"
+    } catch (_: Throwable) {
+        "1.1.1.1,1.0.0.1"
+    }
+
+    @Synchronized
+    fun stopAsync() {
+        val current = process ?: return
+        Thread({ stopProcess(current) }, "amneziawg-stop")
+            .apply { isDaemon = true }.start()
+    }
+
+    @Synchronized
+    fun stop() {
+        val current = process ?: return
+        stopProcess(current)
+    }
+
+    private fun stopProcess(current: Process) {
+        try {
+            current.destroy()
+            if (!current.waitFor(
+                    800, java.util.concurrent.TimeUnit.MILLISECONDS,
+                )
+            ) {
+                current.destroyForcibly()
+                current.waitFor(
+                    800, java.util.concurrent.TimeUnit.MILLISECONDS,
+                )
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "error stopping AmneziaWG", t)
+        }
+        if (process === current &&
+            runCatching { current.exitValue() }.isSuccess
+        ) {
+            process = null
+        }
+    }
+
+    private fun drainLog(proc: Process) {
+        try {
+            proc.inputStream.bufferedReader().forEachLine { line ->
+                synchronized(logLock) {
+                    recentLog.addLast(line)
+                    while (recentLog.size > MAX_LOG_LINES) {
+                        recentLog.removeFirst()
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        val code = runCatching { proc.exitValue() }.getOrNull()
+        val expected = process !== proc
+        if (code != null && process === proc) process = null
+        Log.i(TAG, "AmneziaWG exited (code=$code expected=$expected)")
+        if (!expected) {
+            CrashLog.note(
+                "AmneziaWG exited unexpectedly code=$code " +
+                    "tail=${logTail().takeLast(3)}",
+            )
+        }
+    }
+
+    companion object {
+        private const val TAG = "AmneziaWgProcess"
+        private const val MAX_LOG_LINES = 200
+        private const val MAX_ENDPOINTS = 12
+
+        private val WELL_KNOWN = listOf(
+            "162.159.192.1:2408",
+            "162.159.195.1:500",
+            "188.114.97.1:4500",
+            "162.159.192.5:1701",
+            "[2606:4700:d0::a29f:c001]:2408",
+        )
+        private val PREFIXES = listOf(
+            "162.159.192.", "162.159.195.",
+            "188.114.96.", "188.114.97.",
+            "188.114.98.", "188.114.99.",
+            "8.6.112.", "8.34.70.", "8.34.146.",
+            "8.35.211.", "8.39.125.", "8.39.204.",
+            "8.39.214.", "8.47.69.",
+        )
+        private val PORTS = listOf(
+            2408, 500, 1701, 4500, 854, 859, 864, 878, 880,
+            890, 891, 894, 903, 908, 928, 934, 939, 942, 943,
+            945, 946, 955, 968, 987, 988, 1002, 1010, 1014,
+            1018, 1070, 1074, 1180, 1387, 1843, 2371, 2506,
+            3138, 3476, 3581, 3854, 4177, 4198, 4233, 5279,
+            5956, 7103, 7152, 7156, 7281, 7559, 8319, 8742,
+            8854, 8886,
+        )
+    }
+}

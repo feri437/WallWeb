@@ -20,6 +20,9 @@ object CoreAvailability {
     fun aether(context: Context): Boolean =
         present(context, "libaether.so")
 
+    fun amneziaWg(context: Context): Boolean =
+        present(context, "libamneziawg.so")
+
     fun xray(context: Context): Boolean =
         present(context, "libxray.so")
 
@@ -37,7 +40,10 @@ object CoreAvailability {
     fun locationAvailable(
         context: Context, kind: LocationKind,
     ): Boolean = when (kind) {
-        LocationKind.WARP -> aether(context)
+        // WARP ladder includes AmneziaWG, so either core
+        // can carry it.
+        LocationKind.WARP -> aether(context) || amneziaWg(context)
+        LocationKind.AMNEZIAWG -> amneziaWg(context)
         LocationKind.CHAIN -> xray(context) && aether(context)
         LocationKind.CONFIG -> xray(context)
         LocationKind.TOR -> tor(context)
