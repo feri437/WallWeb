@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">وال‌وب</string>
+    <string name="online_count">آنلاین: %1$d</string>
     <string name="tagline">وی‌پی‌ان رایگان</string>
 
     <string name="nav_home">خانه</string>

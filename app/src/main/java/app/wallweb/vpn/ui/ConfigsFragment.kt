@@ -779,7 +779,7 @@ class ConfigsFragment : Fragment() {
             }
             container.addView(button)
         }
-        val aliveTotal = countries.values.sum()
+        val aliveTotal = countries.sumOf { it.value }
         chip(
             getString(R.string.configs_all_countries) +
                 if (aliveTotal > 0) " · $aliveTotal" else "",

@@ -14,3 +14,6 @@ dist/*.apk
 # Native core checkout + built binaries (rebuild via tools-build-aether.sh)
 third_party/
 app/src/main/jniLibs/
+
+# Presence server binary (rebuild via presence-server/README.md)
+presence-server/presence

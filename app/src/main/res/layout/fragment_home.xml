@@ -46,6 +46,16 @@
                 android:ellipsize="end"
                 android:maxLines="1"
                 android:text="@string/tagline" />
+
+            <TextView
+                android:id="@+id/online_text"
+                style="@style/TextAppearance.WallWeb.Caption"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="@color/ww_green"
+                android:visibility="gone" />
         </LinearLayout>
 
         <LinearLayout

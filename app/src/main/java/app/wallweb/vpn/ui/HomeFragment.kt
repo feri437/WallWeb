@@ -28,6 +28,7 @@ import app.wallweb.vpn.Locations
 import app.wallweb.vpn.MainActivity
 import app.wallweb.vpn.NetworkIdentity
 import app.wallweb.vpn.Prefs
+import app.wallweb.vpn.Presence
 import app.wallweb.vpn.R
 import app.wallweb.vpn.RouteProbeUi
 import app.wallweb.vpn.VpnState
@@ -722,6 +723,26 @@ class HomeFragment : Fragment() {
         val statUp = view.findViewById<TextView>(R.id.stat_up)
         val statSession =
             view.findViewById<TextView>(R.id.stat_session)
+        // Anonymous online count: heartbeat only while home is
+        // visible, every 30 s; silent/hidden on any failure.
+        val onlineText = view.findViewById<TextView>(R.id.online_text)
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    val online = kotlinx.coroutines.withContext(
+                        kotlinx.coroutines.Dispatchers.IO,
+                    ) { Presence.heartbeat() }
+                    if (online != null && online > 0) {
+                        onlineText.visibility = View.VISIBLE
+                        onlineText.text =
+                            getString(R.string.online_count, online)
+                    } else if (online == null) {
+                        onlineText.visibility = View.GONE
+                    }
+                    kotlinx.coroutines.delay(Presence.HEARTBEAT_MS)
+                }
+            }
+        }
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {

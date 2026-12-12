@@ -54,6 +54,20 @@ object Prefs {
         )
     }
 
+    /** Anonymous presence id: SHA-256 of a random per-install
+     *  UUID, generated once. Only the hash ever leaves the phone;
+     *  the server keeps it in memory for 90 s (online count). */
+    fun presenceIdHash(): String {
+        var raw = prefs.getString("presence_install_id", null)
+        if (raw.isNullOrEmpty()) {
+            raw = java.util.UUID.randomUUID().toString()
+            prefs.edit().putString("presence_install_id", raw).apply()
+        }
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(raw.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
     /** WARP transport mode: "auto" | "wg" (WireGuard) | "masque". */
     var warpMode: String
         get() = prefs.getString("warp_mode", "auto") ?: "auto"

@@ -517,6 +517,7 @@ class GlobeView @JvmOverloads constructor(
     }
 }
 
+/**
  * Orbit rings around the connect button (chosen design): three
  * tilted glowing ellipses with travelling nodes. Animates only
  * while connecting (fast) or connected (slow); fully paused when

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">WallWeb</string>
+    <string name="online_count">Online: %1$d</string>
     <string name="tagline">Free VPN</string>
 
     <string name="nav_home">Home</string>

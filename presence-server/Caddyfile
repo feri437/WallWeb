@@ -1,0 +1,11 @@
+:8080 {
+	handle /vless* {
+		reverse_proxy localhost:8081
+	}
+	handle /presence* {
+		reverse_proxy localhost:8082
+	}
+	handle {
+		respond "ok" 200
+	}
+}

@@ -184,7 +184,7 @@ object DnsHelperProcess {
         }, "dnshelper-stderr").apply { isDaemon = true; start() }
         // READY <port> on stdout, bounded wait.
         val readyPort = try {
-            @Volatile var line: String? = null
+            val lineRef = java.util.concurrent.atomic.AtomicReference<String?>(null)
             val deadline = System.currentTimeMillis() + 3_000
             val readThread = Thread {
                 try {
@@ -195,9 +195,7 @@ object DnsHelperProcess {
                     // fill the pipe and wedge it, and an
                     // endless line cannot OOM us.
                     boundedLines(started.inputStream) { extra ->
-                        if (line == null) {
-                            line = extra
-                        } else {
+                        if (!lineRef.compareAndSet(null, extra)) {
                             DiagLog.log(
                                 "dnshelper-stdout",
                                 extra.take(200),
@@ -212,12 +210,12 @@ object DnsHelperProcess {
             // runs for the helper's whole life, so join
             // always burned the full 3 s budget even
             // when READY arrived instantly.
-            while (line == null && readThread.isAlive &&
+            while (lineRef.get() == null && readThread.isAlive &&
                 System.currentTimeMillis() < deadline
             ) {
                 Thread.sleep(10)
             }
-            line?.removePrefix("READY ")?.trim()?.toIntOrNull()
+            lineRef.get()?.removePrefix("READY ")?.trim()?.toIntOrNull()
         } catch (_: Throwable) {
             null
         }
