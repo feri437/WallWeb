@@ -61,8 +61,12 @@ object ByeDpiLearner {
         return when {
             "-n" in s || "--fake-sni" in s -> "fake-sni"
             "-Q" in s || "--fake-tls-mod" in s -> "fake-tls"
-            "--tlsrec" in s -> "tlsrec"
-            "-S" in s || "--drop-sack" in s -> "drop-sack"
+            "--tlsrec" in s || " -r" in s -> "tlsrec"
+            // -Y is drop-sack; -S is md5sig (the old
+            // mapping filed md5sig strategies as
+            // drop-sack, collapsing two niches into one).
+            "-Y" in s || "--drop-sack" in s -> "drop-sack"
+            "-S" in s || "--md5sig" in s -> "fake-md5"
             "-q" in s || "--disoob" in s -> "disoob"
             "-o" in s || "--oob" in s -> "oob"
             "-d" in s || "--disorder" in s -> "disorder"

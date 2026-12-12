@@ -61,8 +61,29 @@ object ByeDpiStrategies {
         "-s1 -s2+s -s3+s -Ar -f-1 -t5 -r1+s -As",
         // Disorder + low-TTL fake.
         "-d1 -f1 -t3 -Ar -o5 -At -f-1 -r1+s -As",
-        // Drop SACK + SNI split.
+        // MD5-signature fake + SNI split (was mislabelled
+        // drop-sack; -S is md5sig, -Y is drop-sack).
         "-S -s1+s -Ar -o5 -At -f-1 -r1+s -As",
+        // Direct (non-auto) desync, v0.7.45: auto-group
+        // presets only reach their strong groups after a
+        // trigger + reconnect, which a short probe may
+        // never wait for. These apply full desync on the
+        // first connection. NOTE: the remote
+        // byedpi-strategies.json overrides this bundled
+        // list on phones — it must be updated to match.
+        // Fake + MD5sig + TLS-record split (ciadpi's own
+        // Linux-optimal combination).
+        "-f-1 -S -r1+s",
+        "-d1 -f-1 -S",
+        // Split + OOB + TLS-record, all at the SNI.
+        "-s1+s -o1+s -r1+s",
+        // Low-TTL fakes: on a mobile carrier the DPI may
+        // sit 1-3 hops away; ttl 7/8 fakes can reach the
+        // server and poison the real ClientHello.
+        "-f-1 -t2",
+        "-f-1 -t4 -r1+s",
+        // True drop-SACK + SNI split.
+        "-Y -s1+s -Ar -o5 -At -f-1 -r1+s -As",
     )
 
     fun cached(context: Context): List<String> {

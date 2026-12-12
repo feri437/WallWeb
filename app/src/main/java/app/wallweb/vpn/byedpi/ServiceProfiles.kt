@@ -94,12 +94,22 @@ object ServiceProfiles {
             .distinct()
 
     /**
-     * A strategy passes when every judged profile's
-     * probe passes. Tunnel-only results (Cloudflare,
-     * Discord) are recorded for honesty but never
-     * block the strategy.
+     * A strategy passes when the FILTERED services it
+     * exists for — YouTube and Telegram — both pass.
+     * GENERAL (google generate_204) is recorded but
+     * does not veto (v0.7.45: 12 strategies, none
+     * passed): google is reachable direct on most
+     * Iranian networks, and a desync group that breaks
+     * its first connection is exactly what ciadpi's
+     * auto cache repairs on the second connection to
+     * that IP in live traffic — the one-shot probe
+     * never sees that repair, so requiring google
+     * first-shot rejected strategies that unblock the
+     * actually-filtered services. Tunnel-only results
+     * (Cloudflare, Discord) likewise never block.
      */
     fun strategyPasses(
         results: Map<Profile, Boolean>,
-    ): Boolean = judgedProfiles.all { results[it] == true }
+    ): Boolean = results[Profile.YOUTUBE] == true &&
+        results[Profile.TELEGRAM] == true
 }

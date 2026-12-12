@@ -25,7 +25,6 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
-import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLParameters
 import javax.net.ssl.SSLSocket
@@ -92,6 +91,16 @@ class SoftEtherRoute(
     val bytesDown = AtomicLong(0)
 
     private val running = AtomicBoolean(false)
+    /** Serializes connect() attempts on this singleton
+     *  route (same race as SSTP, phone log v0.7.45: 7
+     *  servers / 1 s). A second connect loop overlapping a
+     *  blocked attempt stop()ed and overwrote the shared
+     *  socket/TUN/generation, so both loops burned every
+     *  server instantly. One attempt at a time; a queued
+     *  caller aborts the in-flight attempt so it releases
+     *  the lock fast. stop() does NOT take this lock: it
+     *  is the abort path. */
+    private val connectLock = ReentrantLock()
     private val writeLock = Any()
     private val tunWriteLock = ReentrantLock()
     @Volatile private var socket: Socket? = null
@@ -118,6 +127,48 @@ class SoftEtherRoute(
         server: VpnGateServer, timeoutMs: Long,
         port: Int = SOFTETHER_PORT, probeOnly: Boolean = false,
     ): Boolean {
+        val queuedAt = System.currentTimeMillis()
+        if (!connectLock.tryLock()) {
+            DiagLog.log(
+                "softether connect queued",
+                "host=${server.hostName} another attempt " +
+                    "in flight; aborting it",
+            )
+            stop()
+            val acquired = try {
+                connectLock.tryLock(12, TimeUnit.SECONDS)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                false
+            }
+            if (!acquired) {
+                DiagLog.log(
+                    "softether attempt failed",
+                    "host=${server.hostName} ip=${server.ip} " +
+                        "port=$port reason=CONNECT_BUSY " +
+                        "stage=QUEUE elapsedMs=" +
+                        "${System.currentTimeMillis() - queuedAt} " +
+                        "budgetMs=$timeoutMs",
+                )
+                return false
+            }
+            DiagLog.log(
+                "softether connect dequeued",
+                "host=${server.hostName} waitedMs=" +
+                    "${System.currentTimeMillis() - queuedAt}",
+            )
+        }
+        try {
+            return connectLocked(server, timeoutMs, port, probeOnly)
+        } finally {
+            connectLock.unlock()
+        }
+    }
+
+    private fun connectLocked(
+        server: VpnGateServer, timeoutMs: Long,
+        port: Int, probeOnly: Boolean,
+    ): Boolean {
         stop()
         val gen = synchronized(stateLock) { ++generation }
         sessionProbeOnly = probeOnly
@@ -127,18 +178,36 @@ class SoftEtherRoute(
         disconnectedSinceMs = 0
         bytesUp.set(0)
         bytesDown.set(0)
-        val deadline = System.currentTimeMillis() + timeoutMs
+        val startedAt = System.currentTimeMillis()
+        val deadline = startedAt + timeoutMs
         fun remaining(): Long = deadline - System.currentTimeMillis()
+        // Every exit path logs host+reason+stage+elapsed
+        // (v0.7.45: only "trying" lines, no reason per
+        // host, so the all-host failure was undiagnosable).
+        // Budget starts after the connect lock is held.
+        var stage = "VALIDATE"
+        fun fail(reason: String): Boolean {
+            if (gen == generation) lastEvent = reason
+            DiagLog.log(
+                "softether attempt failed",
+                "host=${server.hostName} ip=${server.ip} " +
+                    "port=$port reason=$reason stage=$stage " +
+                    "elapsedMs=" +
+                    "${System.currentTimeMillis() - startedAt} " +
+                    "budgetMs=$timeoutMs",
+            )
+            stopIfCurrent(gen)
+            return false
+        }
         try {
-            // Hostname sanitize: feed data goes into SNI + HTTP
+            // Hostname sanitize: feed data goes into the HTTP
             // Host header — CRLF/space would be header injection.
             val cleanHost = server.hostName.trim().lowercase()
             if (!cleanHost.matches(
                     Regex("[a-z0-9][a-z0-9.-]*[a-z0-9]"),
                 ) || cleanHost.contains("..")
             ) {
-                lastEvent = "BAD_HOSTNAME"
-                return false
+                return fail("BAD_HOSTNAME")
             }
             val hostFqdn = if (cleanHost.contains('.')) cleanHost
                 else "$cleanHost.opengw.net"
@@ -153,22 +222,28 @@ class SoftEtherRoute(
             if (!app.wallweb.vpn.dns.ResolverRacer
                     .isPublicIpv4(server.ip)
             ) {
-                lastEvent = "BAD_SERVER_IP"
-                return false
+                return fail("BAD_SERVER_IP")
             }
             // --- TCP + TLS (protected before connect) ---
+            stage = "TCP"
+            if (remaining() < 1_500) return fail("BUDGET_TOO_SMALL")
             val raw = Socket()
             socket = raw
             // protect() result checked (PART C audit).
             if (!service.protect(raw)) {
-                lastEvent = "PROTECT_FAILED"
-                stopIfCurrent(gen)
-                return false
+                return fail("PROTECT_FAILED")
             }
             raw.tcpNoDelay = true
             raw.connect(
                 InetSocketAddress(server.ip, port),
-                remaining().coerceIn(1_000, 5_000).toInt(),
+                minOf(4_000L, remaining()).coerceAtLeast(250)
+                    .toInt(),
+            )
+            stage = "TLS"
+            DiagLog.log(
+                "softether tcp ok",
+                "host=${server.hostName} port=$port elapsedMs=" +
+                    "${System.currentTimeMillis() - startedAt}",
             )
             var peerCert: X509Certificate? = null
             var peerChain: Array<out X509Certificate>? = null
@@ -196,11 +271,25 @@ class SoftEtherRoute(
                 raw, hostFqdn, port, true,
             ) as SSLSocket
             socket = tls
+            // No SNI on the wire (v0.7.45 root cause, as
+            // SSTP): the opengw hostname in the ClientHello
+            // was the only cleartext identifier and every
+            // host died instantly at TLS while TCP passed.
+            // The volunteer IP is dialled directly and
+            // SoftEther presents its single cert regardless
+            // of SNI; authentication is the pin +
+            // chain/SAN check below using hostFqdn locally.
+            // TLS 1.2 only for the legacy SoftEther
+            // listener (less middlebox novelty).
+            tls.enabledProtocols = arrayOf("TLSv1.2")
             tls.sslParameters = SSLParameters().apply {
-                serverNames = listOf(SNIHostName(hostFqdn))
+                serverNames = emptyList()
+                endpointIdentificationAlgorithm = null
             }
-            tls.soTimeout = remaining().coerceIn(1_000, 6_000).toInt()
+            tls.soTimeout = minOf(5_000L, remaining())
+                .coerceAtLeast(250).toInt()
             tls.startHandshake()
+            stage = "CERT"
             val cert = peerCert
                 ?: (tls.session.peerCertificates.firstOrNull()
                     as? X509Certificate)
@@ -210,11 +299,12 @@ class SoftEtherRoute(
             } catch (e: Exception) {
                 DiagLog.log(
                     "softether cert expired/invalid",
-                    "host=${server.hostName} $e",
+                    "host=${server.hostName} $e " +
+                        "notBefore=${cert.notBefore} " +
+                        "notAfter=${cert.notAfter} " +
+                        "deviceNow=${java.util.Date()}",
                 )
-                lastEvent = "CERT_EXPIRED"
-                stopIfCurrent(gen)
-                return false
+                return fail("CERT_EXPIRED")
             }
             val fingerprint = MessageDigest.getInstance("SHA-256")
                 .digest(cert.encoded)
@@ -224,51 +314,59 @@ class SoftEtherRoute(
             // authentication and may re-pin; TOFU pins expire
             // after 90 days (LE rotation) instead of bricking
             // the host forever.
+            val chainValid = app.wallweb.vpn.vpngate
+                .VpnGateCert.chainValidOpengw(peerChain, hostFqdn)
             val certDecision = app.wallweb.vpn.vpngate
-                .VpnGateCert.decide(
-                    pinned, fingerprint,
-                    app.wallweb.vpn.vpngate.VpnGateCert
-                        .chainValidOpengw(peerChain, hostFqdn),
-                )
+                .VpnGateCert.decide(pinned, fingerprint, chainValid)
             if (certDecision == app.wallweb.vpn.vpngate
                     .VpnGateCert.Decision.REJECT_CHANGED
             ) {
                 DiagLog.log(
                     "softether cert pin mismatch",
-                    "host=${server.hostName} seen=${fingerprint.take(16)}…",
+                    "host=${server.hostName} " +
+                        "seen=${fingerprint.take(16)}… " +
+                        "pinned=${pinned?.substringBefore('|')?.take(16)}… " +
+                        "chainValid=$chainValid",
                 )
-                lastEvent = "CERT_CHANGED"
-                stopIfCurrent(gen)
-                return false
+                return fail("CERT_CHANGED")
             }
             DiagLog.log(
                 "softether tls ok",
                 "host=${server.hostName} " +
-                    "cert=${fingerprint.take(16)}…",
+                    "cert=${fingerprint.take(16)}… " +
+                    "chainValid=$chainValid " +
+                    "proto=${tls.session.protocol} " +
+                    "cipher=${tls.session.cipherSuite}",
             )
+            stage = "HELLO"
+            tls.soTimeout = minOf(5_000L, remaining())
+                .coerceAtLeast(250).toInt()
             val input = BufferedInputStream(tls.inputStream, 32_768)
             val output = tls.outputStream
-            val session = Session(server, input, output, deadline)
+            val session = Session(server, input, output, deadline, tls)
 
             // --- HTTP duplex POST + PACK hello/login/welcome ---
             if (!session.handshake(hostFqdn)) {
-                lastEvent = session.failure ?: "HANDSHAKE_FAILED"
-                authFailed = session.authFailed
-                stopIfCurrent(gen)
-                return false
+                if (gen == generation) {
+                    authFailed = session.authFailed
+                }
+                stage = session.phase
+                return fail(session.failure ?: "HANDSHAKE_FAILED")
             }
             // --- DHCP lease + gateway ARP over the L2 tunnel ---
-            tls.soTimeout = 1_000
+            stage = "DHCP"
+            tls.soTimeout = minOf(1_000L, remaining())
+                .coerceAtLeast(100).toInt()
             if (!session.dhcpAndArp()) {
-                lastEvent = session.failure ?: "DHCP_FAILED"
-                stopIfCurrent(gen)
-                return false
+                stage = session.phase
+                return fail(session.failure ?: "DHCP_FAILED")
             }
             if (gen != generation) {
                 try { tls.close() } catch (_: Throwable) {}
                 try { raw.close() } catch (_: Throwable) {}
-                return false
+                return fail("SUPERSEDED")
             }
+            stage = "TUN"
             // Pin on first fully successful session (welcome +
             // lease), never at TLS time alone.
             if (certDecision == app.wallweb.vpn.vpngate
@@ -317,9 +415,7 @@ class SoftEtherRoute(
                     .onSuccess { dnsAdded++ }
             }
             if (dnsAdded == 0) {
-                lastEvent = "TUN_FAILED"
-                stopIfCurrent(gen)
-                return false
+                return fail("TUN_FAILED_NO_DNS")
             }
             if (probeOnly) {
                 // Only our package rides the unproven volunteer
@@ -333,9 +429,7 @@ class SoftEtherRoute(
                         "softether probe allowed-app failed",
                         e.toString(),
                     )
-                    lastEvent = "TUN_FAILED"
-                    stopIfCurrent(gen)
-                    return false
+                    return fail("TUN_FAILED_ALLOWED_APP")
                 }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -343,17 +437,11 @@ class SoftEtherRoute(
             }
             val fd = builder.establish()
             if (fd == null) {
-                DiagLog.log(
-                    "softether tun establish failed",
-                    "host=${server.hostName}",
-                )
-                lastEvent = "TUN_FAILED"
-                stopIfCurrent(gen)
-                return false
+                return fail("TUN_ESTABLISH_NULL")
             }
             if (gen != generation) {
                 try { fd.close() } catch (_: Throwable) {}
-                return false
+                return fail("SUPERSEDED")
             }
             tunFd = fd
             DiagLog.log(
@@ -395,18 +483,33 @@ class SoftEtherRoute(
                 if (socket === tls) socket = null
                 try { tls.close() } catch (_: Throwable) {}
                 try { fd.close() } catch (_: Throwable) {}
-                return false
+                return fail("SUPERSEDED")
             }
+            DiagLog.log(
+                "softether attempt ok",
+                "host=${server.hostName} port=$port elapsedMs=" +
+                    "${System.currentTimeMillis() - startedAt} " +
+                    "budgetMs=$timeoutMs",
+            )
             return true
         } catch (t: Throwable) {
+            val reason = when (t) {
+                is java.net.SocketTimeoutException ->
+                    "TIMEOUT_$stage"
+                is java.net.ConnectException -> "TCP_REFUSED"
+                is javax.net.ssl.SSLException -> "TLS_FAILED"
+                is java.net.SocketException ->
+                    if (gen != generation) "SUPERSEDED"
+                    else "SOCKET_CLOSED_$stage"
+                else -> "ERROR_$stage"
+            }
             DiagLog.log(
-                "softether connect failed",
-                "host=${server.hostName} error=$t",
+                "softether connect exception",
+                "host=${server.hostName} stage=$stage " +
+                    "error=${t.javaClass.simpleName}: ${t.message}",
             )
             Log.w(TAG, "softether connect failed", t)
-            lastEvent = "ERROR"
-            stopIfCurrent(gen)
-            return false
+            return fail(reason)
         }
     }
 
@@ -696,8 +799,12 @@ class SoftEtherRoute(
         private val input: InputStream,
         private val output: OutputStream,
         private val deadline: Long,
+        private val sock: SSLSocket,
     ) {
         var failure: String? = null
+        /** Handshake phase for failure logging/timeouts. */
+        @Volatile var phase: String = "HELLO"
+            private set
         var authFailed = false
         var localIp = ByteArray(4)
         var prefixLength = 24
@@ -739,7 +846,7 @@ class SoftEtherRoute(
             //    The full watermark image also works; the short
             //    "VPNCONNECT" postdata is accepted by the same
             //    check and avoids embedding it. Host is the
-            //    server IP (SNI already carried hostFqdn).
+            //    server IP; no SNI is sent (see connectLocked).
             // 2. Hello PACK in the HTTP response body
             //    (Content-Length framed, no length prefix, no
             //    "method" field): hello/version/build/random.
@@ -761,8 +868,9 @@ class SoftEtherRoute(
                 output.flush()
             }
             lastSendMs = System.currentTimeMillis()
+            phase = "HELLO"
             val hello = readHttpPack() ?: run {
-                if (failure == null) failure = "NO_HELLO"
+                if (failure == null) failure = "HELLO_EOF"
                 return false
             }
             val random = hello.data("random")
@@ -819,9 +927,19 @@ class SoftEtherRoute(
                 .int("require_bridge_routing_mode", 0)
                 .int("require_monitor_mode", 0)
                 .data("pencore", pencore)
+            phase = "LOGIN"
+            // Fresh stage timeout for the welcome read:
+            // hello must not leave a nearly-expired
+            // soTimeout that kills a healthy login.
+            try {
+                sock.soTimeout = minOf(
+                    5_000L,
+                    deadline - System.currentTimeMillis(),
+                ).coerceAtLeast(250).toInt()
+            } catch (_: Throwable) {}
             postPack(login)
             val welcome = readHttpPack() ?: run {
-                if (failure == null) failure = "NO_WELCOME"
+                if (failure == null) failure = "WELCOME_EOF"
                 return false
             }
             val error = welcome.int("error") ?: 0
@@ -837,13 +955,18 @@ class SoftEtherRoute(
                 return false
             }
             if ((welcome.int("use_compress") ?: 0) != 0) {
-                // We negotiated no compression; a server that
-                // turns it on anyway would corrupt the stream.
+                DiagLog.log(
+                    "softether welcome compress on",
+                    "host=${server.hostName}",
+                )
                 failure = "COMPRESS_UNSUPPORTED"
                 return false
             }
             if ((welcome.int("use_encrypt") ?: 1) == 0) {
-                // Data channel would leave the TLS session.
+                DiagLog.log(
+                    "softether welcome encrypt off",
+                    "host=${server.hostName}",
+                )
                 failure = "ENCRYPT_OFF"
                 return false
             }
@@ -859,13 +982,23 @@ class SoftEtherRoute(
         /** DHCP lease, then ARP the gateway. Blocking, bounded
          *  by the connect deadline. */
         fun dhcpAndArp(): Boolean {
+            // Sub-deadlines: the offer wait used to be able
+            // to eat the whole per-server budget, leaving
+            // no time for request/ACK/ARP even when an
+            // offer arrived late. Offer gets 45% of what
+            // remains, ACK up to 75%, ARP the rest.
+            val dhcpStart = System.currentTimeMillis()
+            val total = (deadline - dhcpStart).coerceAtLeast(0)
+            val offerDeadline = dhcpStart + total * 45 / 100
+            val ackDeadline = dhcpStart + total * 75 / 100
+            phase = "DHCP_OFFER"
             var offer: DhcpLease? = null
             var lastSentMs = 0L
-            while (System.currentTimeMillis() < deadline &&
+            while (System.currentTimeMillis() < offerDeadline &&
                 offer == null
             ) {
                 val now = System.currentTimeMillis()
-                if (now - lastSentMs >= 3_000) {
+                if (now - lastSentMs >= 2_000) {
                     sendFrames(
                         listOf(
                             ethernet(
@@ -896,13 +1029,14 @@ class SoftEtherRoute(
                     "ip=${ipString(offer.ip)} " +
                     "gw=${offer.gateway?.let { ipString(it) }}",
             )
+            phase = "DHCP_ACK"
             var ack: DhcpLease? = null
             lastSentMs = 0L
-            while (System.currentTimeMillis() < deadline &&
+            while (System.currentTimeMillis() < ackDeadline &&
                 ack == null
             ) {
                 val now = System.currentTimeMillis()
-                if (now - lastSentMs >= 3_000) {
+                if (now - lastSentMs >= 2_000) {
                     sendFrames(
                         listOf(
                             ethernet(
@@ -976,13 +1110,14 @@ class SoftEtherRoute(
                     "dns=$dnsServers lease=${leaseSeconds}s",
             )
             // ARP the gateway; announce ourselves too.
+            phase = "ARP"
             sendGratuitousArp()
             lastSentMs = 0L
             while (System.currentTimeMillis() < deadline &&
                 gatewayMac == null
             ) {
                 val now = System.currentTimeMillis()
-                if (now - lastSentMs >= 2_000) {
+                if (now - lastSentMs >= 1_500) {
                     sendFrames(
                         listOf(
                             ethernet(
@@ -1014,13 +1149,21 @@ class SoftEtherRoute(
             return true
         }
 
-        private fun readMessageOrNull(): List<ByteArray>? =
+        private fun readMessageOrNull(): List<ByteArray>? {
+            // Never block past the per-server deadline.
             try {
+                sock.soTimeout = minOf(
+                    1_000L,
+                    deadline - System.currentTimeMillis(),
+                ).coerceAtLeast(100).toInt()
+            } catch (_: Throwable) {}
+            return try {
                 readMessage()
             } catch (e: java.net.SocketTimeoutException) {
                 if (partialMessage) throw e
                 null
             }
+        }
 
         /** Renew the lease at half-life (reader thread).
          *  False = session must die (NAK / address changed). */
@@ -1441,7 +1584,8 @@ class SoftEtherRoute(
             if (!Regex("^HTTP/1\\.[01] 200( |$)").containsMatchIn(statusLine)) {
                 DiagLog.log(
                     "softether http rejected",
-                    statusLine,
+                    "host=${server.hostName} phase=$phase " +
+                        "status=$statusLine",
                 )
                 failure = "HTTP_REJECTED"
                 return null
@@ -1481,6 +1625,13 @@ class SoftEtherRoute(
             val buffer = ByteArray(n)
             var read = 0
             while (read < n) {
+                // Slow-drip guard: per-read soTimeout alone
+                // let a byte-trickling peer hold the attempt
+                // past its deadline indefinitely.
+                if (System.currentTimeMillis() > deadline) {
+                    failure = "PACK_TIMEOUT_$phase"
+                    return null
+                }
                 val got = input.read(buffer, read, n - read)
                 if (got < 0) return null
                 read += got

@@ -129,9 +129,23 @@ object PtController {
                 if (fronts.isNotEmpty()) {
                     ctrl.snowflakeFrontDomains = fronts
                 }
-                ctrl.snowflakeAmpCacheUrl = ""
-                ctrl.snowflakeSqsUrl = ""
-                ctrl.snowflakeSqsCreds = ""
+                // Do NOT blank AMP-cache / SQS rendezvous
+                // (v0.7.45 snowflake cert/timeout): those
+                // are IPtProxy's fallback broker channels
+                // when the fronted broker URL fails TLS
+                // (stale/blocked front domain). Blanking
+                // them — as this code did, right below the
+                // comment warning against exactly that for
+                // url/front/ice — left snowflake with one
+                // rendezvous path and no fallback. Only
+                // override when the bridge line carries
+                // its own values.
+                (params["ampcache"] ?: params["ampCacheUrl"])
+                    ?.let { ctrl.snowflakeAmpCacheUrl = it }
+                (params["sqsqueue"] ?: params["sqsUrl"])
+                    ?.let { ctrl.snowflakeSqsUrl = it }
+                (params["sqscreds"] ?: params["sqsCreds"])
+                    ?.let { ctrl.snowflakeSqsCreds = it }
             }
             ctrl.start(transport, null)
             val port = ctrl.port(transport).toInt()

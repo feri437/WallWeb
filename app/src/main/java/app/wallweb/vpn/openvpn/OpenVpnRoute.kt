@@ -103,6 +103,34 @@ class OpenVpnRoute(
     @Volatile
     private var sawConnecting: Boolean = false
 
+    /**
+     * True once the SERVER answered (GET_CONFIG/ASSIGN_IP/
+     * CONNECTED). CONNECTING/WAIT/AUTH are local core
+     * states — a payload-filtered volunteer that accepts
+     * TCP then never speaks still emits CONNECTING, so
+     * keying the silent-server abort on CONNECTING (the
+     * old sawConnecting check) never fired for exactly
+     * the hosts it existed for.
+     */
+    @Volatile
+    private var sawServerResponse: Boolean = false
+
+    /** True once AUTH arrived (TLS done, auth reply pending). */
+    @Volatile
+    private var sawAuth: Boolean = false
+
+    /**
+     * Profile actually used by the last VPN Gate attempt
+     * (always classic since v0.7.45 phone log). The
+     * service's same-host classic requeue after a
+     * CONNECTED->DECRYPT must check this: requeueing
+     * forceClassic=true now repeats the identical
+     * profile that just decrypt-failed.
+     */
+    @Volatile
+    var usedClassicProfile: Boolean = false
+        private set
+
     /** When CONNECTED last arrived (0 = never this session). */
     @Volatile
     var lastConnectedAtMs: Long = 0
@@ -154,42 +182,32 @@ class OpenVpnRoute(
         forceClassic: Boolean = false,
         probeOnly: Boolean = false,
     ): Boolean {
-        val startedAt = System.currentTimeMillis()
-        val first = connectOnce(
-            server.configText, "vpn", "vpn", server.hostName,
-            server.countryShort, server.usesUdp, timeoutMs,
-            classicProfile = forceClassic, genericProfile = false,
-            vpnGateServer = server, probeOnly = probeOnly,
-        )
-        if (forceClassic) return first
-        // No classic retry after a TLS cert failure: the same
-        // certificate would be presented again.
-        if (first || !decryptFailed || tlsFailed) return first
-        // AEAD profile decrypt-failed on this server: one classic
-        // (AES-128-CBC/SHA1, no NCP) retry on the SAME host before
-        // the service skips it (v0.6.1). Capped by the
-        // REMAINING budget (v0.7.5): the old 8 s floor
-        // blew the per-server/route budget whenever
-        // the first attempt had eaten most of it. A
-        // retry with <3 s left is not meaningful —
-        // skip it and let the next server use the time.
-        val remaining = timeoutMs - (System.currentTimeMillis() - startedAt)
-        DiagLog.log(
-            "openvpn classic profile retry",
-            "server=$hostLabel remaining=${remaining}ms",
-        )
-        if (remaining < 3_000) return false
-        // Stop the failed core inside the budget too:
-        // connectOnce's own stop(3 s) would otherwise
-        // run on top of the retry timeout.
-        stop(waitMs = minOf(1_500L, remaining / 4))
-        val retryMs = timeoutMs -
-            (System.currentTimeMillis() - startedAt)
-        if (retryMs < 3_000) return false
+        // CLASSIC-FIRST, one profile per host (phone log
+        // v0.7.45, SamanTel): SoftEther does no NCP — it
+        // speaks exactly the generated AES-128-CBC/SHA1.
+        // The AEAD-first profile advertised CHACHA20-
+        // POLY1305, the clone "negotiated" it, CONNECTED,
+        // then DECRYPT_ERROR immediately (it still
+        // encrypted CBC); the same-host classic retry
+        // then AUTH_FAILED (~8 s wasted) — a rapid second
+        // vpn/vpn login while the first session was still
+        // registered on the volunteer. So: classic is the
+        // first and only profile tried per host; a
+        // decrypt/auth/tls failure sinks the host and the
+        // budget goes to the NEXT server, never to a
+        // second profile on this one. [forceClassic] is
+        // kept for API compatibility and is now a no-op
+        // (classic is always used for VPN Gate).
+        if (!forceClassic) {
+            DiagLog.log(
+                "openvpn classic-first",
+                "server=${server.hostName} (no AEAD, " +
+                    "no same-host profile retry)",
+            )
+        }
         return connectOnce(
             server.configText, "vpn", "vpn", server.hostName,
-            server.countryShort, server.usesUdp,
-            retryMs,
+            server.countryShort, server.usesUdp, timeoutMs,
             classicProfile = true, genericProfile = false,
             vpnGateServer = server, probeOnly = probeOnly,
         )
@@ -258,10 +276,20 @@ class OpenVpnRoute(
         pollTimedOut = false
         tlsFailed = false
         sawConnecting = false
+        sawServerResponse = false
+        sawAuth = false
+        usedClassicProfile = classicProfile && !genericProfile
         val latch = CountDownLatch(1)
         val host = VpnServiceOpenVpnHost(
             service = service,
             probeOnly = probeOnly,
+            // Disconnect race (v0.7.45): stop() bumps the
+            // generation, but a core thread that outlives
+            // the stop join could still call tunEstablish
+            // and replace the next route's / placeholder
+            // TUN, or re-establish after user disconnect.
+            // The host refuses TUN work for a stale gen.
+            isCurrent = { gen == generation.get() },
             fallbackDns = try {
                 fallbackDns()
             } catch (_: Throwable) {
@@ -270,10 +298,43 @@ class OpenVpnRoute(
             onEvent = { name, info, error, fatal ->
                 if (gen == generation.get()) {
                 lastEvent = name
-                if (name == "AUTH_FAILED") authFailed = true
+                if (name == "AUTH_FAILED") {
+                    // Release the wait NOW (v0.7.45 phone
+                    // log: auth-failed hosts burned ~8 s
+                    // each). The latch used to count down
+                    // only on CONNECTED/DISCONNECTED/fatal,
+                    // so an AUTH_FAILED followed by a core
+                    // RECONNECTING loop held connect()
+                    // until the reconnect-loop abort or
+                    // the full per-server budget. Fixed
+                    // credentials will not heal on retry —
+                    // sink the host, next server.
+                    if (!authFailed) {
+                        DiagLog.log(
+                            "openvpn auth failed, aborting wait",
+                            "server=$hostLabel info=$info",
+                        )
+                    }
+                    authFailed = true
+                    if (everConnected.get() &&
+                        disconnectedSinceMs == 0L
+                    ) {
+                        disconnectedSinceMs =
+                            System.currentTimeMillis()
+                    }
+                    isConnected = false
+                    latch.countDown()
+                }
                 if (name == "CERT_VERIFY_FAIL") {
                     tlsFailed = true
+                    isConnected = false
                     latch.countDown()
+                }
+                if (name == "AUTH") sawAuth = true
+                if (name == "GET_CONFIG" ||
+                    name == "ASSIGN_IP" || name == "CONNECTED"
+                ) {
+                    sawServerResponse = true
                 }
                 if (name == "CONNECTING" || name == "GET_CONFIG" ||
                     name == "ASSIGN_IP" || name == "CONNECTED"
@@ -491,8 +552,22 @@ class OpenVpnRoute(
                     )
                     break
                 }
-                if (!sawConnecting && elapsed >= silentLimitMs &&
-                    timeoutMs > silentLimitMs
+                // Silent = server never answered, not
+                // "core never emitted CONNECTING" (it
+                // always does, locally, even when the
+                // volunteer accepts TCP and then drops
+                // the OpenVPN payload — v0.7.45 log).
+                // Once AUTH arrived the TLS handshake
+                // completed, so allow longer for the
+                // auth reply from a slow volunteer.
+                val progressLimitMs = if (sawAuth) {
+                    maxOf(silentLimitMs, 12_000L)
+                } else {
+                    silentLimitMs
+                }
+                if (!sawServerResponse &&
+                    elapsed >= progressLimitMs &&
+                    timeoutMs > progressLimitMs
                 ) {
                     pollTimedOut = true
                     DiagLog.log(
@@ -506,9 +581,49 @@ class OpenVpnRoute(
         } catch (_: InterruptedException) {
             arrived = false
         }
+        if (!arrived || gen != generation.get() || !isConnected) {
+            return false
+        }
+        // Stability hold (v0.7.45 phone log: CONNECTED ->
+        // immediate DECRYPT_ERROR). Returning true the
+        // instant CONNECTED fires made the service burn
+        // its stability/proof window on a session that
+        // was already dead, then requeue a same-host
+        // profile retry. Hold briefly inside the connect
+        // budget: a decrypt/auth/tls failure or a drop
+        // in this window returns false with the latch
+        // set, so the host sinks and the next server
+        // gets the time. The service's own 1 s stability
+        // gate is already satisfied by lastConnectedAtMs
+        // when this returns, so a healthy connect is not
+        // slowed overall.
+        val holdDeadline = minOf(
+            connectStartedAt + timeoutMs,
+            System.currentTimeMillis() + 1_200L,
+        )
+        while (System.currentTimeMillis() < holdDeadline) {
+            if (gen != generation.get()) return false
+            if (authFailed || decryptFailed || tlsFailed ||
+                !isConnected
+            ) {
+                DiagLog.log(
+                    "openvpn died in stability hold",
+                    "server=$hostLabel auth=$authFailed " +
+                        "decrypt=$decryptFailed tls=$tlsFailed " +
+                        "connected=$isConnected",
+                )
+                return false
+            }
+            try {
+                Thread.sleep(100)
+            } catch (_: InterruptedException) {
+                return false
+            }
+        }
         // Generation-scoped result: a superseded session
         // never reports the newer session's CONNECTED.
-        return arrived && gen == generation.get() && isConnected
+        return gen == generation.get() && isConnected &&
+            !authFailed && !decryptFailed && !tlsFailed
     }
 
     /**

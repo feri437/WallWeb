@@ -3347,7 +3347,7 @@ class WallWebVpnService : VpnService() {
             // AEAD connected, then DECRYPT_ERROR in stability/proof:
             // one classic-profile retry on the same host before
             // sinking it (audit D-9).
-            if (connected && !classic && openVpnRoute.decryptFailed &&
+            if (connected && !classic && !openVpnRoute.usedClassicProfile && openVpnRoute.decryptFailed &&
                 server.hostName !in classicRetried && !stale(generation) &&
                 deadline - System.currentTimeMillis() >= MIN_ROUTE_BUDGET_MS
             ) {
@@ -7300,7 +7300,10 @@ class WallWebVpnService : VpnService() {
                 var tries = 0
                 while (!proofValid(probe) && tries < 3 &&
                     !stale(generation) &&
+                    openVpnRoute.isConnected &&
+                    openVpnRoute.disconnectedSinceMs == 0L &&
                     !openVpnRoute.authFailed &&
+                    !openVpnRoute.decryptFailed &&
                     System.currentTimeMillis() < deadline
                 ) {
                     // Sleep capped by the deadline too.

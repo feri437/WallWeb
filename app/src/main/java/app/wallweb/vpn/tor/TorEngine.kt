@@ -394,11 +394,37 @@ class TorEngine(private val context: Context) {
             return TunnelProbe(success = false)
         }
         // 6) Bootstrap polling with plain progress.
+        // Proof reserve (v0.7.45): bootstrap was allowed
+        // to consume the WHOLE attempt share, so a
+        // transport reaching 100% near its deadline left
+        // the SOCKS proof a few seconds, chopped across
+        // three trace endpoints — proof failed on a
+        // working circuit (webtunnel and obfs4 both).
+        // Bootstrap now stops at deadline-reserve; at
+        // >=85% it may eat into the reserve down to a
+        // hard 10 s proof floor (nearly-there bootstrap
+        // + one fast proof beats abandoning it), and a
+        // pinned exit country reserves lookup time too.
+        val attemptMs = deadlineMs - System.currentTimeMillis()
+        val proofReserveMs = when {
+            attemptMs >= 90_000 -> 25_000L
+            attemptMs >= 55_000 -> 20_000L
+            else -> 14_000L
+        } + if (exitCountryCode != null) 6_000L else 0L
+        val bootstrapDeadlineMs = deadlineMs - proofReserveMs
         progress.onProgress(R.string.stage_tor_bootstrap, 0)
         var lastReported = -1
         var lastProgressAt = System.currentTimeMillis()
         var stalled = false
-        while (System.currentTimeMillis() < deadlineMs && !cancelled.get()) {
+        while (!cancelled.get()) {
+            val nowMs = System.currentTimeMillis()
+            val hardFloorMs = deadlineMs - 10_000L
+            if (nowMs >= deadlineMs) break
+            if (nowMs >= bootstrapDeadlineMs &&
+                (bootstrapPct < 85 || nowMs >= hardFloorMs)
+            ) {
+                break
+            }
             val pct = pollBootstrapPct(conn)
             if (pct != null && pct > bootstrapPct) {
                 bootstrapPct = pct
@@ -433,85 +459,157 @@ class TorEngine(private val context: Context) {
         if (bootstrapPct < 100 && !circuitEstablished.get()) {
             DiagLog.log(
                 if (stalled) "tor bootstrap stall-abort" else "tor bootstrap timeout",
-                "pct=$bootstrapPct transport=${option.transport}",
+                "pct=$bootstrapPct transport=${option.transport} " +
+                    "proofReserveMs=$proofReserveMs",
             )
             return TunnelProbe(success = false)
         }
         bootstrapPct = 100
         progress.onProgress(R.string.stage_tor_bootstrap, 100)
-        // 7) Real HTTPS proof through Tor SOCKS (exit + ping).
-        // No 5 s floor past the deadline (v0.7.7):
-        // a 5 s floor on remaining let the proof run
-        // seconds beyond the attempt budget it was given.
-        val remaining = deadlineMs - System.currentTimeMillis()
-        var probe = if (remaining < 300) {
-            TunnelProbe(success = false)
-        } else {
-            TunnelProber.probeOnce(
-                timeoutMs = minOf(25_000L, remaining).toInt(),
-                port = Config.TOR_SOCKS_PORT,
-                samples = 4,
+        // Circuit wait: bootstrap 100% / CIRCUIT_ESTABLISHED
+        // can precede a usable exit circuit; the first
+        // SOCKS stream then queues behind circuit build
+        // and eats the whole proof timeout. Give the
+        // circuit a bounded head start inside the reserve
+        // (only when the event has not fired yet).
+        if (!circuitEstablished.get()) {
+            val circuitDeadline = minOf(
+                deadlineMs - 8_000L,
+                System.currentTimeMillis() + 8_000L,
+            )
+            while (!circuitEstablished.get() &&
+                System.currentTimeMillis() < circuitDeadline &&
+                !cancelled.get()
+            ) {
+                Thread.sleep(250)
+            }
+            DiagLog.log(
+                "tor circuit wait",
+                "established=${circuitEstablished.get()} " +
+                    "remainingMs=${deadlineMs - System.currentTimeMillis()}",
             )
         }
-        var tries = 0
-        while (!probe.success && tries < 2 &&
-            System.currentTimeMillis() < deadlineMs && !cancelled.get()
-        ) {
+        // 7) Real HTTPS proof through Tor SOCKS.
+        // allowTorExit: loc=T1 is CF recognising the Tor
+        // exit, i.e. proof, not failure (see TunnelProber).
+        // fastAccept: proof first, ping after — the old
+        // samples=4 measure ran inside the same timeout
+        // and a slow median could not fail proof, but it
+        // delayed the success decision to the deadline.
+        // Retries signal NEWNYM so a retry does not reuse
+        // the same exit circuit that just failed (Tor
+        // rate-limits NEWNYM to ~10 s; a fast first proof
+        // simply gets the same circuit, no harm).
+        var probe = TunnelProbe(success = false)
+        var proofTry = 0
+        while (proofTry < 3 && !cancelled.get()) {
+            val left = deadlineMs - System.currentTimeMillis()
+            if (left < 3_000) break
+            // Keep time for one more try + exit lookup
+            // unless this is the last affordable attempt.
+            val lookupReserve = if (exitCountryCode != null) {
+                6_000L
+            } else {
+                0L
+            }
+            val tryTimeout = if (proofTry == 0 &&
+                left > 30_000L + lookupReserve
+            ) {
+                18_000L
+            } else {
+                (left - lookupReserve).coerceAtLeast(3_000L)
+            }
+            DiagLog.log(
+                "tor SOCKS proof try",
+                "transport=${option.transport} try=${proofTry + 1} " +
+                    "timeoutMs=$tryTimeout remainingMs=$left",
+            )
+            probe = TunnelProber.probeOnce(
+                timeoutMs = tryTimeout.toInt(),
+                port = Config.TOR_SOCKS_PORT,
+                fastAccept = true,
+                allowTorExit = true,
+            )
+            if (probe.success) break
+            proofTry++
+            if (proofTry >= 3 || cancelled.get()) break
+            try {
+                conn.signal("NEWNYM")
+            } catch (_: Throwable) {
+            }
             val sleepMs = minOf(
-                2_000L, deadlineMs - System.currentTimeMillis(),
+                1_500L,
+                (deadlineMs - System.currentTimeMillis())
+                    .coerceAtLeast(0L),
             )
             if (sleepMs <= 0) break
             Thread.sleep(sleepMs)
-            val left = deadlineMs - System.currentTimeMillis()
-            if (left < 300) break
-            probe = TunnelProber.probeOnce(
-                timeoutMs = minOf(25_000L, left).toInt(),
-                port = Config.TOR_SOCKS_PORT,
-                samples = 4,
-            )
-            tries++
         }
-        if (probe.success) {
-            // Cloudflare trace reports loc=T1 for Tor exits, so the
-            // real exit country (SE picked in field log) was never
-            // shown. Look it up through the Tor SOCKS itself.
-            val realExit = lookupExitCountry(deadlineMs)
-            // Never fabricate the requested country: if the lookup
-            // fails, exit stays unknown (T1 filtered by UI); if a
-            // country was requested and the real exit differs, the
-            // restriction did not hold — fail the proof honestly.
-            if (realExit != null) {
-                if (exitCountryCode != null &&
-                    !realExit.equals(exitCountryCode, ignoreCase = true)
-                ) {
-                    DiagLog.log(
-                        "tor exit country mismatch",
-                        "wanted=$exitCountryCode got=$realExit",
-                    )
-                    return TunnelProbe(success = false)
-                }
-                probe = probe.copy(exitCountry = realExit)
-            } else if (exitCountryCode != null) {
-                // A country was requested but the exit cannot be
-                // verified: claiming success would silently deliver
-                // a possibly-wrong-country exit (audit). Fail the
-                // proof; the next transport/retry may verify.
+        if (!probe.success) {
+            DiagLog.log(
+                "tor SOCKS proof failed",
+                "transport=${option.transport} tries=${proofTry + 1} " +
+                    "circuitEstablished=${circuitEstablished.get()}",
+            )
+            return probe
+        }
+        // Exit country: a valid trace loc is already the
+        // answer; only T1 (null here) needs the SOCKS
+        // lookup. The old code looked up unconditionally
+        // and then DISCARDED a valid trace loc when the
+        // lookup failed (exitCountry=null in Auto).
+        val traceExit = probe.exitCountry
+        val realExit = when {
+            traceExit != null -> traceExit
+            else -> lookupExitCountry(deadlineMs)
+        }
+        if (realExit != null) {
+            if (exitCountryCode != null &&
+                !realExit.equals(exitCountryCode, ignoreCase = true)
+            ) {
                 DiagLog.log(
-                    "tor exit unverifiable, proof failed",
-                    "wanted=$exitCountryCode",
+                    "tor exit country mismatch",
+                    "wanted=$exitCountryCode got=$realExit",
                 )
                 return TunnelProbe(success = false)
-            } else {
-                probe = probe.copy(exitCountry = null)
             }
-            exitCountry = probe.exitCountry
+            probe = probe.copy(exitCountry = realExit)
+        } else if (exitCountryCode != null) {
+            // A country was requested but the exit cannot be
+            // verified: claiming success would silently deliver
+            // a possibly-wrong-country exit (audit). Fail the
+            // proof; the next transport/retry may verify.
             DiagLog.log(
-                "tor connected",
-                "transport=${option.transport} ping=${probe.latencyMs}ms exit=${probe.exitCountry}",
+                "tor exit unverifiable, proof failed",
+                "wanted=$exitCountryCode",
             )
-        } else {
-            DiagLog.log("tor SOCKS proof failed", "transport=${option.transport}")
+            return TunnelProbe(success = false)
         }
+        // Ping after proof, inside what budget remains;
+        // unmeasured ping never un-proves the circuit.
+        val pingLeft = deadlineMs - System.currentTimeMillis()
+        if (pingLeft >= 4_000 && !cancelled.get()) {
+            val delay = TunnelProber.measureRealDelayMs(
+                port = Config.TOR_SOCKS_PORT,
+                deadlineMs = minOf(
+                    deadlineMs,
+                    System.currentTimeMillis() + 12_000L,
+                ),
+                samples = 3,
+            )
+            if (delay != null) {
+                probe = probe.copy(
+                    latencyMs = delay.ms,
+                    measuredAtMs = delay.measuredAtMs,
+                    samples = delay.samples,
+                )
+            }
+        }
+        exitCountry = probe.exitCountry
+        DiagLog.log(
+            "tor connected",
+            "transport=${option.transport} ping=${probe.latencyMs}ms exit=${probe.exitCountry}",
+        )
         return probe
     }
 
@@ -542,52 +640,71 @@ class TorEngine(private val context: Context) {
             "https://api.country.is/" to
                 Regex(""""country"\s*:\s*"([A-Za-z]{2})""""),
         )
+        // Parallel providers (v0.7.45): sequential 5 s
+        // timeouts meant a pinned-country proof could
+        // spend its whole lookup reserve on the first
+        // dead provider and fail unverifiable. All three
+        // race inside the same deadline; first valid
+        // code wins, losers are watchdog-cut at it.
+        val remainingMs = deadlineMs - System.currentTimeMillis()
+        if (remainingMs < 500) return null
+        val result = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val latch = CountDownLatch(providers.size)
         for ((url, regex) in providers) {
-            // Threaded attempt deadline (v0.7.7): each
-            // provider gets min(5 s, remaining), never a
-            // fresh 5 s past the caller's budget — three
-            // providers used to add up to 15 s overshoot.
-            val remainingMs = deadlineMs -
-                System.currentTimeMillis()
-            if (remainingMs < 300) return null
-            val providerTimeoutMs =
-                minOf(5_000L, remainingMs).toInt()
-            try {
-                val conn = java.net.URL(url)
-                    .openConnection(proxy) as java.net.HttpURLConnection
-                conn.connectTimeout = providerTimeoutMs
-                conn.readTimeout = providerTimeoutMs
-                conn.setRequestProperty("User-Agent", "WallWeb-Android")
-                // Watchdog at the provider deadline (v0.7.6)
-                // covers connect+headers+body.
-                val providerDeadlineMs =
-                    System.currentTimeMillis() + providerTimeoutMs
-                val body = HttpBody.withDeadline(
-                    conn, providerDeadlineMs,
-                ) {
-                    HttpBody.readText(
-                        conn, providerDeadlineMs, 65_536,
+            Thread {
+                try {
+                    val providerTimeoutMs = minOf(
+                        8_000L,
+                        (deadlineMs - System.currentTimeMillis())
+                            .coerceAtLeast(1L),
+                    ).toInt()
+                    val conn = java.net.URL(url)
+                        .openConnection(proxy) as java.net.HttpURLConnection
+                    conn.connectTimeout = providerTimeoutMs
+                    conn.readTimeout = providerTimeoutMs
+                    conn.setRequestProperty("User-Agent", "WallWeb-Android")
+                    val body = HttpBody.withDeadline(
+                        conn, deadlineMs,
+                    ) {
+                        HttpBody.readText(
+                            conn, deadlineMs, 65_536,
+                        )
+                    }?.trim().orEmpty()
+                    val code = regex.find(body)?.groupValues?.getOrNull(1)
+                        ?.uppercase()
+                        ?.takeIf { it.length == 2 && it != "T1" }
+                    if (code != null) {
+                        if (result.compareAndSet(null, code)) {
+                            DiagLog.log(
+                                "tor exit lookup ok",
+                                "via=$url exit=$code",
+                            )
+                        }
+                    } else {
+                        DiagLog.log(
+                            "tor exit lookup empty",
+                            "via=$url body=${body.take(60)}",
+                        )
+                    }
+                } catch (t: Throwable) {
+                    DiagLog.log(
+                        "tor exit lookup failed",
+                        "via=$url error=${t.javaClass.simpleName}",
                     )
-                }?.trim().orEmpty()
-                val code = regex.find(body)?.groupValues?.getOrNull(1)
-                    ?.uppercase()
-                    ?.takeIf { it.length == 2 && it != "T1" }
-                if (code != null) {
-                    DiagLog.log("tor exit lookup ok", "via=$url exit=$code")
-                    return code
+                } finally {
+                    latch.countDown()
                 }
-                DiagLog.log(
-                    "tor exit lookup empty",
-                    "via=$url body=${body.take(60)}",
-                )
-            } catch (t: Throwable) {
-                DiagLog.log(
-                    "tor exit lookup failed",
-                    "via=$url error=${t.javaClass.simpleName}",
-                )
-            }
+            }.apply { isDaemon = true }.start()
         }
-        return null
+        // Wait for the first success or all failures,
+        // never past the caller's deadline.
+        while (result.get() == null &&
+            latch.count > 0 &&
+            System.currentTimeMillis() < deadlineMs
+        ) {
+            latch.await(100, TimeUnit.MILLISECONDS)
+        }
+        return result.get()
     }
 
     /** Current real exit country for the monitor's drift
@@ -726,6 +843,11 @@ class TorEngine(private val context: Context) {
             // building is idle data/battery; 60 s still
             // keeps a circuit ready for new streams.
             "NewCircuitPeriod 60",
+            // A SOCKS stream must not queue forever behind
+            // a dead circuit (default has no stream
+            // timeout): 25 s bounds proof/TUN streams and
+            // lets Tor attach the next stream elsewhere.
+            "CircuitStreamTimeout 25",
             "DormantCanceledByStartup 1",
             "SafeLogging 1",
             "Log notice file ${logFile.absolutePath}",

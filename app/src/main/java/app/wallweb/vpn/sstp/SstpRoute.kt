@@ -28,7 +28,6 @@ import kotlin.concurrent.withLock
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
-import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLParameters
 import javax.net.ssl.SSLSocket
@@ -42,7 +41,9 @@ import javax.net.ssl.X509TrustManager
  * OpenVPN/UDP fingerprint for DPI to match, foreign exit from the same
  * already-approved VPN Gate volunteers. The feed carries no SSTP port
  * field; SoftEther serves SSTP on its HTTPS listener, default 443, so
- * that is what we dial (server IP from the feed, SNI = opengw hostname).
+ * that is what we dial (server IP from the feed, no SNI on
+ * the wire; the opengw hostname is used only locally for
+ * cert SAN/pin checks and inside TLS as the HTTP Host).
  *
  * Implementation: compact in-app client (TLS + SSTP control + PPP
  * LCP/MS-CHAPv2/IPCP + TUN pump). Protocol behaviour and the
@@ -89,6 +90,20 @@ class SstpRoute(
     val bytesDown = AtomicLong(0)
 
     private val running = AtomicBoolean(false)
+    /** Serializes connect() attempts on this singleton route.
+     *  The service normally tries servers sequentially, but a
+     *  second connect loop (user re-tap / switch / monitor
+     *  recovery) can overlap a blocked attempt: coroutine
+     *  cancellation does not interrupt socket IO, and the old
+     *  connect() stop()ed and overwrote the shared
+     *  socket/TUN/generation of the attempt in flight, so
+     *  BOTH loops burned every server in seconds (phone log
+     *  v0.7.45: 6 servers / 3 s). One attempt at a time now;
+     *  a queued caller aborts the in-flight attempt first so
+     *  it releases the lock fast instead of running to its
+     *  deadline. stop() deliberately does NOT take this lock:
+     *  it is the abort path. */
+    private val connectLock = ReentrantLock()
     private val writeLock = Any()
     private val tunWriteLock = ReentrantLock()
     @Volatile private var socket: Socket? = null
@@ -117,6 +132,53 @@ class SstpRoute(
         server: VpnGateServer, timeoutMs: Long,
         port: Int = SSTP_PORT, probeOnly: Boolean = false,
     ): Boolean {
+        val queuedAt = System.currentTimeMillis()
+        if (!connectLock.tryLock()) {
+            DiagLog.log(
+                "sstp connect queued",
+                "host=${server.hostName} another attempt " +
+                    "in flight; aborting it",
+            )
+            // Abort the in-flight attempt (closes its socket,
+            // its handshake IO fails at once) so the lock is
+            // released in well under a second normally. The
+            // per-server budget starts only after the lock is
+            // held, so queueing never eats this attempt.
+            stop()
+            val acquired = try {
+                connectLock.tryLock(12, TimeUnit.SECONDS)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                false
+            }
+            if (!acquired) {
+                DiagLog.log(
+                    "sstp attempt failed",
+                    "host=${server.hostName} ip=${server.ip} " +
+                        "port=$port reason=CONNECT_BUSY " +
+                        "stage=QUEUE elapsedMs=" +
+                        "${System.currentTimeMillis() - queuedAt} " +
+                        "budgetMs=$timeoutMs",
+                )
+                return false
+            }
+            DiagLog.log(
+                "sstp connect dequeued",
+                "host=${server.hostName} waitedMs=" +
+                    "${System.currentTimeMillis() - queuedAt}",
+            )
+        }
+        try {
+            return connectLocked(server, timeoutMs, port, probeOnly)
+        } finally {
+            connectLock.unlock()
+        }
+    }
+
+    private fun connectLocked(
+        server: VpnGateServer, timeoutMs: Long,
+        port: Int, probeOnly: Boolean,
+    ): Boolean {
         stop()
         val gen = synchronized(stateLock) { ++generation }
         sessionProbeOnly = probeOnly
@@ -126,11 +188,31 @@ class SstpRoute(
         disconnectedSinceMs = 0
         bytesUp.set(0)
         bytesDown.set(0)
-        val deadline = System.currentTimeMillis() + timeoutMs
+        val startedAt = System.currentTimeMillis()
+        val deadline = startedAt + timeoutMs
         fun remaining(): Long = deadline - System.currentTimeMillis()
+        // Every exit path logs host+reason+stage+elapsed
+        // (v0.7.45 log showed only "trying" lines: handshake,
+        // auth, cert and TUN failures returned silently and
+        // the service never logged lastEvent, so an all-host
+        // failure was undiagnosable from the phone log).
+        var stage = "VALIDATE"
+        fun fail(reason: String): Boolean {
+            if (gen == generation) lastEvent = reason
+            DiagLog.log(
+                "sstp attempt failed",
+                "host=${server.hostName} ip=${server.ip} " +
+                    "port=$port reason=$reason stage=$stage " +
+                    "elapsedMs=" +
+                    "${System.currentTimeMillis() - startedAt} " +
+                    "budgetMs=$timeoutMs",
+            )
+            stopIfCurrent(gen)
+            return false
+        }
         try {
             // Hostname sanitize (v0.7.13): feed data goes
-            // into SNI + HTTP Host header — CRLF/space
+            // into the HTTP Host header — CRLF/space
             // would be header injection.
             val cleanHost = server.hostName.trim()
                 .lowercase()
@@ -138,8 +220,7 @@ class SstpRoute(
                     Regex("[a-z0-9][a-z0-9.-]*[a-z0-9]"),
                 ) || cleanHost.contains("..")
             ) {
-                lastEvent = "BAD_HOSTNAME"
-                return false
+                return fail("BAD_HOSTNAME")
             }
             val hostFqdn = if (cleanHost.contains('.')) cleanHost
                 else "$cleanHost.opengw.net"
@@ -153,24 +234,36 @@ class SstpRoute(
             if (!app.wallweb.vpn.dns.ResolverRacer
                     .isPublicIpv4(server.ip)
             ) {
-                lastEvent = "BAD_SERVER_IP"
-                return false
+                return fail("BAD_SERVER_IP")
             }
             // --- TCP + TLS (protected before connect so it never loops) ---
+            stage = "TCP"
+            if (remaining() < 1_500) return fail("BUDGET_TOO_SMALL")
             val raw = Socket()
             socket = raw
             // protect() result checked (PART C audit): an
             // unprotected transport socket routes into our
             // own TUN/placeholder and loops or leaks.
             if (!service.protect(raw)) {
-                lastEvent = "PROTECT_FAILED"
-                stopIfCurrent(gen)
-                return false
+                // No fallback: an unprotected socket loops
+                // into our own TUN/placeholder. Service must
+                // keep VPN permission prepared (see report).
+                return fail("PROTECT_FAILED")
             }
             raw.tcpNoDelay = true
+            // Stage cap, never past the per-server deadline:
+            // the old coerceIn(1_000, 5_000) dialled for a
+            // full second even with the budget already gone.
             raw.connect(
                 InetSocketAddress(server.ip, port),
-                remaining().coerceIn(1_000, 5_000).toInt(),
+                minOf(4_000L, remaining()).coerceAtLeast(250)
+                    .toInt(),
+            )
+            stage = "TLS"
+            DiagLog.log(
+                "sstp tcp ok",
+                "host=${server.hostName} port=$port elapsedMs=" +
+                    "${System.currentTimeMillis() - startedAt}",
             )
             var peerCert: X509Certificate? = null
             var peerChain: Array<out X509Certificate>? = null
@@ -186,11 +279,30 @@ class SstpRoute(
             ctx.init(null, arrayOf<TrustManager>(trustManager), SecureRandom())
             val tls = ctx.socketFactory.createSocket(raw, hostFqdn, port, true) as SSLSocket
             socket = tls
+            // No SNI on the wire (v0.7.45 root cause): the
+            // opengw hostname was the only cleartext
+            // identifier in the ClientHello, and every host
+            // died instantly at TLS in BOTH SSTP and
+            // SoftEther while plain TCP reachability passed
+            // -- the signature of SNI filtering. The
+            // volunteer IP is dialled directly and
+            // SoftEther presents its single server cert
+            // regardless of SNI, so nothing is lost:
+            // authentication still comes from the cert pin
+            // + system-chain/SAN check below, which uses
+            // hostFqdn locally, never on the wire. TLS 1.2
+            // only: SSTP/SoftEther listeners are legacy
+            // OpenSSL; a TLS 1.3 ClientHello only adds
+            // middlebox novelty here.
+            tls.enabledProtocols = arrayOf("TLSv1.2")
             tls.sslParameters = SSLParameters().apply {
-                serverNames = listOf(SNIHostName(hostFqdn))
+                serverNames = emptyList()
+                endpointIdentificationAlgorithm = null
             }
-            tls.soTimeout = remaining().coerceIn(1_000, 6_000).toInt()
+            tls.soTimeout = minOf(5_000L, remaining())
+                .coerceAtLeast(250).toInt()
             tls.startHandshake()
+            stage = "CERT"
             val cert = peerCert
                 ?: (tls.session.peerCertificates.firstOrNull() as? X509Certificate)
                 ?: throw IllegalStateException("no peer certificate")
@@ -199,13 +311,16 @@ class SstpRoute(
             try {
                 cert.checkValidity()
             } catch (e: Exception) {
+                // Dates + device clock: a wrong phone clock
+                // rejects every volunteer cert at once.
                 DiagLog.log(
                     "sstp cert expired/invalid",
-                    "host=${server.hostName} $e",
+                    "host=${server.hostName} $e " +
+                        "notBefore=${cert.notBefore} " +
+                        "notAfter=${cert.notAfter} " +
+                        "deviceNow=${java.util.Date()}",
                 )
-                lastEvent = "CERT_EXPIRED"
-                stopIfCurrent(gen)
-                return false
+                return fail("CERT_EXPIRED")
             }
             val fingerprint = MessageDigest.getInstance("SHA-256")
                 .digest(cert.encoded).joinToString("") { "%02x".format(it) }
@@ -214,27 +329,34 @@ class SstpRoute(
             // authentication and may re-pin; TOFU pins expire
             // after 90 days (LE rotation) instead of bricking
             // the host forever.
+            val chainValid = app.wallweb.vpn.vpngate
+                .VpnGateCert.chainValidOpengw(peerChain, hostFqdn)
             val certDecision = app.wallweb.vpn.vpngate
-                .VpnGateCert.decide(
-                    pinned, fingerprint,
-                    app.wallweb.vpn.vpngate.VpnGateCert
-                        .chainValidOpengw(peerChain, hostFqdn),
-                )
+                .VpnGateCert.decide(pinned, fingerprint, chainValid)
             if (certDecision == app.wallweb.vpn.vpngate
                     .VpnGateCert.Decision.REJECT_CHANGED
             ) {
                 DiagLog.log(
                     "sstp cert pin mismatch",
-                    "host=${server.hostName} seen=${fingerprint.take(16)}…",
+                    "host=${server.hostName} " +
+                        "seen=${fingerprint.take(16)}… " +
+                        "pinned=${pinned?.substringBefore('|')?.take(16)}… " +
+                        "chainValid=$chainValid",
                 )
-                lastEvent = "CERT_CHANGED"
-                stopIfCurrent(gen)
-                return false
+                return fail("CERT_CHANGED")
             }
             DiagLog.log(
                 "sstp tls ok",
-                "host=${server.hostName} cert=${fingerprint.take(16)}… subject=${cert.subjectX500Principal.name.take(60)}",
+                "host=${server.hostName} " +
+                    "cert=${fingerprint.take(16)}… " +
+                    "chainValid=$chainValid " +
+                    "proto=${tls.session.protocol} " +
+                    "cipher=${tls.session.cipherSuite} " +
+                    "subject=${cert.subjectX500Principal.name.take(60)}",
             )
+            stage = "HTTP"
+            tls.soTimeout = minOf(4_000L, remaining())
+                .coerceAtLeast(250).toInt()
             val input = BufferedInputStream(tls.inputStream, 32_768)
             val output = tls.outputStream
             tlsOut = output
@@ -254,21 +376,31 @@ class SstpRoute(
             // error response.
             val statusLine = httpResponse.lineSequence()
                 .firstOrNull().orEmpty()
-            if (!Regex("^HTTP/1\\.[01] 200( |$)").containsMatchIn(statusLine)) {
-                DiagLog.log("sstp http rejected", httpResponse.lineSequence().firstOrNull() ?: "")
-                lastEvent = "HTTP_REJECTED"
-                stopIfCurrent(gen)
-                return false
+            if (httpResponse.isEmpty()) {
+                // EOF before any header byte: this port is
+                // not an SSTP listener (or the peer dropped
+                // us), not an HTTP rejection.
+                return fail("HTTP_EOF")
             }
-
-            tls.soTimeout = 2_000
+            if (!Regex("^HTTP/1\\.[01] 200( |$)").containsMatchIn(statusLine)) {
+                DiagLog.log(
+                    "sstp http rejected",
+                    "host=${server.hostName} port=$port " +
+                        "status=$statusLine",
+                )
+                return fail("HTTP_REJECTED")
+            }
+            stage = "PPP"
+            tls.soTimeout = minOf(2_000L, remaining())
+                .coerceAtLeast(250).toInt()
             // --- SSTP + PPP handshake (single thread until IPCP open) ---
-            val session = Session(server, cert, input, output, deadline)
+            val session = Session(server, cert, input, output, deadline, tls)
             if (!session.handshake()) {
-                lastEvent = session.failure ?: "HANDSHAKE_FAILED"
-                authFailed = session.authFailed
-                stopIfCurrent(gen)
-                return false
+                if (gen == generation) {
+                    authFailed = session.authFailed
+                }
+                stage = "PPP_${session.phase}"
+                return fail(session.failure ?: "HANDSHAKE_FAILED")
             }
             if (gen != generation) {
                 // Stop-during-connect (v0.7.11 audit): close
@@ -276,7 +408,7 @@ class SstpRoute(
                 // generation and leaked the live PPP session.
                 try { tls.close() } catch (_: Throwable) {}
                 try { raw.close() } catch (_: Throwable) {}
-                return false
+                return fail("SUPERSEDED")
             }
             // Pin on first SUCCESSFUL auth+IPCP (v0.7.11):
             // pinning at TLS time let one hijacked first
@@ -292,10 +424,9 @@ class SstpRoute(
             // IP (e.g. the chosen DNS resolver) as our TUN
             // address hijacks/breaks that destination.
             if (!isPrivateLeaseIp(session.localIp)) {
-                lastEvent = "BAD_LEASE_IP"
-                stopIfCurrent(gen)
-                return false
+                return fail("BAD_LEASE_IP")
             }
+            stage = "TUN"
             // --- TUN ---
             // Chosen DNS first; volunteer IPCP DNS is a
             // labelled fallback only (v0.7.13).
@@ -338,9 +469,7 @@ class SstpRoute(
             if (dnsAdded == 0) {
                 // No DNS on the TUN = undefined resolver
                 // path (leak), never "connected".
-                lastEvent = "TUN_FAILED"
-                stopIfCurrent(gen)
-                return false
+                return fail("TUN_FAILED_NO_DNS")
             }
             if (probeOnly) {
                 // Only our package rides the unproven
@@ -354,25 +483,25 @@ class SstpRoute(
                         "sstp probe allowed-app failed",
                         e.toString(),
                     )
-                    lastEvent = "TUN_FAILED"
-                    stopIfCurrent(gen)
-                    return false
+                    return fail("TUN_FAILED_ALLOWED_APP")
                 }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) builder.setMetered(false)
             val fd = builder.establish()
             if (fd == null) {
-                DiagLog.log("sstp tun establish failed", "host=${server.hostName}")
-                lastEvent = "TUN_FAILED"
-                stopIfCurrent(gen)
-                return false
+                // establish() null = no VPN permission /
+                // another VPN owns the TUN / builder
+                // rejected; service-side state, not the
+                // volunteer. Logged distinctly so a TUN
+                // problem is never read as dead servers.
+                return fail("TUN_ESTABLISH_NULL")
             }
             if (gen != generation) {
                 // Stopped/replaced while establish() blocked: close
                 // our own fd and never publish tunFd/running/
                 // isConnected over the new session (audit P0).
                 try { fd.close() } catch (_: Throwable) {}
-                return false
+                return fail("SUPERSEDED")
             }
             tunFd = fd
             DiagLog.log(
@@ -419,15 +548,36 @@ class SstpRoute(
                 }
                 try { tls.close() } catch (_: Throwable) {}
                 try { fd.close() } catch (_: Throwable) {}
-                return false
+                return fail("SUPERSEDED")
             }
+            DiagLog.log(
+                "sstp attempt ok",
+                "host=${server.hostName} port=$port elapsedMs=" +
+                    "${System.currentTimeMillis() - startedAt} " +
+                    "budgetMs=$timeoutMs",
+            )
             return true
         } catch (t: Throwable) {
-            DiagLog.log("sstp connect failed", "host=${server.hostName} error=$t")
+            // Classify by stage so the log separates TCP
+            // refusal, TLS death (DPI/RST), HTTP/PPP silence
+            // and TUN failure instead of one opaque ERROR.
+            val reason = when (t) {
+                is java.net.SocketTimeoutException ->
+                    "TIMEOUT_$stage"
+                is java.net.ConnectException -> "TCP_REFUSED"
+                is javax.net.ssl.SSLException -> "TLS_FAILED"
+                is java.net.SocketException ->
+                    if (gen != generation) "SUPERSEDED"
+                    else "SOCKET_CLOSED_$stage"
+                else -> "ERROR_$stage"
+            }
+            DiagLog.log(
+                "sstp connect exception",
+                "host=${server.hostName} stage=$stage " +
+                    "error=${t.javaClass.simpleName}: ${t.message}",
+            )
             Log.w(TAG, "sstp connect failed", t)
-            lastEvent = "ERROR"
-            stopIfCurrent(gen)
-            return false
+            return fail(reason)
         }
     }
 
@@ -820,8 +970,12 @@ class SstpRoute(
         private val input: InputStream,
         private val output: OutputStream,
         private val deadline: Long,
+        private val sock: SSLSocket,
     ) {
         var failure: String? = null
+        /** Handshake phase for failure logging/timeouts. */
+        @Volatile var phase: String = "CALL_CONNECT"
+            private set
         var authFailed = false
         var localIp = ByteArray(4)
         var dnsServers: List<String> = emptyList()
@@ -852,11 +1006,15 @@ class SstpRoute(
         private var suggestedDns: List<ByteArray> = emptyList()
         private var ipcpNakCount = 0
         private var lastLcpRequestAt = 0L
+        private var lcpClientAckAt = 0L
+        private var ipcpClientAckAt = 0L
+        private var serverLcpSeen = false
         private var lastIpcpRequestAt = 0L
         private var lcpId = 0
         private var ipcpId = 0
 
         fun handshake(): Boolean {
+            phase = "CALL_CONNECT"
             // SSTP Call Connect Request (encapsulated protocol = PPP).
             val attr = ByteBuffer.allocate(6)
                 .put(0).put(1).putShort(6).putShort(1).array()
@@ -913,13 +1071,28 @@ class SstpRoute(
             }
             if (!acked) { failure = "ACK_TIMEOUT"; return false }
             DiagLog.log("sstp call ack", "host=${server.hostName} hash=${if (hashProtocol.toInt() == 2) "sha256" else "sha1"}")
-
+            phase = "LCP"
             sendLcpRequest()
             while (System.currentTimeMillis() < deadline) {
-                if (authDone && ipcpClientAcked && ipcpServerAcked &&
+                // IPCP server-ack grace: some PPP servers
+                // never send their own Configure-Request
+                // (their side is simply open); waiting for
+                // it burned the whole budget on a working
+                // lease. 3 s after our Ack with a lease IP
+                // is enough evidence.
+                val ipcpGrace = ipcpClientAcked &&
+                    !ipcpServerAcked && ipcpClientAckAt > 0 &&
+                    System.currentTimeMillis() -
+                        ipcpClientAckAt > 3_000
+                if (authDone && ipcpClientAcked &&
+                    (ipcpServerAcked || ipcpGrace) &&
                     localIp.any { it != 0.toByte() }
                 ) {
-                    DiagLog.log("sstp ppp up", "host=${server.hostName}")
+                    DiagLog.log(
+                        "sstp ppp up",
+                        "host=${server.hostName} " +
+                            "ipcpServerAcked=$ipcpServerAcked",
+                    )
                     return true
                 }
                 // Retransmit our Configure-Requests if unanswered.
@@ -931,6 +1104,22 @@ class SstpRoute(
                 }
                 if (authDone && !ipcpClientAcked && now - lastIpcpRequestAt > 3_000) {
                     sendIpcpRequest()
+                }
+                // Server never sent its LCP Configure-
+                // Request but Acked ours: no auth was ever
+                // offered, so waiting for PAP/CHAP deadlocks
+                // until the deadline. Proceed as no-auth.
+                if (!authDone && authProtocol == 0 &&
+                    lcpClientAcked && !lcpServerAcked &&
+                    lcpClientAckAt > 0 &&
+                    now - lcpClientAckAt > 3_000
+                ) {
+                    DiagLog.log(
+                        "sstp lcp no server request; no-auth",
+                        "host=${server.hostName}",
+                    )
+                    lcpServerAcked = true
+                    onAuthDone()
                 }
                 val packet = try {
                     readSstpPacket()
@@ -956,7 +1145,7 @@ class SstpRoute(
                 }
                 if (failure != null) return false
             }
-            failure = "TIMEOUT"
+            failure = "TIMEOUT_$phase"
             return false
         }
 
@@ -1013,7 +1202,11 @@ class SstpRoute(
                         val ok = proto == PPP_PAP ||
                             (proto == PPP_CHAP && chapAlg == 0x81)
                         if (!ok) {
-                            val nakAuth = byteArrayOf(3, 5, (PPP_PAP ushr 8).toByte(), PPP_PAP.toByte())
+                            // PAP auth option is 4 bytes
+                            // total (type,len,proto); the
+                            // old len=5 with 4 bytes made
+                            // the option overrun the frame.
+                            val nakAuth = byteArrayOf(3, 4, (PPP_PAP ushr 8).toByte(), PPP_PAP.toByte())
                             sendPpp(PPP_LCP, configFrame(3, id, nakAuth))
                             return
                         }
@@ -1031,11 +1224,32 @@ class SstpRoute(
                         }
                     sendPpp(PPP_LCP, configFrame(2, id, options))
                     lcpServerAcked = true
-                    maybeSendPap()
+                    serverLcpSeen = true
+                    if (auth == null) {
+                        // Server offered no auth at all:
+                        // once our request is Acked too,
+                        // PPP goes straight to IPCP.
+                        maybeNoAuthDone()
+                    } else {
+                        phase = if (authProtocol == PPP_PAP) {
+                            "AUTH_PAP"
+                        } else {
+                            "AUTH_CHAP"
+                        }
+                        maybeSendPap()
+                    }
                 }
                 2 -> if (id == lcpId) {
                     lcpClientAcked = true
-                    maybeSendPap()
+                    if (lcpClientAckAt == 0L) {
+                        lcpClientAckAt =
+                            System.currentTimeMillis()
+                    }
+                    if (serverLcpSeen && authProtocol == 0) {
+                        maybeNoAuthDone()
+                    } else {
+                        maybeSendPap()
+                    }
                 }
                 3 -> { // Nak: honour suggested MRU, resend
                     parseOptions(options).forEach { (type, raw) ->
@@ -1119,10 +1333,24 @@ class SstpRoute(
                     onAuthDone()
                 }
                 4 -> {
+                    DiagLog.log(
+                        "sstp chap failure",
+                        "host=${server.hostName}",
+                    )
                     authFailed = true
                     failure = "AUTH_FAILED"
                 }
             }
+        }
+
+        private fun maybeNoAuthDone() {
+            if (authDone || authProtocol != 0) return
+            if (!lcpClientAcked || !lcpServerAcked) return
+            DiagLog.log(
+                "sstp no-auth lcp",
+                "host=${server.hostName}",
+            )
+            onAuthDone()
         }
 
         /**
@@ -1159,6 +1387,26 @@ class SstpRoute(
             when (payload[0].toInt() and 0xFF) {
                 2 -> onAuthDone() // Authenticate-Ack
                 3 -> { // Authenticate-Nak
+                    val msgLen = if (payload.size > 4) {
+                        payload[4].toInt() and 0xFF
+                    } else {
+                        0
+                    }
+                    val msg = if (msgLen > 0 &&
+                        payload.size >= 5 + msgLen
+                    ) {
+                        String(
+                            payload, 5, msgLen,
+                            Charsets.US_ASCII,
+                        ).filter { it.code in 32..126 }
+                            .take(60)
+                    } else {
+                        ""
+                    }
+                    DiagLog.log(
+                        "sstp pap nak",
+                        "host=${server.hostName} msg=$msg",
+                    )
                     authFailed = true
                     failure = "AUTH_FAILED"
                 }
@@ -1169,6 +1417,7 @@ class SstpRoute(
         private fun onAuthDone() {
             if (authDone) return
             authDone = true
+            phase = "IPCP"
             DiagLog.log("sstp auth ok", "host=${server.hostName}")
             sendCallConnected()
             sendIpcpRequest()
@@ -1264,7 +1513,13 @@ class SstpRoute(
                     sendPpp(PPP_IPCP, configFrame(2, id, options))
                     ipcpServerAcked = true
                 }
-                2 -> if (id == ipcpId) ipcpClientAcked = true
+                2 -> if (id == ipcpId) {
+                    ipcpClientAcked = true
+                    if (ipcpClientAckAt == 0L) {
+                        ipcpClientAckAt =
+                            System.currentTimeMillis()
+                    }
+                }
                 3 -> { // Nak: adopt suggested IP/DNS, resend
                     val dns = mutableListOf<String>()
                     val dnsBytes = mutableListOf<ByteArray>()
@@ -1305,6 +1560,19 @@ class SstpRoute(
             private set
 
         fun readSstpPacket(): SstpPacket? {
+            // While handshaking, never block past the
+            // per-server deadline (fixed 2 s reads could
+            // overshoot it and starve the next server's
+            // share of the route budget). After connect
+            // the reader loop owns the 30 s echo cadence.
+            if (!authDone || !ipcpClientAcked) {
+                val left = deadline -
+                    System.currentTimeMillis()
+                try {
+                    sock.soTimeout = minOf(2_000L, left)
+                        .coerceAtLeast(100).toInt()
+                } catch (_: Throwable) {}
+            }
             partialPacket = false
             val header = ByteArray(4)
             if (!readFully(header)) return null

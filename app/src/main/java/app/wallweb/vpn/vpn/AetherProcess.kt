@@ -179,6 +179,11 @@ class AetherProcess(private val context: Context) {
             builder.environment()["AETHER_WG_KEEPALIVE"] = "25"
             builder.environment()["AETHER_WG_STALE_SECS"] = "30"
             builder.environment()["AETHER_EXIT_LOC_SECS"] = "300"
+            // Bound tunnel startup after a peer is chosen
+            // (core default 30 s): a peer that verifies
+            // but never carries data must fail over to a
+            // rescan inside the route budget, not after it.
+            builder.environment()["AETHER_MASQUE_STARTUP_SECS"] = "20"
             val started = builder.start()
             try { started.outputStream.close() } catch (_: Throwable) {}
             process = started
@@ -226,6 +231,29 @@ class AetherProcess(private val context: Context) {
     @Volatile
     private var lastExitLoc: String? = null
 
+    /** Content hash of the live lastconn file as
+     *  restored at start. snapshotLastConn only writes
+     *  back when the core actually changed it (chose /
+     *  re-proved a gateway): the old unconditional
+     *  snapshot refreshed the cache mtime on every stop
+     *  — including a hung verify the user aborted — so
+     *  a stale gateway ring looked forever fresh and
+     *  was restored on every connect (field log
+     *  v0.7.45: h2 cache hit, 39 s hang). */
+    @Volatile
+    private var restoredLastConnHash: Int? = null
+
+    @Volatile
+    private var restoredLastConnPeer: String? = null
+
+    /** Set when this session's cached ring proved dead
+     *  (core log / explicit invalidate): stop() must
+     *  not resurrect it via snapshot. A NEW gateway
+     *  saved by a later scan still snapshots, because
+     *  its content differs from the restored hash. */
+    @Volatile
+    private var lastConnInvalidated: Boolean = false
+
     private fun lastConnCacheFile(
         dir: File, carrier: String, exitLoc: String?,
     ): File = File(
@@ -261,6 +289,9 @@ class AetherProcess(private val context: Context) {
     private fun restoreLastConn(
         dir: File, carrier: String, exitLoc: String?,
     ) {
+        restoredLastConnHash = null
+        restoredLastConnPeer = null
+        lastConnInvalidated = false
         if (carrier == "none") return
         try {
             val live = liveLastConnFile(dir, carrier)
@@ -271,14 +302,47 @@ class AetherProcess(private val context: Context) {
                 val legacy = File(dir, "lastconn-cache-$carrier.toml")
                 if (legacy.exists()) cache = legacy
             }
-            if (cache.exists()) {
-                cache.copyTo(live, overwrite = true)
+            // Stale-ring TTL: gateway reachability on a
+            // filtered mobile network turns over in hours;
+            // a ring last proved >24 h ago is more likely
+            // to burn the budget in sequential 5 s core
+            // verifies (up to 8 peers = 40 s, the v0.7.45
+            // h2 hang) than to skip a scan. Age is honest
+            // now that snapshot only writes on change.
+            val cacheAgeMs = if (cache.exists()) {
+                System.currentTimeMillis() - cache.lastModified()
+            } else {
+                Long.MAX_VALUE
+            }
+            if (cache.exists() && cacheAgeMs <= LASTCONN_TTL_MS) {
+                // Trim the ring to the newest peers before
+                // handing it to the core: it verifies the
+                // ring SEQUENTIALLY at 5 s per dead peer,
+                // so an 8-peer ring of dead gateways is a
+                // 40 s hang before the scan even starts.
+                // Newest + one fallback bounds that to 10 s.
+                val text = cache.readText()
+                val trimmed = trimLastConnRing(text, LASTCONN_RING_MAX)
+                live.writeText(trimmed)
+                restoredLastConnHash = trimmed.hashCode()
+                restoredLastConnPeer = Regex(
+                    "peer\\s*=\\s*\"([^\"]+)\"",
+                ).find(trimmed)?.groupValues?.get(1)
                 CrashLog.note("restored cached $carrier gateway, quick-reconnect")
                 DiagLog.log(
                     "aether gateway cache hit",
-                    "carrier=$carrier exitLoc=${exitLoc ?: "any"}",
+                    "carrier=$carrier exitLoc=${exitLoc ?: "any"} " +
+                        "ageMin=${cacheAgeMs / 60_000} " +
+                        "ring=${lastConnRingSize(trimmed)}",
                 )
             } else {
+                if (cache.exists()) {
+                    DiagLog.log(
+                        "aether gateway cache expired",
+                        "carrier=$carrier ageH=${cacheAgeMs / 3_600_000}",
+                    )
+                    cache.delete()
+                }
                 // No gateway proven under THIS exit-loc
                 // policy: drop the live file too, or the
                 // core quick-reconnects to the previous
@@ -296,18 +360,61 @@ class AetherProcess(private val context: Context) {
         }
     }
 
+    /** Keep only the first [max] peers of the recent ring. */
+    private fun trimLastConnRing(text: String, max: Int): String {
+        val match = Regex(
+            "recent\\s*=\\s*\\[([^\\]]*)\\]",
+        ).find(text) ?: return text
+        val peers = Regex("\"([^\"]+)\"")
+            .findAll(match.groupValues[1])
+            .map { it.groupValues[1] }.toList()
+        if (peers.size <= max) return text
+        val kept = peers.take(max)
+            .joinToString(", ") { "\"$it\"" }
+        return text.replaceRange(
+            match.range, "recent = [$kept]",
+        )
+    }
+
+    private fun lastConnRingSize(text: String): Int {
+        val match = Regex(
+            "recent\\s*=\\s*\\[([^\\]]*)\\]",
+        ).find(text) ?: return 1
+        return Regex("\"[^\"]+\"")
+            .findAll(match.groupValues[1]).count()
+            .coerceAtLeast(1)
+    }
+
     private fun snapshotLastConn() {
         val carrier = lastCarrier ?: return
         if (carrier == "none") return
         try {
             val dir = identityDir()
             val live = liveLastConnFile(dir, carrier)
-            if (lastConnCarrier(live) == carrier) {
-                live.copyTo(
-                    lastConnCacheFile(dir, carrier, lastExitLoc),
-                    overwrite = true,
-                )
+            if (lastConnCarrier(live) != carrier) return
+            val text = live.readText()
+            // Unchanged since restore = the core never
+            // chose/re-proved a gateway this session
+            // (hung verify, aborted scan). Writing it
+            // back would refresh the cache age and, after
+            // an invalidation, resurrect the dead ring.
+            if (text.hashCode() == restoredLastConnHash) return
+            // Invalidated ring, same peer: never resurrect.
+            // A different peer was chosen by a fresh scan
+            // after the invalidation (which deleted the
+            // live file) and may snapshot normally.
+            val livePeer = Regex(
+                "peer\\s*=\\s*\"([^\"]+)\"",
+            ).find(text)?.groupValues?.get(1)
+            if (lastConnInvalidated &&
+                livePeer == restoredLastConnPeer
+            ) {
+                return
             }
+            File(
+                dir,
+                lastConnCacheFile(dir, carrier, lastExitLoc).name,
+            ).writeText(trimLastConnRing(text, LASTCONN_RING_MAX))
         } catch (t: Throwable) {
             Log.w(TAG, "lastconn snapshot failed", t)
         }
@@ -365,6 +472,7 @@ class AetherProcess(private val context: Context) {
     /** Drop cached last-connection gateways (after a failed scan, the
      *  cached gateway is likely the one that just failed). */
     fun invalidateLastConnCache() {
+        lastConnInvalidated = true
         try {
             // Only the current carrier's cache: invalidating h3 must
             // not delete the WireGuard gateway cache (v0.3.8 audit).
@@ -393,6 +501,32 @@ class AetherProcess(private val context: Context) {
                     recentLog.addLast(line)
                     while (recentLog.size > MAX_LOG_LINES) recentLog.removeFirst()
                 }
+                // Progress visibility at --log-level warning:
+                // the core's info lines (verifying cached
+                // gateway...) are suppressed, so a dead-ring
+                // verify looked like a silent hang for 39 s
+                // (v0.7.45). Surface its warnings in DiagLog
+                // (peer addresses stripped) and, when the
+                // whole remembered ring is dead, invalidate
+                // the cache ourselves — the service only
+                // invalidated on the h3 paths, so a plain
+                // h2 failure restored the same dead ring on
+                // the next connect.
+                if (line.contains("[-]") ||
+                    line.contains("no longer answers") ||
+                    line.contains("no remembered gateway")
+                ) {
+                    DiagLog.log(
+                        "aether core warn",
+                        line.replace(
+                            Regex("\\d+\\.\\d+\\.\\d+\\.\\d+(:\\d+)?"),
+                            "<peer>",
+                        ).take(160),
+                    )
+                    if (line.contains("no remembered gateway")) {
+                        invalidateLastConnCache()
+                    }
+                }
             }
         } catch (_: Throwable) {
             // stream closed on process exit
@@ -415,6 +549,10 @@ class AetherProcess(private val context: Context) {
     companion object {
         private const val TAG = "AetherProcess"
         private const val MAX_LOG_LINES = 200
+        /** Cached gateway ring older than this is dropped. */
+        private const val LASTCONN_TTL_MS = 24L * 60 * 60_000
+        /** Peers handed to the core's sequential verify. */
+        private const val LASTCONN_RING_MAX = 2
     }
 }
 
@@ -554,16 +692,34 @@ object TunnelProber {
         deadlineMs: Long,
         startedMs: Long,
         budgetMs: Long,
+        torExit: Boolean = false,
     ): String? {
+        // Cumulative shares, not fair thirds: 1.1.1.1 is
+        // the reliable IP-literal endpoint and a cold
+        // tunnel (Tor circuit attach, h2 first stream)
+        // routinely needs >1/3 of the proof budget for
+        // its first TLS handshake — thirds chopped that
+        // attempt, then chopped the fallback the same
+        // way, and a working tunnel failed proof
+        // (v0.7.45 Tor: bootstrap 100%, proof fail on
+        // both transports). A fast-failing endpoint
+        // still leaves the rest of the budget to the
+        // next one; only a hanging endpoint is capped.
+        val shares = if (torExit) {
+            longArrayOf(70, 90, 100)
+        } else {
+            longArrayOf(50, 80, 100)
+        }
         for ((index, endpoint) in TRACE_ENDPOINTS.withIndex()) {
             val remaining = deadlineMs - System.currentTimeMillis()
             if (remaining < 300) break
-            // Fair thirds (v0.7.32): endpoint 2 used to
-            // consume the whole deadline, starving #3.
             val attemptDeadline = minOf(
                 deadlineMs,
-                startedMs + budgetMs * (index + 1) / 3,
+                startedMs + budgetMs * shares[index] / 100,
             )
+            if (attemptDeadline - System.currentTimeMillis() < 300) {
+                continue
+            }
             val hit = traceAttempt(endpoint, proxy, attemptDeadline)
             if (hit != null) return hit.second
         }
@@ -789,18 +945,33 @@ object TunnelProber {
         port: Int = Config.AETHER_SOCKS_PORT,
         samples: Int = SAMPLES,
         fastAccept: Boolean = false,
+        allowTorExit: Boolean = false,
     ): TunnelProbe {
         val started = System.currentTimeMillis()
         val deadlineMs = started + timeoutMs
         val body = proofTrace(
             socksProxy(port), deadlineMs, started,
-            timeoutMs.toLong(),
+            timeoutMs.toLong(), torExit = allowTorExit,
         ) ?: return TunnelProbe(success = false)
         val fields = parseTrace(body)
         // Strict proof (v0.7.32): a captive/intercepting
         // 200 without loc+ip is not egress proof.
-        if (!validExitCountry(fields["loc"]) ||
-            fields["ip"].isNullOrBlank()
+        // Tor exception (v0.7.45 field log): Cloudflare
+        // reports loc=T1 for recognised Tor exits, so
+        // the strict check rejected EVERY working Tor
+        // circuit whose exit CF knew — bootstrap 100%
+        // on webtunnel AND obfs4, proof failed both.
+        // T1+ip through the Tor SOCKS is egress proof;
+        // the country stays null (never display T1, the
+        // caller looks the real exit up separately).
+        // Only with allowTorExit: for every other route
+        // T1 remains a placeholder, not foreign proof.
+        val torProof = allowTorExit &&
+            fields["loc"]?.uppercase() == "T1" &&
+            !fields["ip"].isNullOrBlank()
+        if (!torProof &&
+            (!validExitCountry(fields["loc"]) ||
+                fields["ip"].isNullOrBlank())
         ) return TunnelProbe(success = false)
         val delay = if (fastAccept) {
             null
@@ -810,7 +981,7 @@ object TunnelProber {
         return TunnelProbe(
             success = true,
             latencyMs = delay?.ms ?: Long.MAX_VALUE,
-            exitCountry = fields["loc"],
+            exitCountry = if (torProof) null else fields["loc"],
             warpOn = fields["warp"] == "on" ||
                 fields["warp"] == "plus",
             exitIp = fields["ip"],
@@ -926,8 +1097,13 @@ object TunnelProber {
             if (remaining <= 0) break
             if (!stillAlive()) break
             // Never let one probe overshoot the route budget.
+            // 6 s poll cap: at 4 s the proof endpoints
+            // got ~1.3 s each, less than a cold h2/Tor
+            // first-stream TLS handshake, so a tunnel
+            // that had just come up kept failing proof
+            // until a lucky fast handshake landed.
             last = probeOnce(
-                timeoutMs = minOf(4_000L, remaining)
+                timeoutMs = minOf(6_000L, remaining)
                     .toInt().coerceAtLeast(500),
                 fastAccept = true,
             )

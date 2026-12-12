@@ -573,6 +573,12 @@ class OpenVpnEngine(private val host: Host) {
                         "mssfix 1360",
                     )
                 } else {
+                    // AEAD profile RETAINED but no longer
+                    // auto-tried (v0.7.45 phone log):
+                    // SoftEther "negotiates" CHACHA then
+                    // DECRYPT_ERRORs, and the classic retry
+                    // after it AUTH_FAILED. OpenVpnRoute is
+                    // classic-first, one profile per host.
                     listOf(
                         "auth-user-pass",
                         "remote-cert-tls server",
@@ -626,6 +632,12 @@ class VpnServiceOpenVpnHost(
     /** Probe TUN (v0.7.13): only our own package rides
      *  the unproven volunteer; winner rebuilds full. */
     private val probeOnly: Boolean = false,
+    /** False once the route stopped/superseded this
+     *  session: TUN establishment and socket protection
+     *  are refused so a core thread outliving stop()
+     *  cannot replace the next TUN or resurrect the
+     *  VPN after disconnect (v0.7.45 race). */
+    private val isCurrent: () -> Boolean = { true },
     private val onEvent: (name: String, info: String, error: Boolean, fatal: Boolean) -> Unit,
     private val onLog: (String) -> Unit = { Log.i(TAG, it.trim()) },
     /** Kill-switch hooks (PART C audit): core TUN teardown
@@ -662,6 +674,10 @@ class VpnServiceOpenVpnHost(
     override fun onLog(text: String) = onLog.invoke(text)
 
     override fun tunNew(): Boolean {
+        if (!isCurrent()) {
+            Log.w(TAG, "tunNew refused: stale session")
+            return false
+        }
         builder = service.Builder()
             .setSession("WallWeb")
             .setBlocking(true)
@@ -863,6 +879,16 @@ class VpnServiceOpenVpnHost(
     }
 
     override fun tunEstablish(): Int {
+        // Re-check at establish time, not only tunNew:
+        // stop() can land between the builder sequence
+        // and here, and establish() would replace
+        // whatever TUN (placeholder / next route) the
+        // service put up after disconnecting us.
+        if (!isCurrent()) {
+            Log.w(TAG, "tunEstablish refused: stale session")
+            builder = null
+            return -1
+        }
         val b = builder ?: return -1
         if (!sawAddress) return -1
         // Safety net (v0.3.6 field log: TUN up, no routes, proof
@@ -953,7 +979,15 @@ class VpnServiceOpenVpnHost(
         }
         app.wallweb.vpn.DiagLog.log(
             "openvpn tun",
-            routeLog.joinToString(" ") + " dns=$dns",
+            routeLog.joinToString(" ") + " dns=$dns" +
+                // Proof-routing evidence (v0.7.45: GB
+                // CONNECTED, proof exit IR): record
+                // whether this TUN is probe-only (own
+                // package allowed, proof must ride it)
+                // or full, so the next phone log shows
+                // which shape the proof ran against.
+                " probeOnly=$probeOnly" +
+                " pkg=${service.packageName}",
         )
         var dnsAdded = 0
         for (server in dns) {
@@ -988,7 +1022,12 @@ class VpnServiceOpenVpnHost(
         try { onTunDown() } catch (_: Throwable) {}
     }
 
-    override fun socketProtect(fd: Int): Boolean = service.protect(fd)
+    override fun socketProtect(fd: Int): Boolean =
+        // A stale core must not start a fresh transport
+        // socket outside the TUN after stop(): refusing
+        // protect aborts that reconnect attempt instead
+        // of letting it resurrect the session.
+        isCurrent() && service.protect(fd)
 
     private companion object {
         const val TAG = "WallWebOvpn"

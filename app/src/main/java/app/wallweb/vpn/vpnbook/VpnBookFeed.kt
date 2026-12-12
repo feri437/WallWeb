@@ -522,9 +522,30 @@ object VpnBookFeed {
      */
     fun parseOutlineKeys(html: String): List<OutlineKey> {
         val byHost = linkedMapOf<String, OutlineKey>()
+        // Unescape every shape the RSC/HTML payload uses
+        // for characters a ss:// link legitimately
+        // contains (v0.7.45: PL/CA keys parsed but proof
+        // failed on both). The old pass handled only \/
+        // and \u0026: a base64 userinfo containing '/'
+        // or '+' or '=' padding escaped as \u002f /
+        // \u002b / \u003d truncated the regex match at
+        // the backslash, yielding a shortened password
+        // that Xray dials happily and the server
+        // silently drops — proof timeout, not a parse
+        // error. HTML entities (&amp; in a query) broke
+        // the same way.
         val unescaped = html
             .replace("\\/", "/")
             .replace("\\u0026", "&")
+            .replace("\\u002f", "/")
+            .replace("\\u002F", "/")
+            .replace("\\u002b", "+")
+            .replace("\\u002B", "+")
+            .replace("\\u003d", "=")
+            .replace("\\u003D", "=")
+            .replace("&amp;", "&")
+            .replace("&#x2F;", "/")
+            .replace("&#47;", "/")
         for (match in Regex(
             """ss://[^\s"'<>\\]+""",
         ).findAll(unescaped)) {
@@ -532,14 +553,37 @@ object VpnBookFeed {
             // Exact authority host (v0.7.35): substring
             // in fragment/userinfo/attacker domain no
             // longer qualifies as VPNBook.
-            val authority = link.substringAfter("ss://")
+            val rawAuthority = link.substringAfter("ss://")
                 .substringBefore('/').substringBefore('?')
                 .substringBefore('#')
+            val authority = rawAuthority
                 .substringAfterLast('@')
                 .substringBefore(':').lowercase()
             val server = OUTLINE_SERVERS.firstOrNull {
                 authority == it.hostName
             } ?: continue
+            // Shape-validate before first-per-host wins:
+            // a truncated first copy (no userinfo, no
+            // numeric port) must not poison the host
+            // when a complete copy appears later in the
+            // page. Port is required — Outline keys
+            // always carry one, and a missing port means
+            // the match was cut short.
+            val userInfo = rawAuthority
+                .substringBeforeLast('@', "")
+            val port = rawAuthority.substringAfterLast('@')
+                .substringAfter(':', "").toIntOrNull()
+            if (userInfo.isEmpty() || port == null ||
+                port !in 1..65535
+            ) {
+                DiagLog.log(
+                    "vpnbook outline key malformed, skipping",
+                    "host=${server.hostName} " +
+                        "userinfo=${userInfo.isNotEmpty()} " +
+                        "port=$port",
+                )
+                continue
+            }
             if (server.hostName !in byHost) {
                 byHost[server.hostName] = OutlineKey(
                     server, link, fromCache = false,
@@ -563,12 +607,23 @@ object VpnBookFeed {
         val fresh = html?.let { parseOutlineKeys(it) }
             .orEmpty()
         if (fresh.isNotEmpty()) {
-            saveOutlineCache(context, fresh)
+            // Merge, don't replace (v0.7.45): a partial
+            // fresh page (e.g. PL only) used to drop the
+            // cached CA key entirely, so a CA-pinned
+            // probe failed "no keys" despite a usable
+            // cache. Fresh wins per host; cache fills
+            // only hosts the page did not yield.
+            val freshHosts = fresh.map { it.server.hostName }
+                .toSet()
+            val merged = fresh + cachedOutlineKeys(context)
+                .filter { it.server.hostName !in freshHosts }
+            saveOutlineCache(context, merged)
             DiagLog.log(
                 "vpnbook outline keys parsed",
-                "hosts=${fresh.map { it.server.hostName }}",
+                "hosts=${merged.map { it.server.hostName }} " +
+                    "fresh=$freshHosts",
             )
-            return fresh
+            return merged
         }
         DiagLog.log("vpnbook outline fetch failed, using cache")
         return cachedOutlineKeys(context)

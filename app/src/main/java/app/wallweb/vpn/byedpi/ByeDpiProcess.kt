@@ -9,6 +9,10 @@ import app.wallweb.vpn.HttpBody
 import app.wallweb.vpn.Prefs
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.Socket
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URL
@@ -91,7 +95,37 @@ class ByeDpiProcess(private val context: Context) {
             return null
         }
         val args = mutableListOf(binary.absolutePath, "-i", "127.0.0.1", "-p", port.toString())
-        args.addAll(ByeDpiStrategies.argv(strategy))
+        val strategyArgv = ByeDpiStrategies.argv(strategy).toMutableList()
+        // Auto-trigger timeouts (v0.7.45 root cause):
+        // every preset's strong desync sits behind
+        // -Ar/-At/-As auto groups, but ciadpi's defaults
+        // are timeout=0 / tls_timeout=0 — on a blackhole
+        // DPI (drop, no RST, the common Iranian mobile
+        // behaviour) the torst trigger NEVER fires, the
+        // fallback groups are never reached, and the
+        // probe judged only each preset's weakest first
+        // group. -T is TCP_USER_TIMEOUT (ClientHello
+        // unacked for 3 s = dropped; cleared after 8 KiB
+        // received, so live downloads are unaffected),
+        // -W is the partial-TLS-record stall timer.
+        // Appended here, not baked into the strategy
+        // string, so learner/winner identity is stable
+        // and remote lists gain the fix too.
+        if (strategyArgv.none {
+                it.startsWith("-T") ||
+                    it.startsWith("--tcp-timeout")
+            }
+        ) {
+            strategyArgv += listOf("-T", "3:8192")
+        }
+        if (strategyArgv.none {
+                it.startsWith("-W") ||
+                    it.startsWith("--tls-timeout")
+            }
+        ) {
+            strategyArgv += listOf("-W", "2:1:8192")
+        }
+        args.addAll(strategyArgv)
         return try {
             process = ProcessBuilder(args)
                 .redirectErrorStream(true)
@@ -319,6 +353,14 @@ class ByeDpiProcess(private val context: Context) {
                         }.distinct()}",
                 )
             }
+            // Resolve judged hosts via DoH once, in
+            // parallel, bounded: the probe then dials IPs
+            // through ciadpi exactly like live TUN traffic
+            // does (see probeHttps). Failure = hostname
+            // fallback per profile, never a probe abort.
+            resolveJudgedHosts(
+                minOf(deadline, System.currentTimeMillis() + 4_000),
+            )
             val runner = ByeDpiProcess(context)
             val tried = mutableListOf<String>()
             var budgetExpired = false
@@ -350,38 +392,67 @@ class ByeDpiProcess(private val context: Context) {
                     return@forEachIndexed
                 }
                 val token = runner.processToken
-                // Deadline + cancellation threaded into the
-                // per-strategy probes (v0.7.8): each probe
-                // used to get a fresh 6 s x2 regardless of
-                // the remaining budget, overshooting it by
-                // up to ~12 s per strategy.
-                // Fair-share slice (2026-12-12, 18
-                // strategies): remaining budget split over
-                // the strategies still to try, capped at
-                // 8 s, so the tail of the list is actually
-                // auto-tested on this network instead of
-                // starved by the head. The cached winner
-                // (first) keeps the full slice cap.
+                // Two-phase probe (v0.7.45): the old slice
+                // split the remaining budget over ALL
+                // strategies and then split each slice
+                // over 3 profiles — ~0.9 s per HTTPS
+                // attempt on a 12-strategy search, less
+                // than one mobile TLS handshake, let alone
+                // an auto-trigger reconnect. Now: screen
+                // on YouTube alone (the hardest filtered
+                // target; a strategy that cannot open it
+                // cannot pass) with a real slice, and only
+                // survivors spend confirm time on
+                // Telegram/general. Fast RST failures still
+                // fail fast; blackhole failures get the
+                // -T/-W trigger window plus reconnect.
                 val remainingStrategies =
                     ordered.size - index
-                val sliceMs = if (index == 0) {
-                    8_000L
+                val screenSliceMs = if (index == 0) {
+                    7_000L
                 } else {
                     ((deadline - System.currentTimeMillis()) /
                         remainingStrategies)
-                        .coerceIn(2_500L, 8_000L)
+                        .coerceIn(3_500L, 7_000L)
                 }
-                val strategyDeadline = minOf(
-                    deadline,
-                    System.currentTimeMillis() + sliceMs,
-                )
                 val probeStartedMs =
                     System.currentTimeMillis()
                 val serviceResults = testThroughSocks(
-                    strategyDeadline, cancelled,
-                )
+                    minOf(
+                        deadline,
+                        probeStartedMs + screenSliceMs,
+                    ),
+                    cancelled,
+                    listOf(ServiceProfiles.Profile.YOUTUBE),
+                ).toMutableMap()
+                if (serviceResults[
+                        ServiceProfiles.Profile.YOUTUBE
+                    ] == true &&
+                    cancelled?.get() != true &&
+                    System.currentTimeMillis() < deadline
+                ) {
+                    serviceResults += testThroughSocks(
+                        minOf(
+                            deadline,
+                            System.currentTimeMillis() + 8_000L,
+                        ),
+                        cancelled,
+                        listOf(
+                            ServiceProfiles.Profile.TELEGRAM,
+                            ServiceProfiles.Profile.GENERAL,
+                        ),
+                    )
+                }
                 val probeElapsedMs =
                     System.currentTimeMillis() - probeStartedMs
+                DiagLog.log(
+                    "ByeDPI strategy result",
+                    "index=${index + 1}/${ordered.size} " +
+                        "niche=${ByeDpiLearner.nicheOf(strategy)} " +
+                        "results=$serviceResults " +
+                        "elapsedMs=$probeElapsedMs " +
+                        "sliceMs=$screenSliceMs",
+                )
                 val passed = ServiceProfiles
                     .strategyPasses(serviceResults)
                 // Conclusive only (v0.7.39): cancelled or
@@ -444,8 +515,12 @@ class ByeDpiProcess(private val context: Context) {
             // about the untried strategies.
             if (failureKey != null && !budgetExpired &&
                 cancelled?.get() != true &&
-                tried.toSet().size >=
-                distinctStrategies.size
+                // Complete = every ORDERED strategy tried
+                // (learner caps the search at 12 of 18+;
+                // comparing to the full list meant the
+                // failure cache never stored and every
+                // connect re-probed from scratch).
+                tried.toSet().size >= ordered.size
             ) {
                 lastFailureKey = failureKey
                 lastFailureAtMs = System.currentTimeMillis()
@@ -470,8 +545,14 @@ class ByeDpiProcess(private val context: Context) {
         fun judgedProbe(
             timeoutMs: Long,
         ): Pair<Boolean, Long> {
-            val profiles = ServiceProfiles.judgedProfiles
-                .filter { it.probeUrl != null }
+            // YouTube/Telegram only: GENERAL no longer
+            // vetoes a strategy (see strategyPasses), so
+            // the monitor must not kill a working winner
+            // on a google-only failure either.
+            val profiles = listOf(
+                ServiceProfiles.Profile.YOUTUBE,
+                ServiceProfiles.Profile.TELEGRAM,
+            )
             if (profiles.isEmpty()) {
                 return false to Long.MAX_VALUE
             }
@@ -481,6 +562,13 @@ class ByeDpiProcess(private val context: Context) {
             ]
             val deadline =
                 System.currentTimeMillis() + timeoutMs
+            resolveJudgedHosts(
+                minOf(
+                    deadline,
+                    System.currentTimeMillis() + 2_000,
+                ),
+                listOf(profile),
+            )
             val results = testThroughSocks(
                 deadline, null, listOf(profile),
             )
@@ -498,10 +586,6 @@ class ByeDpiProcess(private val context: Context) {
             val results = mutableMapOf<
                 ServiceProfiles.Profile, Boolean,
             >()
-            val proxy = Proxy(
-                Proxy.Type.SOCKS,
-                InetSocketAddress("127.0.0.1", Config.BYEDPI_SOCKS_PORT)
-            )
             for ((index, profile) in
                 profiles.withIndex()) {
                 val url = profile.probeUrl ?: continue
@@ -512,38 +596,32 @@ class ByeDpiProcess(private val context: Context) {
                     System.currentTimeMillis()
                 if (remaining < 300) return results
                 // Split what remains across the probes
-                // still to run, capped at the usual 6 s:
-                // the set can never overshoot the budget.
-                // Tunnel-only (Cloudflare) gets a short
-                // slice: it is recorded, never judged.
+                // still to run: the set can never
+                // overshoot the budget. Tunnel-only
+                // (Cloudflare) gets a short slice: it is
+                // recorded, never judged.
+                // First profile gets 60% when confirming
+                // (Telegram needs the auto-trigger window;
+                // general is advisory and takes the rest).
+                val shareMs = if (index == 0 &&
+                    profiles.size > 1
+                ) {
+                    remaining * 3 / 5
+                } else {
+                    remaining / (profiles.size - index)
+                }
                 val timeoutMs = minOf(
-                    if (profile.tunnelOnly) 2_500L else 6_000L,
-                    remaining / (profiles.size - index),
+                    if (profile.tunnelOnly) 2_500L else 7_000L,
+                    shareMs,
                 ).toInt().coerceAtLeast(1)
                 val startedMs = System.currentTimeMillis()
-                val ok = try {
-                    val conn = URL(url).openConnection(proxy) as HttpURLConnection
-                    conn.connectTimeout = timeoutMs
-                    conn.readTimeout = timeoutMs
-                    conn.instanceFollowRedirects = false
-                    // Watchdog at the probe deadline
-                    // covers connect+headers; no body is
-                    // read on this probe.
-                    val code = HttpBody.withDeadline(
-                        conn,
-                        minOf(
-                            deadlineMs,
-                            System.currentTimeMillis() + timeoutMs,
-                        ),
-                    ) {
-                        conn.responseCode
-                    }
-                    conn.disconnect()
-                    code in 200..399
-                } catch (e: Throwable) {
-                    Log.d(TAG, "probe $url failed: ${e.message}")
-                    false
-                }
+                val ok = probeHttps(
+                    url,
+                    minOf(
+                        deadlineMs,
+                        startedMs + timeoutMs,
+                    ),
+                )
                 if (ok) {
                     latencies +=
                         System.currentTimeMillis() - startedMs
@@ -561,6 +639,321 @@ class ByeDpiProcess(private val context: Context) {
                 }
             }
             return results
+        }
+
+        // --- DoH-resolved raw probe (v0.7.45) ---
+        //
+        // The old probe was HttpURLConnection via SOCKS
+        // with a HOSTNAME destination: ciadpi resolved
+        // it synchronously through the carrier's DNS —
+        // poisoned/slow for youtube/telegram in Iran —
+        // so every strategy could fail on DNS before
+        // desync was even tested, and the probe path did
+        // not match live traffic (TUN forwards IP
+        // destinations; ciadpi never resolves there).
+        // HttpURLConnection also pools connections by
+        // proxy route, so a pooled socket from a previous
+        // ciadpi process could contaminate the next
+        // strategy's verdict. Now: resolve via DoH
+        // (cached 10 min), dial the IP through a raw
+        // SOCKS5 handshake, TLS with SNI + hostname
+        // verification for the real host. Hostname
+        // HttpURLConnection remains only as the fallback
+        // when DoH itself is unreachable.
+
+        private val dohCache =
+            java.util.concurrent.ConcurrentHashMap<
+                String, Pair<String, Long>,
+            >()
+
+        private fun resolveJudgedHosts(
+            deadlineMs: Long,
+            profiles: List<ServiceProfiles.Profile> =
+                TEST_PROFILES,
+        ) {
+            val hosts = profiles.mapNotNull { profile ->
+                profile.probeUrl?.let {
+                    runCatching { URL(it).host }.getOrNull()
+                }
+            }.distinct().filter { host ->
+                val cached = dohCache[host]
+                cached == null ||
+                    System.currentTimeMillis() - cached.second >
+                    10 * 60_000L
+            }
+            if (hosts.isEmpty()) return
+            val threads = hosts.map { host ->
+                Thread {
+                    resolveViaDoh(host, deadlineMs)?.let { ip ->
+                        dohCache[host] =
+                            ip to System.currentTimeMillis()
+                    }
+                }.apply { isDaemon = true; start() }
+            }
+            for (thread in threads) {
+                val wait = deadlineMs -
+                    System.currentTimeMillis()
+                if (wait <= 0) break
+                try {
+                    thread.join(wait)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+            DiagLog.log(
+                "ByeDPI probe DNS",
+                "resolved=${hosts.count { dohCache.containsKey(it) }}" +
+                    "/${hosts.size} via DoH",
+            )
+        }
+
+        private fun resolveViaDoh(
+            host: String,
+            deadlineMs: Long,
+        ): String? {
+            // IP-literal DoH endpoints first (no DNS
+            // needed to reach them); dns.google last.
+            val endpoints = listOf(
+                "https://1.1.1.1/dns-query",
+                "https://8.8.8.8/dns-query",
+                "https://dns.google/resolve",
+            )
+            for (endpoint in endpoints) {
+                val remaining = deadlineMs -
+                    System.currentTimeMillis()
+                if (remaining < 400) return null
+                try {
+                    val conn = URL(
+                        "$endpoint?name=$host&type=A",
+                    ).openConnection() as HttpURLConnection
+                    val timeout = minOf(2_000L, remaining)
+                        .toInt()
+                    conn.connectTimeout = timeout
+                    conn.readTimeout = timeout
+                    conn.setRequestProperty(
+                        "Accept", "application/dns-json",
+                    )
+                    conn.setRequestProperty(
+                        "User-Agent", "WallWeb-Android",
+                    )
+                    val body = HttpBody.withDeadline(
+                        conn,
+                        System.currentTimeMillis() + timeout,
+                    ) {
+                        if (conn.responseCode != 200) {
+                            null
+                        } else {
+                            HttpBody.readText(
+                                conn,
+                                System.currentTimeMillis() +
+                                    timeout,
+                                65_536,
+                            )
+                        }
+                    } ?: continue
+                    val answers = org.json.JSONObject(body)
+                        .optJSONArray("Answer") ?: continue
+                    for (i in 0 until answers.length()) {
+                        val answer = answers.optJSONObject(i)
+                            ?: continue
+                        if (answer.optInt("type") != 1) continue
+                        val ip = answer.optString("data")
+                        if (ip.matches(
+                                Regex(
+                                    "\\d+\\.\\d+\\.\\d+\\.\\d+",
+                                ),
+                            )
+                        ) {
+                            return ip
+                        }
+                    }
+                } catch (_: Throwable) {
+                    // Next endpoint.
+                }
+            }
+            return null
+        }
+
+        private fun probeHttps(
+            url: String,
+            deadlineMs: Long,
+        ): Boolean {
+            val parsed = runCatching { URL(url) }
+                .getOrNull() ?: return false
+            val host = parsed.host
+            val ip = dohCache[host]?.first
+            if (ip != null) {
+                return probeHttpsRaw(
+                    host,
+                    parsed.path.ifEmpty { "/" },
+                    ip,
+                    deadlineMs,
+                )
+            }
+            // DoH unreachable: hostname SOCKS fallback
+            // (ciadpi resolves; better than no probe).
+            val remaining = deadlineMs -
+                System.currentTimeMillis()
+            if (remaining < 300) return false
+            return try {
+                val proxy = Proxy(
+                    Proxy.Type.SOCKS,
+                    InetSocketAddress(
+                        "127.0.0.1",
+                        Config.BYEDPI_SOCKS_PORT,
+                    ),
+                )
+                val conn = URL(url).openConnection(proxy)
+                    as HttpURLConnection
+                conn.connectTimeout = remaining.toInt()
+                conn.readTimeout = remaining.toInt()
+                conn.instanceFollowRedirects = false
+                val code = HttpBody.withDeadline(
+                    conn, deadlineMs,
+                ) {
+                    conn.responseCode
+                }
+                conn.disconnect()
+                code in 200..399
+            } catch (e: Throwable) {
+                Log.d(TAG, "probe $url failed: ${e.message}")
+                false
+            }
+        }
+
+        /** Raw SOCKS5 (no auth) to [ip]:443 + verified TLS. */
+        private fun probeHttpsRaw(
+            host: String,
+            path: String,
+            ip: String,
+            deadlineMs: Long,
+        ): Boolean {
+            var socket: Socket? = null
+            var tls: SSLSocket? = null
+            try {
+                fun remainingMs(): Long =
+                    deadlineMs - System.currentTimeMillis()
+                if (remainingMs() < 300) return false
+                socket = Socket()
+                socket.connect(
+                    InetSocketAddress(
+                        "127.0.0.1",
+                        Config.BYEDPI_SOCKS_PORT,
+                    ),
+                    minOf(1_000L, remainingMs()).toInt(),
+                )
+                socket.soTimeout =
+                    remainingMs().coerceAtLeast(1).toInt()
+                val out = socket.getOutputStream()
+                val input = socket.getInputStream()
+                out.write(byteArrayOf(5, 1, 0))
+                out.flush()
+                val greeting = ByteArray(2)
+                if (!readFully(input, greeting) ||
+                    greeting[0] != 5.toByte() ||
+                    greeting[1] != 0.toByte()
+                ) {
+                    return false
+                }
+                val ipBytes = ip.split(".")
+                    .map { it.toInt().toByte() }
+                if (ipBytes.size != 4) return false
+                out.write(
+                    byteArrayOf(
+                        5, 1, 0, 1,
+                        ipBytes[0], ipBytes[1],
+                        ipBytes[2], ipBytes[3],
+                        (443 shr 8).toByte(),
+                        (443 and 0xff).toByte(),
+                    ),
+                )
+                out.flush()
+                val reply = ByteArray(4)
+                if (!readFully(input, reply) ||
+                    reply[0] != 5.toByte() ||
+                    reply[1] != 0.toByte()
+                ) {
+                    return false
+                }
+                // Bound address: atyp-dependent length + port.
+                val boundLen = when (reply[3].toInt()) {
+                    1 -> 4
+                    3 -> {
+                        val lenByte = ByteArray(1)
+                        if (!readFully(input, lenByte)) {
+                            return false
+                        }
+                        lenByte[0].toInt() and 0xff
+                    }
+                    4 -> 16
+                    else -> return false
+                }
+                if (!readFully(
+                        input, ByteArray(boundLen + 2),
+                    )
+                ) {
+                    return false
+                }
+                if (remainingMs() < 300) return false
+                tls = SSLSocketFactory.getDefault()
+                    .createSocket(socket, host, 443, true)
+                    as SSLSocket
+                tls.sslParameters = tls.sslParameters.apply {
+                    serverNames = listOf(SNIHostName(host))
+                    endpointIdentificationAlgorithm = "HTTPS"
+                }
+                tls.soTimeout =
+                    remainingMs().coerceAtLeast(1).toInt()
+                tls.startHandshake()
+                if (remainingMs() < 200) return false
+                tls.soTimeout =
+                    remainingMs().coerceAtLeast(1).toInt()
+                val request = "GET $path HTTP/1.1\r\n" +
+                    "Host: $host\r\n" +
+                    "User-Agent: WallWeb-Android\r\n" +
+                    "Connection: close\r\n\r\n"
+                tls.outputStream.write(
+                    request.toByteArray(Charsets.US_ASCII),
+                )
+                tls.outputStream.flush()
+                // Status line only, bounded.
+                val line = StringBuilder()
+                val tlsInput = tls.inputStream
+                while (line.length < 1_024) {
+                    val byte = tlsInput.read()
+                    if (byte < 0 || byte == '\n'.code) break
+                    if (byte != '\r'.code) {
+                        line.append(byte.toChar())
+                    }
+                }
+                val code = line.toString()
+                    .split(" ").getOrNull(1)?.toIntOrNull()
+                return code in 200..399
+            } catch (e: Throwable) {
+                Log.d(
+                    TAG,
+                    "raw probe $host failed: ${e.message}",
+                )
+                return false
+            } finally {
+                try { tls?.close() } catch (_: Throwable) {}
+                try { socket?.close() } catch (_: Throwable) {}
+            }
+        }
+
+        private fun readFully(
+            input: java.io.InputStream,
+            buffer: ByteArray,
+        ): Boolean {
+            var offset = 0
+            while (offset < buffer.size) {
+                val read = input.read(
+                    buffer, offset, buffer.size - offset,
+                )
+                if (read < 0) return false
+                offset += read
+            }
+            return true
         }
     }
 }
