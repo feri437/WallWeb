@@ -47,6 +47,11 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 class LocationsFragment : Fragment() {
 
+    companion object {
+        /** Set by Home row tap: open picker on arrival. */
+        @Volatile var pendingPickerChain: Boolean? = null
+    }
+
     /** Location changes only take effect on the next connect; say
      *  so instead of letting the tap look like a live switch. */
     private fun appliesNextConnectSuffix(): String =
@@ -121,6 +126,18 @@ class LocationsFragment : Fragment() {
         setupTorExit(view, list)
         setupVpnBook(view, list)
         updateSections(view)
+        pendingPickerChain?.let { chain ->
+            pendingPickerChain = null
+            view.post {
+                if (isAdded) {
+                    showCountryPicker(
+                        view, list,
+                        if (chain) LocationKind.CHAIN
+                        else LocationKind.CONFIG,
+                    )
+                }
+            }
+        }
     }
 
 
@@ -196,6 +213,12 @@ class LocationsFragment : Fragment() {
             )
         }
         content.addView(status)
+        val search = android.widget.EditText(ctx).apply {
+            hint = getString(R.string.country_picker_search)
+            isSingleLine = true
+            minHeight = (48 * resources.displayMetrics.density).toInt()
+        }
+        content.addView(search)
         val rowsContainer = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
         }
@@ -234,13 +257,37 @@ class LocationsFragment : Fragment() {
             locationsList.adapter?.notifyDataSetChanged()
             updateSections(view)
             sheet.dismiss()
+            val reconnect = VpnState.state.value !=
+                ConnectionState.DISCONNECTED
             Toast.makeText(
                 ctx,
-                getString(
-                    R.string.country_picker_selected, label,
-                ) + appliesNextConnectSuffix(),
+                if (reconnect) {
+                    getString(
+                        R.string.country_picker_reconnecting, label,
+                    )
+                } else {
+                    getString(
+                        R.string.country_picker_selected, label,
+                    )
+                },
                 Toast.LENGTH_LONG,
             ).show()
+            if (reconnect) {
+                // Change location while connected (v0.7.14):
+                // restart the session aimed at the picked
+                // country instead of silently applying it
+                // next time.
+                try {
+                    val intent = Intent(
+                        ctx,
+                        app.wallweb.vpn.vpn.WallWebVpnService::class.java,
+                    ).setAction(
+                        app.wallweb.vpn.vpn.WallWebVpnService.ACTION_START,
+                    )
+                    ctx.startService(intent)
+                } catch (_: Throwable) {
+                }
+            }
         }
 
         // Stable rows (v0.6.5): progressive publishes update
@@ -285,7 +332,13 @@ class LocationsFragment : Fragment() {
                 // running) must show empty/vanished below,
                 // not spin as "Fetching…" forever.
                 ConfigCatalog.loading || ConfigCatalog.pinging ->
-                    getString(R.string.country_picker_loading)
+                    getString(
+                        R.string.country_picker_locating,
+                        snap.counters.country.coerceAtMost(
+                            snap.counters.alive,
+                        ),
+                        snap.counters.alive,
+                    )
                 vanished -> getString(
                     R.string.country_picker_vanished, selected,
                 )
@@ -435,6 +488,31 @@ class LocationsFragment : Fragment() {
             }
         }
 
+        search.addTextChangedListener(
+            object : android.text.TextWatcher {
+                override fun beforeTextChanged(
+                    s: CharSequence?, a: Int, b: Int, c: Int,
+                ) = Unit
+                override fun onTextChanged(
+                    s: CharSequence?, a: Int, b: Int, c: Int,
+                ) = Unit
+                override fun afterTextChanged(
+                    s: android.text.Editable?,
+                ) {
+                    val q = s?.toString()?.trim()
+                        ?.lowercase().orEmpty()
+                    for ((key, rowView) in rowViews) {
+                        val label = (rowView.tag as? String)
+                            ?.lowercase().orEmpty()
+                        rowView.visibility = if (
+                            q.isEmpty() || key == "__best__" ||
+                            label.contains(q) ||
+                            key.lowercase().contains(q)
+                        ) View.VISIBLE else View.GONE
+                    }
+                }
+            },
+        )
         val listener: () -> Unit = {
             view.post { if (sheet.isShowing) render() }
         }
@@ -912,13 +990,33 @@ class LocationsFragment : Fragment() {
                 holder.itemView.context, location.kind,
             )
             val available = location.available && coreAvailable
-            holder.desc.setText(
-                if (coreAvailable) {
-                    location.descRes
+            if (!coreAvailable) {
+                holder.desc.setText(R.string.error_core_missing)
+            } else if (location.kind == LocationKind.CHAIN ||
+                location.kind == LocationKind.CONFIG
+            ) {
+                val picked = if (location.kind == LocationKind.CHAIN) {
+                    Prefs.chainCountry
                 } else {
-                    R.string.error_core_missing
-                },
-            )
+                    Prefs.configCountry
+                }
+                val ctx = holder.itemView.context
+                holder.desc.text = ctx.getString(location.descRes) +
+                    " • " + if (picked == null) {
+                        ctx.getString(R.string.home_country_auto_hint)
+                    } else {
+                        "${VpnGateCountry.flagEmoji(picked)} " +
+                            java.util.Locale("", picked)
+                                .getDisplayCountry(
+                                    java.util.Locale.getDefault(),
+                                ).ifBlank { picked } +
+                            " • " + ctx.getString(
+                                R.string.home_country_pick_hint,
+                            )
+                    }
+            } else {
+                holder.desc.setText(location.descRes)
+            }
             if (available) {
                 val ids = Candidates.forSelection(
                     location.kind, Prefs.warpModeEnum,

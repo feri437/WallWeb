@@ -179,12 +179,17 @@ object ResolverRacer {
         }
         val winner = raceTasks(plainTasks, deadline)
         if (winner == null) {
-            // One short summary line (v0.6.1): full outcome lists
-            // drowned the diagnostic log.
-            DiagLog.log(
-                "resolver unresolved",
-                "host=$hostname doh=${dohTasks.size} plain=${plainTasks.size}",
-            )
+            // Dedupe per host per session (v0.7.14):
+            // the same ~25 dead hosts logged on every
+            // catalog pass and drowned the report.
+            if (unresolvedLogged.add(hostname.lowercase())) {
+                DiagLog.log(
+                    "resolver unresolved",
+                    "host=$hostname doh=${dohTasks.size} " +
+                        "plain=${plainTasks.size} " +
+                        "uniqueUnresolved=${unresolvedLogged.size}",
+                )
+            }
         }
         return winner
     }
@@ -195,6 +200,10 @@ object ResolverRacer {
      */
     // Live loser connections, disconnected on a win so
     // pool threads/sockets free immediately (v0.7.13).
+    private val unresolvedLogged =
+        java.util.Collections.newSetFromMap(
+            ConcurrentHashMap<String, Boolean>(),
+        )
     private val activeConns =
         java.util.Collections.newSetFromMap(
             ConcurrentHashMap<HttpsURLConnection, Boolean>(),

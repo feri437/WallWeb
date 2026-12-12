@@ -297,8 +297,14 @@ class HomeFragment : Fragment() {
                 "vpnbook" -> Prefs.vpnBookCountry
                 else -> null
             }
-            locationValue.text = getString(location.nameRes) +
-                (exitLabel(country)?.let { " • $it" } ?: "")
+            locationValue.text = getString(location.nameRes) + when {
+                location.id != "chain" && location.id != "config" ->
+                    exitLabel(country)?.let { " • $it" } ?: ""
+                country == null ->
+                    " • " + getString(R.string.home_country_auto_hint)
+                else -> " • " + (exitLabel(country) ?: country) +
+                    " • " + getString(R.string.home_country_pick_hint)
+            }
         }
         refreshLocationRow()
 
@@ -475,7 +481,12 @@ class HomeFragment : Fragment() {
         refreshMemoryUi()
 
         view.findViewById<View>(R.id.location_row).setOnClickListener {
-            (activity as? MainActivity)?.openLocations()
+            val act = activity as? MainActivity
+            when (Prefs.selectedLocationId) {
+                "chain" -> act?.openCountryPicker(chain = true)
+                "config" -> act?.openCountryPicker(chain = false)
+                else -> act?.openLocations()
+            }
         }
 
         connectButton.setOnClickListener {

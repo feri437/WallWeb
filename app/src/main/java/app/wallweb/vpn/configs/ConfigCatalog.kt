@@ -594,9 +594,11 @@ object ConfigCatalog {
         synchronized(lock) {
             countryRetryJob?.cancel()
             countryRetryJob = scope.launch {
-                for (delayMs in listOf(
-                    15_000L, 45_000L, 120_000L, 300_000L,
-                )) {
+                // Two rounds only (v0.7.14): remaining
+                // unknowns are dns-failed dead hosts;
+                // rounds 3-4 re-resolved the same dead
+                // names and spammed the log.
+                for (delayMs in listOf(15_000L, 60_000L)) {
                     kotlinx.coroutines.delay(delayMs)
                     if (generation != currentGeneration()) {
                         return@launch

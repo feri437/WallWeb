@@ -118,6 +118,19 @@ class MainActivity : AppCompatActivity() {
     /** Switch to the Locations tab (used by the home location row). */
     fun openLocations() = transitionTo(R.id.nav_locations)
 
+    /** Home location row for chain/config goes straight
+     *  to the country picker (v0.7.14): the picker existed
+     *  only behind the Methods card tap, so from Home the
+     *  user could not choose a location at all. */
+    fun openCountryPicker(chain: Boolean) {
+        LocationsFragment.pendingPickerChain = chain
+        if (!showingDiagnostics && currentTabId == R.id.nav_locations) {
+            show(LocationsFragment())
+        } else {
+            transitionTo(R.id.nav_locations)
+        }
+    }
+
     /** Open troubleshooting («عیب‌یابی») from Settings or Home error state. */
     fun openDiagnostics() {
         if (showingDiagnostics) return

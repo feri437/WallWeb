@@ -383,8 +383,21 @@ class ConfigsFragment : Fragment() {
         status.text = when {
             loading && checked.isEmpty() ->
                 getString(R.string.configs_loading)
-            // Busy with a list on screen: keep the progress text the
-            // job callback is writing instead of overwriting it.
+            // Locating countries (v0.7.14): say grouping
+            // is in progress with live counts instead of
+            // a bare progress line over an all-Unknown
+            // list (phone screenshot).
+            loading && checked.isNotEmpty() &&
+                checked.any { it.alive && it.countryCode == null } ->
+                getString(
+                    R.string.configs_locating,
+                    checked.count {
+                        it.alive && it.countryCode != null
+                    },
+                    checked.count {
+                        it.alive && it.countryCode == null
+                    },
+                )
             loading || pinging -> status.text.ifBlank {
                 getString(R.string.configs_loading)
             }

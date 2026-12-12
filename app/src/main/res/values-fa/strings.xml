@@ -352,6 +352,12 @@
     <string name="country_picker_untested">—</string>
     <string name="country_picker_selected">%1$s انتخاب شد — در خانه «اتصال» را بزن</string>
     <string name="country_picker_refresh">به‌روزرسانی کانفیگ‌ها</string>
+    <string name="country_picker_search">جستجوی کشور…</string>
+    <string name="country_picker_locating">در حال پیدا کردن کشورها… %1$d از %2$d کانفیگ زنده دسته‌بندی شد</string>
+    <string name="country_picker_reconnecting">%1$s انتخاب شد — الان دوباره به همان وصل می‌شوم</string>
+    <string name="home_country_auto_hint">کشور خودکار — برای انتخاب کشور بزن</string>
+    <string name="home_country_pick_hint">برای عوض کردن کشور بزن</string>
+    <string name="configs_locating">در حال پیدا کردن کشورها… %1$d دسته‌بندی شد، %2$d هنوز در حال پیدا شدن</string>
     <string name="vpnbook_title">کشور VPNBook</string>
     <string name="vpnbook_desc">سرورهای رایگان OpenVPN (آمریکا، کانادا، بریتانیا، آلمان، فرانسه). اپراتور ناشناس، آی‌پی و زمان اتصال را ثبت می‌کند؛ برای کار حساس نه. فقط وقتی خودت همین‌جا انتخابش کنی — هیچ‌وقت در خودکار نه.</string>
     <string name="vpnbook_best_any">بهترین سرور (هر کشوری)</string>

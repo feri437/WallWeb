@@ -345,9 +345,17 @@ class AetherProcess(private val context: Context) {
             // stream closed on process exit
         }
         val code = runCatching { proc.exitValue() }.getOrNull()
+        val expected = process !== proc
         if (code != null && process === proc) process = null
-        Log.i(TAG, "Aether exited (code=$code)")
-        CrashLog.note("Aether exited code=$code tail=${logTail().takeLast(3)}")
+        // Normal restart/stop is not an error (v0.7.14):
+        // only an exit of the CURRENT process is noted.
+        Log.i(TAG, "Aether exited (code=$code expected=$expected)")
+        if (!expected) {
+            CrashLog.note(
+                "Aether exited unexpectedly code=$code " +
+                    "tail=${logTail().takeLast(3)}",
+            )
+        }
     }
 
     companion object {

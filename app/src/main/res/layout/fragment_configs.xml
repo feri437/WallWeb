@@ -30,7 +30,8 @@
 
         <Button
             android:id="@+id/configs_refresh"
-            android:layout_width="wrap_content"
+            android:layout_width="0dp"
+            android:layout_weight="1"
             android:layout_height="wrap_content"
             android:minHeight="48dp"
             android:text="@string/configs_refresh"
@@ -54,7 +55,8 @@
 
         <Button
             android:id="@+id/configs_real_ping"
-            android:layout_width="wrap_content"
+            android:layout_width="0dp"
+            android:layout_weight="1"
             android:layout_height="wrap_content"
             android:minHeight="48dp"
             android:text="@string/configs_real_ping"

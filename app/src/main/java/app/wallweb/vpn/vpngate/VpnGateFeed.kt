@@ -391,7 +391,8 @@ object VpnGateFeed {
         // reserve may still deliver one); the salvage
         // is only the fallback when nothing completes.
         var salvaged: List<VpnGateServer> = emptyList()
-        for ((name, isHttp, attempt) in attempts) {
+        for ((attemptIndex, triple) in attempts.withIndex()) {
+            val (name, isHttp, attempt) = triple
             // Per-attempt phase deadline (v0.7.3): HTTPS
             // attempts stop at httpsDeadline so the HTTP
             // reserve survives; HTTP attempts get the
@@ -406,7 +407,23 @@ object VpnGateFeed {
                 continue
             }
             try {
-                val body = attempt(phaseDeadline)
+                // Per-attempt slice (v0.7.14): two slow
+                // https-ip attempts ate the whole phase
+                // budget on the phone and https/https-bare
+                // never ran. Each attempt gets its share
+                // of what remains (min 4 s), so every
+                // route gets a chance.
+                val attemptsLeft = attempts.size - attemptIndex
+                val sliceDeadline = minOf(
+                    phaseDeadline,
+                    System.currentTimeMillis() + maxOf(
+                        4_000L,
+                        (phaseDeadline -
+                            System.currentTimeMillis()) /
+                            attemptsLeft,
+                    ),
+                )
+                val body = attempt(sliceDeadline)
                 if (!body.complete) {
                     // Drop the last line: it may be torn
                     // mid-row (a truncated config can

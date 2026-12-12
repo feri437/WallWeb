@@ -1092,9 +1092,19 @@ object IpInfoLookup {
             if (missingAll().size > MAX_FALLBACK_IPS) {
                 fallbackCapExceeded = true
             }
+            // Progressive publish (v0.7.14): phone log
+            // showed every alive config grouped as
+            // "Unknown country" for ~100 s because the
+            // fallback merged only after ALL 288 per-IP
+            // lookups finished. Merge+publish every
+            // chunk of hits so country groups/chips
+            // appear within seconds and fill in live.
             val found = parallelCountryLookup(
                 stillMissing, deadlineMs, provider,
-            )
+            ) { chunk ->
+                mergeCountryFallback(context, result, chunk)
+                onProgress(result.toMap())
+            }
             providerHits[providerName] = found.size
             mergeCountryFallback(context, result, found)
             onProgress(result.toMap())
@@ -1134,14 +1144,16 @@ object IpInfoLookup {
     // fallback providers; the deadline still bounds time.
     private const val MAX_FALLBACK_IPS = 400
 
-    /** Parallel per-IP country lookup, bounded (16 workers). */
+    /** Parallel per-IP country lookup, bounded (24 workers).
+     *  [onChunk] receives hits as they land (v0.7.14). */
     private fun parallelCountryLookup(
         ips: List<String>,
         deadlineMs: Long,
         lookup: (String) -> CountryHit?,
+        onChunk: (Map<String, CountryHit>) -> Unit = {},
     ): Map<String, CountryHit> {
         val pool = java.util.concurrent.Executors
-            .newFixedThreadPool(16)
+            .newFixedThreadPool(24)
         try {
             val futures = ips.map { ip ->
                 ip to pool.submit(
@@ -1170,7 +1182,10 @@ object IpInfoLookup {
                 } catch (_: Throwable) {
                     null
                 }
-                if (hit != null) out[ip] = hit
+                if (hit != null) {
+                    out[ip] = hit
+                    onChunk(mapOf(ip to hit))
+                }
             }
             return out
         } finally {

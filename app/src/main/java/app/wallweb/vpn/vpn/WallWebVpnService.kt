@@ -2992,9 +2992,15 @@ class WallWebVpnService : VpnService() {
                                 )
                             CandidateKind.XRAY_CONFIG,
                             CandidateKind.XRAY_CHAIN ->
-                                TunnelProber.measureLatencyMs(
-                                    Config.XRAY_SOCKS_PORT, 2,
-                                )
+                                // Real HTTPS delay (v0.7.14):
+                                // SOCKS connect-RTT read 13 ms
+                                // on the phone while the chain
+                                // proof was 1257 ms — Xray
+                                // accepts locally before the
+                                // remote leg exists.
+                                TunnelProber.timedTraceMs(
+                                    Config.XRAY_SOCKS_PORT, 8_000,
+                                ) ?: -1
                             CandidateKind.OPENVPN_VPNGATE,
                             CandidateKind.OPENVPN_VPNBOOK,
                             CandidateKind.SSTP_VPNGATE ->
@@ -3161,7 +3167,11 @@ class WallWebVpnService : VpnService() {
                         continue
                     }
                 }
-                val tunnelDead = coreDied || failures >= 2
+                // Two failed monitor probes during heavy
+                // traffic tore down a working chain on the
+                // phone (102 MB moved, tcpOk=280). Dead =
+                // core died or 3 straight failures.
+                val tunnelDead = coreDied || failures >= 3
                 val degraded = badSamples >= AutoBestPolicy.FAILOVER_SAMPLES
                 if (!tunnelDead && !degraded) continue
                 if (degraded && !tunnelDead && !Prefs.smartAutoSwitch) {
@@ -4002,6 +4012,7 @@ class WallWebVpnService : VpnService() {
         hopAlreadyUp: Boolean,
         deadlineMs: Long =
             System.currentTimeMillis() + 240_000,
+        proofBudgetMs: Long = 25_000,
     ): ConfigTryResult {
         if (!xrayProcess.binaryPresent()) {
             DiagLog.log("config stage failed", "xray binary missing")
@@ -4093,7 +4104,7 @@ class WallWebVpnService : VpnService() {
         // Proof loop bounded by the caller's deadline
         // (v0.6.6), each probe capped by what remains.
         val deadline = minOf(
-            System.currentTimeMillis() + 25_000, deadlineMs,
+            System.currentTimeMillis() + proofBudgetMs, deadlineMs,
         )
         var result: TunnelProbe? = null
         while (System.currentTimeMillis() < deadline &&
@@ -4102,7 +4113,7 @@ class WallWebVpnService : VpnService() {
             val remaining = deadline -
                 System.currentTimeMillis()
             val attempt = TunnelProber.probeOnce(
-                timeoutMs = minOf(10_000L, remaining)
+                timeoutMs = minOf(7_000L, remaining)
                     .coerceAtLeast(500).toInt(),
                 port = Config.XRAY_SOCKS_PORT,
                 latencyAttempts = 2,
@@ -4230,23 +4241,45 @@ class WallWebVpnService : VpnService() {
                 startChainFirstHop(generation, deadline)
             }
         } else null
-        // Wait for a UI load already in flight to COMPLETE
-        // (v0.6.6), not its first partial publish: country
-        // candidates from a partial list miss most configs.
-        val waitDeadline = minOf(deadline, startedAt + 60_000)
-        while (ConfigCatalog.loading &&
-            !ConfigCatalog.loadComplete &&
-            System.currentTimeMillis() < waitDeadline &&
-            !stale(generation)
-        ) {
-            delay(500)
+        // Warm catalog first (v0.7.14): phone log burned
+        // ~70 s waiting for the full check+country
+        // pipeline although hundreds of alive, grouped
+        // configs were already published. If enough
+        // candidates for the picked country exist NOW,
+        // connect from them and let the load finish in
+        // the background; only a thin/empty pool waits.
+        fun warmEnough(): Boolean {
+            val pool = ConfigCatalog.candidatesFor(country)
+            return if (country != null) {
+                pool.size >= 3
+            } else {
+                pool.size >= 12
+            }
         }
-        if ((!ConfigCatalog.loadComplete ||
+        if (!warmEnough()) {
+            val waitDeadline = minOf(deadline, startedAt + 45_000)
+            while (ConfigCatalog.loading &&
+                !ConfigCatalog.loadComplete &&
+                !warmEnough() &&
+                System.currentTimeMillis() < waitDeadline &&
+                !stale(generation)
+            ) {
+                delay(400)
+            }
+        }
+        if (!warmEnough() &&
+            (!ConfigCatalog.loadComplete ||
                 ConfigCatalog.checked.isEmpty()) &&
             !stale(generation)
         ) {
             ConfigCatalog.ensureLoadedBlocking(this, deadline)
         }
+        DiagLog.log(
+            "config method catalog wait",
+            "warm=${warmEnough()} complete=" +
+                "${ConfigCatalog.loadComplete} waitedMs=" +
+                "${System.currentTimeMillis() - startedAt}",
+        )
         DiagLog.log(
             "config method catalog",
             ConfigCatalog.counters.logLine(),
@@ -4270,8 +4303,13 @@ class WallWebVpnService : VpnService() {
         }
         // Best = best REAL ping: test the untested head (top 12)
         // when none of the head has a real result yet.
-        val head = candidates.take(12)
+        val head = candidates.take(8)
+        // Skip the head batch when TCP pings already order
+        // the pool (v0.7.14): phone log tested 12, all
+        // dead, burned ~8 s, then proof attempts found a
+        // winner anyway. Proof IS the real test.
         if (head.none { it.realDelayMs != null } &&
+            head.any { it.tcpPingMs == null } &&
             System.currentTimeMillis() < deadline - 30_000 &&
             !stale(generation)
         ) {
@@ -4281,7 +4319,10 @@ class WallWebVpnService : VpnService() {
             )
             ConfigCatalog.realPingBlocking(
                 this, head,
-                deadlineMs = deadline - 25_000,
+                deadlineMs = minOf(
+                    deadline - 25_000,
+                    System.currentTimeMillis() + 8_000,
+                ),
             )
             candidates = ConfigCatalog.candidatesFor(country)
         }
@@ -4306,6 +4347,11 @@ class WallWebVpnService : VpnService() {
                 expectedCountry = country,
                 hopAlreadyUp = hopUp,
                 deadlineMs = deadline,
+                // First candidate gets a short proof
+                // (v0.7.14): a dead head config burned
+                // 25 s on the phone before attempt 2
+                // connected in 2 s.
+                proofBudgetMs = if (index == 0) 12_000 else 18_000,
             )
             hopUp = outcome.hopUp
             val probe = outcome.probe

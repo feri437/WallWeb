@@ -352,6 +352,12 @@
     <string name="country_picker_untested">—</string>
     <string name="country_picker_selected">%1$s selected — tap Connect on Home</string>
     <string name="country_picker_refresh">Refresh configs</string>
+    <string name="country_picker_search">Search country…</string>
+    <string name="country_picker_locating">Locating countries… %1$d of %2$d alive configs grouped</string>
+    <string name="country_picker_reconnecting">%1$s selected — reconnecting to it now</string>
+    <string name="home_country_auto_hint">Auto country — tap to pick a country</string>
+    <string name="home_country_pick_hint">tap to change country</string>
+    <string name="configs_locating">Locating countries… %1$d grouped, %2$d still locating</string>
     <string name="vpnbook_title">VPNBook country</string>
     <string name="vpnbook_desc">Free OpenVPN servers (US, Canada, UK, Germany, France). Anonymous operator, logs IP and connection time; not for sensitive use. Only when you pick it here — never in Auto.</string>
     <string name="vpnbook_best_any">Best server (any country)</string>
