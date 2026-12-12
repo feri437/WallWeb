@@ -126,6 +126,7 @@
     <string name="diag_byedpi_ok">A strategy works on this network</string>
     <string name="diag_byedpi_none">No strategy passed on this network (normal on strict networks)</string>
     <string name="diag_skip_connected">Skipped while connected</string>
+    <string name="diag_skip_connecting">Skipped while connecting</string>
     <string name="diag_log_title">Connection log</string>
     <string name="diag_log_empty">Nothing logged yet. Connect once, then come back here.</string>
     <string name="diag_share_report">Share report</string>
@@ -370,4 +371,5 @@
     <string name="diag_method_not_live">Ready, but not live-tested here — Connect proves it</string>
     <string name="diag_vpnbook_partial">%1$d servers from saved data, or profile not fetched — not a live pass</string>
     <string name="country_picker_vanished">Your saved country %1$s has no alive configs now — pick another country or refresh</string>
+    <string name="country_picker_incomplete">Partial list — refresh for the full list</string>
 </resources>

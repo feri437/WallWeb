@@ -475,10 +475,16 @@ class ConfigsFragment : Fragment() {
         // (v0.6.6): it could only fail. IR exits likewise
         // (v0.7.2), labelled in the body above.
         fun refreshConnectButton() {
-            if (!item.alive || isIrExit()) {
-                dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-                    .visibility = View.GONE
-            }
+            // Both ways (v0.7.3): a lookup that clears a
+            // batch IR (valid other code wins the merge)
+            // must bring Connect back, not only hide it
+            // when IR is revealed.
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                .visibility = if (!item.alive || isIrExit()) {
+                    View.GONE
+                } else {
+                    View.VISIBLE
+                }
         }
         refreshConnectButton()
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
@@ -493,16 +499,20 @@ class ConfigsFragment : Fragment() {
                 if (!isAdded) return@launch
                 button.isEnabled = true
                 button.text = getString(R.string.config_real_delay)
+                // Record failure too (v0.7.3): recordRealDelay
+                // marks realDelayFailed on null, so the row
+                // badge/sort stop showing a stale ping as
+                // if the detail test had never run. A stale
+                // success in the body is cleared the same way.
+                currentDelay = delay
+                ConfigCatalog.recordRealDelay(item, delay)
+                renderInfo()
                 if (delay == null) {
                     Toast.makeText(
                         ctx,
                         R.string.config_real_delay_failed,
                         Toast.LENGTH_LONG,
                     ).show()
-                } else {
-                    currentDelay = delay
-                    ConfigCatalog.recordRealDelay(item, delay)
-                    renderInfo()
                 }
             }
         }

@@ -291,7 +291,9 @@ class SettingsFragment : Fragment() {
             val rows = listOf<Pair<String, String>>(
                 DnsServices.AUTO_ID to getString(R.string.dns_auto)
             ) + DnsServices.all.map { service ->
-                val ping = dnsPingResults[service.id]?.let { " • ${it}ms" } ?: ""
+                val ping = dnsPingResults[service.id]?.let {
+                    " • " + getString(R.string.ping_ms, it.toInt())
+                } ?: ""
                 service.id to "${service.name} • ${getString(service.purpose.labelRes)}$ping"
             }
             rows.forEach { (id, label) ->

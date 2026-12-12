@@ -685,6 +685,7 @@ object IpInfoLookup {
                         "countryCode,regionName,city,isp,org,as,mobile," +
                         "proxy,hosting,query",
                     postBody = body,
+                    deadlineMs = deadlineMs,
                 ) ?: continue
                 val array = org.json.JSONArray(text)
                 for (i in 0 until array.length()) {
@@ -848,7 +849,10 @@ object IpInfoLookup {
             val found = parallelCountryLookup(
                 stillMissing, deadlineMs,
             ) { ip ->
-                val json = getJson("https://api.ip2location.io/?ip=$ip")
+                val json = getJson(
+                    "https://api.ip2location.io/?ip=$ip",
+                    deadlineMs = deadlineMs,
+                )
                 val code = cleanCountryCode(
                     json?.optString("country_code"),
                 )
@@ -887,6 +891,7 @@ object IpInfoLookup {
                 val json = getJson(
                     "https://stat.ripe.net/data/geoloc/data.json" +
                         "?resource=$ip&sourceapp=wallweb",
+                    deadlineMs = deadlineMs,
                 )
                 // Real RIPEstat shape (v0.6.9):
                 // data.located_resources[0].locations[0]
@@ -1054,8 +1059,11 @@ object IpInfoLookup {
             ip.replace(Regex("[^0-9A-Za-z.]"), "_") + ".json",
         )
 
-    private fun getJson(url: String): JSONObject? =
-        fetchText(url)?.let {
+    private fun getJson(
+        url: String,
+        deadlineMs: Long = Long.MAX_VALUE,
+    ): JSONObject? =
+        fetchText(url, deadlineMs = deadlineMs)?.let {
             try {
                 JSONObject(it)
             } catch (_: Throwable) {
@@ -1070,7 +1078,25 @@ object IpInfoLookup {
      * (v0.5.0 field log: ip-api.com UnknownHost). Falls back to a
      * plain connection when resolution yields nothing.
      */
-    private fun fetchText(url: String, postBody: String? = null): String? {
+    /**
+     * [deadlineMs] is a hard wall-clock bound (v0.7.3):
+     * batchLookup checked it only BETWEEN chunks /
+     * providers, while one fetchText could run
+     * resolveA (9 s) + up to 4 targets x connect+read
+     * (5 s each) past it — and the parallel fallback
+     * workers kept running after their future timed
+     * out. Every phase below is capped by the
+     * remaining budget; the single-lookup default
+     * (MAX_VALUE) keeps the old per-phase caps.
+     */
+    private fun fetchText(
+        url: String,
+        postBody: String? = null,
+        deadlineMs: Long = Long.MAX_VALUE,
+    ): String? {
+        if (deadlineMs - System.currentTimeMillis() < 300) {
+            return null
+        }
         val parsed = URL(url)
         val host = parsed.host
         if (parsed.protocol.equals("http", true)) {
@@ -1080,10 +1106,19 @@ object IpInfoLookup {
             // outright — country/risk batch silently returned
             // nothing. A raw socket is not subject to the cleartext
             // policy, so speak HTTP/1.1 manually.
-            return fetchHttpRaw(parsed, host, postBody)
+            return fetchHttpRaw(parsed, host, postBody, deadlineMs)
         }
         val ips = try {
-            ResolverRacer.resolveA(host)
+            ResolverRacer.resolveA(
+                host,
+                timeoutMs = minOf(
+                    9_000L,
+                    // Half the remaining budget: resolution
+                    // must leave time for the fetch itself.
+                    ((deadlineMs - System.currentTimeMillis())
+                        .coerceAtLeast(0)) / 2,
+                ),
+            )
         } catch (_: Throwable) {
             emptyList()
         }
@@ -1096,14 +1131,26 @@ object IpInfoLookup {
         }
         val targets = (ips.take(3) + fallbackIps + host).distinct()
         for (target in targets) {
+            // No target starts with <300 ms left; each
+            // target's phases split what remains.
+            val remaining0 = deadlineMs - System.currentTimeMillis()
+            if (remaining0 < 300) return null
             try {
                 val targetUrl = URL(
                     parsed.protocol, target, parsed.port,
                     parsed.file.ifEmpty { "/" },
                 )
                 val conn = targetUrl.openConnection() as HttpURLConnection
-                conn.connectTimeout = TIMEOUT_MS
-                conn.readTimeout = TIMEOUT_MS
+                // Connect+read split the remaining budget
+                // (never 2x the deadline), each phase also
+                // capped at the old TIMEOUT_MS.
+                val phaseTimeout = minOf(
+                    TIMEOUT_MS.toLong(),
+                    (deadlineMs - System.currentTimeMillis())
+                        .coerceAtLeast(100) / 2,
+                ).toInt().coerceAtLeast(100)
+                conn.connectTimeout = phaseTimeout
+                conn.readTimeout = phaseTimeout
                 conn.setRequestProperty("User-Agent", "WallWeb-Android")
                 conn.setRequestProperty("Host", host)
                 if (conn is javax.net.ssl.HttpsURLConnection &&
@@ -1165,8 +1212,32 @@ object IpInfoLookup {
                     }
                 }
                 if (conn.responseCode != 200) continue
-                return conn.inputStream.bufferedReader()
-                    .use { it.readText() }
+                val readRemaining =
+                    deadlineMs - System.currentTimeMillis()
+                if (readRemaining < 100) return null
+                conn.readTimeout = minOf(
+                    TIMEOUT_MS.toLong(), readRemaining,
+                ).toInt()
+                // Chunked read with a deadline check per
+                // chunk: readTimeout alone is per-read
+                // inactivity, a trickling body could
+                // otherwise run past the deadline.
+                return conn.inputStream.use { input ->
+                    val out = ByteArrayOutputStream()
+                    val buffer = ByteArray(8192)
+                    while (true) {
+                        if (System.currentTimeMillis() >=
+                            deadlineMs
+                        ) {
+                            return@use null
+                        }
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        out.write(buffer, 0, read)
+                        if (out.size() > 1024 * 1024) break
+                    }
+                    String(out.toByteArray(), Charsets.UTF_8)
+                }
             } catch (_: Throwable) {
                 // next resolved IP
             }
@@ -1179,9 +1250,19 @@ object IpInfoLookup {
         parsed: URL,
         host: String,
         postBody: String?,
+        deadlineMs: Long = Long.MAX_VALUE,
     ): String? {
         val ips = try {
-            ResolverRacer.resolveA(host)
+            ResolverRacer.resolveA(
+                host,
+                timeoutMs = minOf(
+                    9_000L,
+                    // Half the remaining budget: resolution
+                    // must leave time for the fetch itself.
+                    ((deadlineMs - System.currentTimeMillis())
+                        .coerceAtLeast(0)) / 2,
+                ),
+            )
         } catch (_: Throwable) {
             emptyList()
         }
@@ -1192,12 +1273,24 @@ object IpInfoLookup {
         val port = if (parsed.port > 0) parsed.port else 80
         val path = parsed.file.ifEmpty { "/" }
         for (target in (ips.take(3) + fallbackIps).distinct()) {
+            if (deadlineMs - System.currentTimeMillis() < 300) {
+                return null
+            }
             val result = try {
                 Socket().use { socket ->
+                    // Connect+read split the remaining
+                    // budget (v0.7.3), old cap preserved.
+                    val phaseTimeout = minOf(
+                        TIMEOUT_MS.toLong(),
+                        (deadlineMs -
+                            System.currentTimeMillis())
+                            .coerceAtLeast(100) / 2,
+                    ).toInt().coerceAtLeast(100)
                     socket.connect(
-                        InetSocketAddress(target, port), TIMEOUT_MS,
+                        InetSocketAddress(target, port),
+                        phaseTimeout,
                     )
-                    socket.soTimeout = TIMEOUT_MS
+                    socket.soTimeout = phaseTimeout
                     val bodyBytes = postBody?.toByteArray(Charsets.UTF_8)
                     val request = buildString {
                         append(
@@ -1225,10 +1318,23 @@ object IpInfoLookup {
                     val buffer = ByteArray(8192)
                     val input = socket.getInputStream()
                     while (true) {
+                        // Deadline per chunk (v0.7.3):
+                        // soTimeout is inactivity only.
+                        if (System.currentTimeMillis() >=
+                            deadlineMs
+                        ) {
+                            return@use null
+                        }
                         val read = input.read(buffer)
                         if (read < 0) break
                         raw.write(buffer, 0, read)
                         if (raw.size() > 1024 * 1024) break
+                        val left = deadlineMs -
+                            System.currentTimeMillis()
+                        if (left < 100) return@use null
+                        socket.soTimeout = minOf(
+                            TIMEOUT_MS.toLong(), left,
+                        ).toInt()
                     }
                     val response = raw.toByteArray()
                     val headerEnd = indexOfHeaderEnd(response)

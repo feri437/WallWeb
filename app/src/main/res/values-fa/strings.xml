@@ -126,6 +126,7 @@
     <string name="diag_byedpi_ok">یک روش روی این شبکه جواب می‌دهد</string>
     <string name="diag_byedpi_none">هیچ روشی روی این شبکه جواب نداد (روی شبکه‌های سخت‌گیر طبیعی است)</string>
     <string name="diag_skip_connected">هنگام اتصال رد شد</string>
+    <string name="diag_skip_connecting">هنگام وصل‌شدن رد شد</string>
     <string name="diag_log_title">گزارش اتصال</string>
     <string name="diag_log_empty">هنوز چیزی ثبت نشده. یک بار وصل شو و بعد برگرد اینجا.</string>
     <string name="diag_share_report">اشتراک گزارش</string>
@@ -370,4 +371,5 @@
     <string name="diag_method_not_live">آماده است، ولی اینجا زنده تست نشده — با «اتصال» ثابت می‌شود</string>
     <string name="diag_vpnbook_partial">%1$d سرور از داده ذخیره‌شده، یا پروفایل گرفته نشد — قبولی زنده نیست</string>
     <string name="country_picker_vanished">کشور ذخیره‌شده‌ات %1$s الان کانفیگ زنده‌ای ندارد — کشور دیگری انتخاب کن یا به‌روزرسانی کن</string>
+    <string name="country_picker_incomplete">فهرست ناقص است — برای فهرست کامل به‌روزرسانی کن</string>
 </resources>

@@ -588,8 +588,18 @@ object Diagnostics {
             onStep(
                 DiagStep(
                     R.string.diag_methods, DiagStep.Status.SKIP,
-                    detail = app.getString(R.string.diag_skip_connected),
-                    techDetail = "connected=$alreadyConnected connecting=$connecting",
+                    // Honest reason (v0.7.3): a missing core
+                    // or an in-flight connect is not
+                    // "skipped while connected".
+                    detail = app.getString(
+                        when {
+                            !binaryOk -> R.string.error_core_missing
+                            connecting -> R.string.diag_skip_connecting
+                            else -> R.string.diag_skip_connected
+                        },
+                    ),
+                    techDetail = "connected=$alreadyConnected " +
+                        "connecting=$connecting binaryOk=$binaryOk",
                 )
             )
         } else {

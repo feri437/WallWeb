@@ -110,6 +110,21 @@ object VpnGateFeed {
     /** UI-level cap so the list never sits on "Loading…" indefinitely. */
     const val FETCH_TIMEOUT_MS = 30_000L
 
+    /** Whole ladder bound; attempts are capped inside it. */
+    private const val FETCH_DEADLINE_MS = 25_000L
+
+    /**
+     * Budget reserved for the plain-HTTP fallback (v0.7.3):
+     * HTTPS attempts used to be able to eat the whole
+     * deadline (each connect+read up to 16-21 s, checked
+     * only BEFORE the attempt), so the HTTP rungs — the
+     * ones that survive HTTPS filtering — never ran, and
+     * an attempt starting just before the deadline ran
+     * ~15 s past it on the fetch thread (holding
+     * fetchLock, past the UI's 30 s cap).
+     */
+    private const val HTTP_RESERVE_MS = 8_000L
+
     /** Cache older than this is refreshed before connecting (SWR). */
     const val CACHE_STALE_MS = 12L * 60 * 60 * 1000
 
@@ -209,16 +224,30 @@ object VpnGateFeed {
         }
 
     private fun fetchLocked(context: Context): List<VpnGateServer> {
-        val deadline = System.currentTimeMillis() + 25_000
+        val deadline = System.currentTimeMillis() + FETCH_DEADLINE_MS
+        // HTTPS phase ends early enough that the HTTP
+        // fallback always gets its reserved slice.
+        val httpsDeadline = deadline - HTTP_RESERVE_MS
         var lastError: Throwable? = null
         val ips = try {
-            ResolverRacer.resolveA(FEED_HOST)
+            // Resolution must not eat the HTTP reserve.
+            val resolveBudget = httpsDeadline -
+                System.currentTimeMillis()
+            if (resolveBudget < 300) {
+                emptyList()
+            } else {
+                ResolverRacer.resolveA(
+                    FEED_HOST,
+                    timeoutMs = minOf(9_000L, resolveBudget),
+                )
+            }
         } catch (t: Throwable) {
             Log.w(TAG, "DoH resolve failed", t)
             emptyList()
         }
         DiagLog.log("vpngate feed fetch", "dohIps=${ips.size}")
-        val attempts = mutableListOf<Pair<String, () -> String>>()
+        val attempts =
+            mutableListOf<Triple<String, Boolean, (Long) -> String>>()
         // Through an already-running tunnel FIRST (Aether/Tor/ByeDPI
         // SOCKS): field logs show direct https-ip read-timeouts and
         // plain https hitting Iran's filtered 10.10.34.35, while the
@@ -238,29 +267,52 @@ object VpnGateFeed {
                 false
             }
             if (listening) {
-                attempts += "https-socks:$port" to { fetchViaSocks(port) }
+                attempts += Triple("https-socks:$port", false) {
+                    fetchViaSocks(port, it)
+                }
             }
         }
         // Up to 3 DoH IPs (was 1: a single blocked/filtered edge IP
         // killed the whole direct ladder in the field log).
         for (ip in ips.take(3)) {
-            attempts += "https-ip:$ip" to { fetchByIp(ip, https = true) }
+            attempts += Triple("https-ip:$ip", false) {
+                fetchByIp(ip, https = true, deadlineMs = it)
+            }
         }
-        attempts += "https" to { fetchPlain("https://$FEED_HOST$FEED_PATH") }
-        attempts += "https-bare" to { fetchPlain("https://vpngate.net$FEED_PATH") }
+        attempts += Triple("https", false) {
+            fetchPlain("https://$FEED_HOST$FEED_PATH", it)
+        }
+        attempts += Triple("https-bare", false) {
+            fetchPlain("https://vpngate.net$FEED_PATH", it)
+        }
         for (ip in ips.take(1)) {
-            attempts += "http-ip" to { fetchByIp(ip, https = false) }
+            attempts += Triple("http-ip", true) {
+                fetchByIp(ip, https = false, deadlineMs = it)
+            }
         }
-        attempts += "http" to { fetchPlain("http://$FEED_HOST$FEED_PATH") }
-        attempts += "http-bare" to { fetchPlain("http://vpngate.net$FEED_PATH") }
+        attempts += Triple("http", true) {
+            fetchPlain("http://$FEED_HOST$FEED_PATH", it)
+        }
+        attempts += Triple("http-bare", true) {
+            fetchPlain("http://vpngate.net$FEED_PATH", it)
+        }
         val failedAttempts = mutableListOf<String>()
-        for ((name, attempt) in attempts) {
-            if (System.currentTimeMillis() > deadline) {
-                DiagLog.log("vpngate feed deadline", "skipping remaining attempts")
-                break
+        for ((name, isHttp, attempt) in attempts) {
+            // Per-attempt phase deadline (v0.7.3): HTTPS
+            // attempts stop at httpsDeadline so the HTTP
+            // reserve survives; HTTP attempts get the
+            // rest. An attempt with <300 ms left is
+            // skipped, never started past its bound.
+            val phaseDeadline = if (isHttp) deadline else httpsDeadline
+            if (phaseDeadline - System.currentTimeMillis() < 300) {
+                DiagLog.log(
+                    "vpngate feed deadline",
+                    "skipping $name (phase budget spent)",
+                )
+                continue
             }
             try {
-                val text = attempt()
+                val text = attempt(phaseDeadline)
                 val servers = parse(text)
                 if (servers.isNotEmpty()) {
                     try {
@@ -299,44 +351,90 @@ object VpnGateFeed {
         throw lastError ?: IllegalStateException("VPN Gate feed unreachable")
     }
 
+    /**
+     * Read [conn]'s body inside [deadlineMs] (v0.7.3):
+     * connect+read split the remaining budget (never
+     * 2x), each phase capped at its old timeout, and
+     * the body read checks the deadline per chunk —
+     * readTimeout alone is inactivity, so a trickling
+     * feed could hold the fetch thread past the bound.
+     */
+    private fun readFeed(
+        conn: HttpURLConnection,
+        deadlineMs: Long,
+        readCapMs: Int,
+    ): String {
+        val remaining0 = (deadlineMs -
+            System.currentTimeMillis()).coerceAtLeast(100)
+        val phaseTimeout = minOf(
+            6_000L, remaining0 / 2,
+        ).toInt().coerceAtLeast(100)
+        conn.connectTimeout = phaseTimeout
+        // Header wait bounded by what connect leaves:
+        // connect+headers never exceed the deadline.
+        conn.readTimeout = minOf(
+            readCapMs.toLong(),
+            (remaining0 - phaseTimeout).coerceAtLeast(100),
+        ).toInt()
+        conn.setRequestProperty("User-Agent", "WallWeb-Android")
+        try {
+            if (conn.responseCode != 200) {
+                throw IllegalStateException(
+                    "feed HTTP ${conn.responseCode}",
+                )
+            }
+            val readRemaining =
+                deadlineMs - System.currentTimeMillis()
+            if (readRemaining < 100) {
+                throw IllegalStateException("feed deadline")
+            }
+            conn.readTimeout = minOf(
+                readCapMs.toLong(), readRemaining,
+            ).toInt()
+            return conn.inputStream.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                while (true) {
+                    if (System.currentTimeMillis() >= deadlineMs) {
+                        throw IllegalStateException("feed deadline")
+                    }
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    out.write(buffer, 0, read)
+                    if (out.size() > 4 * 1024 * 1024) break
+                }
+                String(out.toByteArray(), Charsets.UTF_8)
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     /** Fetch through a local SOCKS5 (running tunnel); hostname resolved by proxy. */
-    private fun fetchViaSocks(port: Int): String {
+    private fun fetchViaSocks(port: Int, deadlineMs: Long): String {
         val proxy = Proxy(
             Proxy.Type.SOCKS,
             InetSocketAddress.createUnresolved("127.0.0.1", port),
         )
         val conn = URL("https://$FEED_HOST$FEED_PATH")
             .openConnection(proxy) as HttpURLConnection
-        conn.connectTimeout = 6_000
-        conn.readTimeout = 15_000
-        conn.setRequestProperty("User-Agent", "WallWeb-Android")
-        try {
-            return conn.inputStream.bufferedReader().use { it.readText() }
-        } finally {
-            conn.disconnect()
-        }
+        return readFeed(conn, deadlineMs, readCapMs = 15_000)
     }
 
-    private fun fetchPlain(url: String): String {
+    private fun fetchPlain(url: String, deadlineMs: Long): String {
         val conn = URL(url).openConnection() as HttpURLConnection
-        conn.connectTimeout = 6_000
-        conn.readTimeout = 10_000
-        conn.setRequestProperty("User-Agent", "WallWeb-Android")
-        try {
-            return conn.inputStream.bufferedReader().use { it.readText() }
-        } finally {
-            conn.disconnect()
-        }
+        return readFeed(conn, deadlineMs, readCapMs = 10_000)
     }
 
     /** Fetch by resolved IP; SNI/Host/cert all pinned to [FEED_HOST]. */
-    private fun fetchByIp(ip: String, https: Boolean): String {
+    private fun fetchByIp(
+        ip: String,
+        https: Boolean,
+        deadlineMs: Long,
+    ): String {
         val scheme = if (https) "https" else "http"
         val conn = URL("$scheme://$ip$FEED_PATH")
             .openConnection() as HttpURLConnection
-        conn.connectTimeout = 6_000
-        conn.readTimeout = 10_000
-        conn.setRequestProperty("User-Agent", "WallWeb-Android")
         conn.setRequestProperty("Host", FEED_HOST)
         if (conn is HttpsURLConnection) {
             val defaultFactory = javax.net.ssl.SSLSocketFactory.getDefault()
@@ -374,11 +472,7 @@ object VpnGateFeed {
                     .verify(FEED_HOST, session)
             }
         }
-        try {
-            return conn.inputStream.bufferedReader().use { it.readText() }
-        } finally {
-            conn.disconnect()
-        }
+        return readFeed(conn, deadlineMs, readCapMs = 10_000)
     }
 
     /**

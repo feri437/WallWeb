@@ -191,7 +191,7 @@ object ResolverRacer {
                 // parsing is involved; field log shows Cloudflare
                 // DoH answering from Iran while most wire endpoints
                 // fail. Wire race remains the fallback.
-                val jsonIps = dohJsonResolve(hostname)
+                val jsonIps = dohJsonResolve(hostname, timeoutMs)
                 val ips = if (jsonIps.isNotEmpty()) {
                     jsonIps
                 } else {
@@ -220,7 +220,15 @@ object ResolverRacer {
      * in parallel; first public A answer wins. Empty = all failed
      * or NXDOMAIN. Blocking — IO.
      */
-    private fun dohJsonResolve(hostname: String): List<String> {
+    private fun dohJsonResolve(
+        hostname: String,
+        timeoutMs: Long = 9_000,
+    ): List<String> {
+        // Caller deadline bound (v0.7.3): timeoutMs used
+        // to bound only the wire race below, while this
+        // DoH phase always ran its full 6 s — a batch
+        // fetch deadline could be blown here alone.
+        if (timeoutMs < 300) return emptyList()
         // Cloudflare pair serves dns-json on /dns-query; Google
         // 8.8.8.8 serves it on /resolve only. 9.9.9.9 has no JSON
         // API at all (audit) — dropped instead of always failing.
@@ -238,8 +246,12 @@ object ResolverRacer {
                             "&type=A",
                     )
                     val conn = url.openConnection() as HttpsURLConnection
-                    conn.connectTimeout = 5_000
-                    conn.readTimeout = 5_000
+                    val phaseTimeout = minOf(
+                        5_000L,
+                        (timeoutMs * 2 / 3).coerceAtLeast(100),
+                    ).toInt()
+                    conn.connectTimeout = phaseTimeout
+                    conn.readTimeout = phaseTimeout
                     conn.setRequestProperty(
                         "Accept", "application/dns-json",
                     )
@@ -273,7 +285,8 @@ object ResolverRacer {
             // First COMPLETION with a public answer wins — waiting
             // in endpoint order let a slow/dead 1.1.1.1 block a fast
             // 8.8.8.8 answer for its full timeout.
-            val deadline = System.currentTimeMillis() + 6_000
+            val deadline = System.currentTimeMillis() +
+                minOf(6_000L, timeoutMs)
             val seen = mutableSetOf<Int>()
             while (System.currentTimeMillis() < deadline) {
                 var allDone = true

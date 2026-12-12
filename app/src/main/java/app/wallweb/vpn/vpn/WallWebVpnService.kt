@@ -147,6 +147,34 @@ class WallWebVpnService : VpnService() {
     @Volatile private var lastSstpHost: String? = null
     private var activeNetworkKey: String = "unknown"
     private var activeNetworkLabel: String = "—"
+    /**
+     * Session location/country snapshot (v0.7.3), taken
+     * at connect: changing the location/country in the
+     * UI while connecting/connected applies to the NEXT
+     * connect (the UI says so), but ranking, failover,
+     * in-place recovery, auto-reconnect and the learning
+     * records re-read Prefs live — a mid-session change
+     * silently re-aimed recovery at the new country and
+     * recorded the session under the new location.
+     * Every session path below reads these fields; only
+     * [captureSessionSnapshot] reads Prefs.
+     */
+    @Volatile private var sessionLocationId: String = "auto"
+    @Volatile private var sessionChainCountry: String? = null
+    @Volatile private var sessionConfigCountry: String? = null
+    @Volatile private var sessionVpnGateCountry: String? = null
+    @Volatile private var sessionVpnBookCountry: String? = null
+    @Volatile private var sessionTorExitCountry: String? = null
+
+    private fun captureSessionSnapshot() {
+        sessionLocationId = Prefs.selectedLocationId
+        sessionChainCountry = Prefs.chainCountry
+        sessionConfigCountry = Prefs.configCountry
+        sessionVpnGateCountry = Prefs.vpnGateCountry
+        sessionVpnBookCountry = Prefs.vpnBookCountry
+        sessionTorExitCountry = Prefs.torExitCountry
+    }
+
     @Volatile private var connectGeneration = 0
     /** Teardown threads still stopping cores (audit P0): the start
      *  gate must treat this as busy, or a disconnect + immediate
@@ -327,7 +355,14 @@ class WallWebVpnService : VpnService() {
                         "auto-reconnect attempt",
                         "attempt=${attempt + 1}/${backoffsMs.size}",
                     )
-                    startTunnel(noticeRes = reconnectedNoticeRes, internal = true)
+                    startTunnel(
+                        noticeRes = reconnectedNoticeRes,
+                        internal = true,
+                        // Recovery of THIS session: keep
+                        // its location/country snapshot,
+                        // not whatever the UI now shows.
+                        reuseSessionSnapshot = true,
+                    )
                     connectJob?.join()
                     if (userStopped.get() || epoch != reconnectEpoch) return@launch
                     if (VpnState.state.value == ConnectionState.CONNECTED) {
@@ -522,17 +557,24 @@ class WallWebVpnService : VpnService() {
             (if (::sstpRoute.isInitialized) sstpRoute.isRunning else false) ||
             byeDpi?.isRunning == true
 
-    private fun startTunnel(noticeRes: Int? = null, internal: Boolean = false) {
+    private fun startTunnel(
+        noticeRes: Int? = null,
+        internal: Boolean = false,
+        reuseSessionSnapshot: Boolean = false,
+    ) {
         if (!internal && gateSwitch { startTunnel(noticeRes, internal = true) }) return
         if (reconnectJob?.isActive != true) userStopped.set(false)
         activeConfig = null
         val generation = ++connectGeneration
         cancelled.set(false)
+        // New connect snapshots the selection; a recovery
+        // reconnect reuses the session's (v0.7.3).
+        if (!reuseSessionSnapshot) captureSessionSnapshot()
         VpnState.clearError()
         VpnState.set(ConnectionState.CONNECTING)
         DiagLog.log(
             "connect tapped",
-            "location=${Prefs.selectedLocationId} mode=${Prefs.warpMode} byedpi=${Prefs.byeDpiEnabled}"
+            "location=$sessionLocationId mode=${Prefs.warpMode} byedpi=${Prefs.byeDpiEnabled}"
         )
         val snapshot = NetworkIdentity.snapshot(this)
         if (snapshot.key == "none" || !snapshot.hasInternetCapability) {
@@ -549,7 +591,7 @@ class WallWebVpnService : VpnService() {
             stopTunnel(userInitiated = false)
             return
         }
-        val location = Locations.byId(Prefs.selectedLocationId)
+        val location = Locations.byId(sessionLocationId)
         val mode = Prefs.warpModeEnum
         val candidates = Candidates.forSelection(location.kind, mode)
         val fallbackCandidates = Candidates.fallbackFor(location.kind, mode)
@@ -900,7 +942,7 @@ class WallWebVpnService : VpnService() {
         // Location-scoped learned best: a Tor/VPN Gate win under its
         // own location must not gate/budget the Auto ladder (audit).
         val learnedBestId = Prefs.bestForNetwork(
-            activeNetworkKey, Prefs.selectedLocationId,
+            activeNetworkKey, sessionLocationId,
         )?.record?.candidateId
         var lastProbedId: String? = null
 
@@ -930,7 +972,7 @@ class WallWebVpnService : VpnService() {
             deadline: Long,
             fellBack: Boolean,
         ): List<ProbeResult> {
-            val locationId = if (fellBack) "warp" else Prefs.selectedLocationId
+            val locationId = if (fellBack) "warp" else sessionLocationId
             val rankedIds = Prefs.rankCandidates(
                 activeNetworkKey, locationId, ladder.map { it.id }
             )
@@ -1259,7 +1301,7 @@ class WallWebVpnService : VpnService() {
             stopRoute(choice.candidate)
             Prefs.recordFailure(
                 activeNetworkKey, choice.candidate.id,
-                if (choice.fellBack) "warp" else Prefs.selectedLocationId,
+                if (choice.fellBack) "warp" else sessionLocationId,
             )
         }
         publish()
@@ -1595,7 +1637,7 @@ class WallWebVpnService : VpnService() {
         val deadline = attemptStartedAt + budgetMs
         DiagLog.log(
             "trying route ${candidate.id}",
-            "budget=${budgetMs}ms country=${Prefs.vpnGateCountry ?: "any"} keep=$keepConnected",
+            "budget=${budgetMs}ms country=${sessionVpnGateCountry ?: "any"} keep=$keepConnected",
         )
         if (!OpenVpnRoute.coreAvailable()) {
             return ProbeResult(
@@ -1630,7 +1672,7 @@ class WallWebVpnService : VpnService() {
                 try { VpnGateFeed.fetch(this) } catch (_: Throwable) {}
             }, "vpngate-refresh").apply { isDaemon = true }.start()
         }
-        val countryCode = Prefs.vpnGateCountry
+        val countryCode = sessionVpnGateCountry
         val poolRaw = if (countryCode != null) {
             VpnGateFeed.countries(servers)
                 .firstOrNull { it.countryShort.equals(countryCode, ignoreCase = true) }
@@ -1914,7 +1956,7 @@ class WallWebVpnService : VpnService() {
         val deadline = attemptStartedAt + budgetMs
         DiagLog.log(
             "trying route ${candidate.id}",
-            "budget=${budgetMs}ms country=${Prefs.vpnGateCountry ?: "any"} keep=$keepConnected",
+            "budget=${budgetMs}ms country=${sessionVpnGateCountry ?: "any"} keep=$keepConnected",
         )
         var servers = VpnGateFeed.cached(this)
         if (servers.isEmpty()) {
@@ -1933,7 +1975,7 @@ class WallWebVpnService : VpnService() {
                 try { VpnGateFeed.fetch(this) } catch (_: Throwable) {}
             }, "vpngate-refresh").apply { isDaemon = true }.start()
         }
-        val countryCode = Prefs.vpnGateCountry
+        val countryCode = sessionVpnGateCountry
         val poolRaw = if (countryCode != null) {
             VpnGateFeed.countries(servers)
                 .firstOrNull { it.countryShort.equals(countryCode, ignoreCase = true) }
@@ -2119,10 +2161,10 @@ class WallWebVpnService : VpnService() {
         val attemptStartedAt = System.currentTimeMillis()
         DiagLog.log(
             "trying route ${candidate.id}",
-            "budget=${budgetMs}ms exit=${Prefs.torExitCountry ?: "auto"}",
+            "budget=${budgetMs}ms exit=${sessionTorExitCountry ?: "auto"}",
         )
         val probe = torEngine.connect(
-            exitCountryCode = Prefs.torExitCountry,
+            exitCountryCode = sessionTorExitCountry,
             budgetMs = budgetMs,
             cancelled = cancelled,
         ) { stageRes, pct ->
@@ -2586,7 +2628,7 @@ class WallWebVpnService : VpnService() {
                 val active = activeCandidate
                 if (activeByeDpi) {
                     Prefs.recordFailure(
-                        activeNetworkKey, "byedpi", Prefs.selectedLocationId,
+                        activeNetworkKey, "byedpi", sessionLocationId,
                     )
                     scheduleReconnect(
                         noticeRes = R.string.notice_quality_switching,
@@ -2728,7 +2770,7 @@ class WallWebVpnService : VpnService() {
                         )
                         Prefs.recordFailure(
                             activeNetworkKey, active.id,
-                            Prefs.selectedLocationId,
+                            sessionLocationId,
                         )
                         scheduleReconnect(
                             noticeRes = R.string.notice_quality_switching,
@@ -2751,7 +2793,7 @@ class WallWebVpnService : VpnService() {
                     // Explicit Tor/VPN Gate reconnects the same route
                     // (new bridges / next servers).
                     Prefs.recordFailure(
-                        activeNetworkKey, active.id, Prefs.selectedLocationId,
+                        activeNetworkKey, active.id, sessionLocationId,
                     )
                     scheduleReconnect(
                         noticeRes = R.string.notice_quality_switching,
@@ -2789,7 +2831,7 @@ class WallWebVpnService : VpnService() {
         if (current != null) {
             Prefs.recordFailure(
                 activeNetworkKey, current.id,
-                if (activeFellBack) "warp" else Prefs.selectedLocationId,
+                if (activeFellBack) "warp" else sessionLocationId,
             )
         }
         // Keep the exit class by foreignExit flag (masque_foreign is
@@ -2800,7 +2842,7 @@ class WallWebVpnService : VpnService() {
                 (current?.foreignExit != true || it.foreignExit)
         }
         val rankedIds = Prefs.rankCandidates(
-            activeNetworkKey, Prefs.selectedLocationId, others.map { it.id }
+            activeNetworkKey, sessionLocationId, others.map { it.id }
         )
         val rotated = rankedIds.mapNotNull { id -> others.firstOrNull { it.id == id } } +
             listOfNotNull(current)
@@ -2830,7 +2872,7 @@ class WallWebVpnService : VpnService() {
                     break
                 }
                 aether.stop()
-                Prefs.recordFailure(activeNetworkKey, candidate.id, Prefs.selectedLocationId)
+                Prefs.recordFailure(activeNetworkKey, candidate.id, sessionLocationId)
             }
             found
         }
@@ -2855,10 +2897,10 @@ class WallWebVpnService : VpnService() {
         }
         activeCandidate = winner.candidate
         activeFellBack = !winner.candidate.foreignExit &&
-            Prefs.selectedLocationId == "foreign"
+            sessionLocationId == "foreign"
         Prefs.recordSuccess(
             activeNetworkKey, activeNetworkLabel, winner.candidate.id,
-            if (winner.candidate.foreignExit) "foreign" else Prefs.selectedLocationId,
+            if (winner.candidate.foreignExit) "foreign" else sessionLocationId,
             winner.latencyMs, winner.connectDurationMs,
             winner.exitCountry,
         )
@@ -2881,6 +2923,69 @@ class WallWebVpnService : VpnService() {
     // Session traffic base: counters restart per core, totals must not.
     @Volatile private var sessionBaseUp = 0L
     @Volatile private var sessionBaseDown = 0L
+    // Last sampled core counters (v0.7.3): the fold used
+    // to live only in the stats job's locals, so a
+    // reconnect (new stats job, last=-1) dropped the old
+    // core's whole total instead of folding it into the
+    // base. Fields survive the job; teardown folds them.
+    @Volatile private var sessionLastUp = -1L
+    @Volatile private var sessionLastDown = -1L
+
+    /** Current core counters, same source pick as stats. */
+    private fun currentTrafficCounters(): Pair<Long, Long>? = try {
+        when {
+            activeCandidate?.kind?.isOpenVpn == true -> {
+                val stats = try {
+                    openVpnRoute.stats()
+                } catch (_: Throwable) {
+                    null
+                }
+                (stats?.tunBytesIn ?: 0L) to
+                    (stats?.tunBytesOut ?: 0L)
+            }
+            activeCandidate?.kind ==
+                CandidateKind.SSTP_VPNGATE -> {
+                val stats = sstpRoute.stats()
+                stats.tunBytesIn to stats.tunBytesOut
+            }
+            else -> tun2Socks?.let {
+                it.bytesUp.get() to it.bytesDown.get()
+            }
+        }
+    } catch (_: Throwable) {
+        null
+    }
+
+    /**
+     * Fold the outgoing core's counters into the session
+     * base (v0.7.3), reading the live counters when the
+     * core is still readable and falling back to the
+     * last sample. Idempotent: last resets to -1, so a
+     * second teardown cannot double-count.
+     */
+    private fun foldSessionTraffic() {
+        if (sessionLastUp < 0 && sessionLastDown < 0) return
+        val (up, down) = currentTrafficCounters()
+            ?: (sessionLastUp.coerceAtLeast(0) to
+                sessionLastDown.coerceAtLeast(0))
+        // A counter below the last sample already reset
+        // (in-place recovery the stats job had not seen):
+        // the sample is the old core's total and the live
+        // value is the new core's — teardown stops that
+        // core too, so fold both.
+        sessionBaseUp += if (up < sessionLastUp) {
+            sessionLastUp + up
+        } else {
+            up
+        }
+        sessionBaseDown += if (down < sessionLastDown) {
+            sessionLastDown + down
+        } else {
+            down
+        }
+        sessionLastUp = -1L
+        sessionLastDown = -1L
+    }
     @Volatile private var lastNotifText: String? = null
 
     private fun startStats() {
@@ -2896,8 +3001,6 @@ class WallWebVpnService : VpnService() {
         val generation = connectGeneration
         statsJob?.cancel()
         statsJob = scope.launch {
-            var lastUp = -1L
-            var lastDown = -1L
             var emaUp = 0.0
             var emaDown = 0.0
             var lastAt = System.currentTimeMillis()
@@ -2915,29 +3018,31 @@ class WallWebVpnService : VpnService() {
                     // core TUN counters. VPNBook used to fall
                     // through to the Tun2Socks branch and its
                     // speed/total froze at zero.
-                    val (up, down) = if (
-                        activeCandidate?.kind?.isOpenVpn == true
-                    ) {
-                        val stats = openVpnRoute.stats()
-                        (stats?.tunBytesIn ?: 0L) to (stats?.tunBytesOut ?: 0L)
-                    } else if (
-                        activeCandidate?.kind == CandidateKind.SSTP_VPNGATE
-                    ) {
-                        val stats = sstpRoute.stats()
-                        stats.tunBytesIn to stats.tunBytesOut
-                    } else {
-                        val forwarder = tun2Socks ?: continue
-                        forwarder.bytesUp.get() to forwarder.bytesDown.get()
-                    }
+                    val (up, down) =
+                        currentTrafficCounters() ?: continue
+                    // A teardown/reconnect may have folded
+                    // and superseded this job mid-sample:
+                    // never publish over the new session.
+                    if (generation != connectGeneration) break
                     val now = System.currentTimeMillis()
                     val elapsedSec = ((now - lastAt) / 1000.0).coerceAtLeast(0.1)
-                    if (lastUp < 0) { lastUp = up; lastDown = down }
-                    // Counter reset (route switch): fold old totals
-                    // into the session base instead of dropping to 0.
-                    if (up < lastUp) sessionBaseUp += lastUp
-                    if (down < lastDown) sessionBaseDown += lastDown
-                    val rawUp = ((up - lastUp).coerceAtLeast(0) / elapsedSec)
-                    val rawDown = ((down - lastDown).coerceAtLeast(0) / elapsedSec)
+                    if (sessionLastUp < 0) {
+                        sessionLastUp = up
+                        sessionLastDown = down
+                    }
+                    // Counter reset (route switch / in-place
+                    // recovery): fold old totals into the
+                    // session base instead of dropping to 0.
+                    if (up < sessionLastUp) {
+                        sessionBaseUp += sessionLastUp
+                    }
+                    if (down < sessionLastDown) {
+                        sessionBaseDown += sessionLastDown
+                    }
+                    val rawUp = ((up - sessionLastUp)
+                        .coerceAtLeast(0) / elapsedSec)
+                    val rawDown = ((down - sessionLastDown)
+                        .coerceAtLeast(0) / elapsedSec)
                     // EMA smoothing: no 1 s jitter/flicker in UI/notif.
                     emaUp = if (emaUp == 0.0) rawUp else emaUp * 0.65 + rawUp * 0.35
                     emaDown = if (emaDown == 0.0) rawDown else emaDown * 0.65 + rawDown * 0.35
@@ -2951,8 +3056,8 @@ class WallWebVpnService : VpnService() {
                             downBps = emaDown.toLong(),
                         )
                     }
-                    lastUp = up
-                    lastDown = down
+                    sessionLastUp = up
+                    sessionLastDown = down
                     lastAt = now
                     // v2rayNG-style persistent notification with live
                     // speed (Farham's request). Loop cadence is 1 s
@@ -3005,6 +3110,10 @@ class WallWebVpnService : VpnService() {
         monitorJob = null
         try { statsJob?.cancel() } catch (_: Throwable) {}
         statsJob = null
+        // Fold BEFORE the forwarder/core stops (v0.7.3):
+        // a reconnect keeps the session totals, the new
+        // core's counters then add on top of the base.
+        foldSessionTraffic()
         try { tun2Socks?.stop() } catch (_: Throwable) {}
         tun2Socks = null
         try { dnsForwarder?.stop() } catch (_: Throwable) {}
@@ -3058,6 +3167,8 @@ class WallWebVpnService : VpnService() {
         if (stopService) {
             sessionBaseUp = 0L
             sessionBaseDown = 0L
+            sessionLastUp = -1L
+            sessionLastDown = -1L
             lastNotifText = null
         }
         VpnState.set(ConnectionState.DISCONNECTED)
@@ -3302,9 +3413,9 @@ class WallWebVpnService : VpnService() {
         val deadline = startedAt + budgetMs
         val chain = candidate.kind == CandidateKind.XRAY_CHAIN
         val country = if (chain) {
-            Prefs.chainCountry
+            sessionChainCountry
         } else {
-            Prefs.configCountry
+            sessionConfigCountry
         }
         DiagLog.log(
             "config method start",
@@ -3471,8 +3582,8 @@ class WallWebVpnService : VpnService() {
                 return fail(R.string.probe_fail_vpnbook_page)
             }
         // Country pin only for the explicit VPNBook method.
-        val country = if (Prefs.selectedLocationId == "vpnbook") {
-            Prefs.vpnBookCountry
+        val country = if (sessionLocationId == "vpnbook") {
+            sessionVpnBookCountry
         } else {
             null
         }

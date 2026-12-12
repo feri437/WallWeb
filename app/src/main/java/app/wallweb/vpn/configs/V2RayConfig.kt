@@ -88,6 +88,9 @@ data class V2RayConfig(
         get() {
             if (port !in 1..65535) return "port out of range"
             if (server.isBlank()) return "empty server"
+            if (!isValidServerHost(server)) {
+                return "invalid server host"
+            }
             when (network) {
                 "quic", "http", "h2" -> return "removed transport: $network"
                 "tcp", "raw", "ws", "websocket", "grpc", "httpupgrade",
@@ -205,6 +208,79 @@ data class V2RayConfig(
         /** Unknown fingerprint -> "" (dropped, never load-fatal). */
         fun sanitizeFingerprint(fp: String): String =
             fp.trim().lowercase().takeIf { it in KNOWN_FINGERPRINTS } ?: ""
+
+        /**
+         * Server host validity (v0.7.3): a colon host is
+         * only an IPv6 literal (brackets already stripped
+         * by the parsers) — "a:b" / ":443" / "host:443:x"
+         * used to parse with the colon inside the host
+         * and fail later as a mystery dead config.
+         * Hostnames stay permissive (underscores and a
+         * trailing dot occur in public configs); IPv4
+         * octets must be real.
+         */
+        fun isValidServerHost(host: String): Boolean {
+            val h = host.trim()
+            if (h.isEmpty() || h.length > 253) return false
+            if (h.any { it.isWhitespace() || it in "/?#@[]\\%" }) {
+                return false
+            }
+            if (h.contains(":")) return isValidIpv6(h)
+            if (h.matches(Regex("""\d{1,3}(\.\d{1,3}){3}"""))) {
+                return h.split(".").all {
+                    (it.toIntOrNull() ?: 256) in 0..255
+                }
+            }
+            val labels = h.removeSuffix(".").split(".")
+            return labels.all { label ->
+                label.isNotEmpty() && label.length <= 63 &&
+                    !label.startsWith("-") &&
+                    !label.endsWith("-") &&
+                    label.all {
+                        it.isLetterOrDigit() || it == '-' || it == '_'
+                    }
+            }
+        }
+
+        /** Strict IPv6 literal: :: at most once, hextets
+         *  1-4 hex, optional embedded IPv4 tail. */
+        private fun isValidIpv6(host: String): Boolean {
+            var addr = host.lowercase()
+            if (addr.contains('.')) {
+                val cut = addr.lastIndexOf(':')
+                if (cut < 0) return false
+                val octets = addr.substring(cut + 1).split(".")
+                    .map { it.toIntOrNull() ?: return false }
+                if (octets.size != 4 ||
+                    octets.any { it !in 0..255 }
+                ) {
+                    return false
+                }
+                addr = addr.substring(0, cut + 1) +
+                    ((octets[0] shl 8) or octets[1]).toString(16) +
+                    ":" +
+                    ((octets[2] shl 8) or octets[3]).toString(16)
+            }
+            fun hextet(part: String): Boolean =
+                part.length in 1..4 &&
+                    part.all { it in "0123456789abcdef" }
+            val halves = addr.split("::")
+            if (halves.size > 2) return false
+            val head = if (halves[0].isEmpty()) {
+                emptyList()
+            } else {
+                halves[0].split(":")
+            }
+            if (!head.all { hextet(it) }) return false
+            if (halves.size == 1) return head.size == 8
+            val tail = if (halves[1].isEmpty()) {
+                emptyList()
+            } else {
+                halves[1].split(":")
+            }
+            return tail.all { hextet(it) } &&
+                head.size + tail.size < 8
+        }
 
         /**
          * mlkem768x25519plus.<native|xorpub|random>.<0rtt|1rtt>.<...>
@@ -412,16 +488,35 @@ object V2RayConfigParser {
                     ?: return null
                 else -> return null
             }
+            if (!V2RayConfig.isValidServerHost(
+                    percentDecode(host).trim(),
+                )
+            ) {
+                return null
+            }
             return Authority(userInfo, host, port)
         }
         val colonIdx = hostPort.lastIndexOf(':')
-        return if (colonIdx > 0) {
+        val authority = if (colonIdx > 0) {
             val portText = hostPort.substring(colonIdx + 1)
             val port = portText.toIntOrNull() ?: return null
             Authority(userInfo, hostPort.substring(0, colonIdx), port)
         } else {
             Authority(userInfo, hostPort, null)
         }
+        // Unbracketed colon host (v0.7.3): "a:b:443" split
+        // at the last colon left "a:b" as the host, and
+        // ":443" became a host with the default port.
+        // Only a real IPv6 literal may carry colons, and
+        // that must arrive bracketed (branch above).
+        if (authority.host.contains(":") ||
+            !V2RayConfig.isValidServerHost(
+                percentDecode(authority.host).trim(),
+            )
+        ) {
+            return null
+        }
+        return authority
     }
 
     private fun fragmentName(raw: RawLink, fallback: String): String {
@@ -497,7 +592,12 @@ object V2RayConfigParser {
             // never matched allowinsecure before.
             allowInsecure = truthy(q["allowinsecure"]) ||
                 truthy(q["allow_insecure"]) ||
-                truthy(q["insecure"]),
+                truthy(q["insecure"]) ||
+                // Clash-style spelling (v0.7.3), hyphen /
+                // underscore / camelCase query keys.
+                truthy(q["skip-cert-verify"]) ||
+                truthy(q["skip_cert_verify"]) ||
+                truthy(q["skipcertverify"]),
             encryption = q["encryption"] ?: "",
             pinnedPeerCertSha256 = q["pcs"] ?: "",
             verifyPeerCertByName = q["vcn"] ?: "",
@@ -530,7 +630,9 @@ object V2RayConfigParser {
         val port = json.optString("port").toIntOrNull()
             ?: json.optInt("port", 0)
         val uuid = json.optString("id").trim()
-        if (server.isEmpty() || port !in 1..65535 || uuid.isEmpty()) {
+        if (server.isEmpty() || port !in 1..65535 || uuid.isEmpty() ||
+            !V2RayConfig.isValidServerHost(server)
+        ) {
             return null
         }
         val network = normalizeNetwork(json.optString("net", "tcp"))
@@ -541,7 +643,15 @@ object V2RayConfigParser {
             json.optBoolean("allow_insecure", false) ||
             truthy(json.optString("allow_insecure")) ||
             truthy(json.optString("insecure")) ||
-            json.optBoolean("insecure", false)
+            json.optBoolean("insecure", false) ||
+            // Clash-style spelling (v0.7.3), bool or
+            // string, hyphen / underscore / camelCase.
+            json.optBoolean("skip-cert-verify", false) ||
+            truthy(json.optString("skip-cert-verify")) ||
+            json.optBoolean("skip_cert_verify", false) ||
+            truthy(json.optString("skip_cert_verify")) ||
+            json.optBoolean("skipCertVerify", false) ||
+            truthy(json.optString("skipCertVerify"))
         return V2RayConfig(
             link = link,
             protocol = "vmess",
@@ -679,7 +789,11 @@ object V2RayConfigParser {
                     ?: return null
             }
         }
-        if (host.isEmpty() || port !in 1..65535) return null
+        if (host.isEmpty() || port !in 1..65535 ||
+            !V2RayConfig.isValidServerHost(host.trim())
+        ) {
+            return null
+        }
         val q = queryParams(raw.query)
         return V2RayConfig(
             link = link,

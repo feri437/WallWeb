@@ -170,7 +170,7 @@ class HomeFragment : Fragment() {
             row.addView(texts)
             if (result.success && result.pingMs != null) {
                 row.addView(TextView(ctx).apply {
-                    text = "${result.pingMs}ms"
+                    text = getString(R.string.ping_ms, result.pingMs.toInt())
                     textSize = 15f
                     setTypeface(typeface, android.graphics.Typeface.BOLD)
                     setTextColor(
@@ -356,8 +356,21 @@ class HomeFragment : Fragment() {
             ).map { it.id }
             // "Already first" means head of the ladder, not merely
             // present somewhere in it.
-            val alreadyFirst = if (bestId == "byedpi") Prefs.byeDpiEnabled
-                else currentLadder.firstOrNull() == bestId
+            // Chain/direct also need the Configs-tab toggle
+            // synced (v0.7.3): location alone left
+            // configChainEnabled pointing at the other
+            // method, so the chip hid as "already first"
+            // while the toggle disagreed.
+            val alreadyFirst = when (bestId) {
+                "byedpi" -> Prefs.byeDpiEnabled
+                "config_chain" ->
+                    currentLadder.firstOrNull() == bestId &&
+                        Prefs.configChainEnabled
+                "config_direct" ->
+                    currentLadder.firstOrNull() == bestId &&
+                        !Prefs.configChainEnabled
+                else -> currentLadder.firstOrNull() == bestId
+            }
             if (alreadyFirst) return
             // Explicit selection that puts this method in the ladder
             // (at its head where a selection can do that). No honest
@@ -368,6 +381,7 @@ class HomeFragment : Fragment() {
             var targetLocation: String? = null
             var targetMode: String? = null
             var targetByeDpi: Boolean? = null
+            var targetChain: Boolean? = null
             when (bestId) {
                 "byedpi" -> targetByeDpi = true
                 "tor" -> {
@@ -377,10 +391,12 @@ class HomeFragment : Fragment() {
                 "config_chain" -> {
                     targetByeDpi = false
                     targetLocation = "chain"
+                    targetChain = true
                 }
                 "config_direct" -> {
                     targetByeDpi = false
                     targetLocation = "config"
+                    targetChain = false
                 }
                 "vpnbook" -> {
                     targetByeDpi = false
@@ -420,7 +436,9 @@ class HomeFragment : Fragment() {
                     Prefs.selectedLocationId == targetLocation) &&
                     (targetMode == null || Prefs.warpMode == targetMode) &&
                     (targetByeDpi == null ||
-                        Prefs.byeDpiEnabled == targetByeDpi)
+                        Prefs.byeDpiEnabled == targetByeDpi) &&
+                    (targetChain == null ||
+                        Prefs.configChainEnabled == targetChain)
             if (alreadyApplied) return
             suggestionButton.text = getString(
                 R.string.suggestion_fastest, getString(bestRes),
@@ -436,6 +454,7 @@ class HomeFragment : Fragment() {
                 targetByeDpi?.let { Prefs.byeDpiEnabled = it }
                 targetLocation?.let { Prefs.selectedLocationId = it }
                 targetMode?.let { Prefs.warpMode = it }
+                targetChain?.let { Prefs.configChainEnabled = it }
                 refreshLocationRow()
                 suggestionButton.visibility = View.GONE
                 Toast.makeText(ctx, R.string.suggestion_applied, Toast.LENGTH_SHORT).show()
@@ -480,13 +499,17 @@ class HomeFragment : Fragment() {
                             methodText.visibility = View.VISIBLE
                             methodText.text = getString(
                                 R.string.current_method, getString(res)
-                            ) + (info.pingMs?.let { " • ${it}ms" } ?: "") +
+                            ) + (info.pingMs?.let {
+                                " • " + getString(R.string.ping_ms, it.toInt())
+                            } ?: "") +
                                 (exitLabel(info.exitCountry)
                                     ?.let { " • $it" } ?: "")
                         } else {
                             methodText.visibility = View.GONE
                         }
-                        statPing.text = info.pingMs?.let { "${it}ms" } ?: "—"
+                        statPing.text = info.pingMs?.let {
+                            getString(R.string.ping_ms, it.toInt())
+                        } ?: "—"
                         context?.let { ctx ->
                             statPing.setTextColor(
                                 ContextCompat.getColor(

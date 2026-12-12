@@ -247,7 +247,18 @@ class LocationsFragment : Fragment() {
             val vanished = selected != null &&
                 !ConfigCatalog.loading && !ConfigCatalog.pinging &&
                 groups.none { it.code == selected }
-            status.text = when {
+            // Incomplete finished load (v0.7.3): counts /
+            // vanished from a truncated list must not read
+            // as the full picture. Atomic snapshot so the
+            // flag/counters pair with the same publish.
+            val snap = ConfigCatalog.snapshot()
+            val incomplete = !ConfigCatalog.loading &&
+                !ConfigCatalog.pinging &&
+                snap.checked.isNotEmpty() &&
+                (!snap.loadComplete || snap.counters.truncated ||
+                    snap.counters.sourceFailures.isNotEmpty() ||
+                    snap.counters.unchecked > 0)
+            status.text = (when {
                 // Loading label only while actually loading/
                 // pinging (v0.7.2): an empty/failed load
                 // (checked empty, loaded false, nothing
@@ -262,13 +273,20 @@ class LocationsFragment : Fragment() {
                     getString(R.string.country_picker_empty)
                 else -> getString(
                     R.string.configs_counts,
-                    ConfigCatalog.counters.alive,
+                    snap.counters.alive,
                     // Dead excludes unchecked/unsupported.
-                    ConfigCatalog.counters.dead,
+                    snap.counters.dead,
                     groups.size,
                 )
+            }) + if (incomplete) {
+                "\n" + getString(R.string.country_picker_incomplete)
+            } else {
+                ""
             }
-            refresh.isEnabled = !ConfigCatalog.loading
+            // Refresh during a real-ping run could only
+            // bounce off the catalog busy guard (v0.7.3).
+            refresh.isEnabled = !ConfigCatalog.loading &&
+                !ConfigCatalog.pinging
             fun row(label: String, code: String?) {
                 val key = code ?: "__best__"
                 val isSelected = selected == code

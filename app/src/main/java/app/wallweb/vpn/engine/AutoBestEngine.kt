@@ -223,7 +223,12 @@ object Candidates {
             vpnBook, tor, configDirect, configChain,
         )
 
-    fun byId(id: String?): Candidate? = all.firstOrNull { it.id == id }
+    // xrayConfig is never in a ladder (not in [all]) but a
+    // remembered tab-config win still needs its localized
+    // name (v0.7.3: Settings showed the raw "xray_config").
+    fun byId(id: String?): Candidate? =
+        all.firstOrNull { it.id == id }
+            ?: xrayConfig.takeIf { it.id == id }
 
     /**
      * Ordered candidate list for a location + manual mode (v0.6.3,

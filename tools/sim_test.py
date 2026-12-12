@@ -339,7 +339,7 @@ check("ask known-failing skip", "probe_fail_known_bad" in svc and "recentOutcome
 check("ask budget caps", "askCapMs" in svc)
 check("tor exit multi-provider", "api.country.is" in tor and "ipwho.is" in tor)
 check("feed socks-first + 3 doh ips + attempt log",
-      feed.index('attempts += "https-socks') < feed.index('attempts += "https-ip')
+      feed.index('Triple("https-socks') < feed.index('Triple("https-ip')
       and "ips.take(3)" in feed and "feed attempt failed" in feed)
 
 # --- v0.4.2 field-log fixes (2026-12-12 v0.4.1 log)
@@ -466,7 +466,7 @@ _racer = (ROOT / "app/src/main/java/app/wallweb/vpn/dns/ResolverRacer.kt").read_
 check("resolver cache + quiet success",
       "ConcurrentHashMap" in _racer and "winner == null" in _racer)
 check("ip fetch via resolved IP",
-      "fetchText" in _ipinfo and "ResolverRacer.resolveA(host)" in _ipinfo)
+      "fetchText" in _ipinfo and "ResolverRacer.resolveA(" in _ipinfo)
 _psiphon = (ROOT / "app/src/main/java/app/wallweb/vpn/psiphon/PsiphonRoute.kt").read_text()
 check("psiphon ready behind flag, no placeholder config",
       "isConfigured" in _psiphon and 'SPONSOR_ID = ""' in _psiphon)
@@ -896,9 +896,9 @@ check("26 dead strings gone",
 
 # version bump
 _gradle63 = _read("app/build.gradle.kts")
-check("version 0.7.2 code 31",
-      'versionName = "0.7.2"' in _gradle63
-      and "versionCode = 31" in _gradle63)
+check("version 0.7.3 code 32",
+      'versionName = "0.7.3"' in _gradle63
+      and "versionCode = 32" in _gradle63)
 
 
 # --- v0.6.4 chain/config first-class + country P0 + VPNBook
@@ -1623,9 +1623,9 @@ check("67 P3 private-ip literal dead reason",
       and "isPrivateIpLiteral(host)" in _ip67)
 
 # Parity: no new strings this round; EN=FA keys+placeholders
-# already asserted above, version asserted at 0.7.2/31.
+# already asserted above, version asserted at 0.7.3/32.
 check("67 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.2") == 1)
+      _read("app/build.gradle.kts").count("0.7.3") == 1)
 
 
 # --- v0.6.8 night pass5 fix round
@@ -1749,10 +1749,10 @@ check("68 doc prefix exact db8/0db8 only",
       and 'startsWith("2001:db8")' not in _ip68)
 
 # Parity: no new strings this round; EN=FA keys+placeholders
-# already asserted above, version asserted at 0.7.2/31.
+# already asserted above, version asserted at 0.7.3/32.
 check("68 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.2") == 1
-      and "versionCode = 31" in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.7.3") == 1
+      and "versionCode = 32" in _read("app/build.gradle.kts"))
 
 
 # --- v0.6.9 night pass6 fix round
@@ -1940,10 +1940,10 @@ check("69 P3 proof probes deadline-capped",
       and "measureDirectLatencyMs(" in _aether69)
 
 # Parity: no new strings this round; EN=FA keys+placeholders
-# already asserted above, version asserted at 0.7.2/31.
+# already asserted above, version asserted at 0.7.3/32.
 check("69 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.2") == 1
-      and "versionCode = 31" in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.7.3") == 1
+      and "versionCode = 32" in _read("app/build.gradle.kts"))
 
 
 # --- v0.7.0 night pass7 fix round
@@ -2048,10 +2048,10 @@ check("70 P3 ipinfo sanitize + header first-non-null/Locale",
 
 # Parity: no new strings this round (diag_partial_label
 # reused); EN=FA keys+placeholders asserted above.
-check("70 parity no new string keys, version 0.7.2/31",
-      _read("app/build.gradle.kts").count("0.7.2") == 1
-      and "versionCode = 31" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.2"' in _read("app/build.gradle.kts"))
+check("70 parity no new string keys, version 0.7.3/32",
+      _read("app/build.gradle.kts").count("0.7.3") == 1
+      and "versionCode = 32" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.3"' in _read("app/build.gradle.kts"))
 
 # --- v0.7.1 night pass8 fix round
 _cat71 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigCatalog.kt")
@@ -2184,10 +2184,10 @@ check("71 diag atomic snapshot, no torn catalog reads",
 
 # Parity: no new strings this round (diag_partial_label
 # reused); EN=FA keys+placeholders asserted above.
-check("71 parity no new string keys, version 0.7.2/31",
-      _read("app/build.gradle.kts").count("0.7.2") == 1
-      and "versionCode = 31" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.2"' in _read("app/build.gradle.kts"))
+check("71 parity no new string keys, version 0.7.3/32",
+      _read("app/build.gradle.kts").count("0.7.3") == 1
+      and "versionCode = 32" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.3"' in _read("app/build.gradle.kts"))
 
 # --- v0.7.2 night pass9 fix round
 _loc72 = _read("app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt")
@@ -2297,13 +2297,284 @@ check("72 P3 diag methods all-skipped SKIP, mixed partial",
       and '"skipped=$skipCount"' in _diag72)
 
 # Parity: one new string key both locales (EN=FA keys +
-# placeholders asserted above); version 0.7.2/31.
-check("72 parity new IR string + version 0.7.2/31",
+# placeholders asserted above); version 0.7.3/32.
+check("72 parity new IR string + version 0.7.3/32",
       _en72.count('name="config_ir_no_connect"') == 1
       and _fa72.count('name="config_ir_no_connect"') == 1
-      and _read("app/build.gradle.kts").count("0.7.2") == 1
-      and "versionCode = 31" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.2"' in _read("app/build.gradle.kts"))
+      and _read("app/build.gradle.kts").count("0.7.3") == 1
+      and "versionCode = 32" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.3"' in _read("app/build.gradle.kts"))
+
+# --- v0.7.3 night pass11+12 fix round
+_home73 = _read("app/src/main/java/app/wallweb/vpn/ui/HomeFragment.kt")
+_gate73 = _read("app/src/main/java/app/wallweb/vpn/vpngate/VpnGateFeed.kt")
+_ip73 = _read("app/src/main/java/app/wallweb/vpn/configs/IpInfo.kt")
+_svc73 = _read("app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt")
+_cfg73 = _read("app/src/main/java/app/wallweb/vpn/ui/ConfigsFragment.kt")
+_parser73 = _read("app/src/main/java/app/wallweb/vpn/configs/V2RayConfig.kt")
+_diag73 = _read("app/src/main/java/app/wallweb/vpn/diag/Diagnostics.kt")
+_loc73 = _read("app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt")
+_set73 = _read("app/src/main/java/app/wallweb/vpn/ui/SettingsFragment.kt")
+_eng73 = _read("app/src/main/java/app/wallweb/vpn/engine/AutoBestEngine.kt")
+_racer73 = _read("app/src/main/java/app/wallweb/vpn/dns/ResolverRacer.kt")
+_en73 = _read("app/src/main/res/values/strings.xml")
+_fa73 = _read("app/src/main/res/values-fa/strings.xml")
+
+# 1 home suggestion syncs configChainEnabled: chain
+# needs toggle on, direct needs it off, in both the
+# already-first and already-applied gates and the tap.
+def _suggest73(best, ladder_head, chain_on):
+    if best == "config_chain":
+        return ladder_head == best and chain_on
+    if best == "config_direct":
+        return ladder_head == best and not chain_on
+    return ladder_head == best
+check("73 P2 home suggestion syncs configChainEnabled",
+      _suggest73("config_chain", "config_chain", True)
+      and not _suggest73("config_chain", "config_chain", False)
+      and _suggest73("config_direct", "config_direct", False)
+      and not _suggest73("config_direct", "config_direct", True)
+      and "var targetChain: Boolean? = null" in _home73
+      and "targetChain = true" in _home73
+      and "targetChain = false" in _home73
+      and "Prefs.configChainEnabled == targetChain" in _home73
+      and "targetChain?.let { Prefs.configChainEnabled = it }"
+          in _home73)
+
+# 2 VPN Gate feed: HTTPS phase stops at deadline-8s so
+# HTTP fallback always gets its reserve; every attempt
+# is capped inside its phase deadline (thread bound).
+def _phase73(now, deadline, is_http, reserve=8_000):
+    phase = deadline if is_http else deadline - reserve
+    return phase if phase - now >= 300 else None
+check("73 P2 vpngate HTTP reserve + attempt deadline",
+      _phase73(0, 25_000, False) == 17_000
+      and _phase73(16_900, 25_000, False) is None
+      and _phase73(16_900, 25_000, True) == 25_000
+      and _phase73(24_900, 25_000, True) is None
+      and "HTTP_RESERVE_MS = 8_000L" in _gate73
+      and "val httpsDeadline = deadline - HTTP_RESERVE_MS"
+          in _gate73
+      and "attempt(phaseDeadline)" in _gate73
+      and "private fun readFeed(" in _gate73
+      and _gate73.count("deadlineMs") >= 10
+      and "conn.readTimeout = 15_000" not in _gate73
+      and "conn.readTimeout = 10_000" not in _gate73)
+
+# 3 IpInfo batch deadline threaded through
+# fetchText/getJson/fetchHttpRaw + resolveA cap.
+def _split73(remaining, cap=5_000):
+    if remaining < 300:
+        return None
+    return min(cap, max(100, remaining) // 2)
+check("73 P2 ipinfo batch deadline through fetchText/getJson",
+      _split73(20_000) == 5_000
+      and _split73(4_000) == 2_000
+      and _split73(200) is None
+      and _ip73.count("deadlineMs = deadlineMs") >= 3
+      and "deadlineMs: Long = Long.MAX_VALUE" in _ip73
+      and "fetchHttpRaw(parsed, host, postBody, deadlineMs)"
+          in _ip73
+      and _ip73.count("ResolverRacer.resolveA(") >= 2
+      and "dohJsonResolve(hostname, timeoutMs)" in _racer73
+      and "minOf(6_000L, timeoutMs)" in _racer73)
+
+# 4 session snapshot at connect: Prefs location/country
+# read ONLY in capture; ranking/failover/recovery/
+# records/probes read session fields; recovery reuses.
+check("73 P2 session location/country snapshot",
+      _svc73.count("Prefs.selectedLocationId") == 1
+      and _svc73.count("Prefs.chainCountry") == 1
+      and _svc73.count("Prefs.configCountry") == 1
+      and _svc73.count("Prefs.vpnGateCountry") == 1
+      and _svc73.count("Prefs.vpnBookCountry") == 1
+      and _svc73.count("Prefs.torExitCountry") == 1
+      and "fun captureSessionSnapshot()" in _svc73
+      and "if (!reuseSessionSnapshot) captureSessionSnapshot()"
+          in _svc73
+      and "reuseSessionSnapshot = true" in _svc73
+      and "activeNetworkKey, sessionLocationId" in _svc73
+      and "val countryCode = sessionVpnGateCountry" in _svc73
+      and "exitCountryCode = sessionTorExitCountry" in _svc73
+      and "sessionChainCountry" in _svc73.split(
+          "private suspend fun probeConfigMethod")[1]
+      and "sessionVpnBookCountry" in _svc73.split(
+          "private fun probeVpnBook")[1])
+
+# 5 IR detail Connect reappears when lookup clears IR.
+def _connect_vis73(alive, is_ir):
+    return "GONE" if (not alive or is_ir) else "VISIBLE"
+check("73 P3 IR detail connect reappears if lookup clears IR",
+      _connect_vis73(True, True) == "GONE"
+      and _connect_vis73(True, False) == "VISIBLE"
+      and _connect_vis73(False, False) == "GONE"
+      and "View.VISIBLE" in _cfg73.split(
+          "fun refreshConnectButton")[1].split(
+          "refreshConnectButton()")[0])
+
+# 6 skip-cert-verify spellings (query + vmess JSON).
+def _skip73(q):
+    t = lambda v: v == "1" or (isinstance(v, str)
+                                and v.lower() == "true")
+    return (t(q.get("skip-cert-verify"))
+            or t(q.get("skip_cert_verify"))
+            or t(q.get("skipcertverify")))
+check("73 P3 parse skip-cert-verify vmess/query",
+      _skip73({"skip-cert-verify": "1"})
+      and _skip73({"skip-cert-verify": "true"})
+      and _skip73({"skip_cert_verify": "TRUE"})
+      and _skip73({"skipcertverify": "1"})
+      and not _skip73({"skip-cert-verify": "0"})
+      and not _skip73({"skip-cert-verify": "false"})
+      and not _skip73({})
+      and 'truthy(q["skip-cert-verify"])' in _parser73
+      and 'json.optBoolean("skip-cert-verify", false)'
+          in _parser73
+      and 'truthy(json.optString("skipCertVerify"))'
+          in _parser73)
+
+# 7 diag methods detail: honest skip reason.
+def _diag_reason73(binary_ok, connecting, connected):
+    if not binary_ok:
+        return "core_missing"
+    if connecting:
+        return "connecting"
+    return "connected"
+check("73 P3 diag methods detail honest reason",
+      _diag_reason73(False, False, False) == "core_missing"
+      and _diag_reason73(False, True, True) == "core_missing"
+      and _diag_reason73(True, True, False) == "connecting"
+      and _diag_reason73(True, False, True) == "connected"
+      and "!binaryOk -> R.string.error_core_missing" in _diag73
+      and "connecting -> R.string.diag_skip_connecting"
+          in _diag73
+      and "binaryOk=$binaryOk" in _diag73)
+
+# 8 picker refresh disabled during ping; incomplete
+# finished load labelled, complete load not.
+def _picker73(loading, pinging, checked, complete,
+              truncated, failures, unchecked):
+    refresh = not loading and not pinging
+    incomplete = (not loading and not pinging and checked > 0
+                  and (not complete or truncated
+                       or bool(failures) or unchecked > 0))
+    return refresh, incomplete
+check("73 P3 picker refresh off in ping + incomplete label",
+      _picker73(False, True, 10, True, False, {}, 0)
+          == (False, False)
+      and _picker73(True, False, 10, False, True, {}, 0)
+          == (False, False)
+      and _picker73(False, False, 10, False, False, {}, 0)
+          == (True, True)
+      and _picker73(False, False, 10, True, True, {}, 0)
+          == (True, True)
+      and _picker73(False, False, 10, True, False,
+                    {"s": "x"}, 0) == (True, True)
+      and _picker73(False, False, 10, True, False, {}, 2)
+          == (True, True)
+      and _picker73(False, False, 10, True, False, {}, 0)
+          == (True, False)
+      and _picker73(False, False, 0, False, False, {}, 0)
+          == (True, False)
+      and "refresh.isEnabled = !ConfigCatalog.loading &&"
+          in _loc73
+      and "!ConfigCatalog.pinging" in _loc73.split(
+          "refresh.isEnabled")[1].split("fun row")[0]
+      and "country_picker_incomplete" in _loc73
+      and "ConfigCatalog.snapshot()" in _loc73)
+
+# 9 Settings xray_config localized via byId lookup
+# (xrayConfig stays out of the ladder list [all]).
+check("73 P3 settings xray_config localized name",
+      "xrayConfig.takeIf { it.id == id }" in _eng73
+      and "Candidates.byId(entry.record.candidateId)"
+          in _set73
+      and '"xray_config", CandidateKind.XRAY_CONFIG, '
+          "R.string.method_xray" in _eng73)
+
+# 10 FA ms -> ping_ms string at every user-visible site.
+check("73 P3 FA ms via ping_ms string",
+      "}ms" not in _home73 and "}ms" not in _set73
+      and _home73.count("R.string.ping_ms") == 3
+      and _set73.count("R.string.ping_ms") == 1
+      and "میلی‌ثانیه" in _fa73
+      and '<string name="ping_ms">%1$d ms</string>' in _en73)
+
+# 11 traffic totals fold across reconnect: teardown
+# folds live/sample (both on unseen reset), new core
+# adds on top; second fold is a no-op.
+def _fold73(base, last, live):
+    if last < 0:
+        return base, -1
+    return base + (last + live if live < last else live), -1
+_b, _l = _fold73(0, 10_000_000, 10_500_000)
+check("73 P3 traffic totals fold across reconnect",
+      (_b, _l) == (10_500_000, -1)
+      and _b + 100 == 10_500_100
+      and _fold73(0, 10_000_000, 100) == (10_000_100, -1)
+      and _fold73(_b, _l, 0) == (_b, -1)
+      and "private fun foldSessionTraffic()" in _svc73
+      and "sessionLastUp" in _svc73
+      and _svc73.index("foldSessionTraffic()")
+          < _svc73.index("tun2Socks?.stop()")
+      and "var lastUp = -1L" not in _svc73)
+
+# 12 invalid colon host rejected; real IPv6/hostnames ok.
+def _host73(h):
+    h = h.strip()
+    if not h or len(h) > 253:
+        return False
+    if any(c.isspace() or c in '/?#@[]\\%' for c in h):
+        return False
+    if ":" in h:
+        try:
+            ipaddress.IPv6Address(h)
+            return True
+        except Exception:
+            return False
+    parts = h.rstrip(".").split(".")
+    if len(parts) == 4 and all(p.isdigit() for p in parts):
+        return all(0 <= int(p) <= 255 for p in parts)
+    return all(p and len(p) <= 63 and not p.startswith("-")
+               and not p.endswith("-")
+               and all(c.isalnum() or c in "-_" for c in p)
+               for p in parts)
+check("73 P3 invalid colon host rejected",
+      not _host73("a:b") and not _host73(":443")
+      and not _host73("host:443:x")
+      and not _host73("999.1.1.1")
+      and not _host73("-bad.example")
+      and not _host73("exa mple.com")
+      and _host73("example.com") and _host73("a_b.example.")
+      and _host73("1.2.3.4") and _host73("2001:db8::1")
+      and _host73("::ffff:1.2.3.4") and _host73("::1")
+      and "fun isValidServerHost(host: String)" in _parser73
+      and 'authority.host.contains(":")' in _parser73
+      and _parser73.count("isValidServerHost") >= 5)
+
+# 13 detail real-delay failure recorded (null -> failed,
+# stale success cleared), not toast-only.
+def _record73(delay):
+    return delay, delay is None
+check("73 P3 detail real-delay failure recorded",
+      _record73(None) == (None, True)
+      and _record73(123) == (123, False)
+      and "currentDelay = delay" in _cfg73
+      and _cfg73.index("ConfigCatalog.recordRealDelay(item, delay)")
+          < _cfg73.index("R.string.config_real_delay_failed"))
+
+# Parity: two new string keys both locales (EN=FA keys +
+# placeholders asserted above); version 0.7.3/32.
+check("73 parity new strings + version 0.7.3/32",
+      _en73.count('name="diag_skip_connecting"') == 1
+      and _fa73.count('name="diag_skip_connecting"') == 1
+      and _en73.count('name="country_picker_incomplete"') == 1
+      and _fa73.count('name="country_picker_incomplete"') == 1
+      and _read("app/build.gradle.kts").count("0.7.3") == 1
+      and "versionCode = 32" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.3"'
+          in _read("app/build.gradle.kts"))
+
 
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)
