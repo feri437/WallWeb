@@ -4,14 +4,12 @@ import android.os.Bundle
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.fragment.app.Fragment
-import androidx.lifecycle.lifecycleScope
 import app.wallweb.vpn.ui.ConfigsFragment
 import app.wallweb.vpn.ui.DiagnosticsFragment
 import app.wallweb.vpn.ui.HomeFragment
 import app.wallweb.vpn.ui.LocationsFragment
 import app.wallweb.vpn.ui.SettingsFragment
 import com.google.android.material.bottomnavigation.BottomNavigationView
-import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
 
@@ -104,13 +102,11 @@ class MainActivity : AppCompatActivity() {
             },
         )
 
-        // Nudge the QS tile to rebind on state changes made while the
-        // app is alive (the tile also observes state while listening).
-        lifecycleScope.launch {
-            VpnState.state.collect {
-                WallWebTileService.requestRefresh(this@MainActivity)
-            }
-        }
+        // QS tile refresh is owned by WallWebVpnService
+        // (alive for every transition, incl. with no
+        // activity); a second collector here duplicated
+        // every rebind request while the app was open
+        // and kept collecting while stopped.
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -160,8 +156,19 @@ class MainActivity : AppCompatActivity() {
         if (scrollToDns) {
             SettingsFragment.pendingScrollToDns = true
         }
-        if (showingDiagnostics) {
+        if (showingDiagnostics && !scrollToDns) {
             closeDiagnostics()
+        } else if (showingDiagnostics && scrollToDns) {
+            // Caller wants the DNS section, not the
+            // diagnostics origin: closing to the origin
+            // left pendingScrollToDns set, so a later
+            // plain Settings visit scrolled to DNS
+            // unasked.
+            showingDiagnostics = false
+            diagnosticsOriginTabId = null
+            currentTabId = R.id.nav_settings
+            selectNavSilently(R.id.nav_settings)
+            show(SettingsFragment())
         } else if (scrollToDns &&
             currentTabId == R.id.nav_settings
         ) {

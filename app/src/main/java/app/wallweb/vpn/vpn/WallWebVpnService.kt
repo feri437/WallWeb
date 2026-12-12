@@ -78,6 +78,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -145,25 +146,87 @@ class WallWebVpnService : VpnService() {
         app.wallweb.vpn.ShutdownDetector.Verdict? = null
     @Volatile private var shutdownCacheAtMs = 0L
     @Volatile private var shutdownCacheNetwork: String? = null
+    // Single-flight probe + wake flag (service-lifecycle
+    // audit): concurrent verdict callers each ran their
+    // own ~4 s probe, and a network change during the
+    // 15-min shutdown wait / reconnect backoff was
+    // ignored until the delay expired.
+    private val shutdownProbeMutex =
+        kotlinx.coroutines.sync.Mutex()
+    @Volatile private var reconnectNetworkChanged = false
+    @Volatile private var lastShutdownWakeProbeAtMs = 0L
 
     private suspend fun shutdownVerdict(
         force: Boolean = false,
     ): app.wallweb.vpn.ShutdownDetector.Verdict {
+        // Capture the network BEFORE probing: the cache
+        // used to be stamped with whatever network was
+        // active after the probe, so a verdict measured
+        // on the old network gated retries on the new one.
+        val networkAtProbe = activeNetworkKey
         val now = System.currentTimeMillis()
         val cached = shutdownCacheVerdict
         if (!force && cached != null &&
-            shutdownCacheNetwork == activeNetworkKey &&
+            shutdownCacheNetwork == networkAtProbe &&
             now - shutdownCacheAtMs < 300_000
         ) {
             return cached
         }
-        val verdict = withContext(Dispatchers.IO) {
-            app.wallweb.vpn.ShutdownDetector.probe().first
+        return shutdownProbeMutex.withLock {
+            // Re-check under the lock: the caller ahead of
+            // us may have just probed this same network.
+            val again = shutdownCacheVerdict
+            if (!force && again != null &&
+                shutdownCacheNetwork == networkAtProbe &&
+                System.currentTimeMillis() -
+                shutdownCacheAtMs < 300_000
+            ) {
+                return@withLock again
+            }
+            val verdict = withContext(Dispatchers.IO) {
+                app.wallweb.vpn.ShutdownDetector.probe().first
+            }
+            if (activeNetworkKey == networkAtProbe) {
+                // This probe already measured the network
+                // the wake flag was about; do not let the
+                // stale flag force an immediate re-probe.
+                reconnectNetworkChanged = false
+                shutdownCacheVerdict = verdict
+                shutdownCacheAtMs =
+                    System.currentTimeMillis()
+                shutdownCacheNetwork = networkAtProbe
+            }
+            verdict
         }
-        shutdownCacheVerdict = verdict
-        shutdownCacheAtMs = System.currentTimeMillis()
-        shutdownCacheNetwork = activeNetworkKey
-        return verdict
+    }
+
+    /**
+     * Backoff/shutdown wait that wakes early when the
+     * physical network changes under a running reconnect
+     * loop. Returns true when woken by a network change.
+     * Sliced delay stays cancellable (user Disconnect /
+     * gate switch still interrupt at once).
+     */
+    private suspend fun waitReconnectDelay(
+        totalMs: Long,
+        wakeOnNetworkChange: Boolean = true,
+    ): Boolean {
+        var remaining = totalMs
+        while (remaining > 0) {
+            if (wakeOnNetworkChange &&
+                reconnectNetworkChanged
+            ) {
+                reconnectNetworkChanged = false
+                return true
+            }
+            val slice = minOf(remaining, 1_000L)
+            delay(slice)
+            remaining -= slice
+        }
+        return wakeOnNetworkChange &&
+            reconnectNetworkChanged.also {
+                if (it) reconnectNetworkChanged = false
+            }
     }
 
     private fun clearShutdownCache() {
@@ -230,7 +293,42 @@ class WallWebVpnService : VpnService() {
                 return verdict
             }
             rechecks++
-            delay(SHUTDOWN_RECHECK_MS)
+            // Wake early on a network change (the new
+            // network may not be shut down at all) instead
+            // of sleeping the full 15 min; throttled so a
+            // flapping network cannot probe-storm, and a
+            // wake re-probe does not burn the recheck
+            // budget that bounds the ~2 h wait.
+            var waitedMs = 0L
+            var wokeForNetwork = false
+            while (waitedMs < SHUTDOWN_RECHECK_MS) {
+                val slice = minOf(
+                    5_000L, SHUTDOWN_RECHECK_MS - waitedMs,
+                )
+                delay(slice)
+                waitedMs += slice
+                if (userStopped.get() ||
+                    epoch != reconnectEpoch
+                ) {
+                    return null
+                }
+                if (reconnectNetworkChanged &&
+                    System.currentTimeMillis() -
+                    lastShutdownWakeProbeAtMs >= 120_000
+                ) {
+                    reconnectNetworkChanged = false
+                    lastShutdownWakeProbeAtMs =
+                        System.currentTimeMillis()
+                    wokeForNetwork = true
+                    break
+                }
+            }
+            if (wokeForNetwork) {
+                rechecks--
+                DiagLog.log(
+                    "shutdown wait woken by network change",
+                )
+            }
             if (userStopped.get() || epoch != reconnectEpoch) {
                 return null
             }
@@ -244,6 +342,14 @@ class WallWebVpnService : VpnService() {
     }
 
     private fun updateShutdownNotification(
+        verdict: app.wallweb.vpn.ShutdownDetector.Verdict,
+    ) {
+        synchronized(notifLock) {
+            updateShutdownNotificationLocked(verdict)
+        }
+    }
+
+    private fun updateShutdownNotificationLocked(
         verdict: app.wallweb.vpn.ShutdownDetector.Verdict,
     ) {
         try {
@@ -343,6 +449,11 @@ class WallWebVpnService : VpnService() {
     @Volatile private var blockingTunFd: ParcelFileDescriptor? = null
     @Volatile private var blockingForwarder: Tun2Socks? = null
     @Volatile private var blockingActive: Boolean = false
+    // Serializes placeholder arm/disarm: route TUN-down
+    // callbacks (core threads), teardown and the winner
+    // handover raced on blockingTunFd/blockingForwarder
+    // and could leak a forwarder or drop a fresh arm.
+    private val blockingLock = Any()
     private var dnsForwarder: DnsOnlyForwarder? = null
     private var byeDpi: ByeDpiProcess? = null
     private var activeCandidate: Candidate? = null
@@ -390,6 +501,12 @@ class WallWebVpnService : VpnService() {
     @Volatile private var sessionByeDpiEnabled: Boolean = false
     // Smart-routing snapshot at connect (v0.7.13).
     @Volatile private var sessionSmartRouting: Boolean = false
+    // Kill switch joins the snapshot (service-lifecycle
+    // audit): Settings says "applies next connect", but
+    // establishBlockingTun read Prefs live, so toggling
+    // it mid-session silently disarmed/armed the NEXT
+    // reconnect gap of the running session.
+    @Volatile private var sessionKillSwitch: Boolean = true
     @Volatile private var sessionDnsServiceId: String? = null
     // Ask-after-test + DNS auto-pick join the snapshot
     // (v0.7.23): toggling ask mode or the DNS service
@@ -435,6 +552,7 @@ class WallWebVpnService : VpnService() {
         sessionWarpMode = Prefs.warpModeEnum
         sessionByeDpiEnabled = Prefs.byeDpiEnabled
         sessionSmartRouting = Prefs.smartRouting
+        sessionKillSwitch = Prefs.killSwitch
         sessionDnsServiceId = Prefs.dnsServiceId
         sessionAskAfterTest = Prefs.askAfterTest
         sessionPrivateDns = privateDnsActive()
@@ -535,6 +653,21 @@ class WallWebVpnService : VpnService() {
         )
         xrayProcess = XrayProcess(this)
         registerNetworkWatcher()
+        // QS tile freshness is owned HERE, not by
+        // MainActivity (service-lifecycle audit): state
+        // changes with no activity alive (notification
+        // Disconnect, failover exhaustion, always-on
+        // restore, tile-tap connect with the shade then
+        // closed) left the tile showing the stale state
+        // until the next bind. The service is the one
+        // component alive for every transition; the
+        // tile still observes live while listening.
+        scope.launch {
+            VpnState.state.collect {
+                app.wallweb.vpn.WallWebTileService
+                    .requestRefresh(this@WallWebVpnService)
+            }
+        }
     }
 
     /**
@@ -611,6 +744,20 @@ class WallWebVpnService : VpnService() {
             VpnState.updateInfo { it.copy(noticeRes = R.string.error_captive_portal) }
             return
         }
+        if (reconnectLoopActive) {
+            // A reconnect/shutdown loop already owns
+            // recovery: record the new network (so the
+            // same-network capability events stop
+            // re-entering here), drop the old network's
+            // shutdown verdict, and wake the loop's
+            // backoff / 15-min wait to retry NOW on the
+            // new network instead of after the delay.
+            activeNetworkKey = snapshot.key
+            activeNetworkLabel = snapshot.label
+            clearShutdownCache()
+            reconnectNetworkChanged = true
+            return
+        }
         if (VpnState.info.value.dnsOnly) {
             // DNS-only TUN keeps working across underlying network changes.
             activeNetworkKey = snapshot.key
@@ -648,6 +795,7 @@ class WallWebVpnService : VpnService() {
     private fun scheduleReconnect(noticeRes: Int, reconnectedNoticeRes: Int) {
         if (reconnectJob?.isActive == true) return
         reconnectLoopActive = true
+        reconnectNetworkChanged = false
         val epoch = ++reconnectEpoch
         VpnState.updateInfo { it.copy(noticeRes = noticeRes) }
         reconnectJob = scope.launch {
@@ -713,7 +861,21 @@ class WallWebVpnService : VpnService() {
                     }
                     // Never leave a frozen speed notification behind.
                     updateReconnectNotification(attempt + 1, backoffsMs.size)
-                    delay(backoff + (backoff / 5).let { j -> if (j > 0) kotlin.random.Random.nextLong(j) else 0L })
+                    if (waitReconnectDelay(
+                            backoff + (backoff / 5).let { j ->
+                                if (j > 0) {
+                                    kotlin.random.Random.nextLong(j)
+                                } else {
+                                    0L
+                                }
+                            },
+                        )
+                    ) {
+                        DiagLog.log(
+                            "reconnect backoff woken " +
+                                "by network change",
+                        )
+                    }
                     if (userStopped.get() || epoch != reconnectEpoch) return@launch
                     // Internal starts bypass the gate: never start
                     // over a teardown still stopping old cores.
@@ -1044,6 +1206,7 @@ class WallWebVpnService : VpnService() {
                 sessionVpnBookCountry = persisted.vpnBookCountry
                 sessionTorExitCountry = persisted.torExitCountry
                 sessionByeDpiEnabled = persisted.byeDpiEnabled
+                sessionKillSwitch = Prefs.killSwitch
                 startForegroundSafe(connected = false)
                 startTunnel(
                     internal = true,
@@ -1280,7 +1443,7 @@ class WallWebVpnService : VpnService() {
                 awaitingChoice = false,
                 // Preserve unprotected warning (v0.7.32):
                 // updateInfo used to erase it instantly.
-                noticeRes = if (!ksArmed && Prefs.killSwitch) {
+                noticeRes = if (!ksArmed && sessionKillSwitch) {
                     R.string.notice_reconnect_unprotected
                 } else noticeRes,
             )
@@ -3917,8 +4080,14 @@ class WallWebVpnService : VpnService() {
      */
     private fun establishBlockingTun(
         reason: String, force: Boolean = false,
+    ): Boolean = synchronized(blockingLock) {
+        establishBlockingTunLocked(reason, force)
+    }
+
+    private fun establishBlockingTunLocked(
+        reason: String, force: Boolean = false,
     ): Boolean {
-        if (!Prefs.killSwitch) {
+        if (!sessionKillSwitch) {
             // Toggled off mid-gap: drop the placeholder
             // instead of blocking until the winner lands.
             if (blockingActive) stopBlockingTun()
@@ -4012,13 +4181,33 @@ class WallWebVpnService : VpnService() {
     /** Winner handover: drop the placeholder just before
      *  the real TUN establishes (retarget). */
     private fun stopBlockingTun() {
-        if (!blockingActive && blockingTunFd == null) return
-        blockingActive = false
-        try { blockingForwarder?.stop() } catch (_: Throwable) {}
-        blockingForwarder = null
-        try { blockingTunFd?.close() } catch (_: Throwable) {}
-        blockingTunFd = null
-        DiagLog.log("kill-switch blocking TUN down")
+        synchronized(blockingLock) {
+            if (!blockingActive && blockingTunFd == null) {
+                return
+            }
+            blockingActive = false
+            try {
+                blockingForwarder?.stop()
+            } catch (_: Throwable) {
+            }
+            blockingForwarder = null
+            try { blockingTunFd?.close() } catch (_: Throwable) {}
+            blockingTunFd = null
+            // The blocking notice must not outlive the
+            // placeholder (winner/failover paths overwrite
+            // it, but a plain disarm left it claiming
+            // traffic was still blocked).
+            VpnState.updateInfo {
+                if (it.noticeRes ==
+                    R.string.notice_kill_switch_blocking
+                ) {
+                    it.copy(noticeRes = null)
+                } else {
+                    it
+                }
+            }
+            DiagLog.log("kill-switch blocking TUN down")
+        }
     }
 
     private fun establishTun(
@@ -5470,6 +5659,11 @@ class WallWebVpnService : VpnService() {
         }
     }
     @Volatile private var lastNotifText: String? = null
+    // Serializes ongoing-notification writes: the stats
+    // job (speed) raced failover/reconnect/shutdown
+    // writers and could resurrect a frozen speed
+    // notification over the reconnecting one.
+    private val notifLock = Any()
 
     private fun startStats() {
         Prefs.clearRestoreAttempts()
@@ -7522,6 +7716,7 @@ class WallWebVpnService : VpnService() {
         val config = activeConfig ?: return
         if (reconnectJob?.isActive == true) return
         reconnectLoopActive = true
+        reconnectNetworkChanged = false
         val epoch = ++reconnectEpoch
         reconnectJob = scope.launch {
             // Fewer attempts screen-off (rank 7), same
@@ -7573,7 +7768,21 @@ class WallWebVpnService : VpnService() {
                         )
                     }
                     updateReconnectNotification(attempt + 1, backoffsMs.size)
-                    delay(backoff + (backoff / 5).let { j -> if (j > 0) kotlin.random.Random.nextLong(j) else 0L })
+                    if (waitReconnectDelay(
+                            backoff + (backoff / 5).let { j ->
+                                if (j > 0) {
+                                    kotlin.random.Random.nextLong(j)
+                                } else {
+                                    0L
+                                }
+                            },
+                        )
+                    ) {
+                        DiagLog.log(
+                            "reconnect backoff woken " +
+                                "by network change",
+                        )
+                    }
                     if (userStopped.get() || epoch != reconnectEpoch) return@launch
                     var teardownWaitMs = 0L
                     while (teardownInFlight.get() > 0 &&
@@ -7994,10 +8203,17 @@ class WallWebVpnService : VpnService() {
             try { if (::xrayProcess.isInitialized) xrayProcess.stop() } catch (_: Throwable) {}
             try { bye?.stop() } catch (_: Throwable) {}
         }, "wallweb-ondestroy").apply { isDaemon = true }.start()
+        try { choiceDeferred?.cancel() } catch (_: Throwable) {}
+        choiceDeferred = null
         try { scope.coroutineContext[kotlinx.coroutines.Job]?.cancel() } catch (_: Throwable) {}
         if (VpnState.state.value != ConnectionState.DISCONNECTED) {
             VpnState.set(ConnectionState.DISCONNECTED)
         }
+        // The scope (and its tile-refresh collector) is
+        // already cancelled above, so nudge the tile
+        // explicitly or it keeps the pre-destroy state.
+        app.wallweb.vpn.WallWebTileService.requestRefresh(this)
+        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Throwable) {}
         super.onDestroy()
     }
 
@@ -8061,6 +8277,25 @@ class WallWebVpnService : VpnService() {
     private fun updateSpeedNotification(
         upBps: Long, downBps: Long, totalUp: Long, totalDown: Long,
     ) {
+        // Re-checked here, not only by the stats caller:
+        // failover may have started between its check
+        // and this write.
+        if (VpnState.state.value !=
+            ConnectionState.CONNECTED ||
+            VpnState.info.value.reconnecting
+        ) {
+            return
+        }
+        synchronized(notifLock) {
+            updateSpeedNotificationLocked(
+                upBps, downBps, totalUp, totalDown,
+            )
+        }
+    }
+
+    private fun updateSpeedNotificationLocked(
+        upBps: Long, downBps: Long, totalUp: Long, totalDown: Long,
+    ) {
         try {
             val info = VpnState.info.value
             val method = info.methodNameRes?.let {
@@ -8121,6 +8356,22 @@ class WallWebVpnService : VpnService() {
 
     /** Reconnecting/failover notification (never frozen stale speeds). */
     private fun updateReconnectNotification(attempt: Int, total: Int) {
+        // A stale reconnect write must not overwrite the
+        // live connected notification (exhaustion's
+        // blocking state is CONNECTING, so it passes).
+        if (VpnState.state.value ==
+            ConnectionState.CONNECTED
+        ) {
+            return
+        }
+        synchronized(notifLock) {
+            updateReconnectNotificationLocked(attempt, total)
+        }
+    }
+
+    private fun updateReconnectNotificationLocked(
+        attempt: Int, total: Int,
+    ) {
         try {
             lastNotifText = null
             val text = if (attempt > 0 && total > 0) {

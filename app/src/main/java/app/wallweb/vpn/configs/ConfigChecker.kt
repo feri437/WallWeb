@@ -65,9 +65,16 @@ data class CheckedConfig(
      *  older values display with their age, never as current. */
     fun freshRealDelayMs(
         nowMs: Long = System.currentTimeMillis(),
-    ): Long? = realDelayMs?.takeIf {
-        realDelayAtMs > 0 &&
-            nowMs - realDelayAtMs in -60_000..FRESH_MS
+    ): Long? = if (realDelayFailed) {
+        // A failed verdict is never a fresh ping, even
+        // when a restored row carries both a delay and
+        // the failed flag.
+        null
+    } else {
+        realDelayMs?.takeIf {
+            realDelayAtMs > 0 &&
+                nowMs - realDelayAtMs in -60_000..FRESH_MS
+        }
     }
 
     fun freshTcpPingMs(

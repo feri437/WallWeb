@@ -20,10 +20,21 @@ object Presence {
     const val ENDPOINT = "https://wallweb-0721.stackap.com/presence"
     const val HEARTBEAT_MS = 30_000L
 
+    // Single-flight (service-lifecycle audit): the home
+    // loop is repeatOnLifecycle(STARTED), but a blocking
+    // heartbeat is not cancellable — leaving and quickly
+    // returning to Home launched a second heartbeat over
+    // the first (duplicate POSTs, and two first-run id
+    // generations racing in Prefs).
+    private val inFlight =
+        java.util.concurrent.atomic.AtomicBoolean(false)
+    private val idLock = Any()
+
     /** One heartbeat; returns the online count or null. Blocking:
      *  call from IO. */
     fun heartbeat(): Int? {
         if (!Prefs.presenceEnabled()) return null
+        if (!inFlight.compareAndSet(false, true)) return null
         return try {
         val conn = URL(ENDPOINT).openConnection() as HttpURLConnection
         try {
@@ -34,8 +45,18 @@ object Presence {
             conn.setRequestProperty("Content-Type", "application/json")
             // Generic UA: default Dalvik UA leaks device model.
             conn.setRequestProperty("User-Agent", "WallWeb")
+            // Serialized id read/generate: two concurrent
+            // first heartbeats minted two install ids and
+            // the count double-counted this phone.
+            val idHash = synchronized(idLock) {
+                Prefs.presenceIdHash()
+            }
+            // Opt-out re-checked at the last moment before
+            // anything leaves the phone, not only at entry
+            // (connect setup can take seconds).
+            if (!Prefs.presenceEnabled()) return null
             val body = JSONObject()
-                .put("id", Prefs.presenceIdHash())
+                .put("id", idHash)
                 .toString()
             conn.outputStream.use { it.write(body.toByteArray()) }
             if (conn.responseCode != 200) {
@@ -46,14 +67,23 @@ object Presence {
                     System.currentTimeMillis() + 5_000,
                     1024,
                 ) ?: return null
-                JSONObject(text).optInt("online", -1)
-                    .takeIf { it >= 0 }
+                // Opt-out flipped while the heartbeat was
+                // in flight: the count must not surface
+                // after the user turned it off.
+                if (!Prefs.presenceEnabled()) {
+                    null
+                } else {
+                    JSONObject(text).optInt("online", -1)
+                        .takeIf { it in 0..100_000 }
+                }
             }
         } finally {
             conn.disconnect()
         }
         } catch (_: Throwable) {
             null
+        } finally {
+            inFlight.set(false)
         }
     }
 }

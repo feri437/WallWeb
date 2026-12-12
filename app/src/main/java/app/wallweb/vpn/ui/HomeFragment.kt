@@ -22,6 +22,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import app.wallweb.vpn.ConnectionState
+import app.wallweb.vpn.CoreAvailability
 import app.wallweb.vpn.CountryNames
 import app.wallweb.vpn.CrashLog
 import app.wallweb.vpn.Locations
@@ -54,7 +55,32 @@ class HomeFragment : Fragment() {
     // (an untracked sheet leaked its window on recreate).
     private var probeSheet: BottomSheetDialog? = null
     private var resultsKey: String? = null
+    // Winner ping cell inside the open probe sheet, updated
+    // in place from PingState: the row claims «live» but
+    // was built once and froze while stats kept moving.
+    private var probeWinnerPing: TextView? = null
+    private var probeWinnerPingLabel: TextView? = null
+    // Last successful online heartbeat: after a long
+    // background stay the retained count is stale until
+    // the first new heartbeat lands, so it hides first.
+    private var lastOnlineAtMs: Long = 0
     private var lastConnectTapMs: Long = 0
+
+    /** Effective selection, same fallback Protocols hero
+     *  and Connect use: a stored method whose core did
+     *  not ship for this ABI must not read as selected
+     *  on Home while Protocols shows Auto. */
+    private fun effectiveLocation(): app.wallweb.vpn.VpnLocation {
+        val stored = Locations.byId(Prefs.selectedLocationId)
+        val ctx = context ?: return stored
+        return if (
+            CoreAvailability.locationAvailable(ctx, stored.kind)
+        ) {
+            stored
+        } else {
+            Locations.all.first()
+        }
+    }
 
     // Notification permission first, then VPN consent: two system
     // dialogs must never race/stack (v0.3.8 audit).
@@ -230,7 +256,8 @@ class HomeFragment : Fragment() {
                 // with its age. Unmeasured shows —.
                 val live = result.winner &&
                     VpnState.state.value ==
-                    ConnectionState.CONNECTED
+                    ConnectionState.CONNECTED &&
+                    !VpnState.info.value.reconnecting
                 val shownPing = if (live) {
                     VpnState.info.value.pingMs
                 } else {
@@ -240,7 +267,7 @@ class HomeFragment : Fragment() {
                     orientation = LinearLayout.VERTICAL
                     gravity = android.view.Gravity.END
                 }
-                pingCol.addView(TextView(ctx).apply {
+                val pingValueView = TextView(ctx).apply {
                     maxLines = 1
                     text = shownPing?.let {
                         getString(R.string.ping_real_ms, it.toInt())
@@ -258,8 +285,9 @@ class HomeFragment : Fragment() {
                             }
                         )
                     )
-                })
-                pingCol.addView(TextView(ctx).apply {
+                }
+                pingCol.addView(pingValueView)
+                val pingLabelView = TextView(ctx).apply {
                     maxLines = 2
                     ellipsize = android.text.TextUtils.TruncateAt.END
                     text = if (live) {
@@ -274,7 +302,14 @@ class HomeFragment : Fragment() {
                     setTextColor(
                         ContextCompat.getColor(ctx, R.color.ww_text_dim)
                     )
-                })
+                }
+                pingCol.addView(pingLabelView)
+                if (!clickable && result.winner) {
+                    // Open probe sheet: renderProbeResults
+                    // keeps this cell on the live PingState.
+                    probeWinnerPing = pingValueView
+                    probeWinnerPingLabel = pingLabelView
+                }
                 row.addView(pingCol)
             }
             // One TalkBack stop per row (name + subtitle), not
@@ -376,7 +411,11 @@ class HomeFragment : Fragment() {
             })
             sheet.setContentView(content)
             sheet.setOnDismissListener {
-                if (probeSheet === sheet) probeSheet = null
+                if (probeSheet === sheet) {
+                    probeSheet = null
+                    probeWinnerPing = null
+                    probeWinnerPingLabel = null
+                }
             }
             probeSheet = sheet
             sheet.show()
@@ -388,7 +427,47 @@ class HomeFragment : Fragment() {
             if (results.isEmpty()) {
                 probeButton.visibility = View.GONE
                 resultsKey = null
+                // An open sheet over cleared results would
+                // keep showing a dead session's winner.
+                probeSheet?.dismiss()
                 return
+            }
+            // Keep the open sheet's winner cell on the
+            // same live PingState as the stats card;
+            // during reconnect/failover it must not read
+            // «live» for a tunnel that is down.
+            if (probeSheet?.isShowing == true) {
+                val livePing = if (
+                    VpnState.state.value ==
+                    ConnectionState.CONNECTED &&
+                    !info.reconnecting
+                ) {
+                    info.pingMs
+                } else {
+                    null
+                }
+                probeWinnerPing?.text = livePing?.let {
+                    getString(R.string.ping_real_ms, it.toInt())
+                } ?: "—"
+                context?.let { ctx ->
+                    probeWinnerPing?.setTextColor(
+                        ContextCompat.getColor(
+                            ctx,
+                            when {
+                                livePing == null ->
+                                    R.color.ww_text_dim
+                                livePing < 400 -> R.color.ww_green
+                                livePing < 900 -> R.color.ww_orange
+                                else -> R.color.ww_red
+                            },
+                        ),
+                    )
+                }
+                probeWinnerPingLabel?.text = if (livePing != null) {
+                    getString(R.string.probe_ping_live)
+                } else {
+                    getString(R.string.probe_ping_at_test)
+                }
             }
             val key = results.joinToString("|") {
                 "${it.candidateId}:${it.success}:${it.pingMs}:${it.winner}"
@@ -398,6 +477,7 @@ class HomeFragment : Fragment() {
             // hidden when disconnected (results would be stale).
             if (VpnState.state.value == ConnectionState.DISCONNECTED) {
                 probeButton.visibility = View.GONE
+                probeSheet?.dismiss()
             } else {
                 probeButton.visibility = View.VISIBLE
                 // Localized digits: a raw Int showed Latin
@@ -513,7 +593,7 @@ class HomeFragment : Fragment() {
         }
 
         fun refreshLocationRow() {
-            val location = Locations.byId(Prefs.selectedLocationId)
+            val location = effectiveLocation()
             locationIcon.setImageResource(location.iconRes)
             // Chain/config/VPNBook show the picked country so
             // one-tap Connect is unambiguous (v0.6.4).
@@ -735,6 +815,21 @@ class HomeFragment : Fragment() {
                 }
                 else -> return // xray_config / unknown: no honest mapping
             }
+            // A remembered win on a method whose core did
+            // not ship for this ABI (record from another
+            // device/restore) must not be offered: applying
+            // it would select a method Protocols shows as
+            // unavailable and Connect falls back from.
+            val targetLoc = targetLocation?.let {
+                Locations.byId(it)
+            }
+            if (targetLoc != null &&
+                !CoreAvailability.locationAvailable(
+                    ctx, targetLoc.kind,
+                )
+            ) {
+                return
+            }
             // If that selection is already in effect there is nothing
             // to apply; showing the chip would promise a change that
             // tapping it cannot make.
@@ -815,7 +910,10 @@ class HomeFragment : Fragment() {
 
         view.findViewById<View>(R.id.location_row).setOnClickListener {
             val act = activity as? MainActivity
-            when (Prefs.selectedLocationId) {
+            // Tap follows the row's effective selection,
+            // not a stored core-missing id the row does
+            // not show.
+            when (effectiveLocation().id) {
                 "chain" -> act?.openCountryPicker(chain = true)
                 "config" -> act?.openCountryPicker(chain = false)
                 else -> act?.openLocations()
@@ -978,7 +1076,24 @@ class HomeFragment : Fragment() {
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 var onlineMisses = 0
+                // Returning from a long background stay:
+                // the retained count predates the server
+                // presence window (90 s) and must not read
+                // as current until a heartbeat lands.
+                if (System.currentTimeMillis() - lastOnlineAtMs >
+                    90_000
+                ) {
+                    onlineText.visibility = View.INVISIBLE
+                }
                 while (true) {
+                    // 30 s tick also re-syncs the memory
+                    // rows: a network switch (Wi-Fi <->
+                    // mobile) while Home sits disconnected
+                    // otherwise left the previous network's
+                    // suggestion/last-used age on screen
+                    // until a tab switch.
+                    refreshMemoryUi()
+                    applyHomeSize()
                     if (!Prefs.presenceEnabled()) {
                         // Opt-out must hide the count at once,
                         // not after 3 "misses" (90 s of stale
@@ -999,6 +1114,8 @@ class HomeFragment : Fragment() {
                     // matching the server-side presence window).
                     if (online != null && online > 0) {
                         onlineMisses = 0
+                        lastOnlineAtMs =
+                            System.currentTimeMillis()
                         onlineText.visibility = View.VISIBLE
                         onlineText.text =
                             getString(R.string.online_count, online)
@@ -1011,16 +1128,27 @@ class HomeFragment : Fragment() {
         }
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                launch {
-                    VpnState.info.collect { info ->
+                // ONE info render, called from both flows:
+                // a state flip with no info change (StateFlow
+                // does not re-emit an equal value) used to
+                // leave method/ping/stats rendered for the
+                // previous state until the next stats tick.
+                fun renderInfo() {
+                    val info = VpnState.info.value
                         // Dedupe (v0.7.28): route line is the one
                         // place method + exit appear above the
                         // button. Ping lives once, in the stats
                         // card (labelled live); the button carries
                         // no ping; quality rides the stats caption.
+                        // Live tunnel only: in-place failover
+                        // keeps state CONNECTED with
+                        // reconnecting=true, and the retained
+                        // method/exit/ping/stats then describe
+                        // a tunnel that is already down.
                         val connected =
                             VpnState.state.value ==
-                                ConnectionState.CONNECTED
+                                ConnectionState.CONNECTED &&
+                                !info.reconnecting
                         val res = info.methodNameRes
                         val exit = exitLabel(info.exitCountry)
                         // Route line only while actually
@@ -1045,10 +1173,7 @@ class HomeFragment : Fragment() {
                         }
                         // Globe pin/arc follows the exit country;
                         // static redraw only on change.
-                        globe.exitCountry = if (
-                            VpnState.state.value ==
-                                ConnectionState.CONNECTED
-                        ) {
+                        globe.exitCountry = if (connected) {
                             info.exitCountry
                         } else {
                             null
@@ -1160,6 +1285,30 @@ class HomeFragment : Fragment() {
                             statusText.setText(
                                 R.string.status_connecting,
                             )
+                            context?.let {
+                                statusText.setTextColor(
+                                    ContextCompat.getColor(
+                                        it, R.color.ww_orange,
+                                    ),
+                                )
+                            }
+                        } else if (VpnState.state.value == ConnectionState.CONNECTED) {
+                            // Failover/reconnect ends with an
+                            // info update only (state stayed
+                            // CONNECTED): without this branch
+                            // «connecting» stayed on screen
+                            // over a live tunnel until a tab
+                            // switch.
+                            statusText.setText(
+                                R.string.status_connected,
+                            )
+                            context?.let {
+                                statusText.setTextColor(
+                                    ContextCompat.getColor(
+                                        it, R.color.ww_green,
+                                    ),
+                                )
+                            }
                         } else if (VpnState.state.value == ConnectionState.CONNECTING) {
                             val methodRes = info.attemptMethodRes
                             statusText.text = when {
@@ -1195,7 +1344,9 @@ class HomeFragment : Fragment() {
                         // re-tier so they cannot push the
                         // bottom cards off-screen.
                         applyHomeSize()
-                    }
+                }
+                launch {
+                    VpnState.info.collect { renderInfo() }
                 }
                 VpnState.state.collect { state ->
                     // Location hint carries the applies-next
@@ -1204,12 +1355,16 @@ class HomeFragment : Fragment() {
                     // the next info emission.
                     refreshLocationRow()
                     globe.exitCountry =
-                        if (state == ConnectionState.CONNECTED) {
+                        if (state == ConnectionState.CONNECTED &&
+                            !VpnState.info.value.reconnecting
+                        ) {
                             VpnState.info.value.exitCountry
                         } else {
                             null
                         }
-                    if (state != ConnectionState.CONNECTED) {
+                    if (state != ConnectionState.CONNECTED ||
+                        VpnState.info.value.reconnecting
+                    ) {
                         globe.contentDescription = null
                     }
                     when (state) {
@@ -1233,9 +1388,13 @@ class HomeFragment : Fragment() {
                             stopRing(ring)
                         }
                         ConnectionState.CONNECTING -> {
-                            VpnState.clearError()
-                            errorText.visibility = View.GONE
-                            diagButton.visibility = View.GONE
+                            // Error visibility is owned by
+                            // renderInfo (info.errorRes);
+                            // clearing here wiped errors set
+                            // during connecting (shutdown
+                            // recheck) and on rotation.
+                            // VpnState.set clears at the
+                            // attempt/success transition.
                             progress.visibility = View.VISIBLE
                             statusDot.background?.setTint(
                                 ContextCompat.getColor(requireContext(), R.color.ww_orange)
@@ -1259,9 +1418,13 @@ class HomeFragment : Fragment() {
                             startRing(ring)
                         }
                         ConnectionState.CONNECTED -> {
-                            VpnState.clearError()
-                            errorText.visibility = View.GONE
-                            diagButton.visibility = View.GONE
+                            // Error visibility is owned by
+                            // renderInfo (info.errorRes);
+                            // clearing here wiped errors set
+                            // during connecting (shutdown
+                            // recheck) and on rotation.
+                            // VpnState.set clears at the
+                            // attempt/success transition.
                             progress.visibility = View.INVISIBLE
                             statusDot.background?.setTint(
                                 ContextCompat.getColor(requireContext(), R.color.ww_green)
@@ -1281,6 +1444,11 @@ class HomeFragment : Fragment() {
                             stopRing(ring)
                         }
                     }
+                    // Info rows follow the new state even
+                    // when info itself did not change;
+                    // after the when() so the stage line
+                    // wins over the generic connecting text.
+                    renderInfo()
                     applyHomeSize()
                 }
             }
@@ -1309,6 +1477,8 @@ class HomeFragment : Fragment() {
         choiceSheetKey = null
         probeSheet?.dismiss()
         probeSheet = null
+        probeWinnerPing = null
+        probeWinnerPingLabel = null
         ringAnimator?.cancel()
         ringAnimator = null
         super.onDestroyView()

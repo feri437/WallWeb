@@ -130,10 +130,26 @@ object VpnState {
         java.util.concurrent.atomic.AtomicLong(0)
     val intentEpoch: Long get() = intentEpochCounter.get()
 
+    /** THE DNS-only-active definition: Settings button and
+     *  Protocols card must agree. CONNECTING is not active
+     *  yet (Protocols used to badge it On while Settings
+     *  still showed «connecting»). */
+    fun dnsOnlyActive(): Boolean = _info.value.dnsOnly &&
+        _state.value == ConnectionState.CONNECTED
+
+    // Serialized (service-lifecycle audit): a stop racing
+    // a late CONNECTED publish must not interleave the
+    // state/info halves of two transitions.
+    @Synchronized
     fun set(state: ConnectionState) {
+        val previous = _state.value
         intentEpochCounter.incrementAndGet()
-        _state.value = state
         if (state == ConnectionState.DISCONNECTED) {
+            // Clear BEFORE publishing the state: a state
+            // collector reading info in the same frame
+            // must never see the dead session's method/
+            // ping/bytes under DISCONNECTED. errorRes is
+            // preserved on purpose (one-shot failure).
             updateInfo { it.copy(
                 methodNameRes = null, ping = PingState(),
                 stage = ConnectStage.NONE, bytesUp = 0, bytesDown = 0,
@@ -146,6 +162,28 @@ object VpnState {
                 noticeRes = null, noticeArgRes = null, probeResults = emptyList(),
             ) }
         }
+        // Error ownership (inter-section sync audit): a
+        // fresh attempt (DISCONNECTED -> CONNECTING) and a
+        // landed session (-> CONNECTED) clear the previous
+        // error here, once, at the transition. Home used
+        // to clearError() on every CONNECTING/CONNECTED
+        // collect emission, which also wiped errors set
+        // DURING connecting (shutdown recheck sets
+        // CONNECTING + errorRes on purpose) and on every
+        // rotation/tab return. CONNECTED -> CONNECTING
+        // (reconnect) and CONNECTING -> CONNECTING
+        // (recheck) keep the error the service just set.
+        if ((state == ConnectionState.CONNECTING &&
+                previous == ConnectionState.DISCONNECTED) ||
+            (state == ConnectionState.CONNECTED &&
+                previous != ConnectionState.CONNECTED)
+        ) {
+            updateInfo {
+                if (it.errorRes == null) it
+                else it.copy(errorRes = null)
+            }
+        }
+        _state.value = state
     }
 
     fun setInfo(info: ConnectionInfo) {

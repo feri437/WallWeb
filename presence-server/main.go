@@ -10,8 +10,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 )
@@ -21,11 +23,15 @@ const maxEntries = 100000
 
 var idRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+type entry struct {
+	exp   time.Time
+	ipKey string
+}
+
 type store struct {
-	mu    sync.Mutex
-	seen  map[string]time.Time
-	byIP  map[string]int
-	ipExp map[string]time.Time
+	mu   sync.Mutex
+	seen map[string]entry
+	byIP map[string]int
 }
 
 // Per-IP cap: one source may hold at most this many live
@@ -33,24 +39,66 @@ type store struct {
 const maxPerIP = 20
 
 func (s *store) prune(now time.Time) {
-	for id, exp := range s.seen {
-		if now.After(exp) {
+	for id, e := range s.seen {
+		if now.After(e.exp) {
 			delete(s.seen, id)
-		}
-	}
-	for ip, exp := range s.ipExp {
-		if now.After(exp) {
-			delete(s.ipExp, ip)
-			delete(s.byIP, ip)
+			// The per-IP count tracks LIVE ids only:
+			// it used to reset on its own 90 s timer
+			// while heartbeats kept the ids alive, so
+			// one address could re-add 20 more ids
+			// every 90 s without any expiring.
+			if s.byIP[e.ipKey] <= 1 {
+				delete(s.byIP, e.ipKey)
+			} else {
+				s.byIP[e.ipKey]--
+			}
 		}
 	}
 }
 
+// clientIPKey hashes the real client address. The Go
+// server sits behind Caddy on loopback, so RemoteAddr is
+// 127.0.0.1:<ephemeral port> for everyone — hashing it
+// raw (port included) made every connection a distinct
+// "IP" and the per-IP cap never bound. With Caddy's
+// trusted_proxies set (see Caddyfile), X-Forwarded-For
+// ends with [..., client, ingress]: the second-to-last
+// entry is the client the ingress saw, immune to a
+// client-spoofed prefix. A single entry is the client
+// Caddy saw directly. XFF is trusted ONLY from a
+// loopback peer (our own Caddy); a direct peer's header
+// is ignored and its address (port stripped) is used.
+func clientIPKey(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := host
+	if peer := net.ParseIP(host); peer != nil &&
+		peer.IsLoopback() {
+		parts := strings.Split(
+			r.Header.Get("X-Forwarded-For"), ",")
+		var valid []string
+		for _, p := range parts {
+			p = strings.TrimSpace(p)
+			if net.ParseIP(p) != nil {
+				valid = append(valid, p)
+			}
+		}
+		if len(valid) >= 2 {
+			ip = valid[len(valid)-2]
+		} else if len(valid) == 1 {
+			ip = valid[0]
+		}
+	}
+	sum := sha256.Sum256([]byte(ip))
+	return hex.EncodeToString(sum[:8])
+}
+
 func main() {
 	s := &store{
-		seen:  map[string]time.Time{},
-		byIP:  map[string]int{},
-		ipExp: map[string]time.Time{},
+		seen: map[string]entry{},
+		byIP: map[string]int{},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/presence", func(w http.ResponseWriter, r *http.Request) {
@@ -82,16 +130,30 @@ func main() {
 		defer s.mu.Unlock()
 		s.prune(now)
 		if newID != "" {
-			ipHash := sha256.Sum256([]byte(r.RemoteAddr))
-			ipKey := hex.EncodeToString(ipHash[:8])
-			_, known := s.seen[newID]
-			if known {
-				s.seen[newID] = now.Add(ttl)
+			ipKey := clientIPKey(r)
+			if e, known := s.seen[newID]; known {
+				// Renewal; the same install may move
+				// networks (Wi-Fi -> mobile, VPN on/off).
+				// Move its slot so neither address keeps
+				// a phantom count. A move never inflates
+				// the total, so the cap does not block it.
+				if e.ipKey != ipKey {
+					if s.byIP[e.ipKey] <= 1 {
+						delete(s.byIP, e.ipKey)
+					} else {
+						s.byIP[e.ipKey]--
+					}
+					s.byIP[ipKey]++
+				}
+				s.seen[newID] = entry{
+					exp: now.Add(ttl), ipKey: ipKey,
+				}
 			} else if len(s.seen) < maxEntries &&
 				s.byIP[ipKey] < maxPerIP {
-				s.seen[newID] = now.Add(ttl)
+				s.seen[newID] = entry{
+					exp: now.Add(ttl), ipKey: ipKey,
+				}
 				s.byIP[ipKey]++
-				s.ipExp[ipKey] = now.Add(ttl)
 			}
 		}
 		json.NewEncoder(w).Encode(

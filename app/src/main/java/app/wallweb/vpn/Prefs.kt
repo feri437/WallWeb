@@ -61,7 +61,9 @@ object Prefs {
     fun presenceEnabled(): Boolean = try {
         prefs.getBoolean("presence_enabled", true)
     } catch (_: Throwable) {
-        true
+        // Fail closed: an unreadable opt-out must never
+        // read as consent to heartbeat.
+        false
     }
 
     fun setPresenceEnabled(enabled: Boolean) {
@@ -74,10 +76,21 @@ object Prefs {
     }
 
     fun presenceIdHash(): String {
-        var raw = prefs.getString("presence_install_id", null)
-        if (raw.isNullOrEmpty()) {
-            raw = java.util.UUID.randomUUID().toString()
-            prefs.edit().putString("presence_install_id", raw).apply()
+        // Serialized + committed: two racing first
+        // heartbeats used to mint two ids (double count
+        // for 90 s), and apply() could lose the id to a
+        // process kill, minting a fresh one next launch.
+        val raw = synchronized(memoryLock) {
+            prefs.getString("presence_install_id", null)
+                ?.takeIf { it.isNotEmpty() }
+                ?: java.util.UUID.randomUUID().toString()
+                    .also { minted ->
+                        prefs.edit()
+                            .putString(
+                                "presence_install_id", minted,
+                            )
+                            .commit()
+                    }
         }
         val digest = java.security.MessageDigest.getInstance("SHA-256")
             .digest(raw.toByteArray(Charsets.UTF_8))
@@ -168,7 +181,7 @@ object Prefs {
             val parts = raw.split("|")
             if (parts.size != 3) continue
             val atMs = parts[2].toLongOrNull() ?: continue
-            if (System.currentTimeMillis() - atMs > AutoBestPolicy.MEMORY_EXPIRY_MS) continue
+            if (System.currentTimeMillis() - atMs !in 0..AutoBestPolicy.MEMORY_EXPIRY_MS) continue
             // Legacy entry predates the real-delay metric:
             // its number is not comparable — unknown.
             return RememberedBest(parts[0], Long.MAX_VALUE, atMs)
@@ -201,7 +214,7 @@ object Prefs {
                 exitCountry?.uppercase()?.takeIf { it.length == 2 },
             )
             val all = (connectionHistory() + record)
-                .filter { now - it.atMs <= HISTORY_RETENTION_MS }
+                .filter { now - it.atMs in 0..HISTORY_RETENTION_MS }
                 .takeLast(MAX_HISTORY)
             saveHistory(all)
             if (pingMs in 1..600_000) {
@@ -220,7 +233,7 @@ object Prefs {
                 networkKey, candidateId, locationId, now,
                 NetworkIdentity.timeBucket(now),
                 exitCountry?.uppercase()?.takeIf { it.length == 2 },
-            )).filter { now - it.atMs <= HISTORY_RETENTION_MS }.takeLast(MAX_HISTORY)
+            )).filter { now - it.atMs in 0..HISTORY_RETENTION_MS }.takeLast(MAX_HISTORY)
             saveFailures(all)
         }
     }
@@ -250,7 +263,7 @@ object Prefs {
                 exitCountry?.uppercase()?.takeIf { it.length == 2 },
             )
             val all = (connectionHistory() + record)
-                .filter { now - it.atMs <= HISTORY_RETENTION_MS }
+                .filter { now - it.atMs in 0..HISTORY_RETENTION_MS }
                 .takeLast(MAX_HISTORY)
             saveHistory(all)
         }
@@ -1101,10 +1114,12 @@ object Prefs {
                         } else {
                             0L
                         }
-                    now - used < 3600_000 -> 300L
-                    now - used < 6L * 3600_000 -> 200L
-                    now - used < 24L * 3600_000 -> 120L
-                    now - used < 3L * 24 * 3600_000 -> 60L
+                    // Future "used" (clock moved back)
+                    // is not "just used" forever.
+                    now - used in 0..3600_000 -> 300L
+                    now - used in 0..6L * 3600_000 -> 200L
+                    now - used in 0..24L * 3600_000 -> 120L
+                    now - used in 0..3L * 24 * 3600_000 -> 60L
                     else -> 0L
                 }
                 penalty += minOf(e.optInt("uses"), 10) * 5L
@@ -1279,8 +1294,8 @@ object Prefs {
         val endpoint = raw.substringBefore('|')
         val atMs = raw.substringAfter('|', "")
             .toLongOrNull() ?: return null
-        if (System.currentTimeMillis() - atMs >
-            7L * 24 * 60 * 60 * 1000
+        if (System.currentTimeMillis() - atMs !in
+            0..7L * 24 * 60 * 60 * 1000
         ) {
             return null
         }
@@ -1544,8 +1559,31 @@ object Prefs {
                 val key = endpointKey
                 val e = obj.optJSONObject(key) ?: JSONObject()
                 val bucket = NetworkIdentity.timeBucket(now)
-                e.put("ok", e.optInt("ok") + if (success) 1 else 0)
-                e.put("bad", e.optInt("bad") + if (success) 0 else 1)
+                // Decay stored counts to now BEFORE
+                // incrementing: cumulative ok/bad with a
+                // refreshed "at" never aged — ten successes
+                // last month outweighed today's failures
+                // at full strength forever. Counts are
+                // doubles now; legacy ints read via
+                // optDouble and decay on first write.
+                val ageMs = now - e.optLong("at")
+                val decay = if (ageMs in
+                    0..30L * 24 * 3600 * 1000
+                ) {
+                    exp(-ageMs / 86_400_000.0 / 7.0)
+                } else {
+                    0.0
+                }
+                e.put(
+                    "ok",
+                    e.optDouble("ok", 0.0) * decay +
+                        if (success) 1.0 else 0.0,
+                )
+                e.put(
+                    "bad",
+                    e.optDouble("bad", 0.0) * decay +
+                        if (success) 0.0 else 1.0,
+                )
                 e.put("bucket", bucket)
                 e.put("country", country ?: "")
                 e.put("proto", protocol.lowercase())
@@ -1555,8 +1593,8 @@ object Prefs {
                 e.put("at", now)
                 obj.put(key, e)
                 val stale = obj.keys().asSequence().filter {
-                    now - (obj.optJSONObject(it)?.optLong("at") ?: 0) >
-                        30L * 24 * 3600 * 1000
+                    now - (obj.optJSONObject(it)?.optLong("at") ?: 0) !in
+                        0..30L * 24 * 3600 * 1000
                 }.toList()
                 stale.forEach { obj.remove(it) }
                 if (obj.length() > 800) {
@@ -1612,15 +1650,15 @@ object Prefs {
             val c = v.optString("country").lowercase()
             if (c.isNotEmpty()) {
                 countryOk[c] = (countryOk[c] ?: 0) +
-                    (v.optInt("ok") * decay).toInt()
+                    (v.optDouble("ok", 0.0) * decay).toInt()
                 countryBad[c] = (countryBad[c] ?: 0) +
-                    (v.optInt("bad") * decay).toInt()
+                    (v.optDouble("bad", 0.0) * decay).toInt()
             }
             val proto = v.optString("proto")
             if (proto.isNotEmpty()) {
                 protoBonus[proto] = (protoBonus[proto] ?: 0L) +
-                    (minOf(v.optInt("ok"), 5) * 4L * decay)
-                        .toLong()
+                    (minOf(v.optDouble("ok", 0.0), 5.0) *
+                        4.0 * decay).toLong()
             }
         }
         requests.map { (endpointKey, country, protocol) ->
@@ -1632,15 +1670,27 @@ object Prefs {
             ) {
                 val ageDays = (now - e.optLong("at")) / 86_400_000.0
                 val decay = exp(-ageDays / 7.0)
-                bonus -= (e.optInt("ok") * 120 * decay).toLong()
-                bonus += (e.optInt("bad") * 200 * decay).toLong()
+                // Effective counts capped: an endpoint
+                // with 50 lifetime successes must not
+                // outrank every fresh proof on history
+                // alone (the -600 clamp hid the scale).
+                bonus -= (minOf(e.optDouble("ok", 0.0), 5.0) *
+                    120 * decay).toLong()
+                bonus += (minOf(e.optDouble("bad", 0.0), 5.0) *
+                    200 * decay).toLong()
                 if (e.optInt("bucket", -1) == bucket &&
-                    e.optInt("ok") > 0
+                    e.optDouble("ok", 0.0) > 0.5
                 ) {
                     bonus -= 80
                 }
             }
-            bonus -= protoBonus[protocol.lowercase()] ?: 0L
+            // Protocol aggregate capped: summed over up
+            // to 800 endpoints it saturated the -600
+            // clamp for every config of a common
+            // protocol, drowning the endpoint signal.
+            bonus -= minOf(
+                protoBonus[protocol.lowercase()] ?: 0L, 60L,
+            )
             if (country != null) {
                 val c = country.lowercase()
                 bonus -= minOf(countryOk[c] ?: 0, 10) * 12L
@@ -1681,10 +1731,10 @@ object Prefs {
             }
             val decay = exp(-ageMs / 86_400_000.0 / 3.0)
             score[c] = (score[c] ?: 0.0) +
-                (v.optInt("ok") * 100.0 -
-                    v.optInt("bad") * 150.0) * decay
+                (v.optDouble("ok", 0.0) * 100.0 -
+                    v.optDouble("bad", 0.0) * 150.0) * decay
             okSum[c] = (okSum[c] ?: 0.0) +
-                v.optInt("ok") * decay
+                v.optDouble("ok", 0.0) * decay
             val ping = v.optLong("ping", 0)
             if (ping in 1..600_000) {
                 pingSum[c] = (pingSum[c] ?: 0L) + ping

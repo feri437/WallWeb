@@ -30,7 +30,9 @@ import androidx.core.view.AccessibilityDelegateCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.fragment.app.Fragment
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import app.wallweb.vpn.ConnectionState
@@ -384,7 +386,38 @@ class ConfigsFragment : Fragment() {
         paintToggleCell(
             view.findViewById(R.id.configs_chain_cell), chainBox.isChecked,
         )
+        // Re-sync from the single source while visible:
+        // selection can move under this tab (pending-
+        // config restore connects chain/config, failover
+        // records), and a toggle rendered once then
+        // disagreed with Home/Protocols. Guarded so the
+        // programmatic set does not re-fire the toast /
+        // selectLocation below.
+        var syncingChainToggle = false
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(
+                Lifecycle.State.STARTED,
+            ) {
+                VpnState.state.collect {
+                    val want = chainEnabled()
+                    if (chainBox.isChecked != want) {
+                        syncingChainToggle = true
+                        chainBox.isChecked = want
+                        syncingChainToggle = false
+                        paintToggleCell(
+                            view.findViewById(
+                                R.id.configs_chain_cell,
+                            ),
+                            want,
+                        )
+                    }
+                }
+            }
+        }
         chainBox.setOnCheckedChangeListener { _, isChecked ->
+            if (syncingChainToggle) {
+                return@setOnCheckedChangeListener
+            }
             paintToggleCell(
                 view.findViewById(R.id.configs_chain_cell), isChecked,
             )
@@ -959,32 +992,26 @@ class ConfigsFragment : Fragment() {
         // inside, countries by their best ranked config;
         // unknown country last.
         val grouped = visible.groupBy { it.groupCountryCode }
+        val rankCmp = ConfigCatalog.rankingComparator(visible)
         val rows = mutableListOf<ConfigRow>()
         val orderedCountries = grouped.keys.sortedWith(
             compareBy<String?> { if (it == null) 1 else 0 }
                 .thenBy(
                     Comparator { a: String?, b: String? ->
-                        val bestA = grouped[a]?.minWithOrNull(
-                            ConfigRanking.comparator(),
-                        )
-                        val bestB = grouped[b]?.minWithOrNull(
-                            ConfigRanking.comparator(),
-                        )
+                        val bestA = grouped[a]?.minWithOrNull(rankCmp)
+                        val bestB = grouped[b]?.minWithOrNull(rankCmp)
                         when {
                             bestA == null && bestB == null -> 0
                             bestA == null -> 1
                             bestB == null -> -1
-                            else -> ConfigRanking.comparator()
-                                .compare(bestA, bestB)
+                            else -> rankCmp.compare(bestA, bestB)
                         }
                     },
                 )
                 .thenBy { it ?: "ZZ" },
         )
         for (code in orderedCountries) {
-            val items = grouped[code].orEmpty().sortedWith(
-                ConfigRanking.comparator(),
-            )
+            val items = grouped[code].orEmpty().sortedWith(rankCmp)
             val flag = code?.let { VpnGateCountry.flagEmoji(it) } ?: "🌐"
             // Header name (v0.7.0): first non-null name in
             // the group (first row may carry only a code),
@@ -1633,6 +1660,25 @@ class ConfigsFragment : Fragment() {
             ).show()
             return
         }
+        // Sync the shared selection with what is about
+        // to connect (inter-section audit): tapping a
+        // config used to leave Home/Protocols showing
+        // the previous method (e.g. Auto) and the chain
+        // toggle pointing elsewhere, so the next one-tap
+        // Connect silently used a different method than
+        // the one just connected. Country follows the
+        // tapped config, like the Home suggestion apply.
+        Prefs.selectLocation(if (chain) "chain" else "config")
+        item.groupCountryCode
+            ?.uppercase()
+            ?.takeIf { it.length == 2 && it != "IR" }
+            ?.let { cc ->
+                if (chain) {
+                    Prefs.chainCountry = cc
+                } else {
+                    Prefs.configCountry = cc
+                }
+            }
         try {
             val intent = Intent(ctx, WallWebVpnService::class.java)
                 .setAction(WallWebVpnService.ACTION_START_CONFIG)

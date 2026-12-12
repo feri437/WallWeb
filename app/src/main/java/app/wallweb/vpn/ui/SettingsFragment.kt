@@ -15,6 +15,7 @@ import android.net.Uri
 import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.lifecycleScope
 import app.wallweb.vpn.CrashLog
+import app.wallweb.vpn.NetworkIdentity
 import app.wallweb.vpn.Prefs
 import app.wallweb.vpn.R
 import app.wallweb.vpn.ConnectionState
@@ -57,6 +58,10 @@ class SettingsFragment : Fragment() {
         // list keeps an old result honest. Main-thread only.
         private val dnsPingResults = mutableMapOf<String, Long?>()
         private var dnsPingAtMs: Long = 0
+        // Network the results were measured on: resolver
+        // timings from Wi-Fi must not read as current on
+        // mobile data (or the reverse).
+        private var dnsPingNetworkKey: String? = null
 
         // DNS ping outlives the view (rotation / tab
         // switch mid-ping used to cancel it and let a
@@ -623,6 +628,46 @@ class SettingsFragment : Fragment() {
             }
         }
         renderMemory()
+        // Live sync: a connect/failover completing while
+        // Settings is open (tile, notification, smart
+        // switch) records success/failure under this
+        // list; rendered once it stayed stale until a
+        // tab switch. Keyed so 1/s stats emissions do
+        // not re-render.
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(
+                Lifecycle.State.STARTED,
+            ) {
+                var lastKey: String? = null
+                launch {
+                    VpnState.state.collect {
+                        val info = VpnState.info.value
+                        val key = listOf(
+                            it.name,
+                            info.methodNameRes.toString(),
+                            info.connectedSinceMs.toString(),
+                            info.exitCountry.orEmpty(),
+                        ).joinToString("|")
+                        if (key != lastKey) {
+                            lastKey = key
+                            renderMemory()
+                        }
+                    }
+                }
+                VpnState.info.collect { info ->
+                    val key = listOf(
+                        VpnState.state.value.name,
+                        info.methodNameRes.toString(),
+                        info.connectedSinceMs.toString(),
+                        info.exitCountry.orEmpty(),
+                    ).joinToString("|")
+                    if (key != lastKey) {
+                        lastKey = key
+                        renderMemory()
+                    }
+                }
+            }
+        }
         clearMemoryButton.setOnClickListener {
             AlertDialog.Builder(requireContext())
                 .setTitle(R.string.settings_clear_memory)
@@ -656,6 +701,15 @@ class SettingsFragment : Fragment() {
             list.removeAllViews()
             // Auto row first, then each service: name • purpose • ping.
             val autoPicked = DnsServices.byId(Prefs.dnsAutoPickedId)
+            // Ping results only on the network they were
+            // measured on; elsewhere they are history
+            // with no honest label, so they hide. (The
+            // auto-pick name stays: it is the resolver
+            // actually in effect either way.)
+            val resultsCurrent = dnsPingNetworkKey != null &&
+                dnsPingNetworkKey == context?.let {
+                    NetworkIdentity.snapshot(it).key
+                }
             val rows = listOf<Pair<String, String>>(
                 DnsServices.AUTO_ID to if (autoPicked != null) {
                     // Name the measured pick: "Auto" alone
@@ -667,6 +721,7 @@ class SettingsFragment : Fragment() {
                 }
             ) + DnsServices.all.map { service ->
                 val ping = when {
+                    !resultsCurrent -> ""
                     dnsPingResults.containsKey(service.id) &&
                         dnsPingResults[service.id] == null ->
                         " • ✕"
@@ -775,6 +830,11 @@ class SettingsFragment : Fragment() {
             if (dnsPingRunning) return@setOnClickListener
             dnsPingRunning = true
             val appCtx = view.context.applicationContext
+            // Stamp the network at measurement start; a
+            // switch mid-ping makes the results history
+            // for the new network, not current timings.
+            val pingNetworkKey =
+                NetworkIdentity.snapshot(appCtx).key
             pingButton.isEnabled = false
             pingButton.setText(R.string.dns_pinging)
             dnsPingScope.launch {
@@ -813,6 +873,7 @@ class SettingsFragment : Fragment() {
                     scored.map { it.first to it.second },
                 )
                 dnsPingAtMs = System.currentTimeMillis()
+                dnsPingNetworkKey = pingNetworkKey
                 val previousPick = Prefs.dnsAutoPickedId
                 val newPick = scored.filter { it.second != null }
                     .filter { DnsServices.byId(it.first)?.iranOnly != true }
@@ -860,8 +921,7 @@ class SettingsFragment : Fragment() {
         }
 
         fun renderDnsOnlyButton() {
-            val active = VpnState.info.value.dnsOnly &&
-                VpnState.state.value == ConnectionState.CONNECTED
+            val active = VpnState.dnsOnlyActive()
             // Label + enabled state must match the tap:
             // a full tunnel used to show "Enable DNS only"
             // and answer with a disconnect-first toast.
@@ -891,8 +951,7 @@ class SettingsFragment : Fragment() {
         }
 
         dnsOnlyButton.setOnClickListener {
-            val active = VpnState.info.value.dnsOnly &&
-                VpnState.state.value == ConnectionState.CONNECTED
+            val active = VpnState.dnsOnlyActive()
             when {
                 active -> {
                     val intent = Intent(requireContext(), WallWebVpnService::class.java)

@@ -192,8 +192,13 @@ object ConfigSources {
     fun cacheAgeMs(context: Context): Long {
         val file = File(context.filesDir, CACHE_FILE)
         if (!file.exists()) return -1L
-        return (System.currentTimeMillis() - file.lastModified())
-            .coerceAtLeast(0)
+        val age = System.currentTimeMillis() -
+            file.lastModified()
+        // A future mtime (clock moved back) is not a
+        // fresh cache; report it ancient so the reuse
+        // window never pins it.
+        return if (age < -60_000) Long.MAX_VALUE
+        else age.coerceAtLeast(0)
     }
 
     fun cached(context: Context): FetchResult? {

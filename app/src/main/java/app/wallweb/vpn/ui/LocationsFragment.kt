@@ -35,8 +35,11 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -278,6 +281,71 @@ class LocationsFragment : Fragment() {
         setupTorExit(view, list)
         setupVpnBook(view, list)
         updateSections(view)
+        // Live sync (inter-section audit): this tab used
+        // to render once, so connect/disconnect/failover
+        // from the tile, notification or smart reconnect
+        // left the DNS card, method-status pills (ping +
+        // age + successes are recorded at connect) and
+        // hero stale until a tab switch. Rebind only
+        // when a displayed fact changes — stats emissions
+        // (1/s) must not churn the list. A network switch
+        // changes every status pill's network, so it is
+        // polled on the same 30 s cadence as Home.
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(
+                Lifecycle.State.STARTED,
+            ) {
+                var lastKey: String? = null
+                var lastNetworkKey: String? = null
+                fun syncKey(): String {
+                    val info = VpnState.info.value
+                    return listOf(
+                        VpnState.state.value.name,
+                        info.dnsOnly.toString(),
+                        info.reconnecting.toString(),
+                        info.methodNameRes.toString(),
+                        info.exitCountry.orEmpty(),
+                        Prefs.selectedLocationId,
+                        Prefs.byeDpiEnabled.toString(),
+                        Prefs.dnsServiceId,
+                        Prefs.chainCountry.orEmpty(),
+                        Prefs.configCountry.orEmpty(),
+                    ).joinToString("|")
+                }
+                launch {
+                    VpnState.info.collect {
+                        val key = syncKey()
+                        if (key != lastKey) {
+                            lastKey = key
+                            list.adapter?.notifyDataSetChanged()
+                            updateSections(view)
+                        }
+                    }
+                }
+                launch {
+                    VpnState.state.collect {
+                        val key = syncKey()
+                        if (key != lastKey) {
+                            lastKey = key
+                            list.adapter?.notifyDataSetChanged()
+                            updateSections(view)
+                        }
+                    }
+                }
+                while (true) {
+                    val networkKey = context?.let {
+                        NetworkIdentity.snapshot(it).key
+                    }
+                    if (lastNetworkKey != null &&
+                        networkKey != lastNetworkKey
+                    ) {
+                        list.adapter?.notifyDataSetChanged()
+                    }
+                    lastNetworkKey = networkKey
+                    delay(30_000)
+                }
+            }
+        }
         // Rotation restore: reopen the picker/dialog that was
         // showing, with its search query / import draft.
         if (savedInstanceState?.containsKey(KEY_PICKER_CHAIN) == true) {
@@ -1048,8 +1116,15 @@ class LocationsFragment : Fragment() {
                 rowViews[key] = rowView
                 rowsContainer.addView(rowView)
             }
+            // Smart country only when the picker can
+            // actually serve it: naming a country with
+            // no verified configs in the current catalog
+            // promised an exit the list does not contain.
             val smartCc = try {
                 app.wallweb.vpn.Prefs.smartCountrySuggestion()
+                    ?.takeIf { cc ->
+                        visibleGroups.any { it.code == cc }
+                    }
             } catch (_: Throwable) { null }
             val bestLabel = ctx.getString(
                 R.string.country_picker_best,
@@ -2326,9 +2401,7 @@ class LocationsFragment : Fragment() {
             // DNS-only actually running (enabled in
             // Settings) must read as on here too, like
             // ByeDPI: selected fill + bold + On badge.
-            val dnsActive = VpnState.info.value.dnsOnly &&
-                VpnState.state.value !=
-                ConnectionState.DISCONNECTED
+            val dnsActive = VpnState.dnsOnlyActive()
             holder.itemView.setBackgroundResource(
                 if (dnsActive) R.drawable.bg_card_selected
                 else R.drawable.bg_card_clickable

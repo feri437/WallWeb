@@ -72,82 +72,108 @@ object ShutdownDetector {
     )
 
     /**
-     * Probe all signals in parallel. Blocking — IO thread.
-     * Worst case ~4 s; every socket has its own deadline.
+     * Probe all signals in parallel under ONE shared
+     * deadline. Blocking — IO thread.
+     *
+     * Service-lifecycle audit: the old shape ran each
+     * signal as one sequential task (4 DNS queries, 3 TCP
+     * connects, domestic DNS+TCP per IP) and then got()
+     * each future with its own fresh 4.5 s — worst case
+     * ~18 s blocking the reconnect loop, and a timed-out
+     * domestic/DNS task fell back to domesticOk=false /
+     * dnsPublic=false, which MANUFACTURED a SHUTDOWN
+     * verdict from an incomplete probe. Now every
+     * sub-probe is its own future (wall ~3 s), and any
+     * signal that does not complete by the deadline
+     * makes the verdict NONE: an unfinished probe proves
+     * nothing, so auto-retry proceeds as before.
      */
     fun probe(): Pair<Verdict, Signals> {
-        val pool = Executors.newFixedThreadPool(4) { r ->
+        val pool = Executors.newFixedThreadPool(12) { r ->
             Thread(r, "wallweb-shutdown-probe").apply {
                 isDaemon = true
             }
         }
-        try {
-            val dnsFuture = pool.submit(Callable {
-                // (sinkhole seen, public answer seen)
-                var sinkhole = false
-                var public = false
-                for (name in FOREIGN_NAMES) {
-                    for (server in DNS_SERVERS) {
-                        val ips = plainDnsA(name, server, 1_200)
-                        if (ips.any { isSinkholeIp(it) }) {
-                            sinkhole = true
-                        }
-                        if (ips.any {
-                                app.wallweb.vpn.dns.ResolverRacer
-                                    .isPublicIpv4(it)
-                            }
-                        ) {
-                            public = true
-                        }
-                    }
-                }
-                sinkhole to public
-            })
-            val udpFuture = pool.submit(Callable {
-                // UDP dead = no QUIC Version Negotiation
-                // answer from either anchor (see quicUdpAlive).
-                !quicUdpAlive("1.1.1.1") &&
-                    !quicUdpAlive("8.8.8.8")
-            })
-            val tcpFuture = pool.submit(Callable {
-                FOREIGN_TCP.none { tcpAlive(it, 443, 1_800) }
-            })
-            val domesticFuture = pool.submit(Callable {
-                DOMESTIC_NAMES.any { name ->
-                    DNS_SERVERS.any { server ->
-                        plainDnsA(name, server, 1_200)
-                            .filter {
-                                app.wallweb.vpn.dns.ResolverRacer
-                                    .isPublicIpv4(it)
-                            }
-                            .any { tcpAlive(it, 443, 1_800) }
-                    }
-                }
-            })
-            fun <T> get(
-                f: java.util.concurrent.Future<T>,
-                fallback: T,
-            ): T = try {
-                f.get(4_500, TimeUnit.MILLISECONDS)
+        val deadlineMs = System.currentTimeMillis() + 4_500
+        var complete = true
+        fun <T> get(
+            f: java.util.concurrent.Future<T>,
+            fallback: T,
+        ): T {
+            val remaining = deadlineMs -
+                System.currentTimeMillis()
+            if (remaining <= 0) {
+                complete = false
+                return fallback
+            }
+            return try {
+                f.get(remaining, TimeUnit.MILLISECONDS)
             } catch (_: Throwable) {
+                complete = false
                 fallback
             }
-            val (sinkhole, public) =
-                get(dnsFuture, false to false)
+        }
+        try {
+            val isPublic = { ip: String ->
+                app.wallweb.vpn.dns.ResolverRacer
+                    .isPublicIpv4(ip)
+            }
+            // Wave 1: foreign DNS, QUIC UDP, foreign TCP,
+            // domestic DNS — all sub-probes in parallel.
+            val foreignDns = FOREIGN_NAMES.flatMap { name ->
+                DNS_SERVERS.map { server ->
+                    pool.submit(Callable {
+                        plainDnsA(name, server, 1_200)
+                    })
+                }
+            }
+            val udp = listOf("1.1.1.1", "8.8.8.8").map { ip ->
+                pool.submit(Callable { quicUdpAlive(ip) })
+            }
+            val tcp = FOREIGN_TCP.map { ip ->
+                pool.submit(Callable { tcpAlive(ip, 443, 1_800) })
+            }
+            val domesticDns = DOMESTIC_NAMES.flatMap { name ->
+                DNS_SERVERS.map { server ->
+                    pool.submit(Callable {
+                        plainDnsA(name, server, 1_200)
+                    })
+                }
+            }
+            val foreignIps = foreignDns.flatMap {
+                get(it, emptyList())
+            }
+            val sinkhole = foreignIps.any { isSinkholeIp(it) }
+            val public = foreignIps.any(isPublic)
+            val udpDead = udp.none { get(it, true) }
+            val foreignTcpDead = tcp.none { get(it, true) }
+            // Wave 2: domestic TCP to a bounded set of the
+            // resolved public IPs, in parallel.
+            val domesticIps = domesticDns
+                .flatMap { get(it, emptyList()) }
+                .filter(isPublic)
+                .distinct()
+                .take(4)
+            val domesticTcp = domesticIps.map { ip ->
+                pool.submit(Callable { tcpAlive(ip, 443, 1_800) })
+            }
+            val domesticOk = domesticTcp.any { get(it, false) }
             val signals = Signals(
                 sinkholeDns = sinkhole,
-                // A timed-out UDP probe proves nothing:
-                // fall back to "alive" so a slow probe can
-                // never manufacture a shutdown verdict.
-                udpDead = get(udpFuture, false),
-                foreignTcpDead = get(tcpFuture, false),
-                domesticOk = get(domesticFuture, false),
+                udpDead = udpDead,
+                foreignTcpDead = foreignTcpDead,
+                domesticOk = domesticOk,
                 dnsPublicAnswer = public,
             )
-            val verdict = classify(signals)
+            val verdict = if (complete) {
+                classify(signals)
+            } else {
+                Verdict.NONE
+            }
             DiagLog.log(
                 "shutdown probe",
-                "verdict=$verdict sinkhole=${signals.sinkholeDns} " +
+                "verdict=$verdict complete=$complete " +
+                    "sinkhole=${signals.sinkholeDns} " +
                     "udpDead=${signals.udpDead} " +
                     "foreignTcpDead=${signals.foreignTcpDead} " +
                     "domesticOk=${signals.domesticOk} " +

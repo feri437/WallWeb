@@ -634,7 +634,23 @@ object IpInfoLookup {
         return try {
             // Cached entries sanitized on read (v0.7.0):
             // no name-without-code leaves the cache.
-            sanitize(IpInfo.fromJson(JSONObject(file.readText())))
+            val info = sanitize(
+                IpInfo.fromJson(JSONObject(file.readText())),
+            )
+            // TTL runs from fetchedAt, not file mtime:
+            // merges rewrote the file with an old
+            // fetchedAt and refreshed the mtime, so a
+            // stale risk/country could renew itself for
+            // another 7 days on every merge.
+            val ageMs = System.currentTimeMillis() -
+                info.fetchedAtMs
+            if (info.fetchedAtMs <= 0 ||
+                ageMs !in -60_000..CACHE_TTL_MS
+            ) {
+                null
+            } else {
+                info
+            }
         } catch (_: Throwable) {
             null
         }
@@ -1154,10 +1170,18 @@ object IpInfoLookup {
     ): Map<String, IpInfo> {
         val now = System.currentTimeMillis()
         val targets = infos.filter { (_, info) ->
-            info == null || (info.riskScore < 0 &&
-                !(info.lookupAttempted &&
-                    now - info.fetchedAtMs in
-                    0..INCOMPLETE_REUSE_MS))
+            info == null ||
+                // Known risk expires too: a catalog
+                // restored from disk months later carried
+                // its cleanliness percent forever, since
+                // only unknown risk was ever refilled.
+                (info.riskScore >= 0 &&
+                    now - info.fetchedAtMs !in
+                    -60_000..CACHE_TTL_MS) ||
+                (info.riskScore < 0 &&
+                    !(info.lookupAttempted &&
+                        now - info.fetchedAtMs in
+                        0..INCOMPLETE_REUSE_MS))
         }.keys.toList()
         if (targets.isEmpty()) return emptyMap()
         val pool = java.util.concurrent.Executors
@@ -1248,8 +1272,12 @@ object IpInfoLookup {
                 )).copy(
                     org = org2,
                     riskScore = riskScore(
+                        // One proxy signal, counted once:
+                        // openProxy is a separate flag in
+                        // lookup(), here it was the same
+                        // boolean added twice (+35 and +10).
                         proxy = proxy, hosting = false,
-                        openProxy = proxy, org = org2,
+                        openProxy = false, org = org2,
                         residential = false,
                     ),
                     isProxy = proxy,
@@ -1274,8 +1302,18 @@ object IpInfoLookup {
         if (json == null || security == null) {
             // Honest unknown; remember the attempt so a
             // refresh within the hour does not refetch
-            // the same flag-less IP.
+            // the same flag-less IP. A stale known risk
+            // drops to unknown instead of having its
+            // age laundered by the attempt timestamp.
             val attempted = existing?.copy(
+                riskScore = if (existing.riskScore >= 0 &&
+                    System.currentTimeMillis() -
+                    existing.fetchedAtMs > CACHE_TTL_MS
+                ) {
+                    -1
+                } else {
+                    existing.riskScore
+                },
                 lookupAttempted = true,
                 fetchedAtMs = System.currentTimeMillis(),
             ) ?: return null

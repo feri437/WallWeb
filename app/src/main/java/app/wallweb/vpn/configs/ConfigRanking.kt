@@ -93,6 +93,15 @@ object ConfigRanking {
         nowMs: Long,
         verifiedSplit: Boolean = true,
     ): Int {
+        // A recorded failure newer than any throughput
+        // sample wins over both: restored rows can carry
+        // a stale delay + failed flag together, and the
+        // flag is the latest verdict.
+        if (item.realDelayFailed &&
+            item.realDelayAtMs >= item.throughputAtMs
+        ) {
+            return 5
+        }
         val throughput = item.freshThroughputKbps(nowMs)
         if (throughput != null) {
             return if (throughput >= USABLE_KBPS) 0 else 4
@@ -122,9 +131,14 @@ object ConfigRanking {
             val pingScore: Long,
             val rotation: Long,
         )
-        val cache = HashMap<String, Row>()
+        // Identity cache: two rows sharing a dedupeKey
+        // (same link, different resolved IP/country/
+        // measures) must not inherit the first row's
+        // rank fields.
+        val cache =
+            java.util.IdentityHashMap<CheckedConfig, Row>()
         fun row(item: CheckedConfig): Row =
-            cache.getOrPut(item.config.dedupeKey) {
+            cache.getOrPut(item) {
                 val sig = signals[item.config.dedupeKey]
                     ?: Signals()
                 val throughput =

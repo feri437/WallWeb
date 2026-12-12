@@ -384,7 +384,15 @@ object Diagnostics {
                             R.string.method_softether)
                     val socksUp = probeDirect ||
                         waitForSocks(probePort, 20_000) {
-                            alreadyConnected || aether.isRunning
+                            // A live connect starting
+                            // mid-diagnostics reaps this
+                            // throwaway core for the port;
+                            // stop waiting on it at once
+                            // instead of probing the
+                            // service's core as our own.
+                            alreadyConnected ||
+                                (aether.isRunning &&
+                                    !busyNow())
                         }
                     tunnelStep = if (!socksUp) {
                         DiagStep(
@@ -417,13 +425,30 @@ object Diagnostics {
                             if (argSets.size > 1) 2 else 4
                         while (!probe.success &&
                             tries < maxTries &&
-                            (alreadyConnected || aether.isRunning)
+                            (alreadyConnected ||
+                                (aether.isRunning &&
+                                    !busyNow()))
                         ) {
                             delay(2_000)
                             probe = probeTunnel()
                             tries++
                         }
-                        if (probe.success) {
+                        if (probe.success &&
+                            !alreadyConnected && busyNow()
+                        ) {
+                            // The answering core may be the
+                            // live session's, not the
+                            // throwaway: honest SKIP.
+                            DiagStep(
+                                R.string.diag_tunnel,
+                                DiagStep.Status.SKIP,
+                                detail = app.getString(
+                                    R.string.diag_skip_connected,
+                                ),
+                                techDetail = "connect started " +
+                                    "mid-diagnostics",
+                            )
+                        } else if (probe.success) {
                             DiagStep(
                                 R.string.diag_tunnel,
                                 DiagStep.Status.PASS,
@@ -474,7 +499,7 @@ object Diagnostics {
             throw e
         } catch (t: Throwable) {
             DiagLog.log("tunnel diagnostics failed", t.toString())
-            tunnelStep = if (!startedHere && busyNow()) {
+            tunnelStep = if (!alreadyConnected && busyNow()) {
                 // State changed under us; skipping is honest, a FAIL
                 // would blame the tunnel for our own restraint.
                 DiagStep(
@@ -539,17 +564,61 @@ object Diagnostics {
             val strategies = (
                 listOfNotNull(winner) + refreshed
                 ).distinct().take(8)
+            // A live connect starting mid-probe must stop
+            // the throwaway ByeDPI cores (same SOCKS port
+            // fight as Aether): watch state and flip the
+            // probe's own cancelled flag.
+            val byeCancelled =
+                java.util.concurrent.atomic.AtomicBoolean(false)
+            val byeWatcher = Thread({
+                while (!byeCancelled.get()) {
+                    if (busyNow()) {
+                        byeCancelled.set(true)
+                        break
+                    }
+                    try {
+                        Thread.sleep(500)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                }
+            }, "wallweb-diag-byedpi-watch").apply {
+                isDaemon = true
+                start()
+            }
             val outcome = try {
                 ByeDpiProcess.probeDetailed(
                     app, strategies, cachedWinner = winner,
                     budgetMs = 45_000,
+                    cancelled = byeCancelled,
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
                 DiagLog.log("ByeDPI probe failed", t.toString())
                 null
+            } finally {
+                byeWatcher.interrupt()
             }
+            if (byeCancelled.get() && busyNow()) {
+                // Stopped for the live session: SKIP, and
+                // never remember a winner probed against
+                // a half-started connect.
+                outcome?.process?.let {
+                    try { it.stop() } catch (_: Throwable) {}
+                }
+                onStep(
+                    DiagStep(
+                        R.string.diag_byedpi,
+                        DiagStep.Status.SKIP,
+                        detail = app.getString(
+                            R.string.diag_skip_connected,
+                        ),
+                        techDetail = "connect started " +
+                            "mid-diagnostics",
+                    )
+                )
+            } else {
             val probedProcess = outcome?.process
             val probedStrategy = outcome?.strategy
             if (probedProcess != null && probedStrategy != null) {
@@ -609,6 +678,7 @@ object Diagnostics {
                             "winner=$winner",
                     )
                 )
+            }
             }
         }
 
@@ -973,6 +1043,7 @@ object Diagnostics {
                 val methodAwg =
                     AmneziaWgProcess(app)
                 var line: String
+                var skippedMidMethod = false
                 try {
                     val started = if (args != null) {
                         methodAether.start(args)
@@ -988,6 +1059,15 @@ object Diagnostics {
                         val deadline = System.currentTimeMillis() + 45_000
                         var probe: app.wallweb.vpn.vpn.TunnelProbe? = null
                         while (true) {
+                            if (busyNow()) {
+                                // Live connect started:
+                                // this core is reaped for
+                                // the port; do not probe
+                                // the session's core as a
+                                // diagnostics result.
+                                skippedMidMethod = true
+                                break
+                            }
                             // Probe capped by what remains
                             // of the 45 s method budget
                             // (v0.7.6): a probe starting at
@@ -1018,7 +1098,15 @@ object Diagnostics {
                             if (delayMs <= 0) break
                             delay(delayMs)
                         }
-                        line = if (probe != null && probe.success) {
+                        line = if (skippedMidMethod ||
+                            (probe != null && probe.success &&
+                                busyNow())
+                        ) {
+                            skipCount++
+                            app.getString(
+                                R.string.diag_method_skip, label,
+                            )
+                        } else if (probe != null && probe.success) {
                             okCount++
                             if (probe.pingMeasured) {
                                 app.getString(
@@ -1104,29 +1192,38 @@ object Diagnostics {
         )
         onStep(DiagStep(R.string.diag_configs, DiagStep.Status.RUNNING))
         currentCoroutineContext().ensureActive()
-        val checkedLinks = try {
+        try {
             // Memory/disk only, short deadline
             // (v0.7.23): no refetch, no source-cache
             // recheck, never blocks diag past 30 s.
+            // The deadline is passed INTO loadBlocking:
+            // withTimeoutOrNull alone cannot cancel its
+            // blocking lock wait, which otherwise ran on
+            // for the default 240 s in a zombie thread
+            // and landed after diag had moved on.
             withTimeoutOrNull(30_000) {
                 ConfigCatalog.loadBlocking(
                     app, forceFetch = false,
+                    deadlineMs =
+                        System.currentTimeMillis() + 30_000,
                     clearCaches = false,
                     allowFetch = false,
                 )
-            } ?: emptyList()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
             DiagLog.log("diag config load failed", t.toString())
-            emptyList()
         }
         // Fresh atomic snapshot, read AFTER the load
-        // returns (v0.7.1): counters + loadComplete are
-        // one consistent trio under the catalog lock,
-        // never a torn pair from two publishes. Total/
-        // alive below come from the returned list itself.
+        // returns (v0.7.1): list + counters +
+        // loadComplete are one consistent publish under
+        // the catalog lock, never a torn pair from two
+        // publishes. The verdict reads the snapshot's
+        // list, not loadBlocking's return value, which
+        // a publish landing in between could differ from.
         val snapshot = ConfigCatalog.snapshot()
+        val checkedLinks = snapshot.checked
         val counters = snapshot.counters
         val returnedAlive = checkedLinks.count { it.alive }
         // Partial evidence (v0.7.1): a truncated fetch, a
@@ -1384,6 +1481,7 @@ object Diagnostics {
             val candidates = ConfigCatalog.candidatesFor(
                 country, snapshot.checked,
                 scope = if (chain) "chain" else "direct",
+                chainReserve = snapshot.chainReserve,
             )
             // Direct config connect reports method_xray
             // when started from the Configs tab and

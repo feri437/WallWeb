@@ -1,3 +1,14 @@
+{
+	servers {
+		# Trust the platform ingress (private range) so
+		# its X-Forwarded-For client entry survives to
+		# the presence counter; without this Caddy
+		# replaces XFF with the ingress address and the
+		# per-IP presence cap becomes a shared global cap.
+		trusted_proxies static private_ranges
+	}
+}
+
 :8080 {
 	handle /vless* {
 		reverse_proxy localhost:8081

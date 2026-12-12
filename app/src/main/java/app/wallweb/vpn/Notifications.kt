@@ -34,6 +34,7 @@ object Notifications {
         context: Context, kind: String, title: String, text: String,
         minIntervalMs: Long = 10 * 60_000L,
     ) {
+        var reservedAt = 0L
         try {
             val now = System.currentTimeMillis()
             val manager = context.getSystemService(
@@ -47,6 +48,7 @@ object Notifications {
             synchronized(lastAt) {
                 if (now - (lastAt[kind] ?: 0L) < minIntervalMs) return
                 lastAt[kind] = now
+                reservedAt = now
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val channel = NotificationChannel(
@@ -97,6 +99,20 @@ object Notifications {
                 .build()
             manager.notify(notifId(kind), notif)
         } catch (_: Throwable) {
+            // A failed post (permission revoked between
+            // the check and notify) must not keep the
+            // throttle stamp and suppress the next alert
+            // for the whole interval.
+            if (reservedAt != 0L) {
+                synchronized(lastAt) {
+                    // Only our own reservation: a newer
+                    // alert of this kind may have stamped
+                    // since.
+                    if (lastAt[kind] == reservedAt) {
+                        lastAt.remove(kind)
+                    }
+                }
+            }
         }
     }
 }
