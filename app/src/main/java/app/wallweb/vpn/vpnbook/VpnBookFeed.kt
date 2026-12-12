@@ -529,8 +529,16 @@ object VpnBookFeed {
             """ss://[^\s"'<>\\]+""",
         ).findAll(unescaped)) {
             val link = match.value.trimEnd('.', ',', ')', ']')
+            // Exact authority host (v0.7.35): substring
+            // in fragment/userinfo/attacker domain no
+            // longer qualifies as VPNBook.
+            val authority = link.substringAfter("ss://")
+                .substringBefore('/').substringBefore('?')
+                .substringBefore('#')
+                .substringAfterLast('@')
+                .substringBefore(':').lowercase()
             val server = OUTLINE_SERVERS.firstOrNull {
-                link.contains(it.hostName, ignoreCase = true)
+                authority == it.hostName
             } ?: continue
             if (server.hostName !in byHost) {
                 byHost[server.hostName] = OutlineKey(

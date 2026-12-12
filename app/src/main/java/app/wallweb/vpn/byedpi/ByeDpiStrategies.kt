@@ -99,9 +99,14 @@ object ByeDpiStrategies {
             // never start the cache TTL, so every connect
             // re-fetched. Non-200 = negative-cache 24 h.
             if (conn.responseCode != 200) {
-                cacheFile.writeText(
-                    cached(context).joinToString("\n"),
-                )
+                // Keep last-good JSON, only refresh TTL.
+                if (cacheFile.exists()) {
+                    cacheFile.setLastModified(
+                        System.currentTimeMillis(),
+                    )
+                } else {
+                    cacheFile.writeText("[]")
+                }
                 return cached(context)
             }
             // Watchdog at the 10 s deadline (v0.7.6)
@@ -121,9 +126,14 @@ object ByeDpiStrategies {
                 list
             } else {
                 // Negative cache: keep bundled, retry tomorrow.
-                cacheFile.writeText(
-                    cached(context).joinToString("\n"),
-                )
+                // Keep last-good JSON, only refresh TTL.
+                if (cacheFile.exists()) {
+                    cacheFile.setLastModified(
+                        System.currentTimeMillis(),
+                    )
+                } else {
+                    cacheFile.writeText("[]")
+                }
                 cached(context)
             }
         } catch (e: Exception) {

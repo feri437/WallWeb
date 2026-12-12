@@ -47,6 +47,11 @@ val CandidateKind.isAether: Boolean
 val CandidateKind.isSocksWarp: Boolean
     get() = isAether || isAmneziaCore
 
+/** Real WARP exit (warp=on proof applies). VPNBook WG
+ *  rides the Amnezia core but is NOT WARP (v0.7.35). */
+val CandidateKind.isWarpExit: Boolean
+    get() = isSocksWarp && this != CandidateKind.WG_VPNBOOK
+
 /**
  * Routes running in the AmneziaWG Go core on the shared
  * SOCKS port 1819 (2026-12-12 round 2): stealth WARP,
@@ -443,7 +448,7 @@ object Candidates {
                     openVpnGate, sstpGate, softEtherGate, tor,
                 )
                 WarpMode.MASQUE -> listOf(
-                    masqueH2, masqueH3, masqueForeign, warpScan,
+                    masqueH2, masqueH3, masqueForeign,
                     openVpnGate, sstpGate, softEtherGate, tor,
                 )
                 WarpMode.AUTO -> listOf(
@@ -486,7 +491,7 @@ object Candidates {
                     wireGuard, amneziaWg, warpScan,
                 )
                 WarpMode.MASQUE -> listOf(
-                    masqueH2, masqueH3, warpScan,
+                    masqueH2, masqueH3,
                 )
                 WarpMode.AUTO -> listOf(
                     masqueH2, wireGuard, amneziaWg, warpScan,

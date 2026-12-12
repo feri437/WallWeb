@@ -209,7 +209,22 @@ object ConfigCatalog {
     private fun updateChecked(
         items: List<CheckedConfig>,
         generation: Int,
-    ) = mutateChecked(generation) { items }
+    ) = mutateChecked(generation) { old ->
+        // Carry real ping across refresh (v0.7.35):
+        // pipeline rows start null and used to wipe it.
+        val known = old.associateBy { it.config.dedupeKey }
+        items.map { item ->
+            val prev = known[item.config.dedupeKey]
+            if (prev != null && item.realDelayMs == null &&
+                !item.realDelayFailed &&
+                prev.serverIp == item.serverIp
+            ) item.copy(
+                realDelayMs = prev.realDelayMs,
+                realDelayAtMs = prev.realDelayAtMs,
+                realDelayFailed = prev.realDelayFailed,
+            ) else item
+        }
+    }
 
     /**
      * Publish a transform of the CURRENT list under [lock]
@@ -349,8 +364,14 @@ object ConfigCatalog {
                         "chain|$key" in proofFailed
                 },
                 freshRealMs = freshReal,
+                // Untested UDP (hy2/KCP) has no TCP ping;
+                // 9999 ranked it out of the 20 forever.
+                // Median-ish score lets it enter and earn
+                // a real ping (v0.7.35).
                 score = (freshReal ?: item.freshTcpPingMs(nowMs)
-                    ?: 9_999L) + (bonuses.getOrNull(index) ?: 0L),
+                    ?: if (item.config.isUdpTransport) 600L
+                    else 9_999L) +
+                    (bonuses.getOrNull(index) ?: 0L),
             )
         }.sortedWith(
             compareBy<RankedRow> { if (it.proofFailed) 1 else 0 }
@@ -391,16 +412,24 @@ object ConfigCatalog {
         // UI, picker, connect pool and disk only ever see
         // the trimmed catalog.
         val items = trimToCap(rawItems)
+        val keptKeys = items.map {
+            it.config.dedupeKey
+        }.toSet()
         if (rawItems.size > items.size) {
-            val keptKeys = items.map {
-                it.config.dedupeKey
-            }.toSet()
             reserveItems = trimToCap(
                 rawItems, MAX_PER_COUNTRY * 2,
             ).filter { it.config.dedupeKey !in keptKeys }
+        } else {
+            // Capped/current-derived publish (real-ping,
+            // record*): never wipe reserves (v0.7.35).
+            reserveItems = reserveItems.filter {
+                it.config.dedupeKey !in keptKeys
+            }
         }
-        // Rebuild chain reserve from the raw publish.
+        // Rebuild chain reserve only from a full publish;
+        // capped publishes keep the existing pool.
         val chainPerCountry = mutableMapOf<String?, Int>()
+        if (rawItems.size > items.size) {
         chainReserveItems = rawItems.filter { item ->
             item.config.isUsable &&
                 item.unsupportedReason == null &&
@@ -414,6 +443,11 @@ object ConfigCatalog {
             if (n >= MAX_PER_COUNTRY) false
             else { chainPerCountry[c] = n + 1; true }
         }
+        } else {
+            chainReserveItems = chainReserveItems.filter {
+                it.config.dedupeKey !in keptKeys
+            }
+        }
         checked = items
         counters = counters.copy(
             total = items.size,
@@ -423,12 +457,12 @@ object ConfigCatalog {
             alive = items.count { it.alive },
             // Dead excludes deadline-unchecked and
             // unsupported: neither was proven dead.
-            dead = items.count {
+            dead = rawItems.count {
                 !it.alive && it.checked && it.config.isUsable
             },
-            unchecked = items.count { !it.checked },
-            unsupported = items.count { !it.config.isUsable },
-            deadReasons = items.filter {
+            unchecked = rawItems.count { !it.checked },
+            unsupported = rawItems.count { !it.config.isUsable },
+            deadReasons = rawItems.filter {
                 !it.alive && it.checked && it.config.isUsable
             }.groupingBy { it.deadReason }.eachCount(),
         )

@@ -39,6 +39,7 @@ import app.wallweb.vpn.engine.Candidates
 import app.wallweb.vpn.engine.isAether
 import app.wallweb.vpn.engine.isAmneziaCore
 import app.wallweb.vpn.engine.isSocksWarp
+import app.wallweb.vpn.engine.isWarpExit
 import app.wallweb.vpn.engine.isVpnBook
 import app.wallweb.vpn.amneziawg.AmneziaWgProcess
 import app.wallweb.vpn.engine.isOpenVpn
@@ -4018,7 +4019,7 @@ class WallWebVpnService : VpnService() {
                             CandidateKind.SOFTETHER_VPNGATE &&
                             softEtherRoute.server?.countryShort != "IR"))
                 // WARP monitor must keep warp=on (v0.7.32).
-                val warpLost = activeCandidate?.kind?.isSocksWarp == true &&
+                val warpLost = activeCandidate?.kind?.isWarpExit == true &&
                     probe.success && !probe.warpOn && !probeSkipped
                 // Pinned-country drift (v0.6.5): a chain/config
                 // session pinned to a country whose exit moved
@@ -4591,7 +4592,10 @@ class WallWebVpnService : VpnService() {
                     }
                     break
                 }
-                if (active != null && !active.kind.isSocksWarp) {
+                if (active != null &&
+                    (!active.kind.isSocksWarp ||
+                        active.kind ==
+                        CandidateKind.WG_VPNBOOK)) {
                     // OpenVPN/Tor own/rebuild their TUN: full reconnect
                     // through the ladder (failing method demoted first).
                     // Explicit Tor/VPN Gate reconnects the same route

@@ -407,7 +407,9 @@ object MoatFetcher {
         }
         if (settings.length() == 0) {
             val errors = root.optJSONArray("errors")
-            return if (allowDirect &&
+            // Empty settings never implies direct Tor is
+            // safe here (v0.7.35): refetch/fail instead.
+            return if (false && allowDirect &&
                 (errors == null || errors.length() == 0)
             ) {
                 listOf(BridgeOption(BridgeOption.DIRECT, emptyList(), "direct"))

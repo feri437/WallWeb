@@ -627,10 +627,17 @@ object TunnelProber {
      * attempt. Null on failure. Blocking — IO.
      */
     fun timedTraceMs(port: Int, timeoutMs: Int = 8_000): Long? {
-        val deadlineMs = System.currentTimeMillis() + timeoutMs
-        for (endpoint in TRACE_ENDPOINTS.take(2)) {
+        val started = System.currentTimeMillis()
+        val deadlineMs = started + timeoutMs
+        for ((index, endpoint) in
+            TRACE_ENDPOINTS.take(2).withIndex()) {
+            // Fair split (v0.7.35): filtered endpoint 1
+            // must not eat the whole sample cap.
+            val attemptDeadline = minOf(
+                deadlineMs, started + timeoutMs * (index + 1) / 2,
+            )
             val hit = traceAttempt(
-                endpoint, socksProxy(port), deadlineMs,
+                endpoint, socksProxy(port), attemptDeadline,
             )
             if (hit != null) return hit.first
         }
@@ -639,12 +646,25 @@ object TunnelProber {
 
     /** Single timed HTTPS trace direct (through the TUN). */
     fun timedTraceDirectMs(timeoutMs: Int = 8_000): Long? {
-        val deadlineMs = System.currentTimeMillis() + timeoutMs
-        for (endpoint in TRACE_ENDPOINTS.take(2)) {
-            val hit = traceAttempt(endpoint, null, deadlineMs)
+        val started = System.currentTimeMillis()
+        val deadlineMs = started + timeoutMs
+        for ((index, endpoint) in
+            TRACE_ENDPOINTS.take(2).withIndex()) {
+            val attemptDeadline = minOf(
+                deadlineMs, started + timeoutMs * (index + 1) / 2,
+            )
+            val hit = traceAttempt(endpoint, null, attemptDeadline)
             if (hit != null) return hit.first
         }
         return null
+    }
+
+    /** Real exit country only: XX/T1/ZZ/EU/A1/A2 are
+     *  placeholders, never foreign-exit proof (v0.7.35). */
+    fun validExitCountry(loc: String?): Boolean {
+        val c = loc?.trim()?.uppercase() ?: return false
+        return c.matches(Regex("[A-Z]{2}")) &&
+            c !in setOf("XX", "T1", "ZZ", "EU", "A1", "A2")
     }
 
     /**
@@ -669,7 +689,7 @@ object TunnelProber {
         val fields = parseTrace(body)
         // Strict proof (v0.7.32): a captive/intercepting
         // 200 without loc+ip is not egress proof.
-        if (fields["loc"].isNullOrBlank() ||
+        if (!validExitCountry(fields["loc"]) ||
             fields["ip"].isNullOrBlank()
         ) return TunnelProbe(success = false)
         val delay = if (fastAccept) {
@@ -721,7 +741,7 @@ object TunnelProber {
             val hit = traceAttempt(endpoint, null, attemptDeadline)
                 ?: continue
             val parsed = parseTrace(hit.second)
-            if (!parsed["loc"].isNullOrBlank() &&
+            if (validExitCountry(parsed["loc"]) &&
                 !parsed["ip"].isNullOrBlank()
             ) {
                 fields = parsed

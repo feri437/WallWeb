@@ -727,13 +727,16 @@ object VpnGateFeed {
                 continue
             }
             val remotes = profile.lineSequence()
-                .map { it.trim() }
-                .filter { it.startsWith("remote ") }
+                .map { it.trim().removePrefix("--") }
+                .filter {
+                    it.startsWith("remote ") ||
+                        it.startsWith("remote\t")
+                }
                 .mapNotNull {
                     it.split(Regex("\\s+")).getOrNull(1)
                 }
                 .toList()
-            if (remotes.isEmpty() || remotes.none {
+            if (remotes.size != 1 || remotes.none {
                     it == parts[1].trim() ||
                         it.equals(parts[0].trim(), true)
                 }
