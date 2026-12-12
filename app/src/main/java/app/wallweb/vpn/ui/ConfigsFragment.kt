@@ -1049,7 +1049,7 @@ class ConfigsFragment : Fragment() {
                         ),
                     )
                 }
-                item.config.network == "kcp" && item.pingable -> {
+                item.config.isUdpTransport && item.pingable -> {
                     pingView.text =
                         ctx.getString(R.string.config_udp_real_ping)
                     pingView.setTextColor(

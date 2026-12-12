@@ -637,10 +637,10 @@ check("6 unescape loop in source", "while (true)" in _parser63
 check("7 alpn h3 filter", 'network == "xhttp"' in _builder63
       and 'equals("h3", ignoreCase = true)' in _builder63)
 
-# 8 KCP pingable, no TCP ping
+# 8 UDP transports (kcp, hysteria2) pingable, no TCP ping
 check("8 kcp pingable + skip tcp ping",
       "val pingable" in _checker63
-      and 'config.network == "kcp"' in _checker63
+      and "config.isUdpTransport" in _checker63
       and "realDelayFailed" in _checker63)
 
 # 9 OpenVPN latch/classic/CBC
@@ -4889,6 +4889,236 @@ check("714 country retry two rounds",
       "listOf(15_000L, 60_000L)" in _r714(_B714+"configs/ConfigCatalog.kt"))
 check("714 aether expected exit not error",
       "exited unexpectedly" in _r714(_B714+"vpn/AetherProcess.kt"))
+
+
+# --- Hysteria2 in config section (parser/builder mirror + wiring).
+# Shapes load-tested against host Xray v26.11.9 (bundled core,
+# run -test): basic, obfs salamander, alpn h3/mixed, pinSHA256
+# hex+colons, vcn, IPv6, percent-encoded/colon auth, port
+# hopping (range+list, salamander+udphop), chain dialerProxy,
+# batch-mixed; allowInsecure load-FAILS (removed in v26) so
+# insecure without a pin must be unsupported, never emitted.
+import json as _json_hy2, re as _re_hy2, urllib.parse as _up_hy2
+def _hy2_valid_hopping(spec):
+    e=[x.strip() for x in spec.split(",")]
+    if not e or len(e)>16: return False
+    for x in e:
+        b=x.split("-")
+        if len(b)==1:
+            if not b[0].isdigit() or not 1<=int(b[0])<=65535: return False
+        elif len(b)==2:
+            if not(b[0].isdigit() and b[1].isdigit()
+                   and 1<=int(b[0])<=int(b[1])<=65535): return False
+        else: return False
+    return True
+def _hy2_first_port(spec):
+    m=_re_hy2.match(r"\s*(\d+)",spec)
+    return int(m.group(1)) if m and 1<=int(m.group(1))<=65535 else None
+def _hy2_parse(link):
+    rest=link.split("://",1)[1]
+    frag=rest.split("#",1)[1] if "#" in rest else None
+    rest=rest.split("#",1)[0]
+    query=rest.split("?",1)[1] if "?" in rest else ""
+    authority=rest.split("?",1)[0].split("/")[0]
+    userinfo,hostport=(authority.rsplit("@",1) if "@" in authority
+                       else (None,authority))
+    if not hostport: return None
+    portspec=None
+    if hostport.startswith("["):
+        close=hostport.find("]")
+        if close<=1: return None
+        host=hostport[1:close]; r=hostport[close+1:]
+        if r.startswith(":"): portspec=r[1:]
+        elif r: return None
+    elif ":" in hostport and hostport.rindex(":")>0:
+        host,portspec=hostport.rsplit(":",1)
+    else: host=hostport
+    server=_up_hy2.unquote(host).strip()
+    if not server: return None
+    q={}
+    for pair in query.split("&"):
+        if "=" in pair:
+            k,v=pair.split("=",1); q[_up_hy2.unquote(k).lower()]=_up_hy2.unquote(v)
+    hint=""; port=443; hopping=""
+    hp=q.get("mport") or q.get("ports") or q.get("port-hopping") or ""
+    if portspec:
+        if portspec.isdigit(): port=int(portspec)
+        else:
+            hopping=portspec; port=_hy2_first_port(portspec) or 443
+            if not _hy2_valid_hopping(portspec):
+                hint="hysteria2 port spec malformed"
+    if hp:
+        if not hopping:
+            hopping=hp
+            if not portspec: port=_hy2_first_port(hp) or port
+        elif hopping!=hp and not hint:
+            hint="hysteria2 conflicting port hopping"
+    obfs=(q.get("obfs") or "").strip().lower()
+    obfspw=q.get("obfs-password") or q.get("obfs_password") or ""
+    fm=q.get("fm") or ""
+    if fm:
+        try:
+            fj=_json_hy2.loads(fm)
+            if any(k!="udp" for k in fj) and not hint:
+                hint="hysteria2 finalmask unsupported"
+            udp=fj.get("udp")
+            if not isinstance(udp,list):
+                if not hint: hint="hysteria2 finalmask unsupported"
+            else:
+                for mask in udp:
+                    typ=(mask.get("type") or "").lower()
+                    st=mask.get("settings") or {}
+                    if typ=="salamander":
+                        obfs=obfs or "salamander"
+                        obfspw=obfspw or st.get("password","")
+                    elif typ=="udphop":
+                        rp=st.get("remotePorts","")
+                        if not hopping and rp: hopping=rp
+                        elif rp and rp!=hopping and not hint:
+                            hint="hysteria2 conflicting port hopping"
+                    elif not hint:
+                        hint="hysteria2 finalmask unsupported: "+typ
+        except Exception:
+            if not hint: hint="hysteria2 finalmask malformed"
+    sec=(q.get("security") or "").strip().lower()
+    sec="tls" if sec in ("","xtls") else sec
+    sni=(q.get("sni") or q.get("peer") or "").strip()
+    if ":" in sni and sni.rsplit(":",1)[1].isdigit():
+        sni=sni.rsplit(":",1)[0]
+    truthy=lambda v: v=="1" or (v or "").lower()=="true"
+    return dict(protocol="hysteria2",server=server,port=port,
+        password=_up_hy2.unquote(userinfo) if userinfo else "",
+        network="hysteria",security=sec,sni=sni,alpn=q.get("alpn",""),
+        allowInsecure=any(truthy(q.get(k)) for k in
+            ("insecure","allowinsecure","allow_insecure",
+             "skip-cert-verify","skip_cert_verify","skipcertverify")),
+        pin=q.get("pinsha256") or q.get("pcs") or "",
+        vcn=q.get("vcn",""),obfsType=obfs,obfsPassword=obfspw,
+        portHopping=hopping,hint=hint)
+def _hy2_unsupported(c):
+    if not 1<=c["port"]<=65535: return "port out of range"
+    if c["hint"]: return c["hint"]
+    if c["security"]=="tls" and c["allowInsecure"] and not c["pin"]:
+        return "allowInsecure without pcs pin"
+    if c["pin"]:
+        h=c["pin"].replace(":","")
+        if len(h)!=64 or not all(ch in "0123456789abcdefABCDEF" for ch in h):
+            return "pcs pin malformed"
+    if not c["password"]: return "hysteria2 without auth"
+    if c["security"]!="tls": return "hysteria2 security: "+c["security"]
+    if c["obfsType"] and c["obfsType"]!="salamander":
+        return "hysteria2 obfs unsupported: "+c["obfsType"]
+    if c["obfsType"]=="salamander" and not c["obfsPassword"]:
+        return "hysteria2 salamander without password"
+    if c["portHopping"] and not _hy2_valid_hopping(c["portHopping"]):
+        return "hysteria2 port hopping malformed"
+    toks=[t.strip().lstrip("+") for t in c["alpn"].split(",") if t.strip()]
+    if toks and not any(t.lower()=="h3" for t in toks):
+        return "hysteria2 alpn without h3"
+    return None
+def _hy2_outbound(c,chain=False):
+    toks=[t.strip().lstrip("+") for t in c["alpn"].split(",")]
+    toks=[t for t in toks if _re_hy2.fullmatch(r"[A-Za-z0-9][A-Za-z0-9./_-]{0,31}",t)]
+    alpn=toks if any(t.lower()=="h3" for t in toks) else ["h3"]
+    tls={"serverName":c["sni"] or c["server"],"alpn":alpn}
+    if c["pin"]: tls["pinnedPeerCertSha256"]=c["pin"]
+    if c["vcn"]: tls["verifyPeerCertByName"]=c["vcn"]
+    stream={"network":"hysteria","security":"tls","tlsSettings":tls,
+            "hysteriaSettings":{"version":2,"auth":c["password"]}}
+    masks=[]
+    if c["obfsType"]=="salamander" and c["obfsPassword"]:
+        masks.append({"type":"salamander",
+                      "settings":{"password":c["obfsPassword"]}})
+    if c["portHopping"] and _hy2_valid_hopping(c["portHopping"]):
+        masks.append({"type":"udphop","settings":
+                      {"mode":"intervalRemote",
+                       "remotePorts":c["portHopping"]}})
+    if masks: stream["finalmask"]={"udp":masks}
+    if chain: stream["sockopt"]={"dialerProxy":"chain"}
+    return {"tag":"proxy","protocol":"hysteria",
+            "settings":{"version":2,"address":c["server"],
+                        "port":c["port"]},
+            "streamSettings":stream}
+_hy2_cases=[
+ ("hysteria2://pw@hy.example.com:443?sni=cdn.example.com#DE",None),
+ ("hy2://pw@hy.example.com?sni=cdn.example.com",None),  # default 443
+ ("hysteria2://user%3Ap%40ss@hy.example.com:8443?sni=a.com",None),
+ ("hysteria2://pw@[2001:4860:4860::8888]:443?sni=a.com",None),
+ ("hysteria2://pw@hy.example.com:443?obfs=salamander&obfs-password=op&sni=a.com",None),
+ ("hysteria2://pw@hy.example.com:443?insecure=1&sni=a.com",
+  "allowInsecure without pcs pin"),
+ ("hysteria2://pw@hy.example.com:443?insecure=1&pinSHA256="+"a"*64+"&sni=a.com",None),
+ ("hysteria2://pw@hy.example.com:443?insecure=1&pinSHA256=zz&sni=a.com",
+  "pcs pin malformed"),
+ ("hysteria2://pw@hy.example.com:443?alpn=h2,http/1.1&sni=a.com",
+  "hysteria2 alpn without h3"),
+ ("hysteria2://pw@hy.example.com:443?alpn=h2,h3&sni=a.com",None),
+ ("hysteria2://pw@hy.example.com:20000-30000?sni=a.com",None),
+ ("hysteria2://pw@hy.example.com:443,8443?sni=a.com",None),
+ ("hysteria2://pw@hy.example.com?mport=20000-30000&sni=a.com",None),
+ ("hysteria2://pw@hy.example.com:443?mport=99999&sni=a.com",
+  "hysteria2 port hopping malformed"),
+ ("hysteria2://@hy.example.com:443?sni=a.com","hysteria2 without auth"),
+ ("hysteria2://pw@hy.example.com:443?obfs=gecko&obfs-password=x&sni=a.com",
+  "hysteria2 obfs unsupported: gecko"),
+ ("hysteria2://pw@hy.example.com:443?obfs=salamander&sni=a.com",
+  "hysteria2 salamander without password"),
+ ("hysteria2://pw@hy.example.com:443?security=none&sni=a.com",
+  "hysteria2 security: none"),
+]
+for _link,_want in _hy2_cases:
+    _c=_hy2_parse(_link)
+    check("hy2 parse "+_link[:52],
+          _c is not None and _hy2_unsupported(_c)==_want,
+          str(_c and _hy2_unsupported(_c)))
+_c=_hy2_parse("hy2://pw@hy.example.com?sni=a.com")
+check("hy2 default port 443", _c["port"]==443)
+_c=_hy2_parse("hysteria2://user%3Ap%40ss@hy.example.com:8443?sni=a.com")
+check("hy2 percent auth decoded once", _c["password"]=="user:p@ss")
+_c=_hy2_parse("hysteria2://pw@hy.example.com:20000-30000?sni=a.com")
+check("hy2 hopping authority port",
+      _c["port"]==20000 and _c["portHopping"]=="20000-30000")
+_fm=_up_hy2.quote(_json_hy2.dumps(
+    {"udp":[{"type":"salamander","settings":{"password":"fmpw"}}]}))
+_c=_hy2_parse("hysteria2://pw@hy.example.com:443?fm="+_fm+"&sni=a.com")
+check("hy2 fm salamander extracted",
+      _hy2_unsupported(_c) is None and _c["obfsPassword"]=="fmpw")
+_fm_bad=_up_hy2.quote(_json_hy2.dumps(
+    {"udp":[{"type":"noise","settings":{}}]}))
+_c=_hy2_parse("hysteria2://pw@hy.example.com:443?fm="+_fm_bad+"&sni=a.com")
+check("hy2 fm unknown mask unsupported",
+      _hy2_unsupported(_c)=="hysteria2 finalmask unsupported: noise")
+_o=_hy2_outbound(_hy2_parse(
+    "hysteria2://pw@hy.example.com:20000-30000"
+    "?obfs=salamander&obfs-password=op&sni=a.com"),chain=True)
+check("hy2 outbound shape obfs+udphop+chain",
+      _o["protocol"]=="hysteria"
+      and _o["settings"]=={"version":2,"address":"hy.example.com",
+                           "port":20000}
+      and _o["streamSettings"]["network"]=="hysteria"
+      and _o["streamSettings"]["hysteriaSettings"]
+          =={"version":2,"auth":"pw"}
+      and _o["streamSettings"]["tlsSettings"]["alpn"]==["h3"]
+      and [m["type"] for m in
+           _o["streamSettings"]["finalmask"]["udp"]]
+          ==["salamander","udphop"]
+      and _o["streamSettings"]["sockopt"]=={"dialerProxy":"chain"}
+      and "allowInsecure" not in _json_hy2.dumps(_o))
+_parser_hy2=_read("app/src/main/java/app/wallweb/vpn/configs/V2RayConfig.kt")
+_builder_hy2=_read("app/src/main/java/app/wallweb/vpn/configs/XrayConfigBuilder.kt")
+_checker_hy2=_read("app/src/main/java/app/wallweb/vpn/configs/ConfigChecker.kt")
+check("hy2 wiring parser+builder+checker",
+      "(vless|vmess|trojan|ss|hysteria2|hy2)" in _parser_hy2
+      and "parseHysteria2" in _parser_hy2
+      and '"hysteria2" -> "hysteria"' in _builder_hy2
+      and "hysteriaSettings" in _builder_hy2
+      and '"finalmask"' in _builder_hy2
+      and '"salamander"' in _builder_hy2
+      and '"udphop"' in _builder_hy2
+      and 'put("allowInsecure"' not in _builder_hy2
+      and "isUdpTransport" in _parser_hy2
+      and 'network == "kcp"' not in _checker_hy2
+      and _checker_hy2.count("isUdpTransport")>=4)
 
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

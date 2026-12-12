@@ -30,7 +30,7 @@ internal fun JSONArray.optStringOrEmpty(index: Int): String =
  */
 data class V2RayConfig(
     val link: String,
-    val protocol: String, // vless | vmess | trojan | ss
+    val protocol: String, // vless | vmess | trojan | ss | hysteria2
     val name: String,
     val server: String,
     val port: Int,
@@ -41,7 +41,7 @@ data class V2RayConfig(
     val password: String = "",
     val method: String = "", // ss cipher / vmess security
     val alterId: Int = 0,
-    val network: String = "tcp", // tcp|ws|grpc|httpupgrade|xhttp|kcp (+removed quic/http/h2)
+    val network: String = "tcp", // tcp|ws|grpc|httpupgrade|xhttp|kcp|hysteria (+removed quic/http/h2)
     val security: String = "none", // none|tls|reality (xtls normalized to tls)
     val sni: String = "",
     val host: String = "",
@@ -71,7 +71,30 @@ data class V2RayConfig(
     val plugin: String = "",
     /** kcp seed=. */
     val seed: String = "",
+    /** hysteria2 obfs= type ("" = none, "salamander" supported). */
+    val obfsType: String = "",
+    /** hysteria2 obfs-password= (or fm= salamander password). */
+    val obfsPassword: String = "",
+    /**
+     * hysteria2 port-hopping spec (mport=/ports= or a hopping
+     * authority port): comma list of ports/ranges, e.g.
+     * "20000-30000" or "443,8443"; "" = single [port].
+     */
+    val portHopping: String = "",
+    /**
+     * Parser-recorded unsupported shape (unknown fm= mask,
+     * malformed port spec…) that has no dedicated field;
+     * surfaced verbatim by [unsupportedReason].
+     */
+    val unsupportedHint: String = "",
 ) {
+    /**
+     * UDP transport (kcp, hysteria2/QUIC): a TCP connect ping
+     * says nothing about reachability, so the checker skips
+     * it and the real-delay probe decides alive/dead.
+     */
+    val isUdpTransport: Boolean
+        get() = network == "kcp" || protocol == "hysteria2"
     /**
      * Dedupe key: every outbound-affecting field, so two links that
      * would build different Xray outbounds never collapse into one.
@@ -84,7 +107,8 @@ data class V2RayConfig(
             shortId, spiderX, headerType, plugin, alpn, encryption,
             pinnedPeerCertSha256, verifyPeerCertByName, xhttpMode,
             grpcAuthority, grpcMultiMode.toString(), packetEncoding,
-            seed, allowInsecure.toString(),
+            seed, allowInsecure.toString(), obfsType, obfsPassword,
+            portHopping, unsupportedHint,
         ).joinToString("\u001F")
 
     val isIpServer: Boolean
@@ -116,10 +140,11 @@ data class V2RayConfig(
                 // behind it. Legit public hosts/IPs pass.
                 return "non-public server host"
             }
+            if (unsupportedHint.isNotEmpty()) return unsupportedHint
             when (network) {
                 "quic", "http", "h2" -> return "removed transport: $network"
                 "tcp", "raw", "ws", "websocket", "grpc", "httpupgrade",
-                "xhttp", "splithttp", "kcp" -> Unit
+                "xhttp", "splithttp", "kcp", "hysteria" -> Unit
                 else -> return "unknown transport: $network"
             }
             when (security) {
@@ -228,6 +253,49 @@ data class V2RayConfig(
                         }
                     }
                     if (password.isEmpty()) return "ss without password"
+                }
+                "hysteria2" -> {
+                    // Xray v26 hysteria outbound (run -test
+                    // verified shapes): settings{version:2,
+                    // address, port} + streamSettings network
+                    // hysteria / security tls / hysteriaSettings
+                    // {version:2, auth} + finalmask salamander /
+                    // udphop. allowInsecure without a pin is
+                    // already rejected by the TLS rule above
+                    // (pinSHA256= in the link maps to pcs).
+                    if (password.isEmpty()) {
+                        return "hysteria2 without auth"
+                    }
+                    if (security != "tls") {
+                        return "hysteria2 security: $security"
+                    }
+                    if (obfsType.isNotEmpty() &&
+                        obfsType != "salamander"
+                    ) {
+                        return "hysteria2 obfs unsupported: $obfsType"
+                    }
+                    if (obfsType == "salamander" &&
+                        obfsPassword.isEmpty()
+                    ) {
+                        return "hysteria2 salamander without password"
+                    }
+                    if (portHopping.isNotEmpty() &&
+                        !isValidPortHopping(portHopping)
+                    ) {
+                        return "hysteria2 port hopping malformed"
+                    }
+                    val alpnTokens = alpn.split(",")
+                        .map { it.trim().removePrefix("+").trim() }
+                        .filter { it.isNotEmpty() }
+                    if (alpnTokens.isNotEmpty() &&
+                        alpnTokens.none {
+                            it.equals("h3", ignoreCase = true)
+                        }
+                    ) {
+                        // QUIC negotiates h3; an alpn list
+                        // without it can never handshake.
+                        return "hysteria2 alpn without h3"
+                    }
                 }
                 else -> return "unknown protocol: $protocol"
             }
@@ -520,6 +588,38 @@ data class V2RayConfig(
             return keySegments >= 1
         }
 
+        /**
+         * Hysteria2 port-hopping spec: comma list of ports
+         * and lo-hi ranges ("443,8443", "20000-30000").
+         * Bounded (<=16 entries) so a junk spec cannot make
+         * Xray's udphop mask allocate a huge port list;
+         * every port must be real (udphop load-fails on
+         * 99999, run -test verified).
+         */
+        fun isValidPortHopping(spec: String): Boolean {
+            val entries = spec.split(",").map { it.trim() }
+            if (entries.isEmpty() || entries.size > 16) return false
+            return entries.all { entry ->
+                val bounds = entry.split("-")
+                when (bounds.size) {
+                    1 -> bounds[0].toIntOrNull()
+                        ?.let { it in 1..65535 } ?: false
+                    2 -> {
+                        val lo = bounds[0].toIntOrNull()
+                        val hi = bounds[1].toIntOrNull()
+                        lo != null && hi != null &&
+                            lo in 1..65535 && hi in lo..65535
+                    }
+                    else -> false
+                }
+            }
+        }
+
+        /** First port of a hopping spec (the dial port). */
+        fun portHoppingFirstPort(spec: String): Int? =
+            spec.substringBefore(',').substringBefore('-')
+                .trim().toIntOrNull()?.takeIf { it in 1..65535 }
+
         fun base64DecodedLength(value: String): Int {
             val compact = value.trim()
             if (compact.isEmpty()) return -1
@@ -542,7 +642,7 @@ data class V2RayConfig(
 object V2RayConfigParser {
 
     private val linkRegex = Regex(
-        """(vless|vmess|trojan|ss)://[^\s"'<>]+""",
+        """(vless|vmess|trojan|ss|hysteria2|hy2)://[^\s"'<>]+""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -613,6 +713,9 @@ object V2RayConfigParser {
                 parseVlessLike(link, source, "trojan")
             link.startsWith("vmess://", true) -> parseVmess(link, source)
             link.startsWith("ss://", true) -> parseSs(link, source)
+            link.startsWith("hysteria2://", true) ||
+                link.startsWith("hy2://", true) ->
+                parseHysteria2(link, source)
             else -> null
         }
     } catch (_: Throwable) {
@@ -1132,6 +1235,208 @@ object V2RayConfigParser {
             method = cred.substring(0, colon).trim().lowercase(),
             password = cred.substring(colon + 1),
             plugin = q["plugin"] ?: "",
+        )
+    }
+
+    /**
+     * hysteria2://auth@host:port/?sni=&insecure=&obfs=salamander
+     * &obfs-password=&pinSHA256=&alpn=h3#name (hy2:// alias).
+     * Auth is ONE string (user:pass stays whole, percent-decoded
+     * once). The authority port may itself be a hopping spec
+     * (host:20000-30000, host:443,8443); mport=/ports= carries
+     * the same spec as a query param. fm= is Xray's finalmask
+     * JSON share param — only the udp salamander/udphop shapes
+     * the builder can emit are accepted; anything else is kept
+     * as an unsupportedHint instead of being silently dropped
+     * (a dropped mask would dial a server that never answers)
+     * or emitted verbatim (attacker-chosen masks).
+     * Recognized-but-unusable shapes return a config whose
+     * unsupportedReason explains them, never a load-poisoning
+     * outbound; only an unparseable host returns null, like
+     * the other parsers.
+     */
+    private fun parseHysteria2(
+        link: String,
+        source: String,
+    ): V2RayConfig? {
+        val raw = splitLink(link)
+        val atIdx = raw.authority.lastIndexOf('@')
+        val userInfo = if (atIdx >= 0) {
+            raw.authority.substring(0, atIdx)
+        } else {
+            null
+        }
+        val hostPort = if (atIdx >= 0) {
+            raw.authority.substring(atIdx + 1)
+        } else {
+            raw.authority
+        }
+        if (hostPort.isEmpty()) return null
+        val host: String
+        var portSpec: String? = null
+        if (hostPort.startsWith("[")) {
+            val close = hostPort.indexOf(']')
+            if (close <= 1) return null
+            host = hostPort.substring(1, close)
+            val rest = hostPort.substring(close + 1)
+            when {
+                rest.isEmpty() -> Unit
+                rest.startsWith(":") -> portSpec = rest.substring(1)
+                else -> return null
+            }
+        } else {
+            val colonIdx = hostPort.lastIndexOf(':')
+            if (colonIdx > 0) {
+                host = hostPort.substring(0, colonIdx)
+                portSpec = hostPort.substring(colonIdx + 1)
+            } else {
+                host = hostPort
+            }
+        }
+        val server = percentDecode(host).trim()
+        if (server.isEmpty() ||
+            !V2RayConfig.isValidServerHost(server)
+        ) {
+            return null
+        }
+        val q = queryParams(raw.query)
+        var hint = ""
+        // Port: single, hopping spec in the authority, or
+        // mport=/ports=; default 443 (hy2 URI spec).
+        var port = 443
+        var portHopping = ""
+        val hoppingParam = q["mport"] ?: q["ports"]
+            ?: q["port-hopping"] ?: ""
+        when {
+            portSpec.isNullOrEmpty() -> Unit
+            portSpec.toIntOrNull() != null ->
+                port = portSpec.toInt()
+            else -> {
+                portHopping = portSpec
+                port = V2RayConfig.portHoppingFirstPort(portSpec)
+                    ?: 443
+                if (!V2RayConfig.isValidPortHopping(portSpec)) {
+                    hint = "hysteria2 port spec malformed"
+                }
+            }
+        }
+        if (hoppingParam.isNotEmpty()) {
+            if (portHopping.isEmpty()) {
+                portHopping = hoppingParam
+                // Dial port = first hopping port when the
+                // authority carried no explicit single port.
+                if (portSpec.isNullOrEmpty()) {
+                    port = V2RayConfig
+                        .portHoppingFirstPort(hoppingParam) ?: port
+                }
+            } else if (portHopping != hoppingParam &&
+                hint.isEmpty()
+            ) {
+                hint = "hysteria2 conflicting port hopping"
+            }
+        }
+        var obfsType = (q["obfs"] ?: "").trim().lowercase()
+        var obfsPassword = q["obfs-password"]
+            ?: q["obfs_password"] ?: ""
+        // fm= finalmask JSON (Xray share links): extract only
+        // udp salamander password / udphop remotePorts.
+        val fm = q["fm"] ?: ""
+        if (fm.isNotEmpty()) {
+            try {
+                val fmJson = JSONObject(fm)
+                val keys = fmJson.keys().asSequence().toList()
+                if (keys.any { it != "udp" } && hint.isEmpty()) {
+                    hint = "hysteria2 finalmask unsupported"
+                }
+                val udp = fmJson.optJSONArray("udp")
+                if (udp == null) {
+                    if (hint.isEmpty()) {
+                        hint = "hysteria2 finalmask unsupported"
+                    }
+                } else {
+                    for (i in 0 until udp.length()) {
+                        val mask = udp.optJSONObject(i)
+                        val type = mask?.optStringOrEmpty("type")
+                            ?.lowercase() ?: ""
+                        val settings =
+                            mask?.optJSONObject("settings")
+                        when (type) {
+                            "salamander" -> {
+                                if (obfsType.isEmpty()) {
+                                    obfsType = "salamander"
+                                }
+                                if (obfsPassword.isEmpty()) {
+                                    obfsPassword = settings
+                                        ?.optStringOrEmpty(
+                                            "password",
+                                        ) ?: ""
+                                }
+                            }
+                            "udphop" -> {
+                                val remotePorts = settings
+                                    ?.optStringOrEmpty(
+                                        "remotePorts",
+                                    ) ?: ""
+                                if (portHopping.isEmpty() &&
+                                    remotePorts.isNotEmpty()
+                                ) {
+                                    portHopping = remotePorts
+                                } else if (remotePorts.isNotEmpty() &&
+                                    remotePorts != portHopping &&
+                                    hint.isEmpty()
+                                ) {
+                                    hint = "hysteria2 conflicting " +
+                                        "port hopping"
+                                }
+                            }
+                            else -> if (hint.isEmpty()) {
+                                hint = "hysteria2 finalmask " +
+                                    "unsupported: $type"
+                            }
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+                if (hint.isEmpty()) {
+                    hint = "hysteria2 finalmask malformed"
+                }
+            }
+        }
+        return V2RayConfig(
+            link = link,
+            protocol = "hysteria2",
+            name = fragmentName(raw, "hysteria2 $server"),
+            server = server,
+            port = port,
+            source = source,
+            // Auth is the whole userinfo, decoded once;
+            // missing auth stays "" -> unsupportedReason.
+            password = userInfo?.let { percentDecode(it) } ?: "",
+            network = "hysteria",
+            // QUIC TLS is inherent; an explicit non-tls
+            // security= is stored so unsupportedReason
+            // rejects it instead of silently upgrading.
+            security = normalizeSecurity(q["security"] ?: "", "tls"),
+            sni = cleanSni(q["sni"] ?: q["peer"] ?: ""),
+            fingerprint = V2RayConfig.sanitizeFingerprint(
+                q["fp"] ?: "",
+            ),
+            alpn = q["alpn"] ?: "",
+            allowInsecure = truthy(q["insecure"]) ||
+                truthy(q["allowinsecure"]) ||
+                truthy(q["allow_insecure"]) ||
+                truthy(q["skip-cert-verify"]) ||
+                truthy(q["skip_cert_verify"]) ||
+                truthy(q["skipcertverify"]),
+            // pinSHA256= is the hy2 spelling of pcs=; with it,
+            // an insecure=1 link becomes loadable (the pin
+            // replaces allowInsecure, removed in Xray v26).
+            pinnedPeerCertSha256 = q["pinsha256"] ?: q["pcs"] ?: "",
+            verifyPeerCertByName = q["vcn"] ?: "",
+            obfsType = obfsType,
+            obfsPassword = obfsPassword,
+            portHopping = portHopping,
+            unsupportedHint = hint,
         )
     }
 }

@@ -169,7 +169,13 @@ object XrayConfigBuilder {
             // host xray binary, run -test).
             .put(
                 "protocol",
-                if (config.protocol == "ss") "shadowsocks" else config.protocol,
+                when (config.protocol) {
+                    "ss" -> "shadowsocks"
+                    // Link scheme hysteria2, Xray id hysteria
+                    // (run -test verified on v26.11.9).
+                    "hysteria2" -> "hysteria"
+                    else -> config.protocol
+                },
             )
         // Proxy chain (v0.6.1): Xray v26 removed outbound
         // "proxySettings" (field log: core exited, chain never
@@ -282,12 +288,25 @@ object XrayConfigBuilder {
                     ),
                 ),
             )
+            // Hysteria2 client settings are flat (no servers
+            // array): {version:2, address, port}; the auth
+            // lives in streamSettings.hysteriaSettings.
+            "hysteria2" -> outbound.put(
+                "settings",
+                JSONObject()
+                    .put("version", 2)
+                    .put("address", address)
+                    .put("port", config.port),
+            )
         }
         outbound.put("streamSettings", streamSettings(config, dialerProxyTag))
         return outbound
     }
 
     private fun streamSettings(config: V2RayConfig, dialerProxyTag: String? = null): JSONObject {
+        if (config.protocol == "hysteria2") {
+            return hysteriaStreamSettings(config, dialerProxyTag)
+        }
         // Removed transports (quic/http/h2) and unknown networks are
         // marked unsupported upstream and never reach the builder;
         // tcp here is only a load-safe fallback. xtls -> tls (legacy
@@ -541,6 +560,116 @@ object XrayConfigBuilder {
             sockopt.put("dialerProxy", dialerProxyTag)
         }
         stream.put("sockopt", sockopt)
+        return stream
+    }
+
+    /**
+     * Hysteria2 stream settings (every shape run -test
+     * verified against host Xray v26.11.9, the bundled core):
+     * network hysteria + security tls, hysteriaSettings
+     * {version:2, auth}, salamander obfs and port hopping as
+     * finalmask udp masks (udphop interval defaults to 30 s
+     * in the core). ALPN defaults to h3 (QUIC); a link alpn
+     * list is kept only when it contains h3 (unsupportedReason
+     * rejects h3-less lists upstream). NEVER allowInsecure
+     * (removed in v26, load error): insecure links reach here
+     * only with a pinSHA256 pin, emitted as
+     * pinnedPeerCertSha256. Chain mode adds
+     * sockopt.dialerProxy like every other protocol — the
+     * first hop's SOCKS must carry UDP (SOCKS5 UDP ASSOCIATE)
+     * or the proof fails and the next candidate is tried.
+     * No tcp sockopt fields: this transport is UDP.
+     */
+    private fun hysteriaStreamSettings(
+        config: V2RayConfig,
+        dialerProxyTag: String?,
+    ): JSONObject {
+        val alpn = config.alpn.split(",")
+            .map { it.trim().removePrefix("+").trim() }
+            .filter {
+                it.matches(
+                    Regex("[A-Za-z0-9][A-Za-z0-9./_-]{0,31}"),
+                )
+            }
+            .takeIf { tokens ->
+                tokens.any { it.equals("h3", ignoreCase = true) }
+            } ?: listOf("h3")
+        val stream = JSONObject()
+            .put("network", "hysteria")
+            .put("security", "tls")
+            .put(
+                "tlsSettings",
+                JSONObject()
+                    .put(
+                        "serverName",
+                        config.sni.ifEmpty { config.server },
+                    )
+                    .put("alpn", JSONArray(alpn))
+                    .apply {
+                        val fp = V2RayConfig.sanitizeFingerprint(
+                            config.fingerprint,
+                        )
+                        if (fp.isNotEmpty()) put("fingerprint", fp)
+                        if (config.pinnedPeerCertSha256.isNotBlank()) {
+                            put(
+                                "pinnedPeerCertSha256",
+                                config.pinnedPeerCertSha256,
+                            )
+                        }
+                        if (config.verifyPeerCertByName.isNotBlank()) {
+                            put(
+                                "verifyPeerCertByName",
+                                config.verifyPeerCertByName,
+                            )
+                        }
+                    },
+            )
+            .put(
+                "hysteriaSettings",
+                JSONObject()
+                    .put("version", 2)
+                    .put("auth", config.password),
+            )
+        val masks = JSONArray()
+        if (config.obfsType == "salamander" &&
+            config.obfsPassword.isNotEmpty()
+        ) {
+            masks.put(
+                JSONObject()
+                    .put("type", "salamander")
+                    .put(
+                        "settings",
+                        JSONObject()
+                            .put("password", config.obfsPassword),
+                    ),
+            )
+        }
+        if (config.portHopping.isNotEmpty() &&
+            V2RayConfig.isValidPortHopping(config.portHopping)
+        ) {
+            masks.put(
+                JSONObject()
+                    .put("type", "udphop")
+                    .put(
+                        "settings",
+                        JSONObject()
+                            .put("mode", "intervalRemote")
+                            .put("remotePorts", config.portHopping),
+                    ),
+            )
+        }
+        if (masks.length() > 0) {
+            stream.put(
+                "finalmask",
+                JSONObject().put("udp", masks),
+            )
+        }
+        if (dialerProxyTag != null) {
+            stream.put(
+                "sockopt",
+                JSONObject().put("dialerProxy", dialerProxyTag),
+            )
+        }
         return stream
     }
 

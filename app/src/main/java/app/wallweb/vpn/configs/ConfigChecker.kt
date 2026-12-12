@@ -34,26 +34,30 @@ data class CheckedConfig(
      * never offered as connectable, however fast its TCP connect is.
      */
     /**
-     * KCP is UDP: a TCP connect ping says nothing about it, so it
-     * is never TCP-pinged. Resolved + usable = pingable (included
-     * in the real-delay batch); the real delay decides alive/dead.
+     * UDP transports (kcp, hysteria2/QUIC): a TCP connect ping
+     * says nothing about them, so they are never TCP-pinged.
+     * Resolved + usable = pingable (included in the real-delay
+     * batch); the real delay decides alive/dead. A UDP-blocked
+     * network therefore shows real-ping-failed, never a fake
+     * TCP-alive, and connect proof falls through to the next
+     * candidate.
      */
     val pingable: Boolean
         get() = checked && config.isUsable && serverIp != null &&
-            (tcpPingMs != null || config.network == "kcp")
+            (tcpPingMs != null || config.isUdpTransport)
 
     val alive: Boolean
         get() = pingable &&
-            !(config.network == "kcp" && realDelayFailed)
+            !(config.isUdpTransport && realDelayFailed)
     val countryCode: String? get() = ipInfo?.countryCode
 
     /** Honest dead/alive reason for diagnostics (v0.6.4). */
     val deadReason: String
         get() = when {
             alive && realDelayMs != null -> "alive-real-ping"
-            // KCP is UDP: never TCP-pinged, so "alive-tcp" was
-            // a lie for it (v0.6.5) — label the untested UDP.
-            alive && config.network == "kcp" -> "alive-udp-untested"
+            // UDP transport: never TCP-pinged, so "alive-tcp"
+            // was a lie for it (v0.6.5) — label untested UDP.
+            alive && config.isUdpTransport -> "alive-udp-untested"
             alive && realDelayFailed -> "alive-tcp-real-ping-failed"
             alive -> "alive-tcp"
             unsupportedReason != null ->
@@ -66,7 +70,7 @@ data class CheckedConfig(
             !checked -> "check-deadline"
             serverIp == null -> "dns-failed"
             realDelayFailed -> "real-ping-failed"
-            config.network == "kcp" -> "udp-untested"
+            config.isUdpTransport -> "udp-untested"
             else -> "tcp-unreachable"
         }
 }
@@ -243,7 +247,7 @@ object ConfigChecker {
             // Keep the IP for country/risk display; no ping, never alive.
             return CheckedConfig(config, serverIp = ip)
         }
-        if (config.network == "kcp") {
+        if (config.isUdpTransport) {
             // UDP transport: skip the meaningless TCP ping; resolved
             // + usable is pingable and real delay decides (audit).
             return CheckedConfig(config, serverIp = ip)
