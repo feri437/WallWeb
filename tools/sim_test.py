@@ -896,9 +896,9 @@ check("26 dead strings gone",
 
 # version bump
 _gradle63 = _read("app/build.gradle.kts")
-check("version 0.7.1 code 30",
-      'versionName = "0.7.1"' in _gradle63
-      and "versionCode = 30" in _gradle63)
+check("version 0.7.2 code 31",
+      'versionName = "0.7.2"' in _gradle63
+      and "versionCode = 31" in _gradle63)
 
 
 # --- v0.6.4 chain/config first-class + country P0 + VPNBook
@@ -1623,9 +1623,9 @@ check("67 P3 private-ip literal dead reason",
       and "isPrivateIpLiteral(host)" in _ip67)
 
 # Parity: no new strings this round; EN=FA keys+placeholders
-# already asserted above, version asserted at 0.7.1/30.
+# already asserted above, version asserted at 0.7.2/31.
 check("67 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.1") == 1)
+      _read("app/build.gradle.kts").count("0.7.2") == 1)
 
 
 # --- v0.6.8 night pass5 fix round
@@ -1749,10 +1749,10 @@ check("68 doc prefix exact db8/0db8 only",
       and 'startsWith("2001:db8")' not in _ip68)
 
 # Parity: no new strings this round; EN=FA keys+placeholders
-# already asserted above, version asserted at 0.7.1/30.
+# already asserted above, version asserted at 0.7.2/31.
 check("68 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.1") == 1
-      and "versionCode = 30" in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.7.2") == 1
+      and "versionCode = 31" in _read("app/build.gradle.kts"))
 
 
 # --- v0.6.9 night pass6 fix round
@@ -1940,10 +1940,10 @@ check("69 P3 proof probes deadline-capped",
       and "measureDirectLatencyMs(" in _aether69)
 
 # Parity: no new strings this round; EN=FA keys+placeholders
-# already asserted above, version asserted at 0.7.1/30.
+# already asserted above, version asserted at 0.7.2/31.
 check("69 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.1") == 1
-      and "versionCode = 30" in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.7.2") == 1
+      and "versionCode = 31" in _read("app/build.gradle.kts"))
 
 
 # --- v0.7.0 night pass7 fix round
@@ -2048,10 +2048,10 @@ check("70 P3 ipinfo sanitize + header first-non-null/Locale",
 
 # Parity: no new strings this round (diag_partial_label
 # reused); EN=FA keys+placeholders asserted above.
-check("70 parity no new string keys, version 0.7.1/30",
-      _read("app/build.gradle.kts").count("0.7.1") == 1
-      and "versionCode = 30" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.1"' in _read("app/build.gradle.kts"))
+check("70 parity no new string keys, version 0.7.2/31",
+      _read("app/build.gradle.kts").count("0.7.2") == 1
+      and "versionCode = 31" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.2"' in _read("app/build.gradle.kts"))
 
 # --- v0.7.1 night pass8 fix round
 _cat71 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigCatalog.kt")
@@ -2184,10 +2184,126 @@ check("71 diag atomic snapshot, no torn catalog reads",
 
 # Parity: no new strings this round (diag_partial_label
 # reused); EN=FA keys+placeholders asserted above.
-check("71 parity no new string keys, version 0.7.1/30",
-      _read("app/build.gradle.kts").count("0.7.1") == 1
-      and "versionCode = 30" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.1"' in _read("app/build.gradle.kts"))
+check("71 parity no new string keys, version 0.7.2/31",
+      _read("app/build.gradle.kts").count("0.7.2") == 1
+      and "versionCode = 31" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.2"' in _read("app/build.gradle.kts"))
+
+# --- v0.7.2 night pass9 fix round
+_loc72 = _read("app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt")
+_parser72 = _read("app/src/main/java/app/wallweb/vpn/configs/V2RayConfig.kt")
+_cfg72 = _read("app/src/main/java/app/wallweb/vpn/ui/ConfigsFragment.kt")
+_diag72 = _read("app/src/main/java/app/wallweb/vpn/diag/Diagnostics.kt")
+_en72 = _read("app/src/main/res/values/strings.xml")
+_fa72 = _read("app/src/main/res/values-fa/strings.xml")
+
+# 1 picker status: loading label only while actually
+# loading/pinging; empty/vanished show after an empty
+# load (checked empty, loaded false, nothing running).
+def _picker72(loading, pinging, selected, groups):
+    vanished = (selected is not None and not loading
+                and not pinging and selected not in groups)
+    if loading or pinging:
+        return "loading"
+    if vanished:
+        return "vanished"
+    if not groups:
+        return "empty"
+    return "counts"
+check("72 P3 picker loading only when loading/pinging",
+      _picker72(True, False, None, []) == "loading"
+      and _picker72(False, True, "DE", []) == "loading"
+      and _picker72(False, False, None, []) == "empty"
+      and _picker72(False, False, "DE", []) == "vanished"
+      and _picker72(False, False, "DE", ["NL"]) == "vanished"
+      and _picker72(False, False, "DE", ["DE"]) == "counts"
+      and _picker72(False, False, None, ["DE"]) == "counts"
+      and "ConfigCatalog.loaded" not in _loc72
+      and "ConfigCatalog.checked.isNotEmpty()" not in _loc72
+      and "ConfigCatalog.loading || ConfigCatalog.pinging ->"
+          in _loc72
+      # load started before first render: no empty flash
+      and _loc72.index("ConfigCatalog.load(ctx, forceFetch = false)")
+          < _loc72.index("render()\n        sheet.show()"))
+
+# 2 allow_insecure underscore truthy (query + vmess JSON,
+# bool or string); falsy spellings stay falsy.
+def _truthy72(v):
+    return v == "1" or (isinstance(v, str)
+                         and v.lower() == "true")
+def _allow72(q):
+    return (_truthy72(q.get("allowinsecure"))
+            or _truthy72(q.get("allow_insecure"))
+            or _truthy72(q.get("insecure")))
+check("72 P3 parse allow_insecure underscore truthy",
+      _allow72({"allow_insecure": "1"})
+      and _allow72({"allow_insecure": "true"})
+      and _allow72({"allow_insecure": "TRUE"})
+      and _allow72({"allowinsecure": "1"})
+      and not _allow72({"allow_insecure": "0"})
+      and not _allow72({"allow_insecure": "false"})
+      and not _allow72({})
+      and 'truthy(q["allow_insecure"])' in _parser72
+      and 'json.optBoolean("allow_insecure", false)' in _parser72
+      and 'truthy(json.optString("allow_insecure"))' in _parser72)
+
+# 3 Configs tab IR: rows/chips/counts stay visible
+# (honest count), Connect excluded + honest label in
+# row meta (first, un-ellipsized) and detail body;
+# lookup revealing IR drops Connect too; connect()
+# itself guards IR.
+def _ir72(code):
+    return isinstance(code, str) and code.lower() == "ir"
+check("72 P3 configs IR no-connect + label, count honest",
+      _ir72("IR") and _ir72("ir") and not _ir72("DE")
+      and not _ir72(None)
+      and _cfg72.count("config_ir_no_connect") >= 4
+      and "fun isIrExit(): Boolean" in _cfg72
+      and "if (!item.alive || isIrExit())" in _cfg72
+      and "refreshConnectButton()" in _cfg72
+      and 'item.countryCode.equals("IR", ignoreCase = true)'
+          in _cfg72
+      # visible count honest: alive/countries/chips/rows
+      # are NOT IR-filtered in this fragment
+      and "val alive = checked.count { it.alive }" in _cfg72
+      and 'filterNot' not in _cfg72.split(
+          "private fun renderChips")[1].split(
+          "private fun showDetail")[0]
+      and "Iran exit — no connect" in _en72
+      and "خروجی ایران — بدون اتصال" in _fa72)
+
+# 4 diagnostics methods: all-skipped = SKIP, some
+# skipped + rest failed = SKIP partial, ok = PASS,
+# all failed = FAIL.
+def _methods72(ok, skipped, total=3):
+    if ok > 0:
+        return "PASS"
+    if skipped == total:
+        return "SKIP"
+    if skipped > 0:
+        return "SKIP-partial"
+    return "FAIL"
+check("72 P3 diag methods all-skipped SKIP, mixed partial",
+      _methods72(0, 3) == "SKIP"
+      and _methods72(0, 1) == "SKIP-partial"
+      and _methods72(0, 2) == "SKIP-partial"
+      and _methods72(0, 0) == "FAIL"
+      and _methods72(1, 2) == "PASS"
+      and _methods72(3, 0) == "PASS"
+      and "var skipCount = 0" in _diag72
+      and "skipCount++" in _diag72
+      and "skipCount == methodArgs.size" in _diag72
+      and "skipCount < methodArgs.size" in _diag72
+      and '"skipped=$skipCount"' in _diag72)
+
+# Parity: one new string key both locales (EN=FA keys +
+# placeholders asserted above); version 0.7.2/31.
+check("72 parity new IR string + version 0.7.2/31",
+      _en72.count('name="config_ir_no_connect"') == 1
+      and _fa72.count('name="config_ir_no_connect"') == 1
+      and _read("app/build.gradle.kts").count("0.7.2") == 1
+      and "versionCode = 31" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.2"' in _read("app/build.gradle.kts"))
 
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

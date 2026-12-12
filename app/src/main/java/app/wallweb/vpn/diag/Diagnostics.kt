@@ -606,11 +606,13 @@ object Diagnostics {
             )
             val lines = mutableListOf<String>()
             var okCount = 0
+            var skipCount = 0
             for ((label, args) in methodArgs) {
                 currentCoroutineContext().ensureActive()
                 if (busyNow()) {
                     // A live connect started mid-diagnostics: do not
                     // start another core on port 1819 against it.
+                    skipCount++
                     lines += app.getString(R.string.diag_method_skip, label)
                     continue
                 }
@@ -661,13 +663,31 @@ object Diagnostics {
             onStep(
                 DiagStep(
                     R.string.diag_methods,
-                    if (okCount > 0) {
-                        DiagStep.Status.PASS
-                    } else {
-                        DiagStep.Status.FAIL
+                    when {
+                        okCount > 0 -> DiagStep.Status.PASS
+                        // Nothing was tested (v0.7.2): all
+                        // skipped is SKIP, never FAIL.
+                        skipCount == methodArgs.size ->
+                            DiagStep.Status.SKIP
+                        // Some skipped, the rest failed
+                        // (v0.7.2): the skipped ones might
+                        // have worked — SKIP partial, not
+                        // a proven FAIL.
+                        skipCount > 0 -> DiagStep.Status.SKIP
+                        else -> DiagStep.Status.FAIL
                     },
-                    detail = lines.joinToString("\n"),
-                    techDetail = "ok=$okCount/${methodArgs.size}",
+                    detail = lines.joinToString("\n") +
+                        if (okCount == 0 && skipCount > 0 &&
+                            skipCount < methodArgs.size
+                        ) {
+                            "\n" + app.getString(
+                                R.string.diag_partial_label,
+                            )
+                        } else {
+                            ""
+                        },
+                    techDetail = "ok=$okCount/${methodArgs.size} " +
+                        "skipped=$skipCount",
                 )
             )
         }

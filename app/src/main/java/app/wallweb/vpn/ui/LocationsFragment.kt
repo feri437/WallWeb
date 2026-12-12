@@ -241,15 +241,19 @@ class LocationsFragment : Fragment() {
             val groups = ConfigCatalog.countryGroups()
                 .filter { it.code != null }
             val selected = selectedCountry()
+            // Vanished needs no non-empty list (v0.7.2):
+            // a load that came back empty vanished the
+            // saved country too.
             val vanished = selected != null &&
                 !ConfigCatalog.loading && !ConfigCatalog.pinging &&
-                ConfigCatalog.checked.isNotEmpty() &&
                 groups.none { it.code == selected }
             status.text = when {
-                // Loading is loading, never "empty" (v0.6.5).
-                ConfigCatalog.loading || ConfigCatalog.pinging ||
-                    (ConfigCatalog.checked.isEmpty() &&
-                        !ConfigCatalog.loaded) ->
+                // Loading label only while actually loading/
+                // pinging (v0.7.2): an empty/failed load
+                // (checked empty, loaded false, nothing
+                // running) must show empty/vanished below,
+                // not spin as "Fetching…" forever.
+                ConfigCatalog.loading || ConfigCatalog.pinging ->
                     getString(R.string.country_picker_loading)
                 vanished -> getString(
                     R.string.country_picker_vanished, selected,
@@ -387,14 +391,20 @@ class LocationsFragment : Fragment() {
         sheet.setOnDismissListener {
             ConfigCatalog.removeListener(listener)
         }
-        render()
-        sheet.show()
-        // Fetch first when we have nothing to pick from.
+        // Fetch first when we have nothing to pick from —
+        // started BEFORE the first render (v0.7.2) so that
+        // render honestly shows loading (load() flips the
+        // flag synchronously) instead of flashing empty/
+        // vanished for a load that has not run yet. After
+        // it finishes, the listener re-renders empty/
+        // vanished if it came back with nothing.
         if (ConfigCatalog.checked.isEmpty() &&
             !ConfigCatalog.loading
         ) {
             ConfigCatalog.load(ctx, forceFetch = false)
         }
+        render()
+        sheet.show()
     }
 
     /** VPNBook country rows (US/CA/UK/DE/FR + best). */

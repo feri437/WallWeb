@@ -251,6 +251,7 @@
     <string name="configs_unknown_country">Unknown country</string>
     <string name="config_dead">Dead</string>
     <string name="config_connect">Connect</string>
+    <string name="config_ir_no_connect">Iran exit — no connect</string>
     <string name="config_detail">IP details</string>
     <string name="config_real_delay">Real delay test</string>
     <string name="config_real_delay_running">Testing…</string>

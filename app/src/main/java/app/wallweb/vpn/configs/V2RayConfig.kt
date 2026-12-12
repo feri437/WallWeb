@@ -492,7 +492,11 @@ object V2RayConfigParser {
             spiderX = q["spx"] ?: "",
             headerType = q["headertype"] ?: "",
             alpn = q["alpn"] ?: "",
+            // Underscore spelling too (v0.7.2): query keys
+            // are only lowercased, so allow_insecure=1
+            // never matched allowinsecure before.
             allowInsecure = truthy(q["allowinsecure"]) ||
+                truthy(q["allow_insecure"]) ||
                 truthy(q["insecure"]),
             encryption = q["encryption"] ?: "",
             pinnedPeerCertSha256 = q["pcs"] ?: "",
@@ -533,6 +537,9 @@ object V2RayConfigParser {
         val security = normalizeSecurity(json.optString("tls"), "none")
         val allowInsecure = json.optBoolean("allowInsecure", false) ||
             truthy(json.optString("allowInsecure")) ||
+            // Underscore spelling (v0.7.2), bool or string.
+            json.optBoolean("allow_insecure", false) ||
+            truthy(json.optString("allow_insecure")) ||
             truthy(json.optString("insecure")) ||
             json.optBoolean("insecure", false)
         return V2RayConfig(

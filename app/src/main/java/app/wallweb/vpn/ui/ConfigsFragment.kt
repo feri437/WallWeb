@@ -233,6 +233,9 @@ class ConfigsFragment : Fragment() {
             !loading && !pinging
         view.findViewById<Button>(R.id.configs_real_ping).isEnabled =
             !loading && !pinging
+        // IR rows/chips/counts stay visible (v0.7.2) so
+        // the visible count is honest; only Connect is
+        // excluded for them (detail dialog + connect()).
         val alive = checked.count { it.alive }
         val countries = checked
             .filter { it.alive }
@@ -376,6 +379,16 @@ class ConfigsFragment : Fragment() {
         var currentInfo: IpInfo? = item.ipInfo
         var currentDelay: Long? = item.realDelayMs
 
+        // IR exit can never leave Iran (v0.7.2): the
+        // service proof rejects an IR exit, so Connect
+        // is excluded here like the picker/candidates
+        // already exclude IR — with an honest label.
+        // currentInfo is authoritative once the lookup
+        // lands (a valid new code wins over the batch).
+        fun isIrExit(): Boolean =
+            (currentInfo?.countryCode ?: item.countryCode)
+                .equals("IR", ignoreCase = true)
+
         fun renderInfo() {
             val info = currentInfo
             val flag = info?.countryCode?.let {
@@ -414,6 +427,11 @@ class ConfigsFragment : Fragment() {
                         ),
                     )
                 }
+                if (isIrExit()) {
+                    appendLine(
+                        ctx.getString(R.string.config_ir_no_connect),
+                    )
+                }
             }
             // Unknown risk: empty neutral bar, never a green "0".
             riskBar.progress = info?.riskScore?.coerceAtLeast(0) ?: 0
@@ -437,18 +455,32 @@ class ConfigsFragment : Fragment() {
             .setTitle(R.string.config_detail)
             .setView(container)
             .setPositiveButton(R.string.config_connect) { _, _ ->
-                connect(item)
+                if (isIrExit()) {
+                    Toast.makeText(
+                        ctx, R.string.config_ir_no_connect,
+                        Toast.LENGTH_LONG,
+                    ).show()
+                } else {
+                    // Carry the lookup-merged country so
+                    // connect()'s IR guard sees the same
+                    // country this dialog judged by.
+                    connect(item.copy(ipInfo = currentInfo ?: item.ipInfo))
+                }
             }
             .setNeutralButton(R.string.config_real_delay, null)
             .setNegativeButton(R.string.probe_cancel, null)
             .create()
         dialog.show()
         // Dead/unsupported configs get no Connect button
-        // (v0.6.6): it could only fail.
-        if (!item.alive) {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-                .visibility = View.GONE
+        // (v0.6.6): it could only fail. IR exits likewise
+        // (v0.7.2), labelled in the body above.
+        fun refreshConnectButton() {
+            if (!item.alive || isIrExit()) {
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                    .visibility = View.GONE
+            }
         }
+        refreshConnectButton()
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
             val button = dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
             button.isEnabled = false
@@ -490,6 +522,9 @@ class ConfigsFragment : Fragment() {
                     .mergeCountryFallback(currentInfo, full)
                 ConfigCatalog.recordIpInfo(item, full)
                 renderInfo()
+                // Lookup may reveal an IR exit the batch
+                // had not (v0.7.2): drop Connect then too.
+                refreshConnectButton()
             }
         }
     }
@@ -523,6 +558,14 @@ class ConfigsFragment : Fragment() {
 
     private fun connect(item: CheckedConfig) {
         val ctx = context ?: return
+        // IR exit excluded from connect (v0.7.2), same
+        // as picker/candidates; rows stay visible.
+        if (item.countryCode.equals("IR", ignoreCase = true)) {
+            Toast.makeText(
+                ctx, R.string.config_ir_no_connect, Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
         // UI guard only (the service gate is authoritative): never
         // silently replace a live/connecting session from here.
         if (VpnState.state.value != ConnectionState.DISCONNECTED) {
@@ -657,6 +700,19 @@ class ConfigsFragment : Fragment() {
             val city = item.ipInfo?.city
             view.findViewById<TextView>(R.id.config_meta).text =
                 buildString {
+                    // IR label first (v0.7.2) so the
+                    // single-line meta cannot ellipsize
+                    // it away; the row itself stays.
+                    if (item.countryCode
+                            .equals("IR", ignoreCase = true)
+                    ) {
+                        append(
+                            ctx.getString(
+                                R.string.config_ir_no_connect,
+                            ),
+                        )
+                        append(" • ")
+                    }
                     append(item.config.protocol.uppercase())
                     if (item.config.security != "none") {
                         append(" • ${item.config.security.uppercase()}")

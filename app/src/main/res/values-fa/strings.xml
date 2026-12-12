@@ -251,6 +251,7 @@
     <string name="configs_unknown_country">کشور نامعلوم</string>
     <string name="config_dead">مرده</string>
     <string name="config_connect">اتصال</string>
+    <string name="config_ir_no_connect">خروجی ایران — بدون اتصال</string>
     <string name="config_detail">جزئیات IP</string>
     <string name="config_real_delay">تست تأخیر واقعی</string>
     <string name="config_real_delay_running">در حال تست…</string>
