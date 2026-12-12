@@ -71,7 +71,7 @@
     <string name="loc_amneziawg_desc">پشتیبان وارپ استتاری؛ خروجی معمولاً ایران</string>
     <string name="method_byedpi">ByeDPI</string>
     <string name="current_method">روش اتصال: %1$s</string>
-    <string name="route_path">مسیر: گوشی ← %1$s ← %2$s</string>
+    <string name="route_path">گوشی ← %1$s ← %2$s</string>
 
     <string name="settings_kill_switch">کیل‌سوییچ</string>
     <string name="settings_kill_switch_desc">هنگام وصل‌شدن یا اتصال دوباره ترافیک مسدود است. قفل کامل: Always-on پایین.</string>
@@ -170,7 +170,7 @@
     <string name="vpngate_partial_list">لیست ناقص (%1$d سرور) — «به‌روزرسانی» را بزن.</string>
     <string name="vpngate_cached_list">لیست ذخیره‌شده نمایش داده می‌شود (%1$d سرور).</string>
 
-    <string name="suggestion_fastest">سریع‌ترین قبلی: %1$s — پینگ واقعی %2$d میلی‌ثانیه. بزن تا بذارم</string>
+    <string name="suggestion_fastest">سریع‌ترین قبلی: %1$s · پینگ واقعی %2$d میلی‌ثانیه — بزن تا بذارم</string>
     <string name="suggestion_applied">سریع‌ترین روش انتخاب شد ✓</string>
     <string name="last_used">آخرین اتصال: %1$s — پینگ واقعی %2$d میلی‌ثانیه</string>
     <string name="quality_excellent">کیفیت اتصال: عالی</string>
@@ -343,7 +343,7 @@
     <string name="configs_real_ping_running">پینگ واقعی… %1$d/%2$d</string>
     <string name="config_ping_failed">ناموفق</string>
     <string name="configs_chain">زنجیره‌ای با اتر</string>
-    <string name="applies_next_connect">ذخیره شد — از اتصال بعدی اعمال می‌شود</string>
+    <string name="applies_next_connect">ذخیره شد — اتصال بعدی</string>
     <string name="diag_already_running">عیب‌یابی از قبل در حال اجراست — صبر کن تمام شود</string>
     <string name="diag_budget_exceeded">زمان عیب‌یابی تمام شد — بقیه مراحل رد شد</string>
     <string name="diag_sstp_connected">الان با SSTP وصل هستی — چک تونل بالا پوششش می‌دهد</string>
@@ -372,7 +372,7 @@
     <string name="method_status_age_hours">%1$d ساعت پیش</string>
     <string name="method_status_age_days">%1$d روز پیش</string>
     <string name="vpngate_list_ping">پینگ فهرست (سنجیده‌نشده) %1$d ms</string>
-    <string name="config_udp_real_ping">UDP — پینگ واقعی مشخص می‌کند</string>
+    <string name="config_udp_real_ping">UDP · پینگ واقعی</string>
     <string name="error_dns_helper_missing">هسته DNS رمزنگاری‌شده نیست. DNS دیگری انتخاب کن.</string>
     <string name="error_dns_only_failed">DNS در دسترس نیست. اینترنت یا DNS دیگری را چک کن.</string>
     <string name="loc_chain">پروکسی زنجیره‌ای</string>
@@ -401,7 +401,7 @@
     <string name="country_picker_locating">در حال پیدا کردن کشورها… %1$d از %2$d کانفیگ زنده دسته‌بندی شد</string>
     <string name="country_picker_reconnecting">%1$s انتخاب شد — الان دوباره به همان وصل می‌شوم</string>
     <string name="home_country_auto_hint">کشور خودکار — برای انتخاب بزن</string>
-    <string name="home_country_pick_hint">برای عوض کردن کشور بزن</string>
+    <string name="home_country_pick_hint">برای عوض کردن بزن</string>
     <string name="configs_locating">پیدا کردن کشورها… %1$d دسته، %2$d مانده</string>
     <string name="configs_finishing">دسته‌بندی و چک IP…</string>
     <string name="vpnbook_title">کشور VPNBook</string>
@@ -467,7 +467,7 @@
     <string name="diag_dns_only_connected">فقط DNS روشن است (%1$s)</string>
     <string name="diag_dns_only_skip">اینجا شروع نمی‌شود — فقط-DNS را روشن کن</string>
     <string name="diag_psiphon">سایفون</string>
-    <string name="configs_search_hint">جستجو: نام، کشور، پروتکل…</string>
+    <string name="configs_search_hint">جستجو: نام، کشور…</string>
     <string name="diag_share_warning_title">گزارش فرستاده شود؟</string>
     <string name="diag_share_warning">رمزها حذف شده‌اند؛ مرحله‌ها و زمان‌ها می‌مانند. فقط برای فرد مورد اعتماد بفرست.</string>
     <string name="diag_share_confirm">ادامه</string>
@@ -476,6 +476,8 @@
     <string name="diag_clear_confirm">گزارش اتصال و خطا از این گوشی پاک شود؟</string>
     <string name="action_failed">نشد — دوباره تلاش کن</string>
     <string name="configs_age_label">ذخیره %1$d ساعت پیش — به‌روزرسانی کن</string>
+    <string name="configs_age_short">ذخیره %1$d ساعت پیش</string>
+    <string name="configs_age_short_days">ذخیره %1$d روز پیش</string>
     <string name="configs_age_label_days">ذخیره %1$d روز پیش — به‌روزرسانی کن</string>
     <string name="diag_binary_present">هسته موجود است — با اتصال ثابت می‌شود</string>
     <string name="diag_tor_connected2">متصل از راه %1$s — خروجی %2$s</string>
@@ -513,7 +515,7 @@
     <string name="diag_https_single_ms">چک HTTPS ‏%1$d میلی‌ثانیه</string>
     <string name="diag_method_ok_no_ping">%1$s: وصل شد، خروجی %2$s</string>
     <string name="config_real_delay_result_unknown">تأخیر واقعی: — (هنوز اندازه‌گیری نشده)</string>
-    <string name="home_protocol_pick_hint">برای عوض کردن پروتکل بزن</string>
+    <string name="home_protocol_pick_hint">برای عوض کردن بزن</string>
     <string name="configs_no_results">چیزی پیدا نشد — جستجو یا کشور را عوض کن</string>
     <string name="configs_chain_on">زنجیره‌ای روشن — اول اتر، بعد کانفیگ</string>
     <string name="configs_chain_off">مستقیم — فقط کانفیگ</string>

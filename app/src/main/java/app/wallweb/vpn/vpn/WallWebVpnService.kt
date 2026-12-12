@@ -8331,11 +8331,10 @@ class WallWebVpnService : VpnService() {
                 append(getString(R.string.notif_total_down, formatBytes(totalDown)))
                 append("\n⁦↑ ${formatSpeed(upBps)}⁩ • ")
                 append(getString(R.string.notif_total_up, formatBytes(totalUp)))
-                val meta = listOfNotNull(
-                    method,
-                    exit?.let { getString(R.string.notif_exit, it) },
-                    ping,
-                ).joinToString(" • ")
+                // Exit is already in the title; the
+                // expanded meta line adds method + ping.
+                val meta = listOfNotNull(method, ping)
+                    .joinToString(" • ")
                 if (meta.isNotEmpty()) append("\n").append(meta)
             }
             val key = "$title|$text|$big"

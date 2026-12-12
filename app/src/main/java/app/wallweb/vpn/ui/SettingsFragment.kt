@@ -749,11 +749,10 @@ class SettingsFragment : Fragment() {
                     tag = id
                     text = label
                     textSize = 14f
-                    // Name + purpose + ping + age: 2 lines
-                    // ellipsised the ping away at 320dp / FA.
-                    maxLines = 3
+                    // Name + purpose + ping + age wraps in
+                    // full: a line cap ellipsised the ping
+                    // away at 320dp / FA / large font.
                     setLineSpacing(0f, 1.15f)
-                    ellipsize = android.text.TextUtils.TruncateAt.END
                     minHeight = (52 * resources.displayMetrics.density).toInt()
                     gravity = android.view.Gravity.CENTER_VERTICAL
                     val padH = (14 * resources.displayMetrics.density).toInt()
@@ -773,13 +772,23 @@ class SettingsFragment : Fragment() {
                             R.drawable.bg_settings_dns_row
                         }
                     )
+                    // Check slot is always reserved, so the
+                    // label column does not jump sideways
+                    // between selected and unselected rows.
                     if (selected) {
                         setCompoundDrawablesRelativeWithIntrinsicBounds(
                             R.drawable.ic_check, 0, 0, 0,
                         )
-                        compoundDrawablePadding =
-                            (8 * resources.displayMetrics.density).toInt()
+                    } else {
+                        val slot =
+                            (24 * resources.displayMetrics.density).toInt()
+                        val blank =
+                            android.graphics.drawable.ColorDrawable(0)
+                        blank.setBounds(0, 0, slot, slot)
+                        setCompoundDrawablesRelative(blank, null, null, null)
                     }
+                    compoundDrawablePadding =
+                        (8 * resources.displayMetrics.density).toInt()
                     setTextColor(
                         ContextCompat.getColor(
                             requireContext(),

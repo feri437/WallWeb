@@ -98,6 +98,25 @@ class ConfigsFragment : Fragment() {
         }
         return " • $age"
     }
+
+    /** Ping pill text: headline measure with throughput/age as
+     *  a smaller line under it. One long line at pill width
+     *  ellipsized the age (and FA throughput) away. */
+    private fun setPingText(view: TextView, main: String, sub: String?) {
+        if (sub.isNullOrEmpty()) {
+            view.text = main
+            return
+        }
+        val full = "$main\n$sub"
+        view.text = android.text.SpannableString(full).apply {
+            setSpan(
+                android.text.style.RelativeSizeSpan(0.85f),
+                main.length + 1, full.length,
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+            )
+        }
+    }
+
     /** Search folding: case, Arabic ي/ك/ة typed on
      *  Persian keyboards, ZWNJ, and Persian/Arabic
      *  digits all match their canonical forms, so
@@ -208,6 +227,43 @@ class ConfigsFragment : Fragment() {
                 pad.toInt(), view.paddingBottom,
             )
         }
+        // Short height (small landscape, split-screen
+        // portrait): tighten the fixed header so the list
+        // keeps real height. Very short portrait also drops
+        // the title row — the bottom-nav label still names
+        // the tab, and the warning stays.
+        val heightDp = resources.configuration.screenHeightDp
+        if (heightDp in 1 until 600) {
+            val density = resources.displayMetrics.density
+            fun dp(v: Int) = (v * density).toInt()
+            fun topMargin(id: Int, v: Int) {
+                val child: View? = view.findViewById(id)
+                (child?.layoutParams as?
+                    ViewGroup.MarginLayoutParams)?.topMargin = dp(v)
+            }
+            view.setPadding(
+                view.paddingLeft, dp(6),
+                view.paddingRight, dp(6),
+            )
+            val hero: View? = view.findViewById(R.id.configs_hero)
+            hero?.setPadding(dp(12), dp(8), dp(12), dp(8))
+            topMargin(R.id.configs_warning_toggle, 6)
+            topMargin(R.id.configs_chain_row, 6)
+            val portrait = resources.configuration.orientation ==
+                android.content.res.Configuration.ORIENTATION_PORTRAIT
+            if (portrait) {
+                topMargin(R.id.configs_actions_row, 6)
+                topMargin(R.id.configs_search, 6)
+                if (heightDp < 560) {
+                    val titleRow: View? =
+                        view.findViewById(R.id.configs_title_row)
+                    titleRow?.visibility = View.GONE
+                    topMargin(R.id.configs_warning_toggle, 0)
+                }
+            } else {
+                topMargin(R.id.configs_search_row, 6)
+            }
+        }
         // Restore a pending permission config across recreation
         // (process death keeps only the key; the item is re-found in
         // the retained list when it still exists).
@@ -281,15 +337,20 @@ class ConfigsFragment : Fragment() {
         // Clear (x) end drawable, only while text exists;
         // the tap zone is the last 48dp at the end side
         // (left in RTL, right in LTR).
+        val searchIcon = ContextCompat.getDrawable(
+            view.context, R.drawable.ic_configs_search,
+        )
+        val clearIcon = ContextCompat.getDrawable(
+            view.context, R.drawable.ic_configs_clear,
+        )?.mutate()
         fun paintSearchClear() {
+            // The clear slot is reserved even while empty
+            // (alpha 0) so typed text does not jump sideways
+            // when the x appears.
+            clearIcon?.alpha =
+                if (searchBox.text.isNullOrEmpty()) 0 else 255
             searchBox.setCompoundDrawablesRelativeWithIntrinsicBounds(
-                R.drawable.ic_configs_search, 0,
-                if (searchBox.text.isNullOrEmpty()) {
-                    0
-                } else {
-                    R.drawable.ic_configs_clear
-                },
-                0,
+                searchIcon, null, clearIcon, null,
             )
         }
         paintSearchClear()
@@ -916,13 +977,18 @@ class ConfigsFragment : Fragment() {
                 } else {
                     0
                 }
+                // Inline short form: the old newline + full
+                // "saved … — refresh" line was a 3rd line in
+                // a 2-line pill and ellipsized away (FA age
+                // alone wrapped). Refresh button is right
+                // above the pill; no need to repeat it.
                 when {
-                    ageH >= 48 -> "\n" + getString(
-                        R.string.configs_age_label_days,
+                    ageH >= 48 -> " • " + getString(
+                        R.string.configs_age_short_days,
                         (ageH / 24).toInt(),
                     )
-                    ageH >= 1 -> "\n" + getString(
-                        R.string.configs_age_label,
+                    ageH >= 1 -> " • " + getString(
+                        R.string.configs_age_short,
                         ageH.toInt(),
                     )
                     else -> ""
@@ -1110,6 +1176,11 @@ class ConfigsFragment : Fragment() {
                     it.value
                 }.thenBy { it.key ?: "ZZ" },
             )
+        // No countries yet (loading/empty): an "All"-only
+        // strip is dead height above the list; in landscape
+        // the search field takes the row instead.
+        (container.parent as? View)?.visibility =
+            if (countries.isEmpty()) View.GONE else View.VISIBLE
         // Signature covers counts only, not the
         // selection: tapping a chip used to rebuild all
         // ~56 chip buttons just to move the highlight.
@@ -1151,7 +1222,28 @@ class ConfigsFragment : Fragment() {
             val button = Button(
                 ctx, null, 0, R.style.Widget_WallWeb_Button_Chip,
             ).apply {
-                text = label
+                // Count dimmer + a step smaller than the name.
+                text = android.text.SpannableString(label).apply {
+                    val at = label.lastIndexOf(" · ")
+                    if (at >= 0) {
+                        setSpan(
+                            android.text.style.ForegroundColorSpan(
+                                ContextCompat.getColor(
+                                    ctx, R.color.ww_text_dim,
+                                ),
+                            ),
+                            at, label.length,
+                            android.text.Spanned
+                                .SPAN_EXCLUSIVE_EXCLUSIVE,
+                        )
+                        setSpan(
+                            android.text.style.RelativeSizeSpan(0.92f),
+                            at, label.length,
+                            android.text.Spanned
+                                .SPAN_EXCLUSIVE_EXCLUSIVE,
+                        )
+                    }
+                }
                 tag = code ?: CHIP_ALL
                 isAllCaps = false
                 // One line always: a long country name
@@ -1239,7 +1331,9 @@ class ConfigsFragment : Fragment() {
             retainedChipScrollX = x
         }
         focusedChip?.post { focusedChip.requestFocus() }
-        if (chipScrollX > 0) {
+        // RTL scrollX is negative: > 0 never restored the
+        // strip position in FA, it jumped home on rebuild.
+        if (chipScrollX != 0) {
             chipScroll?.post { chipScroll.scrollTo(chipScrollX, 0) }
         } else if (freshChips && selectedCountry != null) {
             // Bring the retained selection on screen
@@ -1264,13 +1358,15 @@ class ConfigsFragment : Fragment() {
         val container = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(
+                (20 * density).toInt(), (12 * density).toInt(),
                 (20 * density).toInt(), (8 * density).toInt(),
-                (20 * density).toInt(), (4 * density).toInt(),
             )
         }
         val body = TextView(ctx).apply {
             textSize = 14f
-            setLineSpacing(0f, 1.25f)
+            setLineSpacing(0f, 1.3f)
+            // IP / host / ASN are copyable on long-press.
+            setTextIsSelectable(true)
             setTextColor(ContextCompat.getColor(ctx, R.color.ww_text))
         }
         container.addView(body)
@@ -1280,8 +1376,8 @@ class ConfigsFragment : Fragment() {
             max = 100
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                (8 * density).toInt(),
-            ).apply { topMargin = (10 * density).toInt() }
+                (6 * density).toInt(),
+            ).apply { topMargin = (12 * density).toInt() }
         }
         // Cleanliness is already in the body text; the
         // bar alone would announce a bare percent.
@@ -1297,8 +1393,9 @@ class ConfigsFragment : Fragment() {
         val note = TextView(ctx).apply {
             text = getString(R.string.ip_risk_note)
             textSize = 12f
+            setLineSpacing(0f, 1.15f)
             setTextColor(ContextCompat.getColor(ctx, R.color.ww_text_dim))
-            setPadding(0, (10 * density).toInt(), 0, 0)
+            setPadding(0, (8 * density).toInt(), 0, 0)
         }
         container.addView(note)
 
@@ -1992,15 +2089,24 @@ class ConfigsFragment : Fragment() {
             val pingView = view.findViewById<TextView>(R.id.config_ping)
             when {
                 item.realDelayMs != null -> {
-                    pingView.text = ctx.getString(
-                        R.string.ping_real_ms, item.realDelayMs.toInt(),
-                    ) + (item.freshThroughputKbps()?.let { kbps ->
-                        " · " + ctx.getString(
-                            R.string.config_throughput_kbps,
-                            kbps.toInt(),
-                        )
-                    } ?: "") +
-                        pingAgeSuffix(ctx, item.realDelayAtMs)
+                    setPingText(
+                        pingView,
+                        ctx.getString(
+                            R.string.ping_real_ms,
+                            item.realDelayMs.toInt(),
+                        ),
+                        listOfNotNull(
+                            item.freshThroughputKbps()?.let { kbps ->
+                                ctx.getString(
+                                    R.string.config_throughput_kbps,
+                                    kbps.toInt(),
+                                )
+                            },
+                            pingAgeSuffix(ctx, item.realDelayAtMs)
+                                .removePrefix(" • ")
+                                .takeIf { it.isNotEmpty() },
+                        ).joinToString(" · ").ifEmpty { null },
+                    )
                     pingView.setTextColor(
                         ContextCompat.getColor(
                             ctx,
@@ -2032,9 +2138,16 @@ class ConfigsFragment : Fragment() {
                     // neutral — a 46 ms TCP connect was shown
                     // green like a proven fast tunnel while
                     // the real delay was unknown/slow.
-                    pingView.text = ctx.getString(
-                        R.string.ping_tcp_ms, item.tcpPingMs.toInt(),
-                    ) + pingAgeSuffix(ctx, item.tcpPingAtMs)
+                    setPingText(
+                        pingView,
+                        ctx.getString(
+                            R.string.ping_tcp_ms,
+                            item.tcpPingMs.toInt(),
+                        ),
+                        pingAgeSuffix(ctx, item.tcpPingAtMs)
+                            .removePrefix(" • ")
+                            .takeIf { it.isNotEmpty() },
+                    )
                     pingView.setTextColor(
                         ContextCompat.getColor(
                             ctx, R.color.ww_text_dim,
@@ -2099,7 +2212,6 @@ class ConfigsFragment : Fragment() {
     ) : RecyclerView.ItemDecoration() {
 
         private val density = context.resources.displayMetrics.density
-        private val headerHeight = 36f * density
         private val corner = 12f * density
         private val padStart = 12f * density
         private val padEnd = 8f * density
@@ -2139,6 +2251,26 @@ class ConfigsFragment : Fragment() {
             typeface = titlePaint.typeface
             textAlign = Paint.Align.CENTER
         }
+        // Bar height follows the title text metrics (min
+        // 36dp, matching item_country_header) so a large
+        // font scale grows the bar instead of clipping the
+        // title glyphs top/bottom.
+        private val headerHeight = maxOf(
+            36f * density,
+            titlePaint.fontMetrics.let { it.descent - it.ascent } +
+                12f * density,
+        )
+        private val pillHeight = minOf(
+            headerHeight - 8f * density,
+            maxOf(
+                22f * density,
+                countPaint.fontMetrics.let { it.descent - it.ascent } +
+                    4f * density,
+            ),
+        )
+        private val shadowPaint = Paint().apply {
+            color = android.graphics.Color.BLACK
+        }
 
         override fun onDrawOver(
             canvas: Canvas, parent: RecyclerView,
@@ -2149,6 +2281,10 @@ class ConfigsFragment : Fragment() {
             ) {
                 return
             }
+            // Short list (landscape / keyboard up): a pinned
+            // bar would cover a third of the visible rows;
+            // the in-flow headers still group the list.
+            if (parent.height < 200f * density) return
             val firstChild = parent.getChildAt(0) ?: return
             val firstPos = parent.getChildAdapterPosition(firstChild)
             if (firstPos == RecyclerView.NO_POSITION) return
@@ -2188,13 +2324,26 @@ class ConfigsFragment : Fragment() {
             val rect = RectF(left, top, right, top + headerHeight)
             canvas.drawRoundRect(rect, corner, corner, bgPaint)
             canvas.drawRoundRect(rect, corner, corner, strokePaint)
+            if (translateY == 0f) {
+                // Soft separation from rows scrolling under
+                // the pinned bar (invisible in dark, where
+                // the stroke already separates).
+                for (i in 0 until 3) {
+                    shadowPaint.alpha = 18 - i * 6
+                    canvas.drawRect(
+                        left, top + headerHeight + i * density,
+                        right,
+                        top + headerHeight + (i + 1) * density,
+                        shadowPaint,
+                    )
+                }
+            }
             // Count pill at the end side.
             val countText = header.count.toString()
             val countWidth = maxOf(
-                34f * density,
-                countPaint.measureText(countText) + 16f * density,
+                32f * density,
+                countPaint.measureText(countText) + 14f * density,
             )
-            val pillHeight = 22f * density
             val pillTop = top + (headerHeight - pillHeight) / 2f
             val pillLeft = if (rtl) {
                 left + padEnd

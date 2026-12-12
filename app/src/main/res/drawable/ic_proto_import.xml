@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Paste/import a config: arrow into a tray. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24"
+    android:tint="@color/ww_orange">
+    <path android:fillColor="@android:color/white"
+        android:pathData="M11,3 L13,3 L13,11 L16.5,7.5 L18,9 L12,15 L6,9 L7.5,7.5 L11,11 Z M4,16 L6,16 L6,19 L18,19 L18,16 L20,16 L20,21 L4,21 Z"/>
+</vector>

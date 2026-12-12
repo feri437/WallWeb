@@ -89,9 +89,9 @@ class GlobeView @JvmOverloads constructor(
         val cx = w / 2f; val cy = h / 2f
         // Orbit rings extend past the sphere: the rotated outer
         // ellipse reaches 1.373r horizontally and the atmosphere
-        // 1.18r vertically, so cap r by both sides or the rings
+        // 1.12r vertically, so cap r by both sides or the rings
         // clip at the view edges when width limits (visual audit).
-        val r = min(w * 0.36f, h * 0.42f)
+        val r = min(w * 0.355f, h * 0.44f)
         val dp = resources.displayMetrics.density
         val orange = ContextCompat.getColor(context, R.color.ww_orange)
         val (lon0, lat0) = centre()
@@ -117,15 +117,15 @@ class GlobeView @JvmOverloads constructor(
         // Atmosphere glow.
         paint.style = Paint.Style.FILL
         paint.shader = RadialGradient(
-            cx, cy, r * 1.18f,
+            cx, cy, r * 1.12f,
             intArrayOf(
                 Color.argb(0, 0, 0, 0),
                 Color.argb(if (night) 70 else 45, 90, 150, 220),
                 Color.argb(0, 90, 150, 220),
             ),
-            floatArrayOf(0.78f, 0.92f, 1f), Shader.TileMode.CLAMP,
+            floatArrayOf(0.82f, 0.94f, 1f), Shader.TileMode.CLAMP,
         )
-        canvas.drawCircle(cx, cy, r * 1.18f, paint)
+        canvas.drawCircle(cx, cy, r * 1.12f, paint)
         paint.shader = null
 
         // Ocean sphere.
@@ -223,9 +223,12 @@ class GlobeView @JvmOverloads constructor(
         paint.color = orange
         listOf(0.15f, 0.55f, 0.85f).forEach { t ->
             val a = t * Math.PI * 2
+            val lx = cos(a) * r * 1.42f
+            val ly = sin(a) * r * 0.50f
+            val rad = Math.toRadians(-16.0)
             canvas.drawCircle(
-                cx + (cos(a) * r * 1.39f).toFloat(),
-                cy + (sin(a) * r * 0.48f).toFloat() - (cos(a) * r * 0.17f).toFloat(),
+                cx + (lx * cos(rad) - ly * sin(rad)).toFloat(),
+                cy + (lx * sin(rad) + ly * cos(rad)).toFloat(),
                 2f * dp, paint,
             )
         }
@@ -356,25 +359,60 @@ class GlobeView @JvmOverloads constructor(
         val py = cy - (y * r).toFloat()
         paint.style = Paint.Style.FILL
         if (big) {
-            // Exit glow + ring + core dot.
+            // Exit map pin: soft glow at the anchor, then a
+            // teardrop whose tip sits exactly on the centroid
+            // and whose head stays inside the view (clamped),
+            // so a limb exit never shows half a pin.
+            val dp = resources.displayMetrics.density
             paint.shader = RadialGradient(
-                px, py, r * 0.22f,
+                px, py, r * 0.20f,
                 intArrayOf(
-                    Color.argb(150, Color.red(color), Color.green(color), Color.blue(color)),
+                    Color.argb(140, Color.red(color), Color.green(color), Color.blue(color)),
                     Color.argb(0, Color.red(color), Color.green(color), Color.blue(color)),
                 ),
                 floatArrayOf(0f, 1f), Shader.TileMode.CLAMP,
             )
-            canvas.drawCircle(px, py, r * 0.22f, paint)
+            canvas.drawCircle(px, py, r * 0.20f, paint)
             paint.shader = null
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = (r * 0.016f).coerceAtLeast(1.1f * resources.displayMetrics.density)
+            val headR = (r * 0.085f).coerceIn(5f * dp, 11f * dp)
+            val headX = px.coerceIn(headR + dp, width - headR - dp)
+            val headY = (py - headR * 1.55f)
+                .coerceAtLeast(headR + dp)
+            val pin = Path().apply {
+                moveTo(px, py)
+                cubicTo(
+                    px - headR * 0.55f, py - headR * 0.85f,
+                    headX - headR, headY + headR * 0.55f,
+                    headX - headR, headY,
+                )
+                arcTo(
+                    RectF(
+                        headX - headR, headY - headR,
+                        headX + headR, headY + headR,
+                    ),
+                    180f, 180f, false,
+                )
+                cubicTo(
+                    headX + headR, headY + headR * 0.55f,
+                    px + headR * 0.55f, py - headR * 0.85f,
+                    px, py,
+                )
+                close()
+            }
+            // Soft shadow, white keyline, orange body, white core.
+            paint.color = Color.argb(70, 0, 0, 0)
+            canvas.save()
+            canvas.translate(0f, 1.2f * dp)
+            canvas.drawPath(pin, paint)
+            canvas.restore()
             paint.color = color
-            canvas.drawCircle(px, py, (r * 0.075f).coerceAtLeast(4f * resources.displayMetrics.density), paint)
-            paint.style = Paint.Style.FILL
-            canvas.drawCircle(px, py, (r * 0.038f).coerceAtLeast(2.2f * resources.displayMetrics.density), paint)
+            canvas.drawPath(pin, paint)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 1.4f * dp
             paint.color = Color.WHITE
-            canvas.drawCircle(px, py, r * 0.016f, paint)
+            canvas.drawPath(pin, paint)
+            paint.style = Paint.Style.FILL
+            canvas.drawCircle(headX, headY, headR * 0.42f, paint)
         } else {
             // Home (Iran) dot: small, white core with orange ring.
             paint.color = color
@@ -520,6 +558,24 @@ class GlobeView @JvmOverloads constructor(
             Land(0xFF6FA463.toInt(), 0xFF3F6B45.toInt(), pts(
                 167.0, -46.0, 171.0, -42.0, 174.0, -41.0, 169.0, -44.0,
             )),
+            // Philippines (Luzon + Mindanao, simplified).
+            Land(0xFF5E9B5C.toInt(), 0xFF37603C.toInt(), pts(
+                120.0, 18.0, 122.0, 17.0, 122.0, 14.0, 121.0, 13.0,
+                120.0, 14.0, 120.0, 16.0,
+            )),
+            Land(0xFF5E9B5C.toInt(), 0xFF37603C.toInt(), pts(
+                122.0, 8.0, 124.0, 9.0, 126.0, 9.0, 126.0, 7.0,
+                124.0, 6.0, 122.0, 7.0,
+            )),
+            // Antarctica: coast ring closed through the pole.
+            Land(0xFFE8F0F2.toInt(), 0xFF9FB4BC.toInt(), pts(
+                -180.0, -72.0, -150.0, -74.0, -120.0, -73.0,
+                -90.0, -72.0, -60.0, -68.0, -45.0, -70.0,
+                -20.0, -71.0, 0.0, -70.0, 30.0, -69.0,
+                60.0, -68.0, 90.0, -67.0, 120.0, -66.0,
+                150.0, -68.0, 180.0, -72.0, 180.0, -90.0,
+                -180.0, -90.0,
+            )),
         )
     }
 }
@@ -558,12 +614,12 @@ class OrbitRingView @JvmOverloads constructor(
         ) {
             return
         }
-        animator = ValueAnimator.ofFloat(0f, 1f).apply {
+        animator = ValueAnimator.ofFloat(phase, phase + 1f).apply {
             duration = if (mode == MODE_CONNECTING) 2600L else 9000L
             repeatCount = ValueAnimator.INFINITE
             interpolator = LinearInterpolator()
             addUpdateListener {
-                phase = it.animatedValue as Float
+                phase = (it.animatedValue as Float) % 1f
                 if (isShown) invalidate()
             }
             start()
@@ -606,8 +662,16 @@ class OrbitRingView @JvmOverloads constructor(
             Triple(0.92f, 0.70f, 14f),
             Triple(1.0f, 0.55f, 32f),
         )
+        // Horizontal reach: up to ~1.4x the disc radius where
+        // the frame is wide, capped inside the view (rotated
+        // extent + node glow) so nothing clips at the edges.
+        val dp = resources.displayMetrics.density
+        val rxBase = min(
+            base * 1.42f,
+            (width / 2f - 9f * dp).coerceAtLeast(base),
+        )
         rings.forEachIndexed { idx, (fx, fy, angle) ->
-            val rx = base * fx; val ry = base * fy
+            val rx = rxBase * fx; val ry = base * fy
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = 1.4f * resources.displayMetrics.density
             paint.color = color
@@ -624,7 +688,6 @@ class OrbitRingView @JvmOverloads constructor(
             val y = cy + (lx * sin(rad) + ly * cos(rad)).toFloat()
             paint.style = Paint.Style.FILL
             paint.alpha = 255
-            val dp = resources.displayMetrics.density
             canvas.drawCircle(x, y, 2.8f * dp, paint)
             paint.alpha = 70
             canvas.drawCircle(x, y, 6f * dp, paint)

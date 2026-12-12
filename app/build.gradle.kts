@@ -12,8 +12,8 @@ android {
         applicationId = "app.wallweb.vpn"
         minSdk = 29 // Aether v2.5.0 Android builds require API 29+
         targetSdk = 35
-        versionCode = 72
-        versionName = "0.7.43"
+        versionCode = 73
+        versionName = "0.7.44"
         // FA/EN only: strip the ~100 library locales
         // (Material/AppCompat/emoji2) from resources.arsc
         // + res/. Other system locales fall back to EN,

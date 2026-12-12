@@ -4,7 +4,10 @@
      320dp-high landscape phone. Same ids as the portrait layout;
      hero splits into two columns and search shares its row with
      the country chips, so the list keeps real height. Touch
-     targets stay 48dp. Start/end everywhere for FA (RTL). -->
+     targets stay 48dp. Start/end everywhere for FA (RTL).
+     Column weights favour the controls column: at 568dp wide
+     the old split ellipsized the FA real-ping label and the
+     chain label; the warning simply wraps to its 2nd line. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/configs_root"
@@ -13,10 +16,11 @@
     android:orientation="vertical"
     android:paddingStart="12dp"
     android:paddingEnd="12dp"
-    android:paddingTop="8dp"
-    android:paddingBottom="@dimen/ww_space_sm">
+    android:paddingTop="6dp"
+    android:paddingBottom="6dp">
 
     <LinearLayout
+        android:id="@+id/configs_hero"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="@drawable/bg_hero"
@@ -24,29 +28,32 @@
         android:orientation="horizontal"
         android:paddingStart="12dp"
         android:paddingEnd="12dp"
-        android:paddingTop="10dp"
-        android:paddingBottom="10dp">
+        android:paddingTop="8dp"
+        android:paddingBottom="8dp">
 
         <!-- Start column: title + warning -->
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_weight="1.2"
+            android:layout_weight="1"
             android:orientation="vertical">
 
             <LinearLayout
+                android:id="@+id/configs_title_row"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
                 <ImageView
+                    android:id="@+id/configs_title_icon"
                     android:layout_width="24dp"
                     android:layout_height="24dp"
                     android:contentDescription="@null"
                     android:src="@drawable/ic_globe" />
 
                 <TextView
+                    android:id="@+id/configs_title_text"
                     style="@style/TextAppearance.WallWeb.ScreenTitle"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
@@ -62,7 +69,7 @@
                 android:id="@+id/configs_warning_toggle"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
+                android:layout_marginTop="6dp"
                 android:background="@drawable/bg_configs_warning"
                 android:clickable="true"
                 android:focusable="true"
@@ -110,6 +117,7 @@
                 android:paddingStart="4dp"
                 android:paddingEnd="4dp"
                 android:text="@string/configs_warning"
+                android:textColor="@color/ww_on_primary_container"
                 android:visibility="gone" />
         </LinearLayout>
 
@@ -118,10 +126,11 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginStart="12dp"
-            android:layout_weight="1"
+            android:layout_weight="1.25"
             android:orientation="vertical">
 
             <LinearLayout
+                android:id="@+id/configs_actions_row"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="horizontal">
@@ -133,14 +142,15 @@
                     android:layout_height="48dp"
                     android:layout_weight="1"
                     android:minHeight="48dp"
-                    android:paddingStart="8dp"
-                    android:paddingEnd="8dp"
+                    android:paddingStart="6dp"
+                    android:paddingEnd="6dp"
                     android:text="@string/configs_refresh"
                     android:ellipsize="end"
                     android:maxLines="1"
                     android:textSize="13sp"
                     app:icon="@drawable/ic_configs_refresh"
-                    app:iconSize="18dp" />
+                    app:iconPadding="6dp"
+                    app:iconSize="17dp" />
 
                 <Button
                     android:id="@+id/configs_real_ping"
@@ -150,27 +160,32 @@
                     android:layout_marginStart="8dp"
                     android:layout_weight="1"
                     android:minHeight="48dp"
-                    android:paddingStart="8dp"
-                    android:paddingEnd="8dp"
+                    android:paddingStart="6dp"
+                    android:paddingEnd="6dp"
                     android:text="@string/configs_real_ping"
                     android:ellipsize="end"
                     android:maxLines="1"
                     android:textSize="13sp"
                     app:icon="@drawable/ic_bolt"
-                    app:iconSize="18dp" />
+                    app:iconPadding="6dp"
+                    app:iconSize="17dp"
+                    app:strokeColor="@color/ww_outline_strong"
+                    app:strokeWidth="1dp" />
             </LinearLayout>
 
             <LinearLayout
+                android:id="@+id/configs_chain_row"
                 android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:layout_marginTop="8dp"
+                android:layout_height="wrap_content"
+                android:minHeight="48dp"
+                android:layout_marginTop="6dp"
                 android:orientation="horizontal">
 
                 <LinearLayout
                     android:id="@+id/configs_chain_cell"
                     android:layout_width="0dp"
                     android:layout_height="match_parent"
-                    android:layout_weight="1.15"
+                    android:layout_weight="1.1"
                     android:background="@drawable/bg_configs_toggle_cell"
                     android:clickable="true"
                     android:focusable="true"
@@ -204,14 +219,14 @@
                     android:layout_width="0dp"
                     android:layout_height="match_parent"
                     android:layout_marginStart="8dp"
-                    android:layout_weight="1.2"
-                    android:background="@drawable/bg_status_pill"
+                    android:layout_weight="1.3"
+                    android:background="@drawable/bg_configs_status"
                     android:ellipsize="end"
                     android:gravity="center"
                     android:lineSpacingMultiplier="1.1"
                     android:maxLines="2"
-                    android:paddingStart="8dp"
-                    android:paddingEnd="8dp"
+                    android:paddingStart="6dp"
+                    android:paddingEnd="6dp"
                     android:paddingTop="3dp"
                     android:paddingBottom="3dp"
                     android:textColor="@color/ww_text_dim"
@@ -222,9 +237,10 @@
 
     <!-- Search + chips share one row in landscape -->
     <LinearLayout
+        android:id="@+id/configs_search_row"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="6dp"
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
@@ -239,8 +255,9 @@
             android:hint="@string/configs_search_hint"
             android:imeOptions="actionSearch"
             android:importantForAutofill="no"
-            android:inputType="text"
-            android:maxLines="1"
+            android:gravity="center_vertical"
+            android:inputType="text|textNoSuggestions"
+            android:singleLine="true"
             android:minHeight="48dp"
             android:paddingStart="14dp"
             android:paddingEnd="14dp"
@@ -249,14 +266,15 @@
             android:textSize="14sp" />
 
         <HorizontalScrollView
+            android:id="@+id/configs_chips_scroll"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="12dp"
-            android:layout_weight="1.3"
+            android:layout_marginStart="10dp"
+            android:layout_weight="1"
             android:clipToPadding="false"
             android:fadingEdgeLength="24dp"
-            android:paddingTop="3dp"
-            android:paddingBottom="3dp"
+            android:paddingTop="2dp"
+            android:paddingBottom="2dp"
             android:requiresFadingEdge="horizontal"
             android:scrollbars="none">
 

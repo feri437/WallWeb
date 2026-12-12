@@ -139,7 +139,7 @@
             android:layout_marginTop="2dp"
             android:ellipsize="end"
             android:gravity="center"
-            android:maxLines="2"
+            android:maxLines="3"
             android:textColor="@color/ww_orange"
             android:visibility="gone" />
 
@@ -162,6 +162,7 @@
             android:layout_marginTop="4dp"
             android:ellipsize="end"
             android:maxLines="3"
+            app:cornerRadius="16dp"
             android:visibility="gone" />
 
         <Button
@@ -174,6 +175,7 @@
             android:maxLines="2"
             android:minHeight="48dp"
             android:text="@string/probe_results_title"
+            app:cornerRadius="16dp"
             android:visibility="gone" />
 
         <TextView
@@ -184,7 +186,7 @@
             android:layout_marginTop="4dp"
             android:ellipsize="end"
             android:gravity="center"
-            android:maxLines="2"
+            android:maxLines="3"
             android:textColor="@color/ww_red"
             android:textSize="14sp"
             android:visibility="gone" />
@@ -248,6 +250,8 @@
                 android:layout_gravity="center"
                 android:gravity="center"
                 android:maxLines="2"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
                 android:text="@string/connect" />
         </FrameLayout>
 
@@ -266,9 +270,11 @@
 
             <ImageView
                 android:id="@+id/location_icon"
-                android:layout_width="26dp"
-                android:layout_height="26dp"
-                android:contentDescription="@null" />
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/bg_settings_icon_tile"
+                android:contentDescription="@null"
+                android:padding="8dp" />
 
             <LinearLayout
                 android:importantForAccessibility="noHideDescendants"
@@ -367,8 +373,15 @@
                         android:ellipsize="end"
                         android:gravity="center"
                         android:maxLines="2"
+                        android:minLines="2"
                         android:text="@string/stat_ping" />
                 </LinearLayout>
+
+                <View
+                    android:layout_width="1dp"
+                    android:layout_height="40dp"
+                    android:layout_gravity="center_vertical"
+                    android:background="@color/ww_outline" />
 
                 <LinearLayout
                     android:layout_width="0dp"
@@ -403,6 +416,12 @@
                         android:maxLines="1"
                         android:text="@string/stat_download" />
                 </LinearLayout>
+
+                <View
+                    android:layout_width="1dp"
+                    android:layout_height="40dp"
+                    android:layout_gravity="center_vertical"
+                    android:background="@color/ww_outline" />
 
                 <LinearLayout
                     android:layout_width="0dp"

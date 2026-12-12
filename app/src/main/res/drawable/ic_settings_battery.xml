@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Settings row icon: save battery on low battery. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24"
+    android:tint="@color/ww_orange">
+    <path android:fillColor="@android:color/white" android:fillType="evenOdd"
+        android:pathData="M2.5,7 L19,7 L19,17 L2.5,17 Z M4.5,9.2 L17,9.2 L17,14.8 L4.5,14.8 Z M5.8,10.6 L11.5,10.6 L11.5,13.4 L5.8,13.4 Z M19.8,10.2 L21.6,10.2 L21.6,13.8 L19.8,13.8 Z"/>
+</vector>

@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Config row, compact: flag tile, name / meta / risk badge +
-     source, ping pill and tap chevron at the end. Sized so the
-     name keeps the width and nothing is cut at phone width. -->
+     source, ping pill at the end. No chevron: it stole 18dp
+     from the name/source at phone width for pure decoration.
+     Ping pill wraps to a small 2nd/3rd line (throughput, age)
+     instead of ellipsizing them away. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     style="@style/Widget.WallWeb.Row"
     android:layout_width="match_parent"
@@ -9,22 +11,27 @@
     android:layout_marginBottom="6dp"
     android:orientation="horizontal"
     android:paddingStart="10dp"
-    android:paddingEnd="8dp"
+    android:paddingEnd="10dp"
     android:paddingTop="8dp"
     android:paddingBottom="8dp">
 
+    <!-- Flag glyph in dp, not sp: at large font scales the
+         emoji overflowed its tile; the country code in the
+         meta line still scales. -->
     <TextView
         android:id="@+id/config_flag"
-        android:layout_width="40dp"
-        android:layout_height="40dp"
+        android:layout_width="38dp"
+        android:layout_height="38dp"
         android:background="@drawable/bg_configs_flag"
         android:gravity="center"
-        android:textSize="20sp" />
+        android:includeFontPadding="false"
+        android:textAlignment="center"
+        android:textSize="20dp" />
 
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginStart="10dp"
+        android:layout_marginStart="8dp"
         android:layout_weight="1"
         android:orientation="vertical">
 
@@ -62,8 +69,8 @@
                 android:background="@drawable/bg_badge"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:paddingStart="7dp"
-                android:paddingEnd="7dp"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
                 android:paddingTop="1dp"
                 android:paddingBottom="1dp"
                 android:textSize="11sp"
@@ -91,20 +98,15 @@
         android:ellipsize="end"
         android:gravity="center"
         android:lineSpacingMultiplier="1.05"
-        android:maxLines="2"
-        android:maxWidth="96dp"
-        android:paddingStart="7dp"
-        android:paddingEnd="7dp"
+        android:maxLines="3"
+        android:maxWidth="92dp"
+        android:minWidth="52dp"
+        android:paddingStart="6dp"
+        android:paddingEnd="6dp"
         android:paddingTop="3dp"
         android:paddingBottom="3dp"
         android:textAlignment="center"
         android:textColor="@color/ww_green"
         android:textSize="12sp"
         android:textStyle="bold" />
-
-    <ImageView
-        android:layout_width="18dp"
-        android:layout_height="18dp"
-        android:contentDescription="@null"
-        android:src="@drawable/ic_chevron" />
 </LinearLayout>

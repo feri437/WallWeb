@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Wide landscape (large phones / small tablets): cap the
+     settings column near 640dp instead of stretching rows
+     edge to edge; values-land 96dp covers narrower phones. -->
+<resources>
+    <dimen name="ww_settings_padding_h">140dp</dimen>
+</resources>

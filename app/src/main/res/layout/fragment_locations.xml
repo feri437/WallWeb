@@ -49,8 +49,9 @@
             <ImageView
                 android:layout_width="40dp"
                 android:layout_height="40dp"
-                android:background="@drawable/bg_settings_icon_tile"
+                android:background="@drawable/bg_protocols_tile_surface"
                 android:contentDescription="@null"
+                android:importantForAccessibility="no"
                 android:padding="9dp"
                 android:src="@drawable/ic_location" />
 
@@ -60,8 +61,8 @@
                 android:layout_height="wrap_content"
                 android:layout_marginStart="12dp"
                 android:layout_weight="1"
-                android:ellipsize="end"
-                android:maxLines="1"
+                android:lineSpacingMultiplier="1.05"
+                android:maxLines="2"
                 android:text="@string/nav_locations"
                 android:textSize="22sp" />
         </LinearLayout>
@@ -74,12 +75,13 @@
             android:layout_gravity="start"
             android:layout_marginTop="10dp"
             android:background="@drawable/bg_status_pill"
-            android:ellipsize="end"
-            android:gravity="center"
-            android:maxLines="1"
-            android:maxWidth="280dp"
+            android:drawableStart="@drawable/ic_protocols_selected_check"
+            android:drawablePadding="6dp"
+            android:gravity="start|center_vertical"
+            android:lineSpacingMultiplier="1.1"
+            android:maxLines="2"
             android:minHeight="36dp"
-            android:paddingStart="12dp"
+            android:paddingStart="11dp"
             android:paddingEnd="12dp"
             android:paddingTop="6dp"
             android:paddingBottom="6dp"
@@ -92,7 +94,6 @@
         android:id="@+id/locations_list"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
         android:nestedScrollingEnabled="false" />
 
     <!-- VPN Gate volunteer OpenVPN servers by country (Farham-approved exception) -->
@@ -117,6 +118,7 @@
                 android:layout_height="40dp"
                 android:background="@drawable/bg_settings_icon_tile"
                 android:contentDescription="@null"
+                android:importantForAccessibility="no"
                 android:padding="9dp"
                 android:src="@drawable/ic_proto_vpngate" />
 
@@ -132,8 +134,8 @@
                     style="@style/TextAppearance.WallWeb.SectionTitle"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:ellipsize="end"
-                    android:maxLines="2"
+                    android:lineSpacingMultiplier="1.05"
+                    android:maxLines="3"
                     android:text="@string/vpngate_title" />
 
                 <TextView
@@ -141,22 +143,23 @@
                     style="@style/TextAppearance.WallWeb.Caption"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="1dp"
+                    android:layout_marginTop="2dp"
+                    android:lineSpacingMultiplier="1.15"
                     android:text="@string/vpngate_volunteer" />
             </LinearLayout>
 
-            <Button
+            <!-- Icon-only refresh: the text button squeezed
+                 the title/subtitle column to ~135dp at 320dp
+                 and wrapped the subtitle to 3-4 lines. -->
+            <ImageButton
                 android:id="@+id/vpngate_refresh"
-                style="@style/Widget.WallWeb.Button.Secondary"
-                android:layout_width="wrap_content"
+                android:layout_width="48dp"
                 android:layout_height="48dp"
-                android:layout_marginStart="10dp"
-                android:minHeight="48dp"
-                android:minWidth="0dp"
-                android:paddingStart="10dp"
-                android:paddingEnd="10dp"
-                android:text="@string/vpngate_refresh"
-                android:textSize="13sp" />
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_icon_button"
+                android:contentDescription="@string/vpngate_refresh"
+                android:padding="12dp"
+                android:src="@drawable/ic_configs_refresh" />
         </LinearLayout>
 
         <TextView
@@ -167,6 +170,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
             android:background="@drawable/bg_settings_inset"
+            android:lineSpacingMultiplier="1.15"
             android:paddingStart="12dp"
             android:paddingEnd="12dp"
             android:paddingTop="8dp"
@@ -186,6 +190,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
+            android:lineSpacingMultiplier="1.15"
             android:text="@string/vpngate_no_smart_routing" />
     </LinearLayout>
 
@@ -211,6 +216,7 @@
                 android:layout_height="40dp"
                 android:background="@drawable/bg_settings_icon_tile"
                 android:contentDescription="@null"
+                android:importantForAccessibility="no"
                 android:padding="9dp"
                 android:src="@drawable/ic_proto_tor" />
 
@@ -226,8 +232,8 @@
                     style="@style/TextAppearance.WallWeb.SectionTitle"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:ellipsize="end"
-                    android:maxLines="2"
+                    android:lineSpacingMultiplier="1.05"
+                    android:maxLines="3"
                     android:text="@string/tor_exit_title" />
 
                 <TextView
@@ -235,7 +241,8 @@
                     style="@style/TextAppearance.WallWeb.Caption"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="1dp"
+                    android:layout_marginTop="2dp"
+                    android:lineSpacingMultiplier="1.15"
                     android:text="@string/tor_exit_desc" />
             </LinearLayout>
         </LinearLayout>
@@ -270,6 +277,7 @@
                 android:layout_height="40dp"
                 android:background="@drawable/bg_settings_icon_tile"
                 android:contentDescription="@null"
+                android:importantForAccessibility="no"
                 android:padding="9dp"
                 android:src="@drawable/ic_proto_vpnbook" />
 
@@ -285,8 +293,8 @@
                     style="@style/TextAppearance.WallWeb.SectionTitle"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:ellipsize="end"
-                    android:maxLines="2"
+                    android:lineSpacingMultiplier="1.05"
+                    android:maxLines="3"
                     android:text="@string/vpnbook_title" />
 
                 <TextView
@@ -294,7 +302,8 @@
                     style="@style/TextAppearance.WallWeb.Caption"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="1dp"
+                    android:layout_marginTop="2dp"
+                    android:lineSpacingMultiplier="1.15"
                     android:text="@string/vpnbook_desc" />
             </LinearLayout>
         </LinearLayout>

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Protocols icon/flag tile on a tonal backdrop (hero gradient,
+     selected country row): surface fill so the tile keeps its
+     shape instead of blending into the primary-container fill
+     behind it. Same 12dp radius as the settings icon tile. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <corners android:radius="@dimen/ww_radius_small"/>
+    <solid android:color="@color/ww_surface"/>
+    <stroke android:width="@dimen/ww_stroke_hairline" android:color="@color/ww_outline"/>
+</shape>

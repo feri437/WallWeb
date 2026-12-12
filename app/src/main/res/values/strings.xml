@@ -71,7 +71,7 @@
     <string name="loc_amneziawg_desc">Stealth WARP backup; exit usually Iran</string>
     <string name="method_byedpi">ByeDPI</string>
     <string name="current_method">Method: %1$s</string>
-    <string name="route_path">Route: Phone → %1$s → %2$s</string>
+    <string name="route_path">Phone → %1$s → %2$s</string>
 
     <string name="settings_kill_switch">Kill switch</string>
     <string name="settings_kill_switch_desc">Blocks traffic while connecting or reconnecting. Full lockdown: Always-on below.</string>
@@ -170,7 +170,7 @@
     <string name="vpngate_partial_list">Partial list (%1$d servers) — tap Refresh.</string>
     <string name="vpngate_cached_list">Showing the saved list (%1$d servers).</string>
 
-    <string name="suggestion_fastest">Fastest before: %1$s — real ping %2$dms. Tap to use</string>
+    <string name="suggestion_fastest">Fastest before: %1$s · real ping %2$dms — tap to use</string>
     <string name="suggestion_applied">Fastest method selected ✓</string>
     <string name="last_used">Last used: %1$s — real ping %2$dms</string>
     <string name="quality_excellent">Quality: Excellent</string>
@@ -205,7 +205,7 @@
     <string name="settings_ask_after_test">Ask me to pick the method after testing</string>
     <string name="settings_ask_after_test_desc">Real pings shown; you pick.</string>
     <string name="probe_results_title">Tested methods</string>
-    <string name="probe_choose_title">Which method should connect?</string>
+    <string name="probe_choose_title">Pick a method</string>
     <string name="probe_choose_desc">Tested on your network. Tap one.</string>
     <string name="probe_recommended">Recommended</string>
     <string name="probe_winner">Selected</string>
@@ -342,8 +342,8 @@
     <string name="configs_real_ping">Real ping (all)</string>
     <string name="configs_real_ping_running">Real ping… %1$d/%2$d</string>
     <string name="config_ping_failed">failed</string>
-    <string name="configs_chain">Chain via Aether</string>
-    <string name="applies_next_connect">Saved — applies on next connect</string>
+    <string name="configs_chain">Aether chain</string>
+    <string name="applies_next_connect">Saved — next connect</string>
     <string name="diag_already_running">Diagnostics is already running — wait for it to finish</string>
     <string name="diag_budget_exceeded">Diagnostics time budget reached — remaining steps skipped</string>
     <string name="diag_sstp_connected">Connected via SSTP now — the tunnel check above covers it</string>
@@ -372,7 +372,7 @@
     <string name="method_status_age_hours">%1$d h ago</string>
     <string name="method_status_age_days">%1$d d ago</string>
     <string name="vpngate_list_ping">list ping (unmeasured) %1$d ms</string>
-    <string name="config_udp_real_ping">UDP — real ping decides</string>
+    <string name="config_udp_real_ping">UDP · real ping</string>
     <string name="error_dns_helper_missing">Encrypted DNS core missing. Pick another DNS.</string>
     <string name="error_dns_only_failed">DNS unreachable. Check internet or pick another DNS.</string>
     <string name="loc_chain">Proxy chain</string>
@@ -401,7 +401,7 @@
     <string name="country_picker_locating">Locating countries… %1$d of %2$d alive configs grouped</string>
     <string name="country_picker_reconnecting">%1$s selected — reconnecting to it now</string>
     <string name="home_country_auto_hint">Auto country — tap to pick</string>
-    <string name="home_country_pick_hint">tap to change country</string>
+    <string name="home_country_pick_hint">tap to change</string>
     <string name="configs_locating">Locating… %1$d grouped, %2$d left</string>
     <string name="configs_finishing">Grouping &amp; IP check…</string>
     <string name="vpnbook_title">VPNBook country</string>
@@ -467,7 +467,7 @@
     <string name="diag_dns_only_connected">DNS-only is on (%1$s)</string>
     <string name="diag_dns_only_skip">Not started here — enable DNS-only to prove it</string>
     <string name="diag_psiphon">Psiphon</string>
-    <string name="configs_search_hint">Search name, country, protocol…</string>
+    <string name="configs_search_hint">Search name, country…</string>
     <string name="diag_share_warning_title">Share report?</string>
     <string name="diag_share_warning">Secrets removed; stages/times remain. Share only with someone you trust.</string>
     <string name="diag_share_confirm">Continue</string>
@@ -476,6 +476,8 @@
     <string name="diag_clear_confirm">Delete the connection and error logs from this phone?</string>
     <string name="action_failed">That did not work — try again</string>
     <string name="configs_age_label">Saved %1$d h ago — refresh</string>
+    <string name="configs_age_short">saved %1$d h ago</string>
+    <string name="configs_age_short_days">saved %1$d d ago</string>
     <string name="configs_age_label_days">Saved %1$d d ago — refresh</string>
     <string name="diag_binary_present">Core present — connect to prove it</string>
     <string name="diag_tor_connected2">Connected via %1$s — exit %2$s</string>
@@ -513,7 +515,7 @@
     <string name="diag_https_single_ms">HTTPS check %1$d ms</string>
     <string name="diag_method_ok_no_ping">%1$s: connected, exit %2$s</string>
     <string name="config_real_delay_result_unknown">Real delay: — (not measured yet)</string>
-    <string name="home_protocol_pick_hint">Tap to change protocol</string>
+    <string name="home_protocol_pick_hint">Tap to change</string>
     <string name="configs_no_results">Nothing found — change search or country</string>
     <string name="configs_chain_on">Chain on — Aether first, then config</string>
     <string name="configs_chain_off">Direct — config only</string>

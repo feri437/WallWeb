@@ -468,6 +468,7 @@ class LocationsFragment : Fragment() {
         title: String,
         meta: String?,
         selected: Boolean,
+        iconRes: Int? = null,
         onClick: () -> Unit,
     ): View {
         val row = LinearLayout(ctx).apply {
@@ -476,7 +477,7 @@ class LocationsFragment : Fragment() {
             isClickable = true
             isFocusable = true
             minimumHeight = dp(ctx, 56)
-            setPadding(dp(ctx, 10), dp(ctx, 8), dp(ctx, 12), dp(ctx, 8))
+            setPadding(dp(ctx, 12), dp(ctx, 8), dp(ctx, 12), dp(ctx, 8))
             setBackgroundResource(
                 if (selected) {
                     R.drawable.bg_protocols_country_selected
@@ -500,26 +501,38 @@ class LocationsFragment : Fragment() {
             lastRowTapMs = now
             onClick()
         }
-        if (flag != null) {
-            row.addView(TextView(ctx).apply {
+        // Tile fill follows the row: tonal on the quiet row,
+        // surface on the selected tonal row, so flag/globe
+        // tiles keep their shape in both states (the globe
+        // tile used to blend into the selected fill, and the
+        // flag tile had a different radius/fill than it).
+        val tileRes = if (selected) {
+            R.drawable.bg_protocols_tile_surface
+        } else {
+            R.drawable.bg_settings_icon_tile
+        }
+        val tileView: View = if (flag != null) {
+            TextView(ctx).apply {
                 text = flag
                 textSize = 20f
+                includeFontPadding = false
                 gravity = android.view.Gravity.CENTER
-                setBackgroundResource(R.drawable.bg_configs_flag)
+                setBackgroundResource(tileRes)
                 layoutParams = LinearLayout.LayoutParams(
                     dp(ctx, 40), dp(ctx, 40),
                 )
-            })
+            }
         } else {
-            row.addView(android.widget.ImageView(ctx).apply {
-                setImageResource(R.drawable.ic_globe)
-                setBackgroundResource(R.drawable.bg_settings_icon_tile)
+            android.widget.ImageView(ctx).apply {
+                setImageResource(iconRes ?: R.drawable.ic_globe)
+                setBackgroundResource(tileRes)
                 setPadding(dp(ctx, 9), dp(ctx, 9), dp(ctx, 9), dp(ctx, 9))
                 layoutParams = LinearLayout.LayoutParams(
                     dp(ctx, 40), dp(ctx, 40),
                 )
-            })
+            }
         }
+        row.addView(tileView)
         val texts = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
@@ -529,8 +542,8 @@ class LocationsFragment : Fragment() {
         val titleView = TextView(ctx).apply {
             text = title
             textSize = 15f
-            maxLines = 2
-            ellipsize = android.text.TextUtils.TruncateAt.END
+            maxLines = 3
+            setLineSpacing(0f, 1.05f)
             if (selected) setTypeface(typeface, Typeface.BOLD)
             setTextColor(
                 ContextCompat.getColor(ctx, R.color.ww_text),
@@ -540,8 +553,8 @@ class LocationsFragment : Fragment() {
         val metaView = TextView(ctx).apply {
             text = meta.orEmpty()
             textSize = 12f
-            maxLines = 2
-            ellipsize = android.text.TextUtils.TruncateAt.END
+            maxLines = 3
+            setLineSpacing(0f, 1.1f)
             visibility = if (meta.isNullOrBlank()) {
                 View.GONE
             } else {
@@ -571,7 +584,7 @@ class LocationsFragment : Fragment() {
                 View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         }
         // Refs for in-place updates (picker sheet stable rows).
-        row.tag = CountryRowRefs(titleView, metaView, checkView)
+        row.tag = CountryRowRefs(tileView, titleView, metaView, checkView)
         return row
     }
 
@@ -603,6 +616,7 @@ class LocationsFragment : Fragment() {
     }
 
     private class CountryRowRefs(
+        val tile: View,
         val title: TextView,
         val meta: TextView,
         val check: View,
@@ -670,13 +684,21 @@ class LocationsFragment : Fragment() {
         pickerSheet = sheet
         pickerChain = chain
         val pad = dp(ctx, 16)
+        // Wide/landscape: same 640dp centered column as the
+        // tab itself, instead of rows stretching edge to edge.
+        val widthDp = ctx.resources.configuration.screenWidthDp
+        val sidePad = if (widthDp > 640) {
+            dp(ctx, (widthDp - 640) / 2 + 16)
+        } else {
+            pad
+        }
         val content = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(pad, dp(ctx, 10), pad, pad)
+            setPadding(sidePad, dp(ctx, 10), sidePad, pad)
         }
-        // Drag handle, same quiet pill language as the cards.
+        // Drag handle, visible on the sheet in both themes.
         content.addView(View(ctx).apply {
-            setBackgroundResource(R.drawable.bg_configs_count_pill)
+            setBackgroundResource(R.drawable.bg_protocols_sheet_handle)
             layoutParams = LinearLayout.LayoutParams(
                 dp(ctx, 44), dp(ctx, 5),
             ).apply {
@@ -711,8 +733,8 @@ class LocationsFragment : Fragment() {
                 },
             )
             textSize = 19f
-            maxLines = 2
-            ellipsize = android.text.TextUtils.TruncateAt.END
+            maxLines = 3
+            setLineSpacing(0f, 1.05f)
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(
                 ContextCompat.getColor(ctx, R.color.ww_text),
@@ -725,6 +747,7 @@ class LocationsFragment : Fragment() {
         val status = TextView(ctx).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             textSize = 12f
+            setLineSpacing(0f, 1.15f)
             setBackgroundResource(R.drawable.bg_settings_inset)
             setPadding(dp(ctx, 12), dp(ctx, 8), dp(ctx, 12), dp(ctx, 8))
             layoutParams = LinearLayout.LayoutParams(
@@ -1099,6 +1122,13 @@ class LocationsFragment : Fragment() {
                         }
                     refs?.check?.visibility =
                         if (isSelected) View.VISIBLE else View.GONE
+                    refs?.tile?.setBackgroundResource(
+                        if (isSelected) {
+                            R.drawable.bg_protocols_tile_surface
+                        } else {
+                            R.drawable.bg_settings_icon_tile
+                        },
+                    )
                     existing.setBackgroundResource(
                         if (isSelected) {
                             R.drawable.bg_protocols_country_selected
@@ -1342,7 +1372,7 @@ class LocationsFragment : Fragment() {
             container.addView(TextView(ctx).apply {
                 setText(R.string.vpnbook_wg_desc)
                 textSize = 13f
-                setLineSpacing(0f, 1.15f)
+                setLineSpacing(0f, 1.2f)
                 setPadding(0, dp(ctx, 4), 0, dp(ctx, 10))
                 setTextColor(
                     ContextCompat.getColor(
@@ -1356,20 +1386,19 @@ class LocationsFragment : Fragment() {
                         config.countryCode,
                         ctx.resources.configuration.locales[0],
                     )
+                val flag = VpnGateCountry.flagEmoji(
+                    config.countryCode,
+                )
                 val label = if (config.isExpired()) {
                     ctx.getString(
                         R.string.vpnbook_wg_status_expired,
-                        VpnGateCountry.flagEmoji(
-                            config.countryCode,
-                        ),
+                        flag,
                         name,
                     )
                 } else {
                     ctx.getString(
                         R.string.vpnbook_wg_status,
-                        VpnGateCountry.flagEmoji(
-                            config.countryCode,
-                        ),
+                        flag,
                         name,
                         config.daysLeft(),
                     )
@@ -1380,8 +1409,13 @@ class LocationsFragment : Fragment() {
                 val statusSelected =
                     Prefs.vpnBookCountry == config.countryCode &&
                         Prefs.selectedLocationId == "vpnbook"
+                // Flag tile like the country rows above;
+                // the title drops the flag the label carries
+                // for the toast, so it is not shown twice.
                 val statusRow = countryRow(
-                    ctx, null, label, config.hostName,
+                    ctx, flag,
+                    label.removePrefix("$flag ").trimStart(),
+                    config.hostName,
                     statusSelected,
                 ) {
                     Prefs.vpnBookCountry = config.countryCode
@@ -1456,6 +1490,7 @@ class LocationsFragment : Fragment() {
                     ctx, null,
                     ctx.getString(R.string.vpnbook_wg_import),
                     null, false,
+                    iconRes = R.drawable.ic_proto_import,
                 ) {
                     showVpnBookWgImport(onDone = {
                         locationsList.adapter
@@ -1472,6 +1507,7 @@ class LocationsFragment : Fragment() {
                         R.string.vpnbook_wg_open_site,
                     ),
                     null, false,
+                    iconRes = R.drawable.ic_proto_external,
                 ) {
                     try {
                         ctx.startActivity(
@@ -1527,11 +1563,21 @@ class LocationsFragment : Fragment() {
         val ctx = context ?: return
         val input = android.widget.EditText(ctx).apply {
             hint = ctx.getString(R.string.vpnbook_wg_import_hint)
-            minLines = 6
-            // Cap + scroll inside: a pasted .conf used to
-            // grow the dialog until the buttons left the
-            // screen on short phones.
-            maxLines = 10
+            // Shorter floor + cap, scroll inside: a pasted
+            // .conf (or a large font on a short landscape
+            // phone) used to grow the dialog until the
+            // buttons left the screen.
+            minLines = 4
+            maxLines = 8
+            textSize = 14f
+            setLineSpacing(0f, 1.15f)
+            setBackgroundResource(R.drawable.bg_settings_inset)
+            setTextColor(
+                ContextCompat.getColor(ctx, R.color.ww_text),
+            )
+            setHintTextColor(
+                ContextCompat.getColor(ctx, R.color.ww_text_dim),
+            )
             isVerticalScrollBarEnabled = true
             inputType = android.text.InputType.TYPE_CLASS_TEXT or
                 android.text.InputType
@@ -1540,8 +1586,8 @@ class LocationsFragment : Fragment() {
             importantForAutofill =
                 View.IMPORTANT_FOR_AUTOFILL_NO
             setPadding(
-                dp(ctx, 16), dp(ctx, 12),
-                dp(ctx, 16), dp(ctx, 12),
+                dp(ctx, 14), dp(ctx, 12),
+                dp(ctx, 14), dp(ctx, 12),
             )
             gravity = android.view.Gravity.TOP
             wgImportInput = this
@@ -1569,9 +1615,22 @@ class LocationsFragment : Fragment() {
             } catch (_: Throwable) {
             }
         }
+        // Inset field inside dialog padding, so the paste
+        // area has a visible boundary in both themes.
+        val inputWrap = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(ctx, 24), dp(ctx, 4), dp(ctx, 24), dp(ctx, 4))
+            addView(
+                input,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+        }
         val dialog = AlertDialog.Builder(ctx)
             .setTitle(R.string.vpnbook_wg_import)
-            .setView(input)
+            .setView(inputWrap)
             // Null listener + onShow override below: the default
             // positive button dismissed even on an invalid paste,
             // throwing the pasted text away.
@@ -1616,14 +1675,26 @@ class LocationsFragment : Fragment() {
         dialog.show()
     }
 
+    /** Status pill text + tone: success green, failures red,
+     *  untested neutral, so 13 cards scan at a glance. */
+    private enum class StatusTone { SUCCESS, FAILURE, NEUTRAL }
+    private data class MethodStatus(
+        val text: String,
+        val tone: StatusTone,
+    )
+
     /**
      * Honest per-method status on this network from existing Prefs
      * records (v0.6.3): last ping + age + success count of the most
      * recently successful method, else failure count, else
      * "not tested on this network yet" — never a dead dash.
      */
-    private fun methodStatusText(candidateIds: List<String>): String {
-        val ctx = context ?: return ""
+    private fun methodStatusText(
+        candidateIds: List<String>,
+    ): MethodStatus {
+        val ctx = context ?: return MethodStatus(
+            "", StatusTone.NEUTRAL,
+        )
         val key = NetworkIdentity.snapshot(ctx).key
         val statuses = Prefs.methodStatus(key, candidateIds)
         val best = candidateIds
@@ -1635,28 +1706,39 @@ class LocationsFragment : Fragment() {
             val name = Candidates.byId(id)?.plainNameRes?.let {
                 ctx.getString(it)
             } ?: ctx.getString(R.string.method_byedpi)
-            return name + ": " + if (status.lastPingMs != null) {
-                ctx.getString(
-                    R.string.method_status_success,
-                    status.lastPingMs.toInt(),
-                    ageText(ctx, status.lastAtMs ?: 0L),
-                    status.successes,
-                )
-            } else {
-                // Success with unmeasured/legacy ping:
-                // never invent 0 ms.
-                ctx.getString(
-                    R.string.method_status_success_no_ping,
-                    ageText(ctx, status.lastAtMs ?: 0L),
-                    status.successes,
-                )
-            }
+            return MethodStatus(
+                name + ": " + if (status.lastPingMs != null) {
+                    ctx.getString(
+                        R.string.method_status_success,
+                        status.lastPingMs.toInt(),
+                        ageText(ctx, status.lastAtMs ?: 0L),
+                        status.successes,
+                    )
+                } else {
+                    // Success with unmeasured/legacy ping:
+                    // never invent 0 ms.
+                    ctx.getString(
+                        R.string.method_status_success_no_ping,
+                        ageText(ctx, status.lastAtMs ?: 0L),
+                        status.successes,
+                    )
+                },
+                StatusTone.SUCCESS,
+            )
         }
         val failures = statuses.values.sumOf { it.failures }
         return if (failures > 0) {
-            ctx.getString(R.string.method_status_failures, failures)
+            MethodStatus(
+                ctx.getString(
+                    R.string.method_status_failures, failures,
+                ),
+                StatusTone.FAILURE,
+            )
         } else {
-            ctx.getString(R.string.method_status_not_tested)
+            MethodStatus(
+                ctx.getString(R.string.method_status_not_tested),
+                StatusTone.NEUTRAL,
+            )
         }
     }
 
@@ -1762,7 +1844,9 @@ class LocationsFragment : Fragment() {
     private fun setupVpnGate(view: View, locationsList: RecyclerView) {
         val container = view.findViewById<LinearLayout>(R.id.vpngate_list)
         val status = view.findViewById<TextView>(R.id.vpngate_status)
-        val refresh = view.findViewById<Button>(R.id.vpngate_refresh)
+        val refresh = view.findViewById<android.widget.ImageButton>(
+            R.id.vpngate_refresh,
+        )
 
         fun render(countries: List<VpnGateCountry>) {
             // Async load / row clicks can land after
@@ -1892,6 +1976,9 @@ class LocationsFragment : Fragment() {
                 return
             }
             refresh.isEnabled = false
+            // Icon-only button: dim while loading so the
+            // disabled state is visible, not just unclickable.
+            refresh.alpha = 0.45f
             refresh.contentDescription =
                 ctx.getString(R.string.vpngate_loading)
             owner.lifecycleScope.launch {
@@ -1980,7 +2067,9 @@ class LocationsFragment : Fragment() {
                 }
               } finally {
                 refresh.isEnabled = true
-                refresh.contentDescription = null
+                refresh.alpha = 1f
+                refresh.contentDescription =
+                    ctx.getString(R.string.vpngate_refresh)
                 if (isAdded) updateSections(view)
               }
             }
@@ -2010,7 +2099,7 @@ class LocationsFragment : Fragment() {
     }
 
     private class LocationAdapter(
-        private val statusFor: (List<String>) -> String,
+        private val statusFor: (List<String>) -> MethodStatus,
         private val onSelect: (VpnLocation) -> Unit,
         private val onUnavailable: (VpnLocation) -> Unit = {},
         private val onToggleByeDpi: () -> Unit = {},
@@ -2157,6 +2246,35 @@ class LocationsFragment : Fragment() {
             ).joinToString(". ")
         }
 
+        private fun paintStatus(
+            holder: Holder,
+            status: MethodStatus,
+            onSelectedFill: Boolean,
+        ) {
+            holder.status.text = status.text
+            holder.status.visibility = View.VISIBLE
+            // Selected card fill is surface_variant — the
+            // same fill as bg_badge, so the pill vanished
+            // into the card. Surface pill there.
+            holder.status.setBackgroundResource(
+                if (onSelectedFill) {
+                    R.drawable.bg_status_pill
+                } else {
+                    R.drawable.bg_badge
+                },
+            )
+            holder.status.setTextColor(
+                ContextCompat.getColor(
+                    holder.itemView.context,
+                    when (status.tone) {
+                        StatusTone.SUCCESS -> R.color.ww_green
+                        StatusTone.FAILURE -> R.color.ww_red
+                        StatusTone.NEUTRAL -> R.color.ww_text_dim
+                    },
+                ),
+            )
+        }
+
         private fun bindLocation(holder: Holder, location: VpnLocation) {
             holder.icon.setImageResource(location.iconRes)
             // Non-arm64 honesty (core audit P1): Chain/
@@ -2217,24 +2335,28 @@ class LocationsFragment : Fragment() {
                 val ids = Candidates.forSelection(
                     location.kind, Prefs.warpModeEnum,
                 ).map { it.id }
-                holder.status.text = statusFor(ids)
+                paintStatus(holder, statusFor(ids), selected)
+            } else if (location.kind == LocationKind.PSIPHON) {
+                // Awaiting-permission pill in the status slot
+                // every other card uses: as an end badge it
+                // squeezed the desc column and wrapped into
+                // a two-line blob at phone width.
+                holder.status.setText(R.string.protocols_soon)
                 holder.status.visibility = View.VISIBLE
-                // Selected card fill is surface_variant —
-                // the same fill as bg_badge, so the pill
-                // vanished into the card. Surface pill there.
                 holder.status.setBackgroundResource(
-                    if (selected) {
-                        R.drawable.bg_status_pill
-                    } else {
-                        R.drawable.bg_badge
-                    },
+                    R.drawable.bg_configs_count_pill,
+                )
+                holder.status.setTextColor(
+                    ContextCompat.getColor(
+                        holder.itemView.context, R.color.ww_orange,
+                    ),
                 )
             } else {
                 holder.status.visibility = View.GONE
             }
             // End state: check when selected; chevron when
-            // the tap opens countries; honest badge when
-            // unavailable (Psiphon awaiting permission).
+            // the tap opens countries. No end badge here:
+            // Psiphon's pill lives in the status slot.
             val opensCountries = location.kind in listOf(
                 LocationKind.CHAIN, LocationKind.CONFIG,
                 LocationKind.VPNGATE, LocationKind.TOR,
@@ -2249,22 +2371,7 @@ class LocationsFragment : Fragment() {
             } else {
                 View.GONE
             }
-            if (!available &&
-                location.kind == LocationKind.PSIPHON
-            ) {
-                holder.badge.setText(R.string.protocols_soon)
-                holder.badge.setBackgroundResource(
-                    R.drawable.bg_configs_count_pill,
-                )
-                holder.badge.setTextColor(
-                    ContextCompat.getColor(
-                        holder.itemView.context, R.color.ww_orange,
-                    ),
-                )
-                holder.badge.visibility = View.VISIBLE
-            } else {
-                holder.badge.visibility = View.GONE
-            }
+            holder.badge.visibility = View.GONE
             holder.icon.setBackgroundResource(
                 if (available) {
                     R.drawable.bg_settings_icon_tile
@@ -2336,15 +2443,7 @@ class LocationsFragment : Fragment() {
                 if (enabled) Typeface.BOLD else Typeface.NORMAL,
             )
             holder.desc.setText(R.string.settings_byedpi_desc)
-            holder.status.text = statusFor(listOf("byedpi"))
-            holder.status.visibility = View.VISIBLE
-            holder.status.setBackgroundResource(
-                if (enabled) {
-                    R.drawable.bg_status_pill
-                } else {
-                    R.drawable.bg_badge
-                },
-            )
+            paintStatus(holder, statusFor(listOf("byedpi")), enabled)
             holder.check.visibility = View.GONE
             holder.chevron.visibility = View.GONE
             holder.badge.setText(
@@ -2425,6 +2524,11 @@ class LocationsFragment : Fragment() {
                 } else {
                     R.drawable.bg_badge
                 },
+            )
+            holder.status.setTextColor(
+                ContextCompat.getColor(
+                    holder.itemView.context, R.color.ww_text_dim,
+                ),
             )
             holder.status.visibility = View.VISIBLE
             holder.check.visibility = View.GONE

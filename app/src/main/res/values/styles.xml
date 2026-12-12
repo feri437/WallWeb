@@ -185,7 +185,9 @@
         <item name="android:gravity">center</item>
         <item name="android:stateListAnimator">@null</item>
         <item name="autoSizeTextType">uniform</item>
-        <item name="autoSizeMinTextSize">13sp</item>
+        <!-- 11sp floor: landscape/tier-3 disc (84dp) must
+             fit Disconnect on one line, not wrap mid-word. -->
+        <item name="autoSizeMinTextSize">11sp</item>
         <item name="autoSizeMaxTextSize">22sp</item>
         <item name="autoSizeStepGranularity">1sp</item>
     </style>
@@ -310,6 +312,8 @@
     <style name="ThemeOverlay.WallWeb.Dialog" parent="ThemeOverlay.AppCompat.Dialog.Alert">
         <item name="android:fontFamily">@font/vazirmatn</item>
         <item name="android:windowBackground">@drawable/bg_dialog</item>
+        <item name="android:windowMinWidthMinor">280dp</item>
+        <item name="android:windowMinWidthMajor">440dp</item>
         <item name="android:textColorHighlight">@color/ww_ripple</item>
         <item name="android:textColorPrimary">@color/ww_text</item>
         <item name="android:textColorSecondary">@color/ww_text_dim</item>

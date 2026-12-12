@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Settings row icon: pick the method after testing. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24"
+    android:tint="@color/ww_orange">
+    <path android:fillColor="@android:color/white"
+        android:pathData="M3,4.5 L14,4.5 L14,6.7 L3,6.7 Z M3,9.8 L14,9.8 L14,12 L3,12 Z M3,15.1 L9.5,15.1 L9.5,17.3 L3,17.3 Z M13.2,16.2 L16,19 L21.3,13.2 L22.7,14.5 L16,21.8 L11.8,17.6 Z"/>
+</vector>

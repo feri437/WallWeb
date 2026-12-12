@@ -5,7 +5,8 @@
      connection (mode segmented, Tor row, ByeDPI), protection &
      routing, smart connection + memory, DNS, support & about
      (diagnostics / error log / update / licenses). Every control
-     keeps its old id; rows are whole-row tap targets.
+     keeps its old id; rows are whole-row tap targets and
+     action/switch rows share one icon-tile grid.
      All padding/margins use start/end so FA (RTL) mirrors EN. -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
@@ -30,8 +31,8 @@
             android:elevation="@dimen/ww_card_elevation"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingStart="16dp"
-            android:paddingEnd="16dp"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
             android:paddingTop="14dp"
             android:paddingBottom="14dp">
 
@@ -69,7 +70,7 @@
                 android:background="@drawable/bg_status_pill"
                 android:ellipsize="end"
                 android:gravity="center"
-                android:maxLines="2"
+                android:maxLines="1"
                 android:maxWidth="130dp"
                 android:minHeight="36dp"
                 android:paddingStart="12dp"
@@ -84,7 +85,7 @@
             style="@style/Widget.WallWeb.Card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
+            android:layout_marginTop="12dp"
             android:orientation="vertical"
             android:padding="14dp">
             <LinearLayout
@@ -133,7 +134,7 @@
                 <RadioButton
                     android:id="@+id/theme_system"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    android:layout_height="match_parent"
                     android:layout_weight="1"
                     android:background="@drawable/bg_settings_segment"
                     android:button="@null"
@@ -149,13 +150,13 @@
                     android:paddingBottom="8dp"
                     android:text="@string/theme_system"
                     android:textColor="@color/settings_segment_text"
-                    android:textSize="13sp"
+                    android:textSize="12sp"
                     android:textStyle="bold" />
 
                 <RadioButton
                     android:id="@+id/theme_light"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    android:layout_height="match_parent"
                     android:layout_weight="1"
                     android:layout_marginStart="6dp"
                     android:background="@drawable/bg_settings_segment"
@@ -172,13 +173,13 @@
                     android:paddingBottom="8dp"
                     android:text="@string/theme_light"
                     android:textColor="@color/settings_segment_text"
-                    android:textSize="13sp"
+                    android:textSize="12sp"
                     android:textStyle="bold" />
 
                 <RadioButton
                     android:id="@+id/theme_dark"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    android:layout_height="match_parent"
                     android:layout_weight="1"
                     android:layout_marginStart="6dp"
                     android:background="@drawable/bg_settings_segment"
@@ -195,7 +196,7 @@
                     android:paddingBottom="8dp"
                     android:text="@string/theme_dark"
                     android:textColor="@color/settings_segment_text"
-                    android:textSize="13sp"
+                    android:textSize="12sp"
                     android:textStyle="bold" />
             </RadioGroup>
             <TextView
@@ -216,7 +217,7 @@
                 <RadioButton
                     android:id="@+id/lang_system"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    android:layout_height="match_parent"
                     android:layout_weight="1"
                     android:background="@drawable/bg_settings_segment"
                     android:button="@null"
@@ -230,13 +231,13 @@
                     android:paddingBottom="8dp"
                     android:text="@string/language_system"
                     android:textColor="@color/settings_segment_text"
-                    android:textSize="13sp"
+                    android:textSize="12sp"
                     android:textStyle="bold" />
 
                 <RadioButton
                     android:id="@+id/lang_fa"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    android:layout_height="match_parent"
                     android:layout_weight="1"
                     android:layout_marginStart="6dp"
                     android:background="@drawable/bg_settings_segment"
@@ -251,13 +252,13 @@
                     android:paddingBottom="8dp"
                     android:text="@string/language_fa"
                     android:textColor="@color/settings_segment_text"
-                    android:textSize="13sp"
+                    android:textSize="12sp"
                     android:textStyle="bold" />
 
                 <RadioButton
                     android:id="@+id/lang_en"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    android:layout_height="match_parent"
                     android:layout_weight="1"
                     android:layout_marginStart="6dp"
                     android:background="@drawable/bg_settings_segment"
@@ -272,7 +273,7 @@
                     android:paddingBottom="8dp"
                     android:text="@string/language_en"
                     android:textColor="@color/settings_segment_text"
-                    android:textSize="13sp"
+                    android:textSize="12sp"
                     android:textStyle="bold" />
             </RadioGroup>
         </LinearLayout>
@@ -280,7 +281,7 @@
             style="@style/Widget.WallWeb.Card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
+            android:layout_marginTop="12dp"
             android:orientation="vertical"
             android:padding="14dp">
             <LinearLayout
@@ -337,7 +338,7 @@
                 <RadioButton
                     android:id="@+id/mode_auto"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    android:layout_height="match_parent"
                     android:layout_weight="1"
                     android:background="@drawable/bg_settings_segment"
                     android:button="@null"
@@ -351,13 +352,13 @@
                     android:paddingBottom="8dp"
                     android:text="@string/mode_auto"
                     android:textColor="@color/settings_segment_text"
-                    android:textSize="13sp"
+                    android:textSize="12sp"
                     android:textStyle="bold" />
 
                 <RadioButton
                     android:id="@+id/mode_wg"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    android:layout_height="match_parent"
                     android:layout_weight="1"
                     android:layout_marginStart="6dp"
                     android:background="@drawable/bg_settings_segment"
@@ -372,13 +373,13 @@
                     android:paddingBottom="8dp"
                     android:text="@string/mode_wg"
                     android:textColor="@color/settings_segment_text"
-                    android:textSize="13sp"
+                    android:textSize="12sp"
                     android:textStyle="bold" />
 
                 <RadioButton
                     android:id="@+id/mode_masque"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    android:layout_height="match_parent"
                     android:layout_weight="1"
                     android:layout_marginStart="6dp"
                     android:background="@drawable/bg_settings_segment"
@@ -393,7 +394,7 @@
                     android:paddingBottom="8dp"
                     android:text="@string/mode_masque"
                     android:textColor="@color/settings_segment_text"
-                    android:textSize="13sp"
+                    android:textSize="12sp"
                     android:textStyle="bold" />
             </RadioGroup>
             <View
@@ -447,7 +448,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
                             android:ellipsize="end"
-                            android:maxLines="1" />
+                            android:maxLines="2" />
                         <TextView
                             style="@style/TextAppearance.WallWeb.Caption"
                             android:layout_width="match_parent"
@@ -468,6 +469,8 @@
                 android:layout_width="match_parent"
                 android:layout_height="1dp"
                 android:layout_marginTop="6dp"
+                android:layout_marginStart="54dp"
+                android:layout_marginEnd="6dp"
                 android:background="@color/ww_outline" />
             <LinearLayout
                 android:layout_width="match_parent"
@@ -476,12 +479,23 @@
                 android:gravity="center_vertical"
                 android:minHeight="56dp"
                 android:orientation="horizontal"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
                 android:paddingTop="8dp"
                 android:paddingBottom="8dp">
+
+                <ImageView
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:background="@drawable/bg_settings_icon_tile"
+                    android:contentDescription="@null"
+                    android:padding="8dp"
+                    android:src="@drawable/ic_waves" />
 
                 <LinearLayout
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
                     android:layout_weight="1"
                     android:orientation="vertical">
 
@@ -514,7 +528,7 @@
             style="@style/Widget.WallWeb.Card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
+            android:layout_marginTop="12dp"
             android:orientation="vertical"
             android:padding="14dp">
             <LinearLayout
@@ -552,12 +566,23 @@
                 android:gravity="center_vertical"
                 android:minHeight="56dp"
                 android:orientation="horizontal"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
                 android:paddingTop="8dp"
                 android:paddingBottom="8dp">
+
+                <ImageView
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:background="@drawable/bg_settings_icon_tile"
+                    android:contentDescription="@null"
+                    android:padding="8dp"
+                    android:src="@drawable/ic_globe" />
 
                 <LinearLayout
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
                     android:layout_weight="1"
                     android:orientation="vertical">
 
@@ -589,6 +614,8 @@
                 android:layout_width="match_parent"
                 android:layout_height="1dp"
                 android:layout_marginTop="6dp"
+                android:layout_marginStart="54dp"
+                android:layout_marginEnd="6dp"
                 android:background="@color/ww_outline" />
             <LinearLayout
                 android:layout_width="match_parent"
@@ -597,12 +624,23 @@
                 android:gravity="center_vertical"
                 android:minHeight="56dp"
                 android:orientation="horizontal"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
                 android:paddingTop="8dp"
                 android:paddingBottom="8dp">
+
+                <ImageView
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:background="@drawable/bg_settings_icon_tile"
+                    android:contentDescription="@null"
+                    android:padding="8dp"
+                    android:src="@drawable/ic_settings_lock" />
 
                 <LinearLayout
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
                     android:layout_weight="1"
                     android:orientation="vertical">
 
@@ -634,6 +672,8 @@
                 android:layout_width="match_parent"
                 android:layout_height="1dp"
                 android:layout_marginTop="6dp"
+                android:layout_marginStart="54dp"
+                android:layout_marginEnd="6dp"
                 android:background="@color/ww_outline" />
             <LinearLayout
                 android:layout_width="match_parent"
@@ -642,11 +682,23 @@
                 android:gravity="center_vertical"
                 android:minHeight="56dp"
                 android:orientation="horizontal"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
                 android:paddingTop="8dp"
                 android:paddingBottom="8dp">
+
+                <ImageView
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:background="@drawable/bg_settings_icon_tile"
+                    android:contentDescription="@null"
+                    android:padding="8dp"
+                    android:src="@drawable/ic_settings_people" />
+
                 <LinearLayout
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
                     android:layout_weight="1"
                     android:orientation="vertical">
                     <TextView
@@ -676,6 +728,8 @@
                 android:layout_width="match_parent"
                 android:layout_height="1dp"
                 android:layout_marginTop="6dp"
+                android:layout_marginStart="54dp"
+                android:layout_marginEnd="6dp"
                 android:background="@color/ww_outline" />
             <LinearLayout
                 android:id="@+id/always_on_button"
@@ -737,7 +791,7 @@
             style="@style/Widget.WallWeb.Card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
+            android:layout_marginTop="12dp"
             android:orientation="vertical"
             android:padding="14dp">
             <LinearLayout
@@ -783,12 +837,23 @@
                 android:gravity="center_vertical"
                 android:minHeight="56dp"
                 android:orientation="horizontal"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
                 android:paddingTop="8dp"
                 android:paddingBottom="8dp">
+
+                <ImageView
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:background="@drawable/bg_settings_icon_tile"
+                    android:contentDescription="@null"
+                    android:padding="8dp"
+                    android:src="@drawable/ic_settings_pick" />
 
                 <LinearLayout
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
                     android:layout_weight="1"
                     android:orientation="vertical">
 
@@ -820,6 +885,8 @@
                 android:layout_width="match_parent"
                 android:layout_height="1dp"
                 android:layout_marginTop="6dp"
+                android:layout_marginStart="54dp"
+                android:layout_marginEnd="6dp"
                 android:background="@color/ww_outline" />
             <LinearLayout
                 android:layout_width="match_parent"
@@ -828,12 +895,23 @@
                 android:gravity="center_vertical"
                 android:minHeight="56dp"
                 android:orientation="horizontal"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
                 android:paddingTop="8dp"
                 android:paddingBottom="8dp">
+
+                <ImageView
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:background="@drawable/bg_settings_icon_tile"
+                    android:contentDescription="@null"
+                    android:padding="8dp"
+                    android:src="@drawable/ic_settings_swap" />
 
                 <LinearLayout
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
                     android:layout_weight="1"
                     android:orientation="vertical">
 
@@ -858,6 +936,8 @@
                 android:layout_width="match_parent"
                 android:layout_height="1dp"
                 android:layout_marginTop="6dp"
+                android:layout_marginStart="54dp"
+                android:layout_marginEnd="6dp"
                 android:background="@color/ww_outline" />
             <LinearLayout
                 android:layout_width="match_parent"
@@ -866,12 +946,23 @@
                 android:gravity="center_vertical"
                 android:minHeight="56dp"
                 android:orientation="horizontal"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
                 android:paddingTop="8dp"
                 android:paddingBottom="8dp">
+
+                <ImageView
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:background="@drawable/bg_settings_icon_tile"
+                    android:contentDescription="@null"
+                    android:padding="8dp"
+                    android:src="@drawable/ic_settings_wifi" />
 
                 <LinearLayout
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
                     android:layout_weight="1"
                     android:orientation="vertical">
 
@@ -896,6 +987,8 @@
                 android:layout_width="match_parent"
                 android:layout_height="1dp"
                 android:layout_marginTop="6dp"
+                android:layout_marginStart="54dp"
+                android:layout_marginEnd="6dp"
                 android:background="@color/ww_outline" />
             <LinearLayout
                 android:layout_width="match_parent"
@@ -904,12 +997,23 @@
                 android:gravity="center_vertical"
                 android:minHeight="56dp"
                 android:orientation="horizontal"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
                 android:paddingTop="8dp"
                 android:paddingBottom="8dp">
+
+                <ImageView
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:background="@drawable/bg_settings_icon_tile"
+                    android:contentDescription="@null"
+                    android:padding="8dp"
+                    android:src="@drawable/ic_settings_battery" />
 
                 <LinearLayout
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
                     android:layout_weight="1"
                     android:orientation="vertical">
 
@@ -970,7 +1074,7 @@
             style="@style/Widget.WallWeb.Card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
+            android:layout_marginTop="12dp"
             android:orientation="vertical"
             android:padding="14dp">
             <LinearLayout
@@ -1052,7 +1156,7 @@
             style="@style/Widget.WallWeb.Card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
+            android:layout_marginTop="12dp"
             android:orientation="vertical"
             android:padding="14dp">
             <LinearLayout
@@ -1142,6 +1246,8 @@
                 android:layout_width="match_parent"
                 android:layout_height="1dp"
                 android:layout_marginTop="6dp"
+                android:layout_marginStart="54dp"
+                android:layout_marginEnd="6dp"
                 android:background="@color/ww_outline" />
             <LinearLayout
                 android:id="@+id/error_log_button"
@@ -1225,8 +1331,6 @@
                 android:id="@+id/update_status"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:ellipsize="end"
-                android:maxLines="2"
                 android:layout_marginTop="10dp"
                 android:background="@drawable/bg_settings_inset"
                 android:gravity="center"

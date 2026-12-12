@@ -172,7 +172,10 @@ class HomeFragment : Fragment() {
         // into a recreated view through the shared drawable state.
         statusDot.background = statusDot.background?.mutate()
 
-        fun probeRow(result: RouteProbeUi, clickable: Boolean): View {
+        fun probeRow(
+            result: RouteProbeUi, clickable: Boolean,
+            first: Boolean = false,
+        ): View {
             val ctx = requireContext()
             val row = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -190,7 +193,17 @@ class HomeFragment : Fragment() {
                         R.drawable.bg_protocols_country
                     },
                 )
-                alpha = if (result.success) 1f else 0.8f
+                // Rows are separate cards: 8dp gap, not a
+                // merged stack with double borders.
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    if (!first) {
+                        topMargin =
+                            (8 * resources.displayMetrics.density).toInt()
+                    }
+                }
             }
             val texts = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
@@ -215,6 +228,7 @@ class HomeFragment : Fragment() {
                     ContextCompat.getColor(
                         ctx,
                         when {
+                            !result.success -> R.color.ww_text_dim
                             result.winner -> R.color.ww_green
                             result.recommended -> R.color.ww_orange
                             else -> R.color.ww_text
@@ -266,6 +280,13 @@ class HomeFragment : Fragment() {
                 val pingCol = LinearLayout(ctx).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = android.view.Gravity.END
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply {
+                        marginStart =
+                            (12 * resources.displayMetrics.density).toInt()
+                    }
                 }
                 val pingValueView = TextView(ctx).apply {
                     maxLines = 1
@@ -288,6 +309,7 @@ class HomeFragment : Fragment() {
                 }
                 pingCol.addView(pingValueView)
                 val pingLabelView = TextView(ctx).apply {
+                    gravity = android.view.Gravity.END
                     maxLines = 2
                     ellipsize = android.text.TextUtils.TruncateAt.END
                     text = if (live) {
@@ -348,13 +370,34 @@ class HomeFragment : Fragment() {
             if (results.isEmpty()) return
             val ctx = requireContext()
             val sheet = BottomSheetDialog(ctx)
-            val pad = (20 * resources.displayMetrics.density).toInt()
+            val pad = (16 * resources.displayMetrics.density).toInt()
             val content = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(pad, pad, pad, pad)
+                setPadding(
+                    pad,
+                    (10 * resources.displayMetrics.density).toInt(),
+                    pad, pad,
+                )
             }
+            // Drag handle, same pill as the country picker:
+            // this sheet swipe-dismisses, so say so visually.
+            content.addView(View(ctx).apply {
+                setBackgroundResource(
+                    R.drawable.bg_configs_count_pill,
+                )
+                layoutParams = LinearLayout.LayoutParams(
+                    (44 * resources.displayMetrics.density).toInt(),
+                    (5 * resources.displayMetrics.density).toInt(),
+                ).apply {
+                    gravity = android.view.Gravity.CENTER_HORIZONTAL
+                    bottomMargin =
+                        (12 * resources.displayMetrics.density).toInt()
+                }
+            })
             content.addView(TextView(ctx).apply {
                 setText(R.string.probe_results_title)
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
                 textSize = 20f
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
                 setTextColor(ContextCompat.getColor(ctx, R.color.ww_text))
@@ -370,18 +413,23 @@ class HomeFragment : Fragment() {
             val rowsBox = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
             }
-            results.forEach {
-                rowsBox.addView(probeRow(it, clickable = false))
+            results.forEachIndexed { i, it ->
+                rowsBox.addView(
+                    probeRow(it, clickable = false, first = i == 0),
+                )
             }
             val maxRowsH = minOf(
                 (resources.displayMetrics.heightPixels * 0.55).toInt(),
-                (results.size * 72 * resources.displayMetrics.density).toInt(),
+                (results.size * 80 * resources.displayMetrics.density).toInt(),
                 // Landscape: title + note + close must stay
                 // on-screen, rows scroll in what is left.
+                // Reserve scales with font size: at 1.3x the
+                // fixed 230dp pushed Close off-screen.
                 (resources.displayMetrics.heightPixels -
-                    230 * resources.displayMetrics.density).toInt()
+                    230 * resources.configuration.fontScale *
+                    resources.displayMetrics.density).toInt()
                     .coerceAtLeast(
-                        (120 * resources.displayMetrics.density).toInt(),
+                        (96 * resources.displayMetrics.density).toInt(),
                     ),
             )
             content.addView(
@@ -507,13 +555,16 @@ class HomeFragment : Fragment() {
                     // an explicit Cancel button.
                     sheet.setCancelable(false)
                     sheet.setCanceledOnTouchOutside(false)
-                    val pad = (20 * resources.displayMetrics.density).toInt()
+                    val pad = (16 * resources.displayMetrics.density).toInt()
                     val content = LinearLayout(ctx).apply {
                         orientation = LinearLayout.VERTICAL
                         setPadding(pad, pad, pad, pad)
                     }
                     content.addView(TextView(ctx).apply {
                         setText(R.string.probe_choose_title)
+                        maxLines = 2
+                        ellipsize =
+                            android.text.TextUtils.TruncateAt.END
                         textSize = 20f
                         setTypeface(typeface, android.graphics.Typeface.BOLD)
                         setTextColor(ContextCompat.getColor(ctx, R.color.ww_text))
@@ -530,18 +581,21 @@ class HomeFragment : Fragment() {
                     val rowsBox = LinearLayout(ctx).apply {
                         orientation = LinearLayout.VERTICAL
                     }
-                    results.forEach {
+                    results.forEachIndexed { i, it ->
                         rowsBox.addView(
-                            probeRow(it, clickable = true),
+                            probeRow(
+                                it, clickable = true, first = i == 0,
+                            ),
                         )
                     }
                     val maxRowsH = minOf(
                         (resources.displayMetrics.heightPixels * 0.55).toInt(),
-                        (results.size * 72 * resources.displayMetrics.density).toInt(),
+                        (results.size * 80 * resources.displayMetrics.density).toInt(),
                         (resources.displayMetrics.heightPixels -
-                            230 * resources.displayMetrics.density).toInt()
+                            230 * resources.configuration.fontScale *
+                            resources.displayMetrics.density).toInt()
                             .coerceAtLeast(
-                                (120 * resources.displayMetrics.density)
+                                (96 * resources.displayMetrics.density)
                                     .toInt(),
                             ),
                     )
@@ -979,37 +1033,64 @@ class HomeFragment : Fragment() {
             val effective = heightDp -
                 ((fontScale - 1f) * 220f).coerceAtLeast(0f)
             val landscape = widthDp > heightDp
-            // Optional rows (notice/suggestion/probe/error/
-            // diagnostics) used to be invisible to the tier
-            // choice: several at once overflowed the one-page
-            // layout and cut the bottom cards off-screen,
-            // because the globe weight cannot go below zero.
-            // Estimate their height from visibility (fixed
-            // allowances, font scale already in `effective`);
-            // the globe absorbs the first ~70dp by shrinking.
-            fun extraDp(id: Int, allowance: Int): Int =
-                if (view.findViewById<View>(id).visibility ==
-                    View.VISIBLE
+            // Optional rows (route/notice/suggestion/probe/
+            // error/diagnostics) count toward the tier: several
+            // at once overflowed the one-page layout and cut
+            // the bottom cards off-screen, because the globe
+            // weight cannot go below zero. Measure them for
+            // real (text, font scale and column width all
+            // count; fixed allowances under-counted the route
+            // line and 4-line suggestion). The globe absorbs
+            // the first ~60dp by shrinking before the connect
+            // cluster steps down a tier.
+            fun extraDp(id: Int): Int {
+                val child = view.findViewById<View>(id)
+                if (child.visibility != View.VISIBLE) return 0
+                val parent = child.parent as? View
+                val availW = if (parent != null &&
+                    parent.width > 0
                 ) {
-                    allowance
+                    parent.width - parent.paddingLeft -
+                        parent.paddingRight
                 } else {
-                    0
+                    view.width - view.paddingLeft -
+                        view.paddingRight
                 }
+                child.measure(
+                    View.MeasureSpec.makeMeasureSpec(
+                        availW.coerceAtLeast(1),
+                        View.MeasureSpec.EXACTLY,
+                    ),
+                    View.MeasureSpec.makeMeasureSpec(
+                        0, View.MeasureSpec.UNSPECIFIED,
+                    ),
+                )
+                val margin = (child.layoutParams as?
+                    ViewGroup.MarginLayoutParams)?.topMargin ?: 0
+                return ((child.measuredHeight + margin) / density)
+                    .toInt()
+            }
             val optionalExtra =
-                extraDp(R.id.notice_text, 56) +
-                    extraDp(R.id.last_used_text, 22) +
-                    extraDp(R.id.suggestion_button, 72) +
-                    extraDp(R.id.probe_results_button, 56) +
-                    extraDp(R.id.error_text, 56) +
-                    extraDp(R.id.home_diag_button, 56)
+                extraDp(R.id.method_text) +
+                    extraDp(R.id.notice_text) +
+                    extraDp(R.id.last_used_text) +
+                    extraDp(R.id.suggestion_button) +
+                    extraDp(R.id.probe_results_button) +
+                    extraDp(R.id.error_text) +
+                    extraDp(R.id.home_diag_button)
             val adjusted = effective -
-                (optionalExtra - 70).coerceAtLeast(0)
+                (optionalExtra - 60).coerceAtLeast(0)
+            // Portrait tiers step the disc down gradually
+            // (176/152/136/128 frame): the old 540dp cliff
+            // dropped straight to compact, so a medium phone
+            // got a smaller globe than a short one.
             val tier = when {
                 landscape &&
                     (effective < 250f || optionalExtra > 110) -> 3
                 landscape -> 2
-                adjusted >= 620f -> 0
-                adjusted >= 540f -> 1
+                adjusted >= 610f -> 0
+                adjusted >= 500f -> 1
+                adjusted >= 450f -> 5
                 else -> 4
             }
             if (tier == homeSizeTier) return
@@ -1019,6 +1100,7 @@ class HomeFragment : Fragment() {
                 1 -> listOf(152, 128, 144, 136)
                 2 -> listOf(104, 92, 96, 92)
                 3 -> listOf(92, 84, 88, 84)
+                5 -> listOf(136, 116, 128, 120)
                 else -> listOf(128, 108, 120, 112)
             }
             fun resize(id: Int, sizeDp: Int) {
@@ -1038,36 +1120,64 @@ class HomeFragment : Fragment() {
             (progress as? com.google.android.material.progressindicator
                 .CircularProgressIndicator)?.indicatorSize =
                 (progressDp * density).toInt()
+            // Session line reserve follows the tier both ways:
+            // dropping it must not leave a stale GONE (stats
+            // card jumping on the next info tick) when the
+            // screen grows back to a full tier.
+            fun syncSessionReserve() {
+                if (!sessionReserve &&
+                    statSession.visibility == View.INVISIBLE
+                ) {
+                    statSession.visibility = View.GONE
+                } else if (sessionReserve &&
+                    statSession.visibility == View.GONE
+                ) {
+                    statSession.visibility = View.INVISIBLE
+                }
+            }
             if (!landscape) {
                 val compact = tier == 4
+                val mid = tier == 5
                 view.findViewById<View>(R.id.home_tagline).visibility =
                     if (compact) View.GONE else View.VISIBLE
                 view.findViewById<View>(R.id.location_caption)
                     .visibility =
                     if (compact) View.GONE else View.VISIBLE
                 view.findViewById<TextView>(R.id.home_title)
-                    .textSize = if (compact) 22f else 26f
-                statPingLabel.minLines = if (compact) 1 else 2
-                sessionReserve = !compact
-                if (compact &&
-                    statSession.visibility == View.INVISIBLE
-                ) {
-                    statSession.visibility = View.GONE
-                }
-                val pad = ((if (compact) 6 else 10) * density).toInt()
+                    .textSize = when {
+                        compact -> 22f
+                        mid -> 24f
+                        else -> 26f
+                    }
+                statPingLabel.minLines =
+                    if (compact || mid) 1 else 2
+                sessionReserve = !(compact || mid)
+                syncSessionReserve()
+                val pad = ((when {
+                    compact -> 6
+                    mid -> 8
+                    else -> 10
+                }) * density).toInt()
                 view.setPadding(
                     view.paddingLeft, pad, view.paddingRight, pad,
                 )
             } else {
                 // Landscape tier 3 (short height or several
-                // optional rows in the start column): drop
-                // the tagline so error/diagnostics stay
-                // on-screen; the globe absorbs the rest.
+                // optional rows in the start column): drop the
+                // tagline, the reserved session line and the
+                // online count so error/diagnostics and the
+                // stats card stay on-screen; globe absorbs rest.
                 val compact = tier == 3
                 view.findViewById<View>(R.id.home_tagline).visibility =
                     if (compact) View.GONE else View.VISIBLE
                 view.findViewById<TextView>(R.id.home_title)
                     .textSize = if (compact) 20f else 24f
+                statPingLabel.minLines = if (compact) 1 else 2
+                sessionReserve = !compact
+                syncSessionReserve()
+                if (compact) {
+                    onlineText.visibility = View.INVISIBLE
+                }
             }
         }
         view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
@@ -1116,7 +1226,11 @@ class HomeFragment : Fragment() {
                         onlineMisses = 0
                         lastOnlineAtMs =
                             System.currentTimeMillis()
-                        onlineText.visibility = View.VISIBLE
+                        // Tier 3 landscape dropped the count
+                        // for height; do not resurrect it.
+                        if (homeSizeTier != 3) {
+                            onlineText.visibility = View.VISIBLE
+                        }
                         onlineText.text =
                             getString(R.string.online_count, online)
                     } else if (++onlineMisses >= 3) {

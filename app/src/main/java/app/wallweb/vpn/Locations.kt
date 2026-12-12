@@ -44,7 +44,7 @@ object Locations {
         // WARP-in-WARP (2026-12-12): two WARP tunnels nested.
         // Foreign exit is possible, never guaranteed — the
         // card says so; explicit-only, never in Foreign/Auto.
-        VpnLocation("warp2", R.drawable.ic_cloud, R.string.loc_warp2, R.string.loc_warp2_desc, LocationKind.WARP2),
+        VpnLocation("warp2", R.drawable.ic_proto_warp2, R.string.loc_warp2, R.string.loc_warp2_desc, LocationKind.WARP2),
         VpnLocation("psiphon", R.drawable.ic_waves, R.string.loc_psiphon, R.string.loc_psiphon_desc, LocationKind.PSIPHON, available = false),
     )
 

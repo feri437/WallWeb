@@ -1,13 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Collapsed warning bar inside the configs hero: tonal container,
-     tap to expand the full warning text below it. -->
+<!-- Collapsed warning bar inside the configs hero: deeper tonal
+     fill than the hero gradient behind it (the plain container
+     colour matched the gradient start and the bar vanished),
+     orange hairline, tap to expand the full text below it. -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_focused="true">
         <ripple android:color="@color/ww_ripple">
             <item>
                 <shape android:shape="rectangle">
                     <corners android:radius="@dimen/ww_radius_row"/>
-                    <solid android:color="@color/ww_primary_container"/>
+                    <solid android:color="@color/ww_primary_container_pressed"/>
                     <stroke android:width="@dimen/ww_stroke_selected" android:color="@color/ww_orange"/>
                 </shape>
             </item>
@@ -18,8 +20,8 @@
             <item>
                 <shape android:shape="rectangle">
                     <corners android:radius="@dimen/ww_radius_row"/>
-                    <solid android:color="@color/ww_primary_container"/>
-                    <stroke android:width="@dimen/ww_stroke_hairline" android:color="@color/ww_outline"/>
+                    <solid android:color="@color/ww_primary_container_pressed"/>
+                    <stroke android:width="@dimen/ww_stroke_hairline" android:color="@color/ww_orange"/>
                 </shape>
             </item>
         </ripple>
