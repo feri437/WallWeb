@@ -2424,10 +2424,32 @@ class WallWebVpnService : VpnService() {
                 // session pinned to a country whose exit moved
                 // elsewhere is a failure, not a silent success.
                 // Best/Auto (no pin) accepts any non-IR exit.
+                // Null/T1 exit samples are unverified, not
+                // drift (v0.6.6): only a real other country
+                // counts against the pin.
+                val probeExit = normalizeCountry(probe.exitCountry)
+                    ?.takeUnless { it == "T1" }
                 val pinnedDrift = activeKind?.isXrayConfig == true &&
                     activeConfigCountry != null && probe.success &&
-                    normalizeCountry(probe.exitCountry) !=
+                    probeExit != null &&
+                    probeExit !=
                     normalizeCountry(activeConfigCountry)
+                // VPNBook monitor checks the server country
+                // too (v0.6.6), not just non-IR.
+                val vpnBookDrift =
+                    activeKind == CandidateKind.OPENVPN_VPNBOOK &&
+                        probe.success && probeExit != null &&
+                        openVpnRoute.countryShort != null &&
+                        probeExit != normalizeCountry(
+                            openVpnRoute.countryShort,
+                        )
+                if (vpnBookDrift) {
+                    DiagLog.log(
+                        "vpnbook country drift",
+                        "server=${openVpnRoute.countryShort} " +
+                            "exit=${probe.exitCountry}",
+                    )
+                }
                 if (pinnedDrift) {
                     DiagLog.log(
                         "pinned country drift",
@@ -2436,7 +2458,8 @@ class WallWebVpnService : VpnService() {
                     )
                 }
                 if (probe.success && !openVpnEscaped &&
-                    !foreignEscaped && !pinnedDrift
+                    !foreignEscaped && !pinnedDrift &&
+                    !vpnBookDrift
                 ) {
                     failures = 0
                     VpnState.updateInfo {
@@ -3040,14 +3063,30 @@ class WallWebVpnService : VpnService() {
      */
     private suspend fun startChainFirstHop(
         generation: Int,
+        deadlineMs: Long =
+            System.currentTimeMillis() + 240_000,
     ): ProbeResult? {
         val hops = listOf(
             Candidates.masqueH2 to 60_000L,
             Candidates.masqueH3 to 45_000L,
             Candidates.wireGuard to 60_000L,
         )
-        for ((hopCandidate, budget) in hops) {
+        for ((hopCandidate, nominalBudget) in hops) {
             if (stale(generation)) return null
+            // Cap by remaining, reserving time for the
+            // config proof after the hop (v0.6.6).
+            val remaining = deadlineMs -
+                System.currentTimeMillis()
+            val budget = minOf(
+                nominalBudget, remaining - 20_000,
+            )
+            if (budget < 5_000) {
+                DiagLog.log(
+                    "chain stage first-hop deadline",
+                    "remaining=${remaining}ms",
+                )
+                return null
+            }
             DiagLog.log(
                 "chain stage first-hop trying",
                 "hop=${hopCandidate.id} budget=${budget}ms",
@@ -3086,6 +3125,8 @@ class WallWebVpnService : VpnService() {
         generation: Int,
         expectedCountry: String?,
         hopAlreadyUp: Boolean,
+        deadlineMs: Long =
+            System.currentTimeMillis() + 240_000,
     ): ConfigTryResult {
         if (!xrayProcess.binaryPresent()) {
             DiagLog.log("config stage failed", "xray binary missing")
@@ -3093,7 +3134,7 @@ class WallWebVpnService : VpnService() {
         }
         var hopUp = hopAlreadyUp && aether.isRunning
         if (chain && !hopUp) {
-            val hop = startChainFirstHop(generation)
+            val hop = startChainFirstHop(generation, deadlineMs)
             if (hop == null) {
                 return ConfigTryResult(
                     null, R.string.probe_fail_chain_hop,
@@ -3135,13 +3176,20 @@ class WallWebVpnService : VpnService() {
             "config stage xray-started",
             "name=${config.name} proving through SOCKS chain=$chain",
         )
-        val deadline = System.currentTimeMillis() + 25_000
+        // Proof loop bounded by the caller's deadline
+        // (v0.6.6), each probe capped by what remains.
+        val deadline = minOf(
+            System.currentTimeMillis() + 25_000, deadlineMs,
+        )
         var result: TunnelProbe? = null
         while (System.currentTimeMillis() < deadline &&
             !stale(generation)
         ) {
+            val remaining = deadline -
+                System.currentTimeMillis()
             val attempt = TunnelProber.probeOnce(
-                timeoutMs = 10_000,
+                timeoutMs = minOf(10_000L, remaining)
+                    .coerceAtLeast(500).toInt(),
                 port = Config.XRAY_SOCKS_PORT,
                 latencyAttempts = 2,
             )
@@ -3150,7 +3198,12 @@ class WallWebVpnService : VpnService() {
                 break
             }
             if (!xrayProcess.isRunning) break
-            delay(1_500)
+            val delayMs = minOf(
+                1_500L,
+                deadline - System.currentTimeMillis(),
+            )
+            if (delayMs <= 0) break
+            delay(delayMs)
         }
         if (result == null || !result.success) {
             DiagLog.log(
@@ -3234,17 +3287,21 @@ class WallWebVpnService : VpnService() {
             "method=${candidate.id} chain=$chain " +
                 "country=${country ?: "best"} budget=${budgetMs}ms",
         )
-        // Wait briefly for a UI load already in flight instead
-        // of starting a second fetch/check pipeline.
+        // Wait for a UI load already in flight to COMPLETE
+        // (v0.6.6), not its first partial publish: country
+        // candidates from a partial list miss most configs.
         val waitDeadline = minOf(deadline, startedAt + 60_000)
         while (ConfigCatalog.loading &&
-            ConfigCatalog.checked.isEmpty() &&
+            !ConfigCatalog.loadComplete &&
             System.currentTimeMillis() < waitDeadline &&
             !stale(generation)
         ) {
             delay(500)
         }
-        if (ConfigCatalog.checked.isEmpty() && !stale(generation)) {
+        if ((!ConfigCatalog.loadComplete ||
+                ConfigCatalog.checked.isEmpty()) &&
+            !stale(generation)
+        ) {
             ConfigCatalog.ensureLoadedBlocking(this, deadline)
         }
         DiagLog.log(
@@ -3275,7 +3332,10 @@ class WallWebVpnService : VpnService() {
                 "config method real-ping head",
                 "country=${country ?: "best"} testing=${head.size}",
             )
-            ConfigCatalog.realPingBlocking(this, head)
+            ConfigCatalog.realPingBlocking(
+                this, head,
+                deadlineMs = deadline - 25_000,
+            )
             candidates = ConfigCatalog.candidatesFor(country)
         }
         var hopUp = false
@@ -3297,6 +3357,7 @@ class WallWebVpnService : VpnService() {
                 generation = generation,
                 expectedCountry = country,
                 hopAlreadyUp = hopUp,
+                deadlineMs = deadline,
             )
             hopUp = outcome.hopUp
             val probe = outcome.probe
@@ -3716,6 +3777,8 @@ class WallWebVpnService : VpnService() {
                         generation = generation,
                         expectedCountry = null,
                         hopAlreadyUp = false,
+                        deadlineMs = System.currentTimeMillis() +
+                            if (chain) 210_000 else 60_000,
                     )
                 }
                 val probe = outcome.probe

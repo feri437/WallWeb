@@ -425,7 +425,12 @@ class HomeFragment : Fragment() {
             suggestionButton.text = getString(
                 R.string.suggestion_fastest, getString(bestRes),
                 best.record.pingMs.toInt(),
-            )
+            ) + if (bestId == "vpnbook") {
+                // Trust note on the chip itself (v0.6.6).
+                "\n" + getString(R.string.suggestion_vpnbook_trust)
+            } else {
+                ""
+            }
             suggestionButton.visibility = View.VISIBLE
             suggestionButton.setOnClickListener {
                 targetByeDpi?.let { Prefs.byeDpiEnabled = it }

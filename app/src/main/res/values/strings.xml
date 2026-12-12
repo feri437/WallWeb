@@ -286,6 +286,8 @@
     <string name="diag_ip_risk">IP risk check (ipin-style)</string>
     <string name="diag_ip_risk_ok">IP data providers reachable</string>
     <string name="diag_ip_risk_fail">IP data providers unreachable — risk badges may be missing.</string>
+    <string name="diag_ip_risk_partial">IP data answered but risk is unknown — not a full pass</string>
+    <string name="suggestion_vpnbook_trust">VPNBook: anonymous operator, logs IP and connection time; not for sensitive use</string>
     <string name="configs_real_ping">Real ping (all)</string>
     <string name="configs_real_ping_running">Real ping… %1$d/%2$d</string>
     <string name="config_ping_failed">failed</string>

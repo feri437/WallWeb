@@ -896,9 +896,9 @@ check("26 dead strings gone",
 
 # version bump
 _gradle63 = _read("app/build.gradle.kts")
-check("version 0.6.5 code 24",
-      'versionName = "0.6.5"' in _gradle63
-      and "versionCode = 24" in _gradle63)
+check("version 0.6.6 code 25",
+      'versionName = "0.6.6"' in _gradle63
+      and "versionCode = 25" in _gradle63)
 
 
 # --- v0.6.4 chain/config first-class + country P0 + VPNBook
@@ -967,7 +967,7 @@ check("64 dialerProxy + dns through proxy",
 check("64 bounded same-country fallback tries",
       "candidates.take(5)" in _svc64
       and "candidatesFor(country)" in _svc64
-      and "realPingBlocking(this, head)" in _svc64)
+      and "realPingBlocking(" in _svc64 and "this, head," in _svc64)
 # A4 toggle sync
 check("64 chain toggle synced via prefs",
       "configChainEnabled" in _prefs64
@@ -1201,15 +1201,17 @@ _live65 = (
     '\\"countryCode\\":\\"DE\\"},{\\"hostname\\":'
     '\\"us16.vpnbook.com\\",\\"ipAddress\\":\\"198.51.100.7\\",'
     '\\"countryCode\\":\\"US\\"}"])</script>'
-    "<div><span>Username</span><code>vpnbook</code></div>"
-    "<div><span>Password</span><code>synthpass42</code></div>"
+    '<div><label>Username</label><div class="cred">'
+    "<code>vpnbook</code></div></div>"
+    '<div><label>Password</label><div class="cred">'
+    "<code>synthpass42</code></div></div>"
     "<p>Username: vpnbook. Password: synthpass42.</p>"
     "</body></html>"
 )
 _STOP65 = {"and", "or", "the", "password", "forgot", "your"}
 def _parse_username65(html):
     pats = [
-        r"Username</[^>]+>\s*<code[^>]*>([A-Za-z0-9_-]{3,32})</code>",
+        r"Username</[^>]+>(?:\s*<[^>]+>){0,4}\s*<code[^>]*>([A-Za-z0-9_-]{3,32})</code>",
         r'[Uu]sername\\?"?\s*:\s*\\?"?([A-Za-z0-9_-]{3,32})',
     ]
     for pat in pats:
@@ -1252,7 +1254,7 @@ check("65 P1 catalog single-flight mutex+generation",
       "loadLock" in _cat65 and "loadGeneration" in _cat65
       and "ensureLoadedBlocking" in _cat65
       and "tryLock" in _cat65
-      and "stale load publishing" in _cat65)
+      and "stale publish" in _cat65)
 check("65 P1 deadline checkAll+country fallback cap/alive-first",
       "deadlineMs" in _chk65 and "check-deadline" in _chk65
       and "MAX_FALLBACK_IPS" in _ip65
@@ -1362,6 +1364,145 @@ for _k65 in ("ping_ms", "diag_partial_label", "diag_method_not_live",
              "diag_vpnbook_partial", "country_picker_vanished"):
     check(f"65 parity {_k65}",
           f'name="{_k65}"' in _en65 and f'name="{_k65}"' in _fa65)
+
+
+
+# --- v0.6.6 night pass3 fix round
+_svc66 = _read("app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt")
+_loc66 = _read("app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt")
+_cfg66 = _read("app/src/main/java/app/wallweb/vpn/ui/ConfigsFragment.kt")
+_home66 = _read("app/src/main/java/app/wallweb/vpn/ui/HomeFragment.kt")
+_src66 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigSources.kt")
+_ip66 = _read("app/src/main/java/app/wallweb/vpn/configs/IpInfo.kt")
+_cat66 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigCatalog.kt")
+_chk66 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigChecker.kt")
+_vb66 = _read("app/src/main/java/app/wallweb/vpn/vpnbook/VpnBookFeed.kt")
+_diag66 = _read("app/src/main/java/app/wallweb/vpn/diag/Diagnostics.kt")
+_en66 = _read("app/src/main/res/values/strings.xml")
+_fa66 = _read("app/src/main/res/values-fa/strings.xml")
+
+# P1 load-complete + publish under lock/generation
+check("66 P1 loadComplete flag gates ensure+service wait",
+      "var loadComplete" in _cat66
+      and "loadComplete && checked.isNotEmpty()" in _cat66
+      and "!ConfigCatalog.loadComplete" in _svc66
+      and "ConfigCatalog.checked.isEmpty() &&" not in _svc66.split(
+          "waitDeadline")[1].split("ensureLoadedBlocking")[0])
+check("66 P1 mutate under lock, no -1 generation bypass",
+      "mutateCheckedCurrent" in _cat66
+      and "generation: Int = -1" not in _cat66
+      and "applyCheckedLocked" in _cat66
+      and "val generation = currentGeneration()" in _cat66)
+# P1 bounded lock wait + fetch deadline
+check("66 P1 loadBlocking lock wait bounded by deadline",
+      "load lock wait timed out" in _cat66
+      and _cat66.count("tryLock(") >= 2)
+check("66 P1 ConfigSources.fetch respects deadlineMs",
+      "fun fetch(" in _src66 and "deadlineMs: Long" in _src66
+      and "config fetch skipped, deadline expired" in _src66
+      and "ConfigSources.fetch(context, deadlineMs)" in _cat66
+      and "fetchPlain(url, deadline)" in _src66)
+# P2 VPNBook live card regex mirror
+_live66 = (
+    "<h2>Forgot your username and password?</h2>"
+    '<label class="x">Username</label><div class="cred">'
+    "<code>vpnbook</code></div>"
+    '<label>Password</label><div><span></span>'
+    "<code>synthpass42</code></div>"
+)
+_user66 = re.search(
+    r"Username</[^>]+>(?:\s*<[^>]+>){0,4}\s*"
+    r"<code[^>]*>([A-Za-z0-9_-]{3,32})</code>", _live66)
+_pass66 = re.search(
+    r"Password</[^>]+>(?:\s*<[^>]+>){0,4}\s*"
+    r"<code[^>]*>([A-Za-z0-9]{4,32})</code>", _live66)
+check("66 P2 vpnbook live label/div/code mirror",
+      _user66.group(1) == "vpnbook"
+      and _pass66.group(1) == "synthpass42"
+      and "(?:\\s*<[^>]+>){0,4}" in _vb66)
+check("66 P2 vpnbook prose cannot match card regex",
+      re.search(r"Username</[^>]+>(?:\s*<[^>]+>){0,4}\s*"
+                r"<code[^>]*>([A-Za-z0-9_-]{3,32})</code>",
+                "Username and password <code>nope123</code>")
+      is None)
+# P2 diagnostics fresh profile + known risk
+check("66 P2 diag vpnbook PASS only fresh profile",
+      "data class VpnBookProfile" in _vb66
+      and "fun profileResult" in _vb66
+      and "vpnBookFreshProfile" in _diag66
+      and "!vpnBookProfile.fromCache" in _diag66)
+check("66 P2 diag ip-risk PASS only known risk",
+      "riskInfo.riskScore >= 0" in _diag66
+      and "diag_ip_risk_partial" in _diag66
+      and 'name="diag_ip_risk_partial"' in _en66
+      and 'name="diag_ip_risk_partial"' in _fa66)
+# P2 IR exclusion mirror + source
+def _candidates66(items, country):
+    return [i for i in items
+            if i[1] and i[0] != "IR"
+            and (country is None or i[0] == country)]
+_pool66 = [("DE", True), ("IR", True), ("NL", True),
+           (None, True), ("FR", False)]
+check("66 P2 IR excluded from best+pinned+picker",
+      [c for c, _ in _candidates66(_pool66, None)]
+      == ["DE", "NL", None]
+      and _candidates66(_pool66, "IR") == []
+      and _cat66.count('equals("IR", ignoreCase = true)') >= 2)
+# P2 deadline-aware tryConfigOnce/hop/realPing + vpnbook split
+check("66 P2 tryConfigOnce deadline hop+proof+realping",
+      "deadlineMs: Long" in _svc66
+      and "remaining - 20_000" in _svc66
+      and "startChainFirstHop(generation, deadlineMs)" in _svc66
+      and "deadlineMs = deadline - 25_000" in _svc66
+      and "deadlineMs = deadline," in _svc66
+      and "fun realDelayBatch(" in _chk66
+      and "deadlineMs: Long" in _chk66)
+check("66 P2 vpnbook readBody connect+read split remaining",
+      "attemptDeadline" in _vb66
+      and "remaining / 2" in _vb66
+      and "readRemaining" in _vb66
+      and "conn.readTimeout = readRemaining.toInt()" in _vb66)
+# P3 deadline DNS reason + dead counter
+check("66 P3 deadline-cut DNS = check-deadline, dead excludes",
+      "deadlineCutHosts" in _chk66
+      and "CheckedConfig(config, checked = false)" in _chk66
+      and "val dead: Int" in _cat66
+      and "counters.dead" in _cfg66
+      and "counters.dead" in _loc66)
+# P3 picker resort+bold, writeAtomic unique, cache clear order
+check("66 P3 picker resort on complete + bold refresh",
+      "desiredKeys" in _loc66
+      and "rowsContainer.removeView(it)" in _loc66
+      and "Typeface.NORMAL" in _loc66)
+check("66 P3 writeAtomic unique temp everywhere",
+      all("System.nanoTime()" in t and "Thread.currentThread().id" in t
+          for t in (_src66, _ip66, _vb66))
+      and 'file.name + ".tmp"' not in _src66 + _ip66 + _vb66)
+check("66 P3 refresh clears caches only after fresh fetch",
+      _cat66.index("ConfigSources.fetch(context, deadlineMs)")
+      < _cat66.index("IpInfoLookup.clearCaches(context)")
+      and "clearCaches && !fresh.fromCache" in _cat66)
+check("66 P3 batch lookup keeps complete entry",
+      "existing?.complete == true" in _ip66
+      and "batchInfo" in _ip66)
+check("66 P3 monitor drift ignores null/T1, vpnbook country",
+      'takeUnless { it == "T1" }' in _svc66
+      and "vpnBookDrift" in _svc66
+      and "openVpnRoute.countryShort" in _svc66)
+check("66 P3 ip2location '-' + private literal rejected",
+      "cleanCountryCode" in _ip66 and 'it != "-"' in _ip66
+      and "takeIf { ResolverRacer.isPublicIpv4(it) }" in _ip66
+      and "privateV6" in _ip66)
+check("66 P3 fa diag ms unit + detail connect hidden",
+      _diag66.count("R.string.ping_ms") >= 3
+      and '"${internet.second}ms"' not in _diag66
+      and "BUTTON_POSITIVE" in _cfg66
+      and "View.GONE" in _cfg66.split("BUTTON_POSITIVE")[1][:120])
+check("66 P3 vpnbook suggestion trust note parity",
+      "suggestion_vpnbook_trust" in _home66
+      and 'name="suggestion_vpnbook_trust"' in _en66
+      and 'name="suggestion_vpnbook_trust"' in _fa66
+      and "اپراتور ناشناس" in _fa66)
 
 
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")

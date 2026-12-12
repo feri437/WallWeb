@@ -166,20 +166,48 @@ object ConfigSources {
      * when primaries yield too little. Per-source cache fallback
      * and the shrink guard stay. Blocking — IO dispatcher.
      */
-    fun fetch(context: Context): FetchResult = synchronized(fetchLock) {
-        // A fetch is a manual refresh (or stale-cache refresh):
-        // stale/negative DNS answers must not pin dead hosts.
-        ResolverRacer.clearCache()
+    fun fetch(
+        context: Context,
+        deadlineMs: Long =
+            System.currentTimeMillis() + GLOBAL_DEADLINE_MS,
+    ): FetchResult = synchronized(fetchLock) {
         val cachedResult = cached(context)
         val cachedBySource = cachedResult?.configs
             ?.groupBy { it.source } ?: emptyMap()
         val startedAt = System.currentTimeMillis()
-        val deadline = startedAt + GLOBAL_DEADLINE_MS
+        // Caller deadline caps the global one (v0.6.6); an
+        // already-expired budget skips the fetch entirely
+        // and serves cache instead of starting doomed work.
+        val deadline = minOf(
+            startedAt + GLOBAL_DEADLINE_MS, deadlineMs,
+        )
+        if (deadline - startedAt < 1_500) {
+            DiagLog.log(
+                "config fetch skipped, deadline expired",
+                "remainingMs=${deadline - startedAt} " +
+                    "cached=${cachedResult?.configs?.size ?: 0}",
+            )
+            return@synchronized cachedResult?.copy(
+                failures = mapOf("fetch" to "deadline"),
+            ) ?: FetchResult(
+                emptyList(), emptyMap(), fromCache = true,
+                fetchedAtMs = 0,
+                failures = mapOf("fetch" to "deadline"),
+            )
+        }
+        // A fetch is a manual refresh (or stale-cache refresh):
+        // stale/negative DNS answers must not pin dead hosts.
+        ResolverRacer.clearCache()
 
         fun fetchParallel(
             wanted: List<ConfigSource>,
         ): List<SourceOutcome> {
             if (wanted.isEmpty()) return emptyList()
+            if (System.currentTimeMillis() >= deadline) {
+                return wanted.map {
+                    SourceOutcome(it, emptyList(), 0, 0, "deadline")
+                }
+            }
             val pool = java.util.concurrent.Executors
                 .newFixedThreadPool(wanted.size)
             try {
@@ -405,7 +433,7 @@ object ConfigSources {
         )
         for (url in urls) {
             if (System.currentTimeMillis() >= deadline) break
-            attempt(fetchPlain(url))?.let { return it }
+            attempt(fetchPlain(url, deadline))?.let { return it }
         }
         // Through an already-connected tunnel (WARP/Tor/ByeDPI/Xray).
         for (port in listOf(
@@ -413,7 +441,9 @@ object ConfigSources {
             Config.BYEDPI_SOCKS_PORT, Config.XRAY_SOCKS_PORT,
         )) {
             if (System.currentTimeMillis() >= deadline) break
-            attempt(fetchViaSocks(urls.first(), port))?.let { return it }
+            attempt(
+                fetchViaSocks(urls.first(), port, deadline),
+            )?.let { return it }
         }
         // DoH-resolved IP + SNI (Iran DNS filtering bypass, feed pattern).
         for (host in listOf("raw.githubusercontent.com", "cdn.jsdelivr.net")) {
@@ -423,14 +453,22 @@ object ConfigSources {
             } else {
                 "/gh/${jsDelivrPath(source.repoPath)}"
             }
+            val resolveRemaining =
+                deadline - System.currentTimeMillis()
+            if (resolveRemaining < 500) break
             val ips = try {
-                ResolverRacer.resolveA(host, timeoutMs = 5_000)
+                ResolverRacer.resolveA(
+                    host,
+                    timeoutMs = minOf(5_000L, resolveRemaining),
+                )
             } catch (_: Throwable) {
                 emptyList()
             }
             for (ip in ips.take(3)) {
                 if (System.currentTimeMillis() >= deadline) break
-                attempt(fetchByIp(ip, host, path))?.let { return it }
+                attempt(
+                    fetchByIp(ip, host, path, deadline),
+                )?.let { return it }
             }
         }
         return SourceOutcome(source, emptyList(), 0, 0, lastFailure)
@@ -439,10 +477,19 @@ object ConfigSources {
     /** Write via temp file + rename: no torn cache on kill. */
     private fun writeAtomic(file: File, text: String) {
         file.parentFile?.mkdirs()
-        val tmp = File(file.parentFile, file.name + ".tmp")
-        tmp.writeText(text)
-        if (!tmp.renameTo(file)) {
-            file.writeText(text)
+        // Unique temp name (v0.6.6): concurrent writers to
+        // the same target must not share/truncate one tmp.
+        val tmp = File(
+            file.parentFile,
+            file.name + "." + System.nanoTime() + "-" +
+                Thread.currentThread().id + ".tmp",
+        )
+        try {
+            tmp.writeText(text)
+            if (!tmp.renameTo(file)) {
+                file.writeText(text)
+            }
+        } finally {
             tmp.delete()
         }
     }
@@ -486,12 +533,28 @@ object ConfigSources {
         }
     }
 
-    private fun readBody(conn: HttpURLConnection): String? {
-        conn.connectTimeout = FETCH_TIMEOUT_MS
-        conn.readTimeout = FETCH_TIMEOUT_MS
+    private fun readBody(
+        conn: HttpURLConnection,
+        deadlineMs: Long,
+    ): String? {
+        // Connect+read split the remaining budget (v0.6.6):
+        // each phase capped, total never 2x the deadline.
+        val remaining = deadlineMs - System.currentTimeMillis()
+        if (remaining < 300) return null
+        val phaseTimeout = minOf(
+            FETCH_TIMEOUT_MS.toLong(), remaining / 2,
+        ).toInt().coerceAtLeast(100)
+        conn.connectTimeout = phaseTimeout
+        conn.readTimeout = phaseTimeout
         conn.setRequestProperty("User-Agent", "WallWeb-Android")
         conn.instanceFollowRedirects = true
         if (conn.responseCode != 200) return null
+        val readRemaining =
+            deadlineMs - System.currentTimeMillis()
+        if (readRemaining < 100) return null
+        conn.readTimeout = minOf(
+            FETCH_TIMEOUT_MS.toLong(), readRemaining,
+        ).toInt()
         if (conn.contentLength > MAX_BODY_BYTES) return null
         val body = conn.inputStream.use { input ->
             val out = java.io.ByteArrayOutputStream()
@@ -507,23 +570,41 @@ object ConfigSources {
         return body.takeIf { it.contains("://") || it.length > 100 }
     }
 
-    private fun fetchPlain(url: String): String? = try {
-        readBody(URL(url).openConnection() as HttpURLConnection)
+    private fun fetchPlain(
+        url: String,
+        deadlineMs: Long,
+    ): String? = try {
+        readBody(
+            URL(url).openConnection() as HttpURLConnection,
+            deadlineMs,
+        )
     } catch (_: Throwable) {
         null
     }
 
-    private fun fetchViaSocks(url: String, port: Int): String? = try {
+    private fun fetchViaSocks(
+        url: String,
+        port: Int,
+        deadlineMs: Long,
+    ): String? = try {
         val proxy = Proxy(
             Proxy.Type.SOCKS,
             InetSocketAddress("127.0.0.1", port),
         )
-        readBody(URL(url).openConnection(proxy) as HttpURLConnection)
+        readBody(
+            URL(url).openConnection(proxy) as HttpURLConnection,
+            deadlineMs,
+        )
     } catch (_: Throwable) {
         null
     }
 
-    private fun fetchByIp(ip: String, host: String, path: String): String? =
+    private fun fetchByIp(
+        ip: String,
+        host: String,
+        path: String,
+        deadlineMs: Long,
+    ): String? =
         try {
             val conn = URL("https://$ip$path").openConnection()
                 as HttpsURLConnection
@@ -563,7 +644,7 @@ object ConfigSources {
                     local: java.net.InetAddress, localPort: Int,
                 ) = factory.createSocket(address, port, local, localPort)
             }
-            readBody(conn)
+            readBody(conn, deadlineMs)
         } catch (_: Throwable) {
             null
         }

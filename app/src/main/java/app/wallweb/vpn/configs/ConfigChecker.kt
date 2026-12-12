@@ -91,6 +91,10 @@ object ConfigChecker {
         // per race took minutes before any card/country appeared.
         val hosts = configs.map { it.server }.distinct()
         val resolvePool = Executors.newFixedThreadPool(16)
+        // Hosts the deadline cut off mid-resolve (v0.6.6):
+        // their configs are unchecked/check-deadline, never
+        // mislabelled dns-failed/dead.
+        val deadlineCutHosts = mutableSetOf<String>()
         val hostIps = try {
             hosts.map { host ->
                 host to resolvePool.submit(Callable {
@@ -101,6 +105,7 @@ object ConfigChecker {
                     val remaining = deadlineMs -
                         System.currentTimeMillis()
                     if (remaining <= 0) {
+                        deadlineCutHosts += host
                         null
                     } else {
                         future.get(
@@ -108,6 +113,13 @@ object ConfigChecker {
                             TimeUnit.MILLISECONDS,
                         )
                     }
+                } catch (_: java.util.concurrent.TimeoutException) {
+                    // Timeout because the deadline (not the
+                    // 20 s cap) ran out = deadline-cut.
+                    if (System.currentTimeMillis() >= deadlineMs) {
+                        deadlineCutHosts += host
+                    }
+                    null
                 } catch (_: Throwable) {
                     null
                 }
@@ -126,7 +138,14 @@ object ConfigChecker {
                 .synchronizedList(mutableListOf<CheckedConfig>())
             val futures = configs.map { config ->
                 pool.submit(Callable {
-                    val checked = checkOne(config, hostIps[config.server])
+                    val checked = if (
+                        config.server in deadlineCutHosts &&
+                        hostIps[config.server] == null
+                    ) {
+                        CheckedConfig(config, checked = false)
+                    } else {
+                        checkOne(config, hostIps[config.server])
+                    }
                     partial += checked
                     val doneNow = done.incrementAndGet()
                     onProgress(doneNow, configs.size)
@@ -167,10 +186,14 @@ object ConfigChecker {
             }
             val alive = results.count { it.alive }
             val unsupported = results.count { !it.config.isUsable }
+            val unchecked = results.count { !it.checked }
             DiagLog.log(
                 "config links checked",
                 "total=${configs.size} alive=$alive " +
-                    "dead=${results.size - alive - unsupported} " +
+                    "dead=${results.count {
+                        !it.alive && it.checked &&
+                            it.config.isUsable
+                    }} unchecked=$unchecked " +
                     "unsupported=$unsupported",
             )
             return results.sortedWith(
@@ -326,6 +349,7 @@ object ConfigChecker {
     fun realDelayBatch(
         context: Context,
         items: List<CheckedConfig>,
+        deadlineMs: Long = System.currentTimeMillis() + 240_000,
         onProgress: (Int, Int) -> Unit = { _, _ -> },
     ): Map<String, Long?> {
         val result = mutableMapOf<String, Long?>()
@@ -400,17 +424,35 @@ object ConfigChecker {
             try {
                 val pool = Executors.newFixedThreadPool(chunk.size)
                 try {
+                    val probeTimeout = minOf(
+                        8_000L,
+                        (deadlineMs -
+                            System.currentTimeMillis())
+                            .coerceAtLeast(500),
+                    ).toInt()
                     val futures = chunk.mapIndexed { index, item ->
                         item to pool.submit(Callable {
                             TunnelProber.timedTraceMs(
                                 port = basePort!! + index,
-                                timeoutMs = 8_000,
+                                timeoutMs = probeTimeout,
                             )
                         })
                     }
                     for ((item, future) in futures) {
+                        val remaining = deadlineMs -
+                            System.currentTimeMillis()
+                        if (remaining <= 0) {
+                            // Deadline-cut: leave untested
+                            // (absent from result), never mark
+                            // real-ping-failed for no test.
+                            future.cancel(true)
+                            continue
+                        }
                         result[item.config.dedupeKey] = try {
-                            future.get(12, TimeUnit.SECONDS)
+                            future.get(
+                                minOf(12_000L, remaining),
+                                TimeUnit.MILLISECONDS,
+                            )
                         } catch (_: Throwable) {
                             null
                         }
@@ -426,6 +468,13 @@ object ConfigChecker {
         }
 
         for (chunk in usable.chunked(BATCH_CHUNK)) {
+            if (System.currentTimeMillis() >= deadlineMs) {
+                DiagLog.log(
+                    "config real ping batch deadline",
+                    "tested=${result.size}/${items.size}",
+                )
+                break
+            }
             runChunk(chunk)
         }
         val ok = result.values.count { it != null }

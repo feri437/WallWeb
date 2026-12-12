@@ -33,6 +33,10 @@ object ConfigCatalog {
         val country: Int = 0,
         val unknown: Int = 0,
         val alive: Int = 0,
+        /** Truly dead only: unchecked/unsupported excluded. */
+        val dead: Int = 0,
+        val unchecked: Int = 0,
+        val unsupported: Int = 0,
         val deadReasons: Map<String, Int> = emptyMap(),
         val sourceFailures: Map<String, String> = emptyMap(),
         val fromCache: Boolean = false,
@@ -40,8 +44,9 @@ object ConfigCatalog {
         fun logLine(): String =
             "fetched=$fetchedLines parsed=$parsed total=$total " +
                 "resolved=$resolved country=$country " +
-                "unknown=$unknown alive=$alive " +
-                "dead=$deadReasons sourceFailures=$sourceFailures " +
+                "unknown=$unknown alive=$alive dead=$dead " +
+                "unchecked=$unchecked unsupported=$unsupported " +
+                "deadReasons=$deadReasons sourceFailures=$sourceFailures " +
                 "fromCache=$fromCache"
     }
 
@@ -73,6 +78,15 @@ object ConfigCatalog {
 
     @Volatile
     var loading: Boolean = false
+        private set
+
+    /**
+     * True only when the latest load ran to COMPLETION
+     * (v0.6.6): partial publishes during a load must not
+     * satisfy connect/picker waits that need the full list.
+     */
+    @Volatile
+    var loadComplete: Boolean = false
         private set
 
     @Volatile
@@ -119,12 +133,47 @@ object ConfigCatalog {
 
     private fun updateChecked(
         items: List<CheckedConfig>,
-        generation: Int = -1,
+        generation: Int,
+    ) = mutateChecked(generation) { items }
+
+    /**
+     * Publish a transform of the CURRENT list under [lock]
+     * (v0.6.6): the generation check and the read-modify-
+     * write are atomic, so a real-ping/record publish can
+     * never overwrite a newer load's partials with a stale
+     * snapshot (the old generation=-1 bypass), and a stale
+     * generation is dropped instead of clobbering.
+     */
+    private fun mutateChecked(
+        generation: Int,
+        transform: (List<CheckedConfig>) -> List<CheckedConfig>,
     ) {
-        if (generation >= 0 && generation != loadGeneration) {
-            return // stale load publishing over a newer one
-        }
         synchronized(lock) {
+            if (generation != loadGeneration) {
+                return // stale publish over a newer load
+            }
+            applyCheckedLocked(transform(checked))
+        }
+        publish()
+    }
+
+    /**
+     * Publish against whatever generation is current at
+     * publish time, atomically (recordRealDelay/recordIpInfo):
+     * the transform reads the live list inside [lock], so it
+     * merges into the newest publish instead of replacing it.
+     */
+    private fun mutateCheckedCurrent(
+        transform: (List<CheckedConfig>) -> List<CheckedConfig>,
+    ) {
+        synchronized(lock) {
+            applyCheckedLocked(transform(checked))
+        }
+        publish()
+    }
+
+    /** Caller must hold [lock]. */
+    private fun applyCheckedLocked(items: List<CheckedConfig>) {
         checked = items
         counters = counters.copy(
             total = items.size,
@@ -132,12 +181,22 @@ object ConfigCatalog {
             country = items.count { it.countryCode != null },
             unknown = items.count { it.countryCode == null },
             alive = items.count { it.alive },
-            deadReasons = items.filter { !it.alive }
-                .groupingBy { it.deadReason }.eachCount(),
+            // Dead excludes deadline-unchecked and
+            // unsupported: neither was proven dead.
+            dead = items.count {
+                !it.alive && it.checked && it.config.isUsable
+            },
+            unchecked = items.count { !it.checked },
+            unsupported = items.count { !it.config.isUsable },
+            deadReasons = items.filter {
+                !it.alive && it.checked && it.config.isUsable
+            }.groupingBy { it.deadReason }.eachCount(),
         )
-        }
-        publish()
     }
+
+    /** Current load generation, read under [lock]. */
+    private fun currentGeneration(): Int =
+        synchronized(lock) { loadGeneration }
 
     /**
      * Start a load if none is running. First load may use the
@@ -156,6 +215,7 @@ object ConfigCatalog {
                 return false
             }
             loading = true
+            loadComplete = false
         }
         val app = context.applicationContext
         publish()
@@ -193,7 +253,25 @@ object ConfigCatalog {
         deadlineMs: Long = System.currentTimeMillis() + 240_000,
         clearCaches: Boolean = forceFetch,
     ): List<CheckedConfig> {
-        loadLock.lock()
+        // Lock wait is bounded by the caller's deadline
+        // (v0.6.6): a stuck in-flight load must not park a
+        // connect/diagnostics caller past its budget.
+        val remaining = deadlineMs - System.currentTimeMillis()
+        val acquired = try {
+            loadLock.tryLock(
+                remaining.coerceAtLeast(0),
+                java.util.concurrent.TimeUnit.MILLISECONDS,
+            )
+        } catch (_: InterruptedException) {
+            false
+        }
+        if (!acquired) {
+            DiagLog.log(
+                "config catalog load lock wait timed out",
+                "checked=${checked.size} complete=$loadComplete",
+            )
+            return checked
+        }
         try {
             return loadBlockingLocked(
                 context, forceFetch, deadlineMs, clearCaches,
@@ -209,92 +287,126 @@ object ConfigCatalog {
         deadlineMs: Long,
         clearCaches: Boolean = forceFetch,
     ): List<CheckedConfig> {
-        val generation = synchronized(lock) { ++loadGeneration }
-        if (clearCaches) {
-            // Manual refresh clears host->IP + ipinfo too.
-            IpInfoLookup.clearCaches(context)
+        val generation = synchronized(lock) {
+            loadComplete = false
+            ++loadGeneration
         }
-        val cached = if (forceFetch) {
-            null
-        } else {
-            ConfigSources.cached(context)
-        }
-        val fresh = if (cached != null &&
-            ConfigSources.cacheAgeMs(context) < 3 * 60 * 60 * 1000L
-        ) {
-            cached
-        } else {
-            ConfigSources.fetch(context)
-        }
-        counters = counters.copy(
-            fetchedLines = fresh.fetchedLines,
-            parsed = fresh.parsedTotal,
-            sourceFailures = fresh.failures,
-            fromCache = fresh.fromCache,
-        )
-        if (fresh.configs.isEmpty()) {
-            DiagLog.log("config counters", counters.logLine())
-            return emptyList()
-        }
-        // Progressive: partial checked rows first (no country
-        // yet), then country chunks merge in as they land.
-        var current: List<CheckedConfig> = ConfigChecker.checkAll(
-            fresh.configs,
-            context = context,
-            deadlineMs = deadlineMs,
-            onProgress = { done, total ->
-                progressListener?.invoke(done, total, false)
-            },
-            onPartial = { partial ->
-                // Keep any country info already merged.
-                val known = checked.associateBy {
-                    it.config.dedupeKey
-                }
-                updateChecked(
-                    partial.map { item ->
-                        val old = known[item.config.dedupeKey]
-                        if (old?.ipInfo != null) {
-                            item.copy(
-                                ipInfo = old.ipInfo,
-                                realDelayMs = old.realDelayMs,
-                                realDelayFailed = old.realDelayFailed,
-                            )
-                        } else {
-                            item
+        try {
+            val cached = if (forceFetch) {
+                null
+            } else {
+                ConfigSources.cached(context)
+            }
+            val fresh = if (cached != null &&
+                ConfigSources.cacheAgeMs(context) <
+                3 * 60 * 60 * 1000L
+            ) {
+                cached
+            } else {
+                ConfigSources.fetch(context, deadlineMs)
+            }
+            // Manual refresh clears host->IP + ipinfo ONLY
+            // after a successful fresh fetch (v0.6.6): a
+            // failed/shrink-guarded fetch returns the cache
+            // (fromCache=true) and must not wipe the country/
+            // risk caches the kept list still relies on.
+            if (clearCaches && !fresh.fromCache &&
+                fresh.configs.isNotEmpty()
+            ) {
+                IpInfoLookup.clearCaches(context)
+            }
+            synchronized(lock) {
+                counters = counters.copy(
+                    fetchedLines = fresh.fetchedLines,
+                    parsed = fresh.parsedTotal,
+                    sourceFailures = fresh.failures,
+                    fromCache = fresh.fromCache,
+                )
+            }
+            if (fresh.configs.isEmpty()) {
+                DiagLog.log("config counters", counters.logLine())
+                return emptyList()
+            }
+            // Progressive: partial checked rows first (no
+            // country yet), then country chunks merge in.
+            // Partials publish under the generation, but
+            // loadComplete stays false until the pipeline
+            // finishes, so connect waits for the full list.
+            var current: List<CheckedConfig> =
+                ConfigChecker.checkAll(
+                    fresh.configs,
+                    context = context,
+                    deadlineMs = deadlineMs,
+                    onProgress = { done, total ->
+                        progressListener?.invoke(
+                            done, total, false,
+                        )
+                    },
+                    onPartial = { partial ->
+                        // Keep country info already merged,
+                        // read+written atomically under lock.
+                        mutateChecked(generation) { oldList ->
+                            val known = oldList.associateBy {
+                                it.config.dedupeKey
+                            }
+                            partial.map { item ->
+                                val old =
+                                    known[item.config.dedupeKey]
+                                if (old?.ipInfo != null) {
+                                    item.copy(
+                                        ipInfo = old.ipInfo,
+                                        realDelayMs =
+                                            old.realDelayMs,
+                                        realDelayFailed =
+                                            old.realDelayFailed,
+                                    )
+                                } else {
+                                    item
+                                }
+                            }
                         }
                     },
-                    generation,
                 )
-            },
-        )
-        updateChecked(current, generation)
-        // Alive IPs first: the country-fallback cap/deadline
-        // spends its budget on connectable configs.
-        val ips = current.sortedByDescending { it.alive }
-            .mapNotNull { it.serverIp }
-        if (ips.isNotEmpty()) {
-            val infos = IpInfoLookup.batchLookup(
-                context, ips, deadlineMs = deadlineMs,
-            ) { partialInfos ->
+            updateChecked(current, generation)
+            // Alive IPs first: the country-fallback cap/
+            // deadline spends its budget on connectable
+            // configs.
+            val ips = current.sortedByDescending { it.alive }
+                .mapNotNull { it.serverIp }
+            if (ips.isNotEmpty()) {
+                val infos = IpInfoLookup.batchLookup(
+                    context, ips, deadlineMs = deadlineMs,
+                ) { partialInfos ->
+                    current = current.map { item ->
+                        item.copy(
+                            ipInfo = item.serverIp
+                                ?.let { partialInfos[it] }
+                                ?: item.ipInfo,
+                        )
+                    }
+                    updateChecked(current, generation)
+                }
                 current = current.map { item ->
                     item.copy(
-                        ipInfo = item.serverIp
-                            ?.let { partialInfos[it] }
+                        ipInfo = item.serverIp?.let { infos[it] }
                             ?: item.ipInfo,
                     )
                 }
                 updateChecked(current, generation)
             }
-            current = current.map { item ->
-                item.copy(
-                    ipInfo = item.serverIp?.let { infos[it] }
-                        ?: item.ipInfo,
-                )
+            DiagLog.log("config counters", counters.logLine())
+            return current
+        } finally {
+            // Completion (even empty/failed) releases
+            // waiters; only the owning generation may set it.
+            synchronized(lock) {
+                if (generation == loadGeneration) {
+                    loadComplete = true
+                    if (checked.isNotEmpty()) loaded = true
+                }
             }
-            updateChecked(current, generation)
+            publish()
         }
-        DiagLog.log("config counters", counters.logLine())
-        return current
     }
 
     /**
@@ -307,7 +419,23 @@ object ConfigCatalog {
         context: Context,
         deadlineMs: Long = System.currentTimeMillis() + 240_000,
     ): List<CheckedConfig> {
-        if (checked.isNotEmpty()) return checked
+        // A partial publish is NOT enough (v0.6.6): country
+        // grouping/connect need the completed list, so wait
+        // for loadComplete, bounded by the deadline.
+        if (loadComplete && checked.isNotEmpty()) return checked
+        // A UI load may be launched but not yet holding the
+        // lock; wait for it instead of racing a second
+        // pipeline ahead of it.
+        while (loading && !loadComplete &&
+            System.currentTimeMillis() < deadlineMs
+        ) {
+            try {
+                Thread.sleep(100)
+            } catch (_: InterruptedException) {
+                break
+            }
+        }
+        if (loadComplete && checked.isNotEmpty()) return checked
         val remaining = deadlineMs - System.currentTimeMillis()
         val acquired = try {
             loadLock.tryLock(
@@ -320,12 +448,21 @@ object ConfigCatalog {
         if (!acquired) {
             DiagLog.log(
                 "config catalog ensure timed out waiting for load",
-                "checked=${checked.size}",
+                "checked=${checked.size} complete=$loadComplete",
             )
             return checked
         }
         try {
-            if (checked.isNotEmpty()) return checked
+            // The in-flight load finished while we waited:
+            // reuse its COMPLETE result, never its partial.
+            if (loadComplete && checked.isNotEmpty()) {
+                return checked
+            }
+            if (loading && !loadComplete) {
+                // Launched load has not taken the lock yet;
+                // it will run after us and publish fresher
+                // data — our load still satisfies the caller.
+            }
             return loadBlockingLocked(
                 context, forceFetch = false, deadlineMs,
             )
@@ -366,49 +503,67 @@ object ConfigCatalog {
     fun realPingBlocking(
         context: Context,
         items: List<CheckedConfig> = checked.filter { it.alive },
+        deadlineMs: Long = System.currentTimeMillis() + 240_000,
     ): Map<String, Long?> {
         if (items.isEmpty()) return emptyMap()
-        val results = ConfigChecker.realDelayBatch(context, items) {
-                done, total ->
+        // Tag results with the generation they were measured
+        // against; if a load replaced the list meanwhile,
+        // the publish is dropped, not merged stale.
+        val generation = currentGeneration()
+        val results = ConfigChecker.realDelayBatch(
+            context, items, deadlineMs = deadlineMs,
+        ) { done, total ->
             progressListener?.invoke(done, total, true)
         }
-        updateChecked(checked.map { item ->
-            if (item.config.dedupeKey in results) {
-                val delay = results[item.config.dedupeKey]
-                item.copy(
-                    realDelayMs = delay,
-                    realDelayFailed = delay == null,
-                )
-            } else {
-                item
+        mutateChecked(generation) { current ->
+            current.map { item ->
+                if (item.config.dedupeKey in results) {
+                    val delay = results[item.config.dedupeKey]
+                    item.copy(
+                        realDelayMs = delay,
+                        realDelayFailed = delay == null,
+                    )
+                } else {
+                    item
+                }
             }
-        })
+        }
         return results
     }
 
     /** Merge one config's fresh real-delay result. */
     fun recordRealDelay(item: CheckedConfig, delayMs: Long?) {
-        updateChecked(checked.map {
-            if (it.config.dedupeKey == item.config.dedupeKey) {
-                it.copy(
-                    realDelayMs = delayMs,
-                    realDelayFailed = delayMs == null,
-                )
-            } else {
-                it
+        // Generation captured and applied under the same
+        // lock via mutateChecked's atomic read-modify-write.
+        mutateCheckedCurrent { current ->
+            current.map {
+                if (it.config.dedupeKey ==
+                    item.config.dedupeKey
+                ) {
+                    it.copy(
+                        realDelayMs = delayMs,
+                        realDelayFailed = delayMs == null,
+                    )
+                } else {
+                    it
+                }
             }
-        })
+        }
     }
 
     /** Merge a full IP lookup result for one config. */
     fun recordIpInfo(item: CheckedConfig, info: IpInfo) {
-        updateChecked(checked.map {
-            if (it.config.dedupeKey == item.config.dedupeKey) {
-                it.copy(ipInfo = info)
-            } else {
-                it
+        mutateCheckedCurrent { current ->
+            current.map {
+                if (it.config.dedupeKey ==
+                    item.config.dedupeKey
+                ) {
+                    it.copy(ipInfo = info)
+                } else {
+                    it
+                }
             }
-        })
+        }
     }
 
     /**
@@ -419,7 +574,12 @@ object ConfigCatalog {
     fun countryGroups(
         items: List<CheckedConfig> = checked,
     ): List<CountryGroup> {
-        val alive = items.filter { it.alive }
+        // IR-country configs can never be a foreign exit
+        // (v0.6.6): excluded from picker rows entirely.
+        val alive = items.filter {
+            it.alive &&
+                !it.countryCode.equals("IR", ignoreCase = true)
+        }
         return alive.groupBy { it.countryCode }
             .map { (code, group) ->
                 CountryGroup(
@@ -454,8 +614,11 @@ object ConfigCatalog {
      * never real-pinged rank by TCP ping after tested ones.
      */
     fun candidatesFor(countryCode: String?): List<CheckedConfig> {
+        // Best pool and pinned pool both exclude IR
+        // (v0.6.6): pinning IR can never connect.
         val pool = checked.filter {
             it.alive &&
+                !it.countryCode.equals("IR", ignoreCase = true) &&
                 (countryCode == null ||
                     it.countryCode.equals(
                         countryCode, ignoreCase = true,

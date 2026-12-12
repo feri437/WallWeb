@@ -286,6 +286,8 @@
     <string name="diag_ip_risk">چک تمیزی IP (مثل ipin)</string>
     <string name="diag_ip_risk_ok">ارائه‌دهنده‌های داده IP در دسترس‌اند</string>
     <string name="diag_ip_risk_fail">ارائه‌دهنده‌های داده IP در دسترس نیستند — نشان ریسک ممکن است نباشد.</string>
+    <string name="diag_ip_risk_partial">داده IP رسید ولی ریسک نامشخص است — قبولی کامل نیست</string>
+    <string name="suggestion_vpnbook_trust">VPNBook: اپراتور ناشناس، آی‌پی و زمان اتصال را ثبت می‌کند؛ برای کار حساس نه</string>
     <string name="configs_real_ping">پینگ واقعی همه</string>
     <string name="configs_real_ping_running">پینگ واقعی… %1$d/%2$d</string>
     <string name="config_ping_failed">ناموفق</string>

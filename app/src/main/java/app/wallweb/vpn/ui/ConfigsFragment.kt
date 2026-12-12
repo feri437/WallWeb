@@ -247,7 +247,9 @@ class ConfigsFragment : Fragment() {
             checked.isEmpty() -> getString(R.string.configs_empty)
             else -> getString(
                 R.string.configs_counter_line,
-                alive, checked.size - alive, countries,
+                alive,
+                // Dead excludes unchecked/unsupported (v0.6.6).
+                ConfigCatalog.counters.dead, countries,
                 checked.count { it.countryCode == null },
             )
         }
@@ -432,6 +434,12 @@ class ConfigsFragment : Fragment() {
             .setNegativeButton(R.string.probe_cancel, null)
             .create()
         dialog.show()
+        // Dead/unsupported configs get no Connect button
+        // (v0.6.6): it could only fail.
+        if (!item.alive) {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                .visibility = View.GONE
+        }
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
             val button = dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
             button.isEnabled = false

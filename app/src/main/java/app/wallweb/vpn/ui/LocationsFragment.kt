@@ -259,8 +259,8 @@ class LocationsFragment : Fragment() {
                 else -> getString(
                     R.string.configs_counts,
                     ConfigCatalog.counters.alive,
-                    ConfigCatalog.counters.total -
-                        ConfigCatalog.counters.alive,
+                    // Dead excludes unchecked/unsupported.
+                    ConfigCatalog.counters.dead,
                     groups.size,
                 )
             }
@@ -273,6 +273,16 @@ class LocationsFragment : Fragment() {
                 if (existing != null) {
                     existing.text = text
                     existing.tag = label
+                    // Bold follows selection on refresh too
+                    // (v0.6.6), not only at row creation.
+                    existing.setTypeface(
+                        null,
+                        if (isSelected) {
+                            Typeface.BOLD
+                        } else {
+                            Typeface.NORMAL
+                        },
+                    )
                     existing.setTextColor(
                         ContextCompat.getColor(
                             ctx,
@@ -344,6 +354,29 @@ class LocationsFragment : Fragment() {
                     ),
                     code,
                 )
+            }
+            // Stable during load, re-sorted once complete
+            // (v0.6.6): progressive appends keep scroll, the
+            // finished list is best-ping ordered. Reorder by
+            // moving views (no rebuild) only if order differs.
+            if (!ConfigCatalog.loading &&
+                !ConfigCatalog.pinging
+            ) {
+                val desiredKeys = listOf("__best__") +
+                    groups.mapNotNull { it.code }
+                val currentKeys = rowViews.entries
+                    .sortedBy {
+                        rowsContainer.indexOfChild(it.value)
+                    }.map { it.key }
+                if (currentKeys != desiredKeys &&
+                    desiredKeys.all { it in rowViews }
+                ) {
+                    val ordered = desiredKeys.mapNotNull {
+                        rowViews[it]
+                    }
+                    ordered.forEach { rowsContainer.removeView(it) }
+                    ordered.forEach { rowsContainer.addView(it) }
+                }
             }
         }
 

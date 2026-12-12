@@ -136,7 +136,11 @@ object Diagnostics {
             DiagStep(
                 R.string.diag_internet,
                 if (internet.first) DiagStep.Status.PASS else DiagStep.Status.FAIL,
-                detail = if (internet.first) "${internet.second}ms"
+                detail = if (internet.first) {
+                    app.getString(
+                        R.string.ping_ms, internet.second.toInt(),
+                    )
+                }
                 else app.getString(R.string.diag_fix_internet),
                 techDetail = "ip=${internet.third["ip"] ?: "?"} loc=${internet.third["loc"] ?: "?"}",
             )
@@ -293,7 +297,10 @@ object Diagnostics {
                     tunnelStep = if (probe.success) {
                         DiagStep(
                             R.string.diag_tunnel, DiagStep.Status.PASS,
-                            detail = "${probe.latencyMs}ms • ${probe.exitCountry ?: "?"}",
+                            detail = app.getString(
+                                R.string.ping_ms,
+                                probe.latencyMs.toInt(),
+                            ) + " • ${probe.exitCountry ?: "?"}",
                             techDetail = "exit=${probe.exitCountry ?: "?"} warp=${probe.warpOn} " +
                                 "ping=${probe.latencyMs}ms",
                         )
@@ -737,15 +744,22 @@ object Diagnostics {
         onStep(
             DiagStep(
                 R.string.diag_ip_risk,
-                if (riskInfo != null) {
-                    DiagStep.Status.PASS
-                } else {
-                    DiagStep.Status.FAIL
+                when {
+                    // PASS only when risk is actually known
+                    // (v0.6.6): providers answering without
+                    // the flag source = unknown risk = partial.
+                    riskInfo != null && riskInfo.riskScore >= 0 ->
+                        DiagStep.Status.PASS
+                    riskInfo != null -> DiagStep.Status.SKIP
+                    else -> DiagStep.Status.FAIL
                 },
-                detail = if (riskInfo != null) {
-                    app.getString(R.string.diag_ip_risk_ok)
-                } else {
-                    app.getString(R.string.diag_ip_risk_fail)
+                detail = when {
+                    riskInfo != null && riskInfo.riskScore >= 0 ->
+                        app.getString(R.string.diag_ip_risk_ok)
+                    riskInfo != null ->
+                        app.getString(R.string.diag_ip_risk_partial)
+                    else ->
+                        app.getString(R.string.diag_ip_risk_fail)
                 },
                 techDetail = "sample=8.8.8.8 type=${riskInfo?.typeBadge} " +
                     "risk=${riskInfo?.riskScore} range=${riskInfo?.networkRange}",
@@ -841,7 +855,11 @@ object Diagnostics {
                 if (connectedHere) {
                     append(
                         "\nexit=${VpnState.info.value.exitCountry} " +
-                            "ping=${VpnState.info.value.pingMs}ms",
+                            "ping=" + app.getString(
+                                R.string.ping_ms,
+                                (VpnState.info.value.pingMs ?: 0)
+                                    .toInt(),
+                            ),
                     )
                 }
             }
@@ -893,20 +911,24 @@ object Diagnostics {
         val vpnBookProfile = vpnBookData?.servers?.firstOrNull()
             ?.let { server ->
                 try {
-                    VpnBookFeed.profile(
+                    VpnBookFeed.profileResult(
                         app, server, "tcp443",
                     )
                 } catch (_: Throwable) {
                     null
                 }
             }
+        // PASS only on a FRESH profile (v0.6.6): cached
+        // profile + fresh page is partial, not a live pass.
+        val vpnBookFreshProfile = vpnBookProfile != null &&
+            !vpnBookProfile.fromCache
         onStep(
             DiagStep(
                 R.string.diag_vpnbook,
                 when {
                     vpnBookData != null &&
                         !vpnBookData.fromCache &&
-                        vpnBookProfile != null ->
+                        vpnBookFreshProfile ->
                         DiagStep.Status.PASS
                     vpnBookData != null -> DiagStep.Status.SKIP
                     else -> DiagStep.Status.FAIL
@@ -916,7 +938,7 @@ object Diagnostics {
                     // actually fetched fresh (v0.6.5).
                     vpnBookData != null &&
                         !vpnBookData.fromCache &&
-                        vpnBookProfile != null ->
+                        vpnBookFreshProfile ->
                         app.getString(
                             R.string.diag_vpnbook_ok,
                             vpnBookData.servers.size,
@@ -932,6 +954,7 @@ object Diagnostics {
                 },
                 techDetail = "fromCache=${vpnBookData?.fromCache} " +
                     "profile=${vpnBookProfile != null} " +
+                    "profileFromCache=${vpnBookProfile?.fromCache} " +
                     "servers=${vpnBookData?.servers?.map { it.hostName }}",
             ),
         )
@@ -987,7 +1010,10 @@ object Diagnostics {
                         else DiagStep.Status.FAIL,
                         detail = if (result.ok) {
                             app.getString(R.string.diag_forwarder_ok) +
-                                " • ${result.latencyMs}ms"
+                                " • " + app.getString(
+                                    R.string.ping_ms,
+                                    result.latencyMs.toInt(),
+                                )
                         } else {
                             app.getString(R.string.diag_forwarder_fail)
                         },

@@ -129,13 +129,30 @@ object IpInfoLookup {
     /** Write via temp file + rename: no torn cache on kill. */
     private fun writeAtomic(file: File, text: String) {
         file.parentFile?.mkdirs()
-        val tmp = File(file.parentFile, file.name + ".tmp")
-        tmp.writeText(text)
-        if (!tmp.renameTo(file)) {
-            file.writeText(text)
+        // Unique temp name (v0.6.6): concurrent writers to
+        // the same target must not share/truncate one tmp.
+        val tmp = File(
+            file.parentFile,
+            file.name + "." + System.nanoTime() + "-" +
+                Thread.currentThread().id + ".tmp",
+        )
+        try {
+            tmp.writeText(text)
+            if (!tmp.renameTo(file)) {
+                file.writeText(text)
+            }
+        } finally {
             tmp.delete()
         }
     }
+
+    /** ip2location/ip-api "-" placeholder = no data (v0.6.6). */
+    private fun cleanField(value: String?): String? =
+        value?.trim()?.takeIf { it.isNotEmpty() && it != "-" }
+
+    private fun cleanCountryCode(value: String?): String? =
+        cleanField(value)?.uppercase()
+            ?.takeIf { it.length == 2 && it.all { c -> c.isLetter() } }
 
     /**
      * Resolve a config server host to an IPv4, multi-path
@@ -150,9 +167,23 @@ object IpInfoLookup {
     fun resolveServerIp(context: Context?, server: String): String? {
         val host = server.trim().trim('[', ']')
         if (host.matches(Regex("""\d{1,3}(\.\d{1,3}){3}"""))) {
-            return host // IP literal: country needs zero DNS
+            // IP literal: country needs zero DNS, but a
+            // private/reserved literal is never a real exit
+            // (v0.6.6) — reject instead of geolocating it.
+            return host.takeIf { ResolverRacer.isPublicIpv4(it) }
         }
-        if (host.contains(":")) return host // IPv6 literal
+        if (host.contains(":")) {
+            // IPv6 literal: reject loopback/ULA/link-local/
+            // multicast/unspecified/documentation ranges.
+            val lower = host.lowercase()
+            val privateV6 = lower == "::" || lower == "::1" ||
+                lower.startsWith("fc") || lower.startsWith("fd") ||
+                lower.startsWith("fe8") || lower.startsWith("fe9") ||
+                lower.startsWith("fea") || lower.startsWith("feb") ||
+                lower.startsWith("ff") ||
+                lower.startsWith("2001:db8")
+            return if (privateV6) null else host
+        }
         context?.let { hostCacheRead(it, host) }?.let { return it.second }
         var resolved: String? = null
         try {
@@ -209,6 +240,7 @@ object IpInfoLookup {
             val atMs = parts[1].toLongOrNull() ?: return null
             val age = System.currentTimeMillis() - atMs
             val ip = parts[0].ifEmpty { null }
+                ?.takeIf { ResolverRacer.isPublicIpv4(it) }
             val ttl = if (ip != null) 24L * 3600 * 1000 else 600_000L
             if (age > ttl) null else true to ip
         } catch (_: Throwable) {
@@ -286,12 +318,13 @@ object IpInfoLookup {
             ipApi != null -> "Residential"
             else -> "Unknown"
         }
-        val org = ipApi?.optString("org")?.ifEmpty { null }
-            ?: ipApi?.optString("isp")?.ifEmpty { null }
-            ?: ip2?.optString("as")?.ifEmpty { null }
-            ?: ripe?.optJSONObject("data")?.optString("holder")
-                ?.ifEmpty { null }
-        val asn = ip2?.optString("asn")?.ifEmpty { null }
+        val org = cleanField(ipApi?.optString("org"))
+            ?: cleanField(ipApi?.optString("isp"))
+            ?: cleanField(ip2?.optString("as"))
+            ?: cleanField(
+                ripe?.optJSONObject("data")?.optString("holder"),
+            )
+        val asn = cleanField(ip2?.optString("asn"))
             ?: ripe?.optJSONObject("data")?.optJSONArray("asns")
                 ?.optString(0)?.ifEmpty { null }
             ?: ipApi?.optString("as")?.substringBefore(" ")
@@ -301,17 +334,18 @@ object IpInfoLookup {
             (typeBadge == "Residential" || typeBadge == "Mobile")
         val info = IpInfo(
             ip = ip,
-            countryCode = ip2?.optString("country_code")?.ifEmpty { null }
-                ?: ipApi?.optString("countryCode")?.ifEmpty { null }
+            countryCode = cleanCountryCode(
+                ip2?.optString("country_code"),
+            ) ?: cleanCountryCode(ipApi?.optString("countryCode"))
                 ?: cachedInfo?.countryCode,
-            countryName = ip2?.optString("country_name")?.ifEmpty { null }
-                ?: ipApi?.optString("country")?.ifEmpty { null }
+            countryName = cleanField(ip2?.optString("country_name"))
+                ?: cleanField(ipApi?.optString("country"))
                 ?: cachedInfo?.countryName,
-            region = ip2?.optString("region_name")?.ifEmpty { null }
-                ?: ipApi?.optString("regionName")?.ifEmpty { null }
+            region = cleanField(ip2?.optString("region_name"))
+                ?: cleanField(ipApi?.optString("regionName"))
                 ?: cachedInfo?.region,
-            city = ip2?.optString("city_name")?.ifEmpty { null }
-                ?: ipApi?.optString("city")?.ifEmpty { null }
+            city = cleanField(ip2?.optString("city_name"))
+                ?: cleanField(ipApi?.optString("city"))
                 ?: cachedInfo?.city,
             asn = asn ?: cachedInfo?.asn,
             org = org ?: cachedInfo?.org,
@@ -439,15 +473,18 @@ object IpInfoLookup {
                     }
                     val org = item.optString("org").ifEmpty { null }
                         ?: item.optString("isp").ifEmpty { null }
-                    val info = IpInfo(
+                    val batchInfo = IpInfo(
                         ip = ip,
-                        countryCode = item.optString("countryCode")
-                            .ifEmpty { null },
-                        countryName = item.optString("country")
-                            .ifEmpty { null },
-                        region = item.optString("regionName")
-                            .ifEmpty { null },
-                        city = item.optString("city").ifEmpty { null },
+                        countryCode = cleanCountryCode(
+                            item.optString("countryCode"),
+                        ),
+                        countryName = cleanField(
+                            item.optString("country"),
+                        ),
+                        region = cleanField(
+                            item.optString("regionName"),
+                        ),
+                        city = cleanField(item.optString("city")),
                         asn = item.optString("as").substringBefore(" ")
                             .removePrefix("AS").ifEmpty { null },
                         org = org ?: result[ip]?.org,
@@ -471,6 +508,31 @@ object IpInfoLookup {
                         isHosting = hosting,
                         fetchedAtMs = System.currentTimeMillis(),
                     )
+                    // Never overwrite a COMPLETE entry with a
+                    // batch partial (v0.6.6): merge the batch
+                    // country/flags into it and keep its
+                    // network range / completeness.
+                    val existing = result[ip]
+                    val info = if (existing?.complete == true) {
+                        existing.copy(
+                            countryCode = batchInfo.countryCode
+                                ?: existing.countryCode,
+                            countryName = existing.countryName
+                                ?: batchInfo.countryName,
+                            region = existing.region
+                                ?: batchInfo.region,
+                            city = existing.city ?: batchInfo.city,
+                        )
+                    } else if (existing != null) {
+                        batchInfo.copy(
+                            networkRange = existing.networkRange,
+                            complete = existing.complete,
+                            lookupAttempted =
+                                existing.lookupAttempted,
+                        )
+                    } else {
+                        batchInfo
+                    }
                     result[ip] = info
                     try {
                         writeAtomic(
@@ -504,14 +566,15 @@ object IpInfoLookup {
                 stillMissing, deadlineMs,
             ) { ip ->
                 val json = getJson("https://api.ip2location.io/?ip=$ip")
-                val code = json?.optString("country_code")
-                    ?.ifEmpty { null }
-                    ?.takeIf { it.length == 2 && it != "-" }
+                val code = cleanCountryCode(
+                    json?.optString("country_code"),
+                )
                 code?.let {
                     CountryHit(
                         code = it,
-                        countryName = json.optString("country_name")
-                            .ifEmpty { null },
+                        countryName = cleanField(
+                            json?.optString("country_name"),
+                        ),
                         city = null,
                     )
                 }
