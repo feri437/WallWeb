@@ -895,7 +895,7 @@ class ByeDpiProcess(private val context: Context) {
                     return false
                 }
                 if (remainingMs() < 300) return false
-                tls = SSLSocketFactory.getDefault()
+                tls = (SSLSocketFactory.getDefault() as SSLSocketFactory)
                     .createSocket(socket, host, 443, true)
                     as SSLSocket
                 tls.sslParameters = tls.sslParameters.apply {
