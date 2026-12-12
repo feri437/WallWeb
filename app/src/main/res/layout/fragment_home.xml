@@ -79,7 +79,6 @@
             android:gravity="center"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:gravity="center"
             android:textColor="@color/ww_orange"
             android:textSize="13sp"
             android:visibility="gone" />
@@ -103,7 +102,6 @@
             android:gravity="center"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:gravity="center"
             android:textColor="@color/ww_text_dim"
             android:textSize="13sp"
             android:visibility="gone" />

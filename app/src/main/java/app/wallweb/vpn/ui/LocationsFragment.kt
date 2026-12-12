@@ -474,7 +474,7 @@ class LocationsFragment : Fragment() {
                         flag, name,
                         getString(
                             R.string.ping_ms,
-                            group.bestRealPingMs.toInt(),
+                            (group.bestRealPingMs ?: 0L).toInt(),
                         ),
                     )
                     group.bestRealPingMs != null -> getString(
@@ -482,7 +482,7 @@ class LocationsFragment : Fragment() {
                         flag, name, group.aliveCount,
                         getString(
                             R.string.ping_ms,
-                            group.bestRealPingMs.toInt(),
+                            (group.bestRealPingMs ?: 0L).toInt(),
                         ),
                     )
                     group.aliveCount == 1 -> getString(
