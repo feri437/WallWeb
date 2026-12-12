@@ -8,6 +8,7 @@ import app.wallweb.vpn.Config
 import app.wallweb.vpn.ConnectionState
 import app.wallweb.vpn.DiagLog
 import app.wallweb.vpn.HttpBody
+import app.wallweb.vpn.NetworkIdentity
 import app.wallweb.vpn.Prefs
 import app.wallweb.vpn.R
 import app.wallweb.vpn.VpnState
@@ -248,99 +249,163 @@ object Diagnostics {
                     detail = app.getString(R.string.error_core_missing),
                 )
             } else {
-                if (!alreadyConnected) {
-                    // Last-moment re-check: a connect may have started
-                    // since the snapshot above; starting our throwaway
-                    // core now would fight it for port 1819.
-                    if (busyNow()) {
-                        throw IllegalStateException(
-                            "VPN state changed to ${stateNow()} before core start",
-                        )
-                    }
-                    // Same flags as the real routes (audit: the
-                    // probe used bare --wg/--masque --h3, which can
-                    // fail where the real fragmented route works).
-                    val args = when (Prefs.warpMode) {
-                        "wg" -> listOf("--wg", "--fragment")
-                        else -> listOf(
-                            "--masque", "--h3", "--fragment",
-                            "--enable-ech-grease",
-                        )
-                    }
-                    startedHere = aether.start(args)
-                    if (!startedHere) {
-                        throw IllegalStateException(
-                            "Aether exec failed; tail=${aether.logTail().takeLast(3)}"
-                        )
-                    }
-                }
-                // Probe the actually-connected route: Tor/OpenVPN/ByeDPI
-                // have their own ports (OpenVPN: direct, app rides TUN).
-                val connectedMethodRes = VpnState.info.value.methodNameRes
-                val probePort = when {
-                    !alreadyConnected -> Config.AETHER_SOCKS_PORT
-                    connectedMethodRes == R.string.method_tor -> Config.TOR_SOCKS_PORT
-                    connectedMethodRes == R.string.method_byedpi -> Config.BYEDPI_SOCKS_PORT
-                    // Config routes incl. chain/direct methods
-                    // (v0.6.5): Xray SOCKS, not Aether's.
-                    connectedMethodRes == R.string.method_xray ||
-                        connectedMethodRes ==
-                        R.string.method_config_chain ||
-                        connectedMethodRes ==
-                        R.string.method_config_direct ->
-                        Config.XRAY_SOCKS_PORT
-                    else -> Config.AETHER_SOCKS_PORT
-                }
-                // OpenVPN (Gate + VPNBook) and SSTP own the TUN
-                // themselves (no SOCKS port to probe): the app
-                // rides the TUN, probe direct.
-                val probeDirect = alreadyConnected &&
-                    (connectedMethodRes == R.string.method_openvpn ||
-                        connectedMethodRes == R.string.method_vpnbook ||
-                        connectedMethodRes == R.string.method_sstp)
-                val socksUp = probeDirect || waitForSocks(probePort, 25_000) {
-                    alreadyConnected || aether.isRunning
-                }
-                if (!socksUp) {
-                    tunnelStep = DiagStep(
-                        R.string.diag_tunnel, DiagStep.Status.FAIL,
-                        detail = app.getString(R.string.diag_fix_tunnel),
-                        techDetail = "SOCKS5 127.0.0.1:$probePort not up; " +
-                            "core tail=${aether.logTail().takeLast(5)}",
-                    )
-                } else {
-                    // Tunnel proof may lag SOCKS bind; probe a few times.
-                    fun probeTunnel() = if (probeDirect) {
-                        TunnelProber.probeDirect(timeoutMs = 12_000)
+                // MASQUE h2 before h3 (v0.7.9): the tunnel
+                // probe used to start h3 only, so a network
+                // where QUIC/UDP is throttled but h2 passes
+                // showed a false tunnel FAIL (the methods
+                // step below already orders h2 first).
+                // Already-connected probes the live route
+                // once; a throwaway core tries h2, then h3.
+                // Same flags as the real routes.
+                val argSets: List<List<String>?> =
+                    if (alreadyConnected) {
+                        listOf(null)
+                    } else if (Prefs.warpMode == "wg") {
+                        listOf(listOf("--wg", "--fragment"))
                     } else {
-                        TunnelProber.probeOnce(timeoutMs = 12_000, port = probePort)
+                        listOf(
+                            listOf(
+                                "--masque", "--h2", "--fragment",
+                            ),
+                            listOf(
+                                "--masque", "--h3", "--fragment",
+                                "--enable-ech-grease",
+                            ),
+                        )
                     }
-                    var probe = probeTunnel()
-                    var tries = 0
-                    while (!probe.success && tries < 4 &&
-                        (alreadyConnected || aether.isRunning)
-                    ) {
-                        delay(3_000)
-                        probe = probeTunnel()
-                        tries++
+                tunnelStep = DiagStep(
+                    R.string.diag_tunnel, DiagStep.Status.FAIL,
+                    detail = app.getString(R.string.diag_fix_tunnel),
+                )
+                for ((attemptIndex, args) in argSets.withIndex()) {
+                    if (args != null) {
+                        // Last-moment re-check: a connect may
+                        // have started since the snapshot; a
+                        // throwaway core would fight it for
+                        // port 1819.
+                        if (busyNow()) {
+                            throw IllegalStateException(
+                                "VPN state changed to " +
+                                    "${stateNow()} before core start",
+                            )
+                        }
+                        startedHere = aether.start(args)
+                        if (!startedHere) {
+                            throw IllegalStateException(
+                                "Aether exec failed; tail=" +
+                                    "${aether.logTail().takeLast(3)}",
+                            )
+                        }
                     }
-                    tunnelStep = if (probe.success) {
+                    // Probe the actually-connected route:
+                    // Tor/OpenVPN/ByeDPI have their own ports
+                    // (OpenVPN: direct, app rides TUN).
+                    val connectedMethodRes =
+                        VpnState.info.value.methodNameRes
+                    val probePort = when {
+                        !alreadyConnected ->
+                            Config.AETHER_SOCKS_PORT
+                        connectedMethodRes ==
+                            R.string.method_tor ->
+                            Config.TOR_SOCKS_PORT
+                        connectedMethodRes ==
+                            R.string.method_byedpi ->
+                            Config.BYEDPI_SOCKS_PORT
+                        connectedMethodRes ==
+                            R.string.method_xray ||
+                            connectedMethodRes ==
+                            R.string.method_config_chain ||
+                            connectedMethodRes ==
+                            R.string.method_config_direct ->
+                            Config.XRAY_SOCKS_PORT
+                        else -> Config.AETHER_SOCKS_PORT
+                    }
+                    val probeDirect = alreadyConnected &&
+                        (connectedMethodRes ==
+                            R.string.method_openvpn ||
+                            connectedMethodRes ==
+                            R.string.method_vpnbook ||
+                            connectedMethodRes ==
+                            R.string.method_sstp)
+                    val socksUp = probeDirect ||
+                        waitForSocks(probePort, 20_000) {
+                            alreadyConnected || aether.isRunning
+                        }
+                    tunnelStep = if (!socksUp) {
                         DiagStep(
-                            R.string.diag_tunnel, DiagStep.Status.PASS,
+                            R.string.diag_tunnel,
+                            DiagStep.Status.FAIL,
                             detail = app.getString(
-                                R.string.ping_ms,
-                                probe.latencyMs.toInt(),
-                            ) + " • ${probe.exitCountry ?: "?"}",
-                            techDetail = "exit=${probe.exitCountry ?: "?"} warp=${probe.warpOn} " +
-                                "ping=${probe.latencyMs}ms",
+                                R.string.diag_fix_tunnel,
+                            ),
+                            techDetail = "SOCKS5 " +
+                                "127.0.0.1:$probePort not up; " +
+                                "args=$args core tail=" +
+                                "${aether.logTail().takeLast(5)}",
                         )
                     } else {
-                        DiagStep(
-                            R.string.diag_tunnel, DiagStep.Status.FAIL,
-                            detail = app.getString(R.string.diag_fix_tunnel),
-                            techDetail = "HTTPS through SOCKS5 failed; " +
-                                "core tail=${aether.logTail().takeLast(5)}",
-                        )
+                        fun probeTunnel() = if (probeDirect) {
+                            TunnelProber.probeDirect(
+                                timeoutMs = 12_000,
+                            )
+                        } else {
+                            TunnelProber.probeOnce(
+                                timeoutMs = 12_000,
+                                port = probePort,
+                            )
+                        }
+                        var probe = probeTunnel()
+                        var tries = 0
+                        // Sane budget with two attempts:
+                        // fewer retries per attempt.
+                        val maxTries =
+                            if (argSets.size > 1) 2 else 4
+                        while (!probe.success &&
+                            tries < maxTries &&
+                            (alreadyConnected || aether.isRunning)
+                        ) {
+                            delay(2_000)
+                            probe = probeTunnel()
+                            tries++
+                        }
+                        if (probe.success) {
+                            DiagStep(
+                                R.string.diag_tunnel,
+                                DiagStep.Status.PASS,
+                                detail = app.getString(
+                                    R.string.ping_ms,
+                                    probe.latencyMs.toInt(),
+                                ) + " • ${probe.exitCountry ?: "?"}",
+                                techDetail = "args=$args " +
+                                    "exit=${probe.exitCountry} " +
+                                    "warp=${probe.warpOn} " +
+                                    "ping=${probe.latencyMs}ms",
+                            )
+                        } else {
+                            DiagStep(
+                                R.string.diag_tunnel,
+                                DiagStep.Status.FAIL,
+                                detail = app.getString(
+                                    R.string.diag_fix_tunnel,
+                                ),
+                                techDetail = "HTTPS through " +
+                                    "SOCKS5 failed; args=$args " +
+                                    "core tail=" +
+                                    "${aether.logTail().takeLast(5)}",
+                            )
+                        }
+                    }
+                    if (tunnelStep.status ==
+                        DiagStep.Status.PASS ||
+                        attemptIndex == argSets.lastIndex
+                    ) {
+                        break
+                    }
+                    // Stop this attempt's core before the
+                    // next transport (h2 -> h3).
+                    if (startedHere) {
+                        try { aether.stop() } catch (_: Throwable) {}
+                        startedHere = false
                     }
                 }
             }
@@ -391,9 +456,31 @@ object Diagnostics {
                 )
             )
         } else {
-            val strategies = ByeDpiStrategies.cached(app).take(4)
+            // Refresh + cached winner + more strategies
+            // (v0.7.9), like the real connect path: diag
+            // used the stale cached list, no winner, and
+            // only 4 strategies, so it could FAIL where
+            // Connect succeeds. Winner is forced into the
+            // tried set even if refresh rotated it out.
+            // Budget 45 s keeps the step sane.
+            val refreshed = try {
+                ByeDpiStrategies.refresh(app)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                ByeDpiStrategies.cached(app)
+            }
+            val winner = Prefs.byeDpiBest(
+                NetworkIdentity.snapshot(app).key,
+            )
+            val strategies = (
+                listOfNotNull(winner) + refreshed
+                ).distinct().take(8)
             val probed = try {
-                ByeDpiProcess.probe(app, strategies, cachedWinner = null)
+                ByeDpiProcess.probe(
+                    app, strategies, cachedWinner = winner,
+                    budgetMs = 45_000,
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -402,19 +489,45 @@ object Diagnostics {
             }
             if (probed != null) {
                 try { probed.first.stop() } catch (_: Throwable) {}
+                // Remember the winner for Connect too.
+                Prefs.rememberByeDpiBest(
+                    NetworkIdentity.snapshot(app).key,
+                    probed.second,
+                )
                 onStep(
                     DiagStep(
                         R.string.diag_byedpi, DiagStep.Status.PASS,
                         detail = app.getString(R.string.diag_byedpi_ok),
-                        techDetail = "strategy=${probed.second}",
+                        techDetail = "strategy=${probed.second} " +
+                            "tried=${strategies.size}/" +
+                            "${refreshed.size} winner=$winner",
                     )
                 )
             } else {
+                // Honest partial (v0.7.9): untried
+                // strategies remain, so this is not a
+                // proven FAIL of ByeDPI on this network.
+                val partial = strategies.size < refreshed.size
                 onStep(
                     DiagStep(
-                        R.string.diag_byedpi, DiagStep.Status.FAIL,
-                        detail = app.getString(R.string.diag_byedpi_none),
-                        techDetail = "tried ${strategies.size} strategies",
+                        R.string.diag_byedpi,
+                        if (partial) {
+                            DiagStep.Status.SKIP
+                        } else {
+                            DiagStep.Status.FAIL
+                        },
+                        detail = app.getString(
+                            R.string.diag_byedpi_none,
+                        ) + if (partial) {
+                            "\n" + app.getString(
+                                R.string.diag_partial_label,
+                            )
+                        } else {
+                            ""
+                        },
+                        techDetail = "tried ${strategies.size}/" +
+                            "${refreshed.size} strategies " +
+                            "winner=$winner",
                     )
                 )
             }
@@ -562,15 +675,25 @@ object Diagnostics {
             else -> {
                 // PT core loads + starts (meek_lite listener), then a real
                 // bounded Moat bridge fetch. Bridge lines never shown.
-                val ptPort = try {
-                    PtController.start(app, IPtProxy.MeekLite)
+                // Token-checked PT (v0.7.9): plain
+                // start/stop by name could stop a newer
+                // session's meek_lite started while diag
+                // ran.
+                val (ptPort, ptToken) = try {
+                    PtController.startWithToken(
+                        app, IPtProxy.MeekLite,
+                    )
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
-                    0
+                    0 to 0L
                 }
                 if (ptPort > 0) {
-                    try { PtController.stop(app, IPtProxy.MeekLite) } catch (_: Throwable) {}
+                    try {
+                        PtController.stopIfCurrent(
+                            app, IPtProxy.MeekLite, ptToken,
+                        )
+                    } catch (_: Throwable) {}
                 }
                 val cached = MoatFetcher.cached(app)
                 val fetched = if (ptPort > 0) {
@@ -585,26 +708,67 @@ object Diagnostics {
                 } else {
                     null
                 }
+                // PASS only on a FRESH bridge fetch
+                // (v0.7.9): DIRECT (no bridges) and builtin
+                // (public set) options are not "bridges
+                // fetched", and saved bridges are SKIP —
+                // stale ones especially must not PASS.
+                val freshBridges = fetched.orEmpty().filter {
+                    it.lines.isNotEmpty() &&
+                        it.source != "builtin" &&
+                        it.source != "direct" &&
+                        it.transport != "direct"
+                }
                 when {
-                    !fetched.isNullOrEmpty() -> onStep(
+                    freshBridges.isNotEmpty() -> onStep(
                         DiagStep(
                             R.string.diag_tor, DiagStep.Status.PASS,
                             detail = app.getString(
                                 R.string.diag_tor_ok,
-                                fetched.joinToString(", ") { it.transport },
+                                freshBridges.joinToString(", ") {
+                                    it.transport
+                                },
                             ),
                             techDetail = "ptPort=$ptPort options=" +
-                                fetched.map { "${it.transport}/${it.source}x${it.lines.size}" },
+                                fetched.orEmpty().map {
+                                    "${it.transport}/${it.source}" +
+                                        "x${it.lines.size}"
+                                },
+                        )
+                    )
+                    !fetched.isNullOrEmpty() -> onStep(
+                        DiagStep(
+                            R.string.diag_tor, DiagStep.Status.SKIP,
+                            detail = app.getString(
+                                R.string.diag_tor_builtin,
+                                fetched.joinToString(", ") {
+                                    it.transport
+                                },
+                            ) + "\n" + app.getString(
+                                R.string.diag_partial_label,
+                            ),
+                            techDetail = "ptPort=$ptPort options=" +
+                                fetched.map {
+                                    "${it.transport}/${it.source}" +
+                                        "x${it.lines.size}"
+                                },
                         )
                     )
                     cached != null && ptPort > 0 -> onStep(
                         DiagStep(
-                            R.string.diag_tor, DiagStep.Status.PASS,
+                            R.string.diag_tor, DiagStep.Status.SKIP,
                             detail = app.getString(
                                 R.string.diag_tor_cached,
-                                cached.options.joinToString(", ") { it.transport },
+                                cached.options.joinToString(", ") {
+                                    it.transport
+                                },
+                            ) + "\n" + app.getString(
+                                R.string.diag_partial_label,
                             ),
-                            techDetail = "ptPort=$ptPort cacheAgeH=${cached.ageMs / 3_600_000}",
+                            techDetail = "ptPort=$ptPort " +
+                                "cacheAgeH=" +
+                                "${cached.ageMs / 3_600_000} " +
+                                "fresh=${cached.isFresh}",
                         )
                     )
                     else -> onStep(
@@ -910,6 +1074,14 @@ object Diagnostics {
         currentCoroutineContext().ensureActive()
         val endpointHosts = listOf(
             "raw.githubusercontent.com",
+            // jsDelivr config mirror, VPN Gate feed,
+            // Tor bridges, GitHub API (update check)
+            // (v0.7.9) — real app dependencies that had
+            // no endpoint line.
+            "cdn.jsdelivr.net",
+            "www.vpngate.net",
+            "bridges.torproject.org",
+            "api.github.com",
             "www.vpnbook.com",
             "ip-api.com",
             "api.ip2location.io",
@@ -917,8 +1089,21 @@ object Diagnostics {
         )
         val endpointLines = mutableListOf<String>()
         var endpointsOk = 0
+        // Sane budget (v0.7.9): 9 hosts x 3 stages must
+        // not run unbounded; past the deadline remaining
+        // hosts are honest SKIP lines, not silent drops.
+        val endpointDeadlineMs =
+            System.currentTimeMillis() + 75_000
         for (host in endpointHosts) {
             currentCoroutineContext().ensureActive()
+            if (System.currentTimeMillis() >
+                endpointDeadlineMs
+            ) {
+                endpointLines += app.getString(
+                    R.string.diag_stage_skip, host, "budget",
+                )
+                continue
+            }
             val stages = endpointStages(host)
             val allOk = stages.all { it.second != null }
             if (allOk) endpointsOk++
@@ -1128,6 +1313,83 @@ object Diagnostics {
             ),
         )
 
+        // 8h) Staged lines for routes diagnostics must not
+        //     hijack (v0.7.9): foreign-exit routes, DNS-only
+        //     and Psiphon had no line at all, so their
+        //     absence looked like coverage. PASS only when
+        //     that route is connected right now with proof;
+        //     otherwise an honest SKIP naming the stages
+        //     covered above / on Connect.
+        run {
+            val info = VpnState.info.value
+            val foreignMethods = setOf(
+                R.string.method_openvpn, R.string.method_vpnbook,
+                R.string.method_sstp, R.string.method_tor,
+                R.string.method_config_chain,
+                R.string.method_config_direct,
+            )
+            val foreignConnected = connectedNow() &&
+                info.methodNameRes in foreignMethods
+            val exit = info.exitCountry
+            onStep(
+                DiagStep(
+                    R.string.diag_foreign_routes,
+                    when {
+                        foreignConnected && exit != null &&
+                            !exit.equals("IR", ignoreCase = true) ->
+                            DiagStep.Status.PASS
+                        else -> DiagStep.Status.SKIP
+                    },
+                    detail = if (foreignConnected &&
+                        exit != null &&
+                        !exit.equals("IR", ignoreCase = true)
+                    ) {
+                        app.getString(
+                            R.string.diag_foreign_connected, exit,
+                        )
+                    } else {
+                        app.getString(R.string.diag_foreign_skip)
+                    },
+                    techDetail = "connected=$foreignConnected " +
+                        "method=${info.methodNameRes} exit=$exit",
+                ),
+            )
+            val dnsOnlyConnected =
+                stateNow() == ConnectionState.CONNECTED &&
+                    info.dnsOnly
+            onStep(
+                DiagStep(
+                    R.string.diag_dns_only,
+                    if (dnsOnlyConnected) {
+                        DiagStep.Status.PASS
+                    } else {
+                        DiagStep.Status.SKIP
+                    },
+                    detail = if (dnsOnlyConnected) {
+                        app.getString(
+                            R.string.diag_dns_only_connected,
+                            info.dnsServiceName ?: "?",
+                        )
+                    } else {
+                        app.getString(R.string.diag_dns_only_skip)
+                    },
+                    techDetail = "dnsOnly=$dnsOnlyConnected " +
+                        "service=${info.dnsServiceName}",
+                ),
+            )
+            onStep(
+                DiagStep(
+                    R.string.diag_psiphon,
+                    DiagStep.Status.SKIP,
+                    detail = app.getString(
+                        R.string.loc_psiphon_desc,
+                    ),
+                    techDetail = "not embedded; sponsor " +
+                        "permission pending",
+                ),
+            )
+        }
+
         // 9) App traffic through the TUN forwarder (DNS + TCP as raw IP
         //    packets, exactly what apps send). Only meaningful while
         //    connected on a Tun2Socks route (not OpenVPN/DNS-only).
@@ -1207,7 +1469,7 @@ object Diagnostics {
         var started = System.currentTimeMillis()
         val ip = try {
             ResolverRacer
-                .resolveA(host, timeoutMs = 5_000)
+                .resolveA(host, timeoutMs = 4_000)
                 .firstOrNull()
         } catch (_: Throwable) {
             null
@@ -1228,7 +1490,7 @@ object Diagnostics {
         started = System.currentTimeMillis()
         val tcpMs = try {
             Socket().use { socket ->
-                socket.connect(InetSocketAddress(ip, port), 5_000)
+                socket.connect(InetSocketAddress(ip, port), 4_000)
                 System.currentTimeMillis() - started
             }
         } catch (_: Throwable) {
@@ -1244,8 +1506,8 @@ object Diagnostics {
             started = System.currentTimeMillis()
             val httpMs = try {
                 Socket().use { socket ->
-                    socket.connect(InetSocketAddress(ip, 80), 5_000)
-                    socket.soTimeout = 5_000
+                    socket.connect(InetSocketAddress(ip, 80), 4_000)
+                    socket.soTimeout = 4_000
                     socket.getOutputStream().write(
                         ("GET /json/8.8.8.8?fields=status HTTP/1.1\r\n" +
                             "Host: $host\r\n" +
@@ -1273,8 +1535,8 @@ object Diagnostics {
                 .getDefault() as javax.net.ssl.SSLSocketFactory
             (factory.createSocket() as javax.net.ssl.SSLSocket)
                 .use { socket ->
-                    socket.connect(InetSocketAddress(ip, 443), 5_000)
-                    socket.soTimeout = 5_000
+                    socket.connect(InetSocketAddress(ip, 443), 4_000)
+                    socket.soTimeout = 4_000
                     socket.sslParameters =
                         javax.net.ssl.SSLParameters().apply {
                             serverNames = listOf(

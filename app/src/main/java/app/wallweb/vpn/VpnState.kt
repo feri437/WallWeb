@@ -69,7 +69,19 @@ object VpnState {
     private val _info = MutableStateFlow(ConnectionInfo())
     val info: StateFlow<ConnectionInfo> = _info
 
+    // Intent epoch (v0.7.9): bumped on EVERY set(), even to
+    // the same value, so a waiter can tell "user connected
+    // then stopped during my wait" (back to DISCONNECTED)
+    // from "nothing happened". Pending-consent restore
+    // captures it before its catalog wait and aborts if it
+    // moved — a stale auto-connect must not override the
+    // user's newer intent.
+    private val intentEpochCounter =
+        java.util.concurrent.atomic.AtomicLong(0)
+    val intentEpoch: Long get() = intentEpochCounter.get()
+
     fun set(state: ConnectionState) {
+        intentEpochCounter.incrementAndGet()
         _state.value = state
         if (state == ConnectionState.DISCONNECTED) {
             updateInfo { it.copy(

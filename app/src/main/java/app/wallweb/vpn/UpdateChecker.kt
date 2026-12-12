@@ -94,7 +94,12 @@ object UpdateChecker {
                     chosenTag = tag
                 }
             }
-            val json = chosen ?: return@withContext Result.UpToDate(currentVersion)
+            // Empty / all-ineligible release list (v0.7.9)
+            // is NOT proof of being up to date: a repo with
+            // no releases (or only drafts/prereleases for a
+            // stable install) used to report UpToDate.
+            val json = chosen
+                ?: return@withContext Result.Failed("no releases")
 
             var apkUrl: String? = null
             val assets = json.optJSONArray("assets")

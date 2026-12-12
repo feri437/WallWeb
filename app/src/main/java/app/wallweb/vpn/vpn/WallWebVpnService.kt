@@ -443,7 +443,13 @@ class WallWebVpnService : VpnService() {
                         return START_NOT_STICKY
                     }
                     deferred.complete(chosen)
-                    return START_NOT_STICKY
+                    // Valid pick (v0.7.9): a real session
+                    // follows, so sticky like every other
+                    // start — NOT_STICKY is only for the
+                    // zombie no-pending-choice case above,
+                    // else process death mid-session would
+                    // not restore an ask-picked tunnel.
+                    return START_STICKY
                 }
                 ACTION_START_CONFIG -> {
                     startForegroundSafe(connected = false)
@@ -866,7 +872,7 @@ class WallWebVpnService : VpnService() {
                         // running beside the ByeDPI TUN. ByeDPI
                         // itself is not a route core and survives.
                         withContext(Dispatchers.IO) {
-                            stopRoutesExcept(null)
+                            stopRoutesExcept(null, generation)
                         }
                         if (cancelled.get() ||
                             generation != connectGeneration
@@ -1412,7 +1418,7 @@ class WallWebVpnService : VpnService() {
         }
 
         if (chosenId == "byedpi") {
-            stopRoutesExcept(null)
+            stopRoutesExcept(null, generation)
             publish(winnerId = "byedpi")
             return PickOutcome(useByeDpi = true, choiceTimedOut = choiceTimedOut)
         }
@@ -1447,7 +1453,7 @@ class WallWebVpnService : VpnService() {
                     aether.isRunning
             }
             if (stillUp) {
-                stopRoutesExcept(choice.candidate)
+                stopRoutesExcept(choice.candidate, generation)
                 DiagLog.log("connecting with tested method", "method=${choice.candidate.id} ping=${choice.latencyMs}ms")
                 return PickOutcome(
                     winner = choice, choiceTimedOut = choiceTimedOut,
@@ -1456,7 +1462,7 @@ class WallWebVpnService : VpnService() {
                     winnerAlreadyRecorded = askMode,
                 )
             }
-            stopRoutesExcept(choice.candidate)
+            stopRoutesExcept(choice.candidate, generation)
             stopRoute(choice.candidate)
             VpnState.updateInfo {
                 it.copy(
@@ -1475,7 +1481,7 @@ class WallWebVpnService : VpnService() {
             ).copy(fellBack = choice.fellBack)
             if (stale(generation)) return PickOutcome()
             if (restarted.success) {
-                stopRoutesExcept(choice.candidate)
+                stopRoutesExcept(choice.candidate, generation)
                 DiagLog.log(
                     "connecting with tested method",
                     "method=${choice.candidate.id} ping=${restarted.latencyMs}ms"
@@ -2420,8 +2426,21 @@ class WallWebVpnService : VpnService() {
         }
     }
 
-    /** Stop every route except [winner] (null = stop all). IO dispatcher. */
-    private fun stopRoutesExcept(winner: Candidate?) {
+    /**
+     * Stop every route except [winner] (null = stop all). IO
+     * dispatcher. Generation guard (v0.7.9): deferred IO stops
+     * (DNS-only / ByeDPI predecessor teardown) are
+     * non-cancellable and can run seconds later, by which time
+     * a newer session may have started its own cores on the
+     * same singletons — an unguarded stop then killed the NEW
+     * session. Re-check [generation] before EACH core stop and
+     * abort the remaining stops once superseded. (User stop
+     * keeps the same generation, so teardown still stops all.)
+     */
+    private fun stopRoutesExcept(winner: Candidate?, generation: Int) {
+        fun superseded(): Boolean =
+            generation != connectGeneration
+        if (superseded()) return
         try {
             if (winner?.kind?.isAether != true &&
                 winner?.kind != CandidateKind.XRAY_CHAIN
@@ -2430,6 +2449,7 @@ class WallWebVpnService : VpnService() {
             }
         } catch (_: Throwable) {
         }
+        if (superseded()) return
         try {
             if (winner?.kind != CandidateKind.TOR) {
                 torEngine.stop()
@@ -2437,18 +2457,21 @@ class WallWebVpnService : VpnService() {
             }
         } catch (_: Throwable) {
         }
+        if (superseded()) return
         try {
             if (winner?.kind?.isOpenVpn != true) {
                 openVpnRoute.stop(waitMs = 3_000)
             }
         } catch (_: Throwable) {
         }
+        if (superseded()) return
         try {
             if (winner?.kind != CandidateKind.SSTP_VPNGATE) {
                 sstpRoute.stop()
             }
         } catch (_: Throwable) {
         }
+        if (superseded()) return
         try {
             if (winner?.kind?.isXrayConfig != true) {
                 xrayProcess.stop()
@@ -4473,7 +4496,7 @@ class WallWebVpnService : VpnService() {
             connectJob = scope.launch {
                 val byeToStop = byeDpi
                 withContext(Dispatchers.IO) {
-                    stopRoutesExcept(null)
+                    stopRoutesExcept(null, deferredGeneration)
                     try { byeToStop?.stop() } catch (_: Throwable) {}
                 }
                 if (byeDpi === byeToStop) byeDpi = null

@@ -16,7 +16,7 @@
     <string name="phase1_note">Free forever — WARP, Tor, VPN Gate and more.</string>
 
     <string name="loc_auto">Auto — fastest connection</string>
-    <string name="loc_warp">Nearest WARP — Iran exit</string>
+    <string name="loc_warp">Nearest WARP</string>
     <string name="loc_auto_desc">Tries the nearest exit first (usually Iran); if that fails, it moves to a foreign server and Tor</string>
     <string name="loc_warp_desc">The fastest method; may not work for sanction-blocked sites</string>
     <string name="locations_note">Every route here is a free service. Public V2Ray configs live in the Configs tab.</string>
@@ -378,4 +378,12 @@
     <string name="country_picker_vanished">Your saved country %1$s has no alive configs now — pick another country or refresh</string>
     <string name="country_picker_incomplete">Partial list — refresh for the full list</string>
     <string name="country_picker_cached">Showing the saved list — refresh for the latest.</string>
+    <string name="diag_tor_builtin">Only built-in/direct Tor options answered (%1$s) — no fresh bridges fetched</string>
+    <string name="diag_foreign_routes">Foreign-exit routes (stages)</string>
+    <string name="diag_foreign_connected">Connected with a foreign exit (%1$s)</string>
+    <string name="diag_foreign_skip">Not live-tested here — feed, profile and core stages are above; Connect proves the foreign exit</string>
+    <string name="diag_dns_only">DNS-only mode (stages)</string>
+    <string name="diag_dns_only_connected">DNS-only is on (%1$s)</string>
+    <string name="diag_dns_only_skip">Not started here — resolvers are tested above; turn DNS-only on in Settings to prove it</string>
+    <string name="diag_psiphon">Psiphon</string>
 </resources>

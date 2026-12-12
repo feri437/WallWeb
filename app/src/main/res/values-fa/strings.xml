@@ -16,7 +16,7 @@
     <string name="phase1_note">همیشه رایگان — وارپ، تور، VPN Gate و بیشتر.</string>
 
     <string name="loc_auto">خودکار — سریع‌ترین اتصال</string>
-    <string name="loc_warp">وارپ نزدیک — خروجی ایران</string>
+    <string name="loc_warp">وارپ نزدیک</string>
     <string name="loc_auto_desc">اول نزدیک‌ترین خروجی (معمولاً ایران) را امتحان می‌کند؛ اگر نشد سراغ سرور خارجی و تور می‌رود</string>
     <string name="loc_warp_desc">سریع‌ترین روش؛ برای سایت‌های تحریمی ممکن است جواب ندهد</string>
     <string name="locations_note">همه مسیرهای اینجا سرویس رایگان‌اند. کانفیگ‌های عمومی V2Ray در تب «کانفیگ‌ها» هستند.</string>
@@ -378,4 +378,12 @@
     <string name="country_picker_vanished">کشور ذخیره‌شده‌ات %1$s الان کانفیگ زنده‌ای ندارد — کشور دیگری انتخاب کن یا به‌روزرسانی کن</string>
     <string name="country_picker_incomplete">فهرست ناقص است — برای فهرست کامل به‌روزرسانی کن</string>
     <string name="country_picker_cached">لیست ذخیره‌شده نمایش داده می‌شود — برای تازه‌ترین، به‌روزرسانی کن.</string>
+    <string name="diag_tor_builtin">فقط گزینه‌های داخلی/مستقیم تور جواب دادند (%1$s) — پل تازه‌ای گرفته نشد</string>
+    <string name="diag_foreign_routes">مسیرهای خروجی خارجی (مرحله‌ها)</string>
+    <string name="diag_foreign_connected">با خروجی خارجی وصل است (%1$s)</string>
+    <string name="diag_foreign_skip">اینجا زنده تست نمی‌شود — مرحله‌های لیست، پروفایل و هسته بالاترند؛ اتصال، خروجی خارجی را ثابت می‌کند</string>
+    <string name="diag_dns_only">حالت فقط DNS (مرحله‌ها)</string>
+    <string name="diag_dns_only_connected">فقط DNS روشن است (%1$s)</string>
+    <string name="diag_dns_only_skip">اینجا شروع نمی‌شود — رزولورها بالاتر تست شدند؛ برای اثبات، فقط DNS را در تنظیمات روشن کن</string>
+    <string name="diag_psiphon">سایفون</string>
 </resources>

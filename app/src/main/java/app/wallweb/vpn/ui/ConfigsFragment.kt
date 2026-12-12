@@ -59,7 +59,9 @@ class ConfigsFragment : Fragment() {
     /** Shared catalog (also feeds Methods picker + connect). */
     private val checked: List<CheckedConfig>
         get() = ConfigCatalog.checked
-    private var selectedCountry: String? // null = all
+    // null = all, "" = unknown-country chip (v0.7.9),
+    // otherwise an ISO country code.
+    private var selectedCountry: String?
         get() = retainedSelectedCountry
         set(value) { retainedSelectedCountry = value }
     private var showDead: Boolean
@@ -229,6 +231,14 @@ class ConfigsFragment : Fragment() {
         }
         if (retainedRestoreKey == persisted.configKey) return
         retainedRestoreKey = persisted.configKey
+        // Intent epoch at capture (v0.7.9): the catalog wait
+        // below can take minutes; if the user connects or
+        // stops anything meanwhile, their newer intent wins
+        // and this restore must not auto-connect over it —
+        // even if state is DISCONNECTED again by then
+        // (connect-then-stop), which the state check alone
+        // cannot see.
+        val intentEpochAtCapture = VpnState.intentEpoch
         lifecycleScope.launch {
             try {
                 val app = appContext ?: return@launch
@@ -241,6 +251,24 @@ class ConfigsFragment : Fragment() {
                     }
                 }
                 if (!isAdded) return@launch
+                // Re-checks after the catalog wait (v0.7.9):
+                // intent moved, the 10 min consent window
+                // expired DURING the wait, or a different
+                // pending config replaced ours — abort.
+                // Only clear when it is still our pending
+                // entry; never clear a newer tap's.
+                val stillOurs =
+                    Prefs.pendingConfig()?.configKey ==
+                        persisted.configKey
+                val ageAfterWaitMs =
+                    System.currentTimeMillis() - persisted.atMs
+                if (VpnState.intentEpoch != intentEpochAtCapture ||
+                    ageAfterWaitMs !in 0..PENDING_TIMEOUT_MS ||
+                    !stillOurs
+                ) {
+                    if (stillOurs) Prefs.clearPendingConfig()
+                    return@launch
+                }
                 if (item == null) {
                     // Config rotated out of the catalog:
                     // honest dead end, clear and stop.
@@ -327,6 +355,23 @@ class ConfigsFragment : Fragment() {
             .filter { it.alive }
             .mapNotNull { it.countryCode }
             .distinct().size
+        // Vanished selection (v0.7.9): the selected country
+        // rotated out of the (finished) catalog — reset to
+        // All instead of an empty list under a chip that no
+        // longer exists. Not during load: partials may not
+        // have published that country yet.
+        if (!loading && selectedCountry != null &&
+            checked.none {
+                it.alive &&
+                    (if (selectedCountry == UNKNOWN_COUNTRY) {
+                        it.countryCode == null
+                    } else {
+                        it.countryCode == selectedCountry
+                    })
+            }
+        ) {
+            selectedCountry = null
+        }
         status.text = when {
             loading && checked.isEmpty() ->
                 getString(R.string.configs_loading)
@@ -339,13 +384,18 @@ class ConfigsFragment : Fragment() {
                 alive,
                 // Dead excludes unchecked/unsupported (v0.6.6).
                 ConfigCatalog.counters.dead, countries,
-                checked.count { it.countryCode == null },
+                // Alive-only, like the country count beside
+                // it (v0.7.9): dead/unchecked unknowns made
+                // the counter line inconsistent with chips.
+                checked.count { it.alive && it.countryCode == null },
             )
         }
         renderChips(view)
         val visible = checked.filter { item ->
             (showDead || item.alive) &&
                 (selectedCountry == null ||
+                    (selectedCountry == UNKNOWN_COUNTRY &&
+                        item.countryCode == null) ||
                     item.countryCode == selectedCountry)
         }
         // Group by country: best ping first inside, countries by
@@ -430,8 +480,22 @@ class ConfigsFragment : Fragment() {
         }
         chip(getString(R.string.configs_all_countries), null)
         for ((code, count) in countries) {
-            if (code == null) continue
-            chip("${VpnGateCountry.flagEmoji(code)} $code ($count)", code)
+            if (code == null) {
+                // Unknown-country chip (v0.7.9): alive
+                // unknowns were counted and grouped but
+                // had no chip to filter by.
+                chip(
+                    "🌐 " + getString(
+                        R.string.configs_unknown_country,
+                    ) + " ($count)",
+                    UNKNOWN_COUNTRY,
+                )
+            } else {
+                chip(
+                    "${VpnGateCountry.flagEmoji(code)} $code ($count)",
+                    code,
+                )
+            }
         }
     }
 
@@ -764,6 +828,8 @@ class ConfigsFragment : Fragment() {
     }
 
     companion object {
+        /** selectedCountry sentinel for the unknown chip. */
+        private const val UNKNOWN_COUNTRY = ""
         private const val KEY_PENDING = "pending_config_key"
         private const val PENDING_TIMEOUT_MS = 10L * 60 * 1000
         private var retainedRestoreKey: String? = null

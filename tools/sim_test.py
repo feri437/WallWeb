@@ -816,7 +816,7 @@ for _key, _fa_text, _en_text in [
 # 22 honest labels/descriptions + list ping + FA ping units
 check("22 honest card strings FA",
       "خودکار — سریع‌ترین اتصال" in _fa63
-      and "وارپ نزدیک — خروجی ایران" in _fa63
+      and "وارپ نزدیک" in _fa63 and "وارپ نزدیک — خروجی ایران" not in _fa63
       and "خارج از ایران — IP خارجی" in _fa63
       and "سرور داوطلبانه خارجی (OpenVPN و SSTP)" in _fa63
       and "کند و خصوصی — تماس، بازی و UDP کار نمی‌کند" in _fa63
@@ -824,7 +824,7 @@ check("22 honest card strings FA",
       and "پینگ فهرست" in _fa63)
 check("22 honest card strings EN",
       "Auto — fastest connection" in _en63
-      and "Nearest WARP — Iran exit" in _en63
+      and "Nearest WARP" in _en63 and "Nearest WARP — Iran exit" not in _en63
       and "Outside Iran — foreign IP" in _en63
       and "list ping" in _en63)
 check("22 fa ping units",
@@ -868,9 +868,10 @@ check("24 country/exit lists collapsible",
       "updateSections" in _loc63
       and 'Prefs.selectedLocationId == "vpngate"' in _loc63
       and 'Prefs.selectedLocationId == "tor"' in _loc63)
-check("24 psiphon disabled at bottom",
-      _loc63.index('add(Row.Location(loc("psiphon")))') >
-      _loc63.index("add(Row.DnsOnly)"))
+check("24 psiphon disabled in foreign group",
+      _loc63.index("loc_group_foreign") <
+      _loc63.index('add(Row.Location(loc("psiphon")))') <
+      _loc63.index("loc_group_light"))
 
 # 25 status per method, home exit label, exitCountry record
 check("25 method status from prefs records",
@@ -896,9 +897,9 @@ check("26 dead strings gone",
 
 # version bump
 _gradle63 = _read("app/build.gradle.kts")
-check("version 0.7.8 code 37",
-      'versionName = "0.7.8"' in _gradle63
-      and "versionCode = 37" in _gradle63)
+check("version 0.7.9 code 38",
+      'versionName = "0.7.9"' in _gradle63
+      and "versionCode = 38" in _gradle63)
 
 
 # --- v0.6.4 chain/config first-class + country P0 + VPNBook
@@ -1630,7 +1631,7 @@ check("67 P3 private-ip literal dead reason",
 # Parity: no new strings this round; EN=FA keys+placeholders
 # already asserted above, version asserted at 0.7.8/37.
 check("67 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.8") == 1)
+      _read("app/build.gradle.kts").count("0.7.9") == 1)
 
 
 # --- v0.6.8 night pass5 fix round
@@ -1756,8 +1757,8 @@ check("68 doc prefix exact db8/0db8 only",
 # Parity: no new strings this round; EN=FA keys+placeholders
 # already asserted above, version asserted at 0.7.8/37.
 check("68 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.8") == 1
-      and "versionCode = 37" in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.7.9") == 1
+      and "versionCode = 38" in _read("app/build.gradle.kts"))
 
 
 # --- v0.6.9 night pass6 fix round
@@ -1953,8 +1954,8 @@ check("69 P3 proof probes deadline-capped",
 # Parity: no new strings this round; EN=FA keys+placeholders
 # already asserted above, version asserted at 0.7.8/37.
 check("69 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.8") == 1
-      and "versionCode = 37" in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.7.9") == 1
+      and "versionCode = 38" in _read("app/build.gradle.kts"))
 
 
 # --- v0.7.0 night pass7 fix round
@@ -2059,10 +2060,10 @@ check("70 P3 ipinfo sanitize + header first-non-null/Locale",
 
 # Parity: no new strings this round (diag_partial_label
 # reused); EN=FA keys+placeholders asserted above.
-check("70 parity no new string keys, version 0.7.8/37",
-      _read("app/build.gradle.kts").count("0.7.8") == 1
-      and "versionCode = 37" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.8"' in _read("app/build.gradle.kts"))
+check("70 parity no new string keys, version 0.7.9/38",
+      _read("app/build.gradle.kts").count("0.7.9") == 1
+      and "versionCode = 38" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.9"' in _read("app/build.gradle.kts"))
 
 # --- v0.7.1 night pass8 fix round
 _cat71 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigCatalog.kt")
@@ -2195,10 +2196,10 @@ check("71 diag atomic snapshot, no torn catalog reads",
 
 # Parity: no new strings this round (diag_partial_label
 # reused); EN=FA keys+placeholders asserted above.
-check("71 parity no new string keys, version 0.7.8/37",
-      _read("app/build.gradle.kts").count("0.7.8") == 1
-      and "versionCode = 37" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.8"' in _read("app/build.gradle.kts"))
+check("71 parity no new string keys, version 0.7.9/38",
+      _read("app/build.gradle.kts").count("0.7.9") == 1
+      and "versionCode = 38" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.9"' in _read("app/build.gradle.kts"))
 
 # --- v0.7.2 night pass9 fix round
 _loc72 = _read("app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt")
@@ -2308,13 +2309,13 @@ check("72 P3 diag methods all-skipped SKIP, mixed partial",
       and '"skipped=$skipCount"' in _diag72)
 
 # Parity: one new string key both locales (EN=FA keys +
-# placeholders asserted above); version 0.7.8/37.
-check("72 parity new IR string + version 0.7.8/37",
+# placeholders asserted above); version 0.7.9/38.
+check("72 parity new IR string + version 0.7.9/38",
       _en72.count('name="config_ir_no_connect"') == 1
       and _fa72.count('name="config_ir_no_connect"') == 1
-      and _read("app/build.gradle.kts").count("0.7.8") == 1
-      and "versionCode = 37" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.8"' in _read("app/build.gradle.kts"))
+      and _read("app/build.gradle.kts").count("0.7.9") == 1
+      and "versionCode = 38" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.9"' in _read("app/build.gradle.kts"))
 
 # --- v0.7.3 night pass11+12 fix round
 _home73 = _read("app/src/main/java/app/wallweb/vpn/ui/HomeFragment.kt")
@@ -2582,15 +2583,15 @@ check("73 P3 detail real-delay failure recorded",
           < _cfg73.index("R.string.config_real_delay_failed"))
 
 # Parity: two new string keys both locales (EN=FA keys +
-# placeholders asserted above); version 0.7.8/37.
-check("73 parity new strings + version 0.7.8/37",
+# placeholders asserted above); version 0.7.9/38.
+check("73 parity new strings + version 0.7.9/38",
       _en73.count('name="diag_skip_connecting"') == 1
       and _fa73.count('name="diag_skip_connecting"') == 1
       and _en73.count('name="country_picker_incomplete"') == 1
       and _fa73.count('name="country_picker_incomplete"') == 1
-      and _read("app/build.gradle.kts").count("0.7.8") == 1
-      and "versionCode = 37" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.8"'
+      and _read("app/build.gradle.kts").count("0.7.9") == 1
+      and "versionCode = 38" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.9"'
           in _read("app/build.gradle.kts"))
 
 
@@ -2794,11 +2795,11 @@ check("74 P3 traffic gen recheck + warp/bye snapshot",
           in _svc74)
 
 # Parity: no new string keys this round (EN=FA keys
-# + placeholders asserted above); version 0.7.8/37.
-check("74 parity no new strings, version 0.7.8/37",
-      _read("app/build.gradle.kts").count("0.7.8") == 1
-      and "versionCode = 37" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.8"'
+# + placeholders asserted above); version 0.7.9/38.
+check("74 parity no new strings, version 0.7.9/38",
+      _read("app/build.gradle.kts").count("0.7.9") == 1
+      and "versionCode = 38" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.9"'
           in _read("app/build.gradle.kts"))
 
 
@@ -3033,15 +3034,15 @@ check("75 P3 diag vpnbook shared deadline",
       and "deadlineMs = vpnBookDeadlineMs" in _diag75)
 
 # Parity: two new string keys both locales, same
-# placeholder; version 0.7.8/37.
-check("75 parity new strings + version 0.7.8/37",
+# placeholder; version 0.7.9/38.
+check("75 parity new strings + version 0.7.9/38",
       _en75.count('name="diag_vpngate_partial"') == 1
       and _fa75.count('name="diag_vpngate_partial"') == 1
       and _en75.count('name="vpngate_partial_list"') == 1
       and _fa75.count('name="vpngate_partial_list"') == 1
-      and _read("app/build.gradle.kts").count("0.7.8") == 1
-      and "versionCode = 37" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.8"'
+      and _read("app/build.gradle.kts").count("0.7.9") == 1
+      and "versionCode = 38" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.9"'
           in _read("app/build.gradle.kts"))
 
 
@@ -3207,8 +3208,8 @@ check("76 P3 locations fromCache label",
       and "R.string.vpngate_cached_list" in _loc76)
 
 # Parity: three new string keys both locales, same
-# placeholders; version 0.7.8/37.
-check("76 parity new strings + version 0.7.8/37",
+# placeholders; version 0.7.9/38.
+check("76 parity new strings + version 0.7.9/38",
       all(_en76.count(f'name="{k}"') == 1
           and _fa76.count(f'name="{k}"') == 1
           for k in ("config_real_delay_untested",
@@ -3218,9 +3219,9 @@ check("76 parity new strings + version 0.7.8/37",
           'name="vpngate_cached_list"')[1].split("</string>")[0]
       and "%1$d" in _fa76.split(
           'name="vpngate_cached_list"')[1].split("</string>")[0]
-      and _read("app/build.gradle.kts").count("0.7.8") == 1
-      and "versionCode = 37" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.8"'
+      and _read("app/build.gradle.kts").count("0.7.9") == 1
+      and "versionCode = 38" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.9"'
           in _read("app/build.gradle.kts"))
 
 
@@ -3440,9 +3441,9 @@ _dns_start77 = _svc77[_svc77.index("private fun startDnsOnly"):]
 _dns_start77 = _dns_start77[:_dns_start77.index("override fun onRevoke")]
 check("77 P2 gate dns byedpi stopRoutesExcept",
       "routesStopped" in _dns_start77
-      and "stopRoutesExcept(null)" in _dns_start77
+      and "stopRoutesExcept(null, deferredGeneration)" in _dns_start77
       and "coresRunning()" in _dns_start77
-      and _svc77.count("stopRoutesExcept(null)") >= 3)
+      and _svc77.count("stopRoutesExcept(null,") >= 3)
 
 # 11 failover learning bucket + fell-back notice.
 _fo77 = _svc77[_svc77.index("private suspend fun failover"):]
@@ -3560,12 +3561,12 @@ check("77 P3 aether recentLog cleared start",
       "synchronized(logLock) { recentLog.clear() }" in _start77)
 
 # Parity: no new string keys this round (notice reused);
-# version 0.7.8/37.
-check("77 parity no new strings, version 0.7.8/37",
+# version 0.7.9/38.
+check("77 parity no new strings, version 0.7.9/38",
       en == fa and en_ph == fa_ph
-      and _read("app/build.gradle.kts").count("0.7.8") == 1
-      and "versionCode = 37" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.8"' in _read("app/build.gradle.kts"))
+      and _read("app/build.gradle.kts").count("0.7.9") == 1
+      and "versionCode = 38" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.9"' in _read("app/build.gradle.kts"))
 
 
 
@@ -3892,12 +3893,16 @@ check("78 21P3-13 pending consent config restore",
 
 # 21-P3-14 ask-sheet zombie service.
 _choose78 = _svc78[_svc78.index("ACTION_CHOOSE_ROUTE ->"):]
-_choose78 = _choose78[:1600]
+_choose78 = _choose78[:2600]
 check("78 21P3-14 choose route zombie not sticky",
       "deferred == null || deferred.isCompleted" in _choose78
       and "stopSelf()" in _choose78
-      and _choose78.count("START_NOT_STICKY") >= 2
-      and "return START_STICKY" not in _choose78)
+      and _choose78.count("START_NOT_STICKY") == 1
+      # v0.7.9: valid pick is STICKY (pass23 P3-4);
+      # zombie remains the only NOT_STICKY above.
+      and "deferred.complete(chosen)" in _choose78
+      and _choose78.index("deferred.complete(chosen)") <
+          _choose78.index("return START_STICKY"))
 
 # 21-P3-15 ByeDPI probe budget threaded + cancel between.
 def _bye_split78(remaining, urls=2):
@@ -3917,13 +3922,209 @@ check("78 21P3-15 byedpi probe budget deadline split",
       and "remaining / (TEST_URLS.size - index)" in _byedpi78)
 
 # Parity: one new string key (log_truncated_note) EN+FA;
-# version 0.7.8/37.
-check("78 parity new string + version 0.7.8/37",
+# version 0.7.9/38.
+check("78 parity new string + version 0.7.9/38",
       en == fa and en_ph == fa_ph
       and "log_truncated_note" in en
-      and _read("app/build.gradle.kts").count("0.7.8") == 1
-      and "versionCode = 37" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.8"' in _read("app/build.gradle.kts"))
+      and _read("app/build.gradle.kts").count("0.7.9") == 1
+      and "versionCode = 38" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.9"' in _read("app/build.gradle.kts"))
+
+
+# --- v0.7.9 audit pass23+24 fix round
+_svc79 = _read("app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt")
+_cfg79 = _read("app/src/main/java/app/wallweb/vpn/ui/ConfigsFragment.kt")
+_state79 = _read("app/src/main/java/app/wallweb/vpn/VpnState.kt")
+_sstp79 = _read("app/src/main/java/app/wallweb/vpn/sstp/SstpRoute.kt")
+_diag79 = _read("app/src/main/java/app/wallweb/vpn/diag/Diagnostics.kt")
+_pt79 = _read("app/src/main/java/app/wallweb/vpn/tor/PtController.kt")
+_tor79 = _read("app/src/main/java/app/wallweb/vpn/tor/TorEngine.kt")
+_ovpn79 = _read("app/src/main/java/app/wallweb/vpn/openvpn/OpenVpnEngine.kt")
+_racer79 = _read("app/src/main/java/app/wallweb/vpn/dns/ResolverRacer.kt")
+_dnssvc79 = _read("app/src/main/java/app/wallweb/vpn/dns/DnsServices.kt")
+_loc79 = _read("app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt")
+_upd79 = _read("app/src/main/java/app/wallweb/vpn/UpdateChecker.kt")
+_en79 = _read("app/src/main/res/values/strings.xml")
+_fa79 = _read("app/src/main/res/values-fa/strings.xml")
+
+# 23-P2-1 stopRoutesExcept generation guard, re-check per core.
+def _stop_except79(gen_at_call, supersede_after):
+    stopped = []
+    gen = gen_at_call
+    for core in ["aether", "tor", "openvpn", "sstp", "xray"]:
+        if gen != gen_at_call:
+            break
+        stopped.append(core)
+        if len(stopped) == supersede_after:
+            gen += 1
+    return stopped
+_sre79 = _svc79[_svc79.index("private fun stopRoutesExcept"):]
+_sre79 = _sre79[:_sre79.index("private fun establishTun")]
+check("79 23P2-1 stopRoutesExcept generation per-core guard",
+      _stop_except79(5, 99) == ["aether", "tor", "openvpn", "sstp", "xray"]
+      and _stop_except79(5, 2) == ["aether", "tor"]
+      and "fun stopRoutesExcept(winner: Candidate?, generation: Int)" in _sre79
+      and _sre79.count("if (superseded()) return") >= 5
+      and "stopRoutesExcept(null, generation)" in _svc79
+      and "stopRoutesExcept(null, deferredGeneration)" in _svc79
+      and "stopRoutesExcept(choice.candidate, generation)" in _svc79)
+
+# 23-P2-2 pending restore intent epoch + age re-check after wait.
+def _restore_ok79(epoch_at, epoch_now, age_ms, still_ours=True):
+    return epoch_at == epoch_now and 0 <= age_ms <= 600_000 and still_ours
+check("79 23P2-2 pending restore intent epoch + age recheck",
+      _restore_ok79(3, 3, 60_000)
+      and not _restore_ok79(3, 5, 60_000)   # connect+stop during wait
+      and not _restore_ok79(3, 3, 600_001)  # expired during wait
+      and not _restore_ok79(3, 3, 60_000, False)
+      and "val intentEpoch" in _state79
+      and "intentEpochCounter.incrementAndGet()" in _state79
+      and "intentEpochAtCapture" in _cfg79
+      and "ageAfterWaitMs !in 0..PENDING_TIMEOUT_MS" in _cfg79
+      and "VpnState.intentEpoch != intentEpochAtCapture" in _cfg79)
+
+# 23-P3-3 SSTP CHAP Success without Challenge -> AUTH_FAILED.
+_chap79 = _sstp79[_sstp79.index("3 -> { // Success"):]
+_chap79 = _chap79[:1600]
+check("79 23P3-3 sstp chap success without challenge fails",
+      "if (ms == null)" in _chap79
+      and 'failure = "AUTH_FAILED"' in _chap79
+      and "authFailed = true" in _chap79
+      and _chap79.index("if (ms == null)") < _chap79.index("onAuthDone()"))
+
+# 23-P3-4 ask valid pick STICKY, zombie NOT_STICKY only.
+_choose79 = _svc79[_svc79.index("ACTION_CHOOSE_ROUTE ->"):]
+_choose79 = _choose79[:_choose79.index("ACTION_START_CONFIG")]
+check("79 23P3-4 ask valid pick sticky zombie not",
+      _choose79.count("START_NOT_STICKY") == 1
+      and _choose79.index("deferred.complete(chosen)") <
+          _choose79.index("return START_STICKY")
+      and "stopSelf()" in _choose79)
+
+# 23-P3-5 diag PT token + PtController failure cleanup.
+check("79 23P3-5 diag pt token + pt failure stop",
+      "PtController.startWithToken(" in _diag79
+      and "PtController.stopIfCurrent(" in _diag79
+      and "PtController.start(app" not in _diag79
+      and "PtController.stop(app" not in _diag79
+      and _pt79.count("ctrl.stop(transport)") >= 2
+      and "activeTokens.remove(transport)" in _pt79)
+
+# 23-P3-6 OpenVPN /1 halves tracked, safety net adds missing.
+def _missing_half79(low, high):
+    if low and high:
+        return None
+    if low:
+        return "128.0.0.0/1"
+    if high:
+        return "0.0.0.0/1"
+    return "0.0.0.0/0"
+check("79 23P3-6 openvpn slash1 halves safety net",
+      _missing_half79(True, True) is None
+      and _missing_half79(True, False) == "128.0.0.0/1"
+      and _missing_half79(False, True) == "0.0.0.0/1"
+      and _missing_half79(False, False) == "0.0.0.0/0"
+      and "sawV4LowHalf" in _ovpn79 and "sawV4HighHalf" in _ovpn79
+      and "sawV6LowHalf" in _ovpn79 and "sawV6HighHalf" in _ovpn79
+      and 'b.addRoute("128.0.0.0", 1)' in _ovpn79
+      and 'b.addRoute("8000::", 1)' in _ovpn79
+      and "prefixLength <= 1) sawDefaultRoute" not in _ovpn79)
+
+# 23-P3-7 Tor tryTransport exception cleanup.
+check("79 23P3-7 tor tryTransport exception cleanup",
+      "tryTransportInner(" in _tor79
+      and "tor transport exception, cleaned up" in _tor79
+      and "catch (t: Throwable)" in _tor79[
+          _tor79.index("private fun tryTransport("):
+          _tor79.index("private fun tryTransportInner(")])
+
+# 24-P2 Quad9/Mullvad h2-only DoH removed; Quad9 plain stays.
+check("79 24P2 quad9 mullvad doh removed plain kept",
+      '"dns.quad9.net"' not in _racer79
+      and '"dns.mullvad.net"' not in _racer79
+      and '"194.242.2.2"' not in _racer79
+      and '"9.9.9.9"' in _racer79  # plainServers
+      and "https://dns.quad9.net/dns-query" not in _dnssvc79
+      and '"quad9", "Quad9"' in _dnssvc79)
+
+# 24 diag tunnel h2 before h3.
+_tun79 = _diag79[_diag79.index("MASQUE h2 before h3"):]
+_tun79 = _tun79[:1600]
+check("79 24 diag tunnel h2 before h3",
+      _tun79.index('"--h2"') < _tun79.index('"--h3"'))
+
+# 24 diag Tor PASS only fresh bridges; stale/builtin/direct SKIP.
+def _tor_verdict79(fetched, cached):
+    fresh = [o for o in (fetched or [])
+             if o[1] > 0 and o[0] not in ("builtin", "direct")]
+    if fresh:
+        return "PASS"
+    if fetched or cached:
+        return "SKIP"
+    return "FAIL"
+check("79 24 diag tor fresh-only pass stale skip",
+      _tor_verdict79([("bridgedb", 3)], None) == "PASS"
+      and _tor_verdict79([("builtin", 6)], None) == "SKIP"
+      and _tor_verdict79([("direct", 0)], None) == "SKIP"
+      and _tor_verdict79(None, True) == "SKIP"
+      and _tor_verdict79(None, None) == "FAIL"
+      and "freshBridges.isNotEmpty()" in _diag79
+      and "diag_tor_builtin" in _diag79
+      and _diag79.count("R.string.diag_tor, DiagStep.Status.PASS") == 1)
+
+# 24 diag ByeDPI refresh + winner + more + partial label.
+check("79 24 diag byedpi refresh winner more partial",
+      "ByeDpiStrategies.refresh(app)" in _diag79
+      and "Prefs.byeDpiBest(" in _diag79
+      and "cachedWinner = winner" in _diag79
+      and ".take(8)" in _diag79
+      and "budgetMs = 45_000" in _diag79
+      and "val partial = strategies.size < refreshed.size" in _diag79)
+
+# 24 diag staged SKIP lines + endpoint additions + budget.
+check("79 24 diag staged lines endpoints budget",
+      all(h in _diag79 for h in (
+          "cdn.jsdelivr.net", "www.vpngate.net",
+          "bridges.torproject.org", "api.github.com"))
+      and "endpointDeadlineMs" in _diag79
+      and "diag_stage_skip" in _diag79
+      and "R.string.diag_foreign_routes" in _diag79
+      and "R.string.diag_dns_only" in _diag79
+      and "R.string.diag_psiphon" in _diag79)
+
+# 24 configs chips unknown + vanished reset + alive counter.
+check("79 24 configs unknown chip vanished counter",
+      "UNKNOWN_COUNTRY" in _cfg79
+      and "configs_unknown_country" in _cfg79
+      and "selectedCountry = null" in _cfg79
+      and "checked.count { it.alive && it.countryCode == null }" in _cfg79
+      and "checked.count { it.countryCode == null }" not in _cfg79)
+
+# 24 locations Psiphon foreign group; loc_warp no Iran-exit claim.
+check("79 24 locations psiphon foreign warp name",
+      _loc79.index("loc_group_foreign") <
+          _loc79.index('add(Row.Location(loc("psiphon")))') <
+          _loc79.index("loc_group_light")
+      and "Nearest WARP — Iran exit" not in _en79
+      and "وارپ نزدیک — خروجی ایران" not in _fa79
+      and '<string name="loc_warp">Nearest WARP</string>' in _en79)
+
+# 24 UpdateChecker empty release list not UpToDate.
+check("79 24 updatechecker empty not uptodate",
+      'Result.Failed("no releases")' in _upd79
+      and "chosen ?: return@withContext Result.UpToDate" not in _upd79)
+
+# Parity: 8 new diag strings EN+FA; version 0.7.9/38.
+_new79 = ["diag_tor_builtin", "diag_foreign_routes",
+          "diag_foreign_connected", "diag_foreign_skip",
+          "diag_dns_only", "diag_dns_only_connected",
+          "diag_dns_only_skip", "diag_psiphon"]
+check("79 parity new strings + version 0.7.9/38",
+      en == fa and en_ph == fa_ph
+      and all(k in en for k in _new79)
+      and _read("app/build.gradle.kts").count("0.7.9") == 1
+      and "versionCode = 38" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.9"' in _read("app/build.gradle.kts"))
 
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

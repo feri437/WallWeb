@@ -99,8 +99,14 @@ object PtController {
         snowflakeLine: String? = null,
     ): Pair<Int, Long> {
         val ctrl = ensure(context) ?: return 0 to 0L
-        return try {
-            synchronized(tokenLock) {
+        // Failure cleanup INSIDE tokenLock (v0.7.9): a
+        // transport that started but reported port<=0, or
+        // threw after start, was left running with token 0
+        // — nobody could ever stopIfCurrent it. Stopping in
+        // a catch outside the lock could instead kill a
+        // newer session's same-name transport.
+        return synchronized(tokenLock) {
+            try {
             if (transport == IPtProxy.Snowflake && snowflakeLine != null) {
                 val params = parseBridgeParams(snowflakeLine)
                 ctrl.snowflakeIceServers = params["ice"] ?: ""
@@ -116,17 +122,21 @@ object PtController {
             val port = ctrl.port(transport).toInt()
             DiagLog.log("pt started", "transport=$transport port=$port")
             if (port <= 0) {
+                try { ctrl.stop(transport) } catch (_: Throwable) {}
+                activeTokens.remove(transport)
                 0 to 0L
             } else {
                 val token = ++nextToken
                 activeTokens[transport] = token
                 port to token
             }
+            } catch (t: Throwable) {
+                try { ctrl.stop(transport) } catch (_: Throwable) {}
+                activeTokens.remove(transport)
+                Log.e(TAG, "PT start failed: $transport", t)
+                DiagLog.log("pt start failed", "transport=$transport error=$t")
+                0 to 0L
             }
-        } catch (t: Throwable) {
-            Log.e(TAG, "PT start failed: $transport", t)
-            DiagLog.log("pt start failed", "transport=$transport error=$t")
-            0 to 0L
         }
     }
 

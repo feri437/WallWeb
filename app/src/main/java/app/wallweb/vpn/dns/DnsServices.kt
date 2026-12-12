@@ -63,7 +63,11 @@ object DnsServices {
         ),
         DnsService(
             "quad9", "Quad9", DnsPurpose.SECURITY,
-            "9.9.9.9", "149.112.112.112", "https://dns.quad9.net/dns-query",
+            // dohUrl null (v0.7.9): Quad9 DoH is HTTP/2-only
+            // and the app's DoH client is HTTP/1.1, so the
+            // URL could only fail — plain DNS (like OpenDNS)
+            // is the honest transport for this service.
+            "9.9.9.9", "149.112.112.112", null,
         ),
         DnsService(
             "opendns", "OpenDNS", DnsPurpose.PUBLIC,

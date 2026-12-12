@@ -244,6 +244,32 @@ class TorEngine(private val context: Context) {
         deadlineMs: Long,
         cancelled: AtomicBoolean,
         progress: Progress,
+    ): TunnelProbe = try {
+        tryTransportInner(
+            option, exitCountryCode, deadlineMs, cancelled, progress,
+        )
+    } catch (t: Throwable) {
+        // Exception cleanup (v0.7.9): writeTorrc/bind/control/
+        // probe exceptions used to escape with the PT + Tor
+        // service left running (tryOptions only stop()s on a
+        // returned failure). Clean up here and report a plain
+        // failure so the next transport still gets its turn.
+        // stop() is identity/token-guarded against a newer
+        // session.
+        DiagLog.log(
+            "tor transport exception, cleaned up",
+            "transport=${option.transport} error=$t",
+        )
+        try { stop() } catch (_: Throwable) {}
+        TunnelProbe(success = false)
+    }
+
+    private fun tryTransportInner(
+        option: BridgeOption,
+        exitCountryCode: String?,
+        deadlineMs: Long,
+        cancelled: AtomicBoolean,
+        progress: Progress,
     ): TunnelProbe {
         sessionGeneration.incrementAndGet()
         bootstrapPct = 0

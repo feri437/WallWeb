@@ -644,6 +644,20 @@ class SstpRoute(
                 3 -> { // Success: verify authenticator if present
                     val message = payload.copyOfRange(4, payload.size)
                     val ms = chap
+                    if (ms == null) {
+                        // Success without a Challenge (v0.7.9):
+                        // we never answered one, so there is
+                        // no authenticator/HLAK to verify —
+                        // accepting would let any server (or
+                        // injector) skip MS-CHAPv2 entirely.
+                        DiagLog.log(
+                            "sstp chap success without challenge",
+                            "host=${server.hostName}",
+                        )
+                        failure = "AUTH_FAILED"
+                        authFailed = true
+                        return
+                    }
                     if (ms != null && message.size >= 42 && !ms.verifyServer(message)) {
                         DiagLog.log("sstp ms-chapv2 server authenticator mismatch", "host=${server.hostName}")
                         // SoftEther sometimes sends a bare success; a

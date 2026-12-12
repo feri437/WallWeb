@@ -388,6 +388,16 @@ class VpnServiceOpenVpnHost(
     private var sawDefaultRoute = false
     private var sawV6Address = false
     private var sawV6DefaultRoute = false
+    // /1 halves (v0.7.9): redirect-gateway def1 is
+    // 0.0.0.0/1 + 128.0.0.0/1 — tracking "any prefix<=1" as
+    // default meant ONE half suppressed the safety net and
+    // the other half leaked outside the TUN. Default only
+    // on prefix 0 or BOTH halves; safety net adds the
+    // missing half. Same for ::/1 + 8000::/1.
+    private var sawV4LowHalf = false
+    private var sawV4HighHalf = false
+    private var sawV6LowHalf = false
+    private var sawV6HighHalf = false
     private val routeLog = mutableListOf<String>()
 
     override fun onEvent(name: String, info: String, error: Boolean, fatal: Boolean) =
@@ -404,6 +414,10 @@ class VpnServiceOpenVpnHost(
         sawDefaultRoute = false
         sawV6Address = false
         sawV6DefaultRoute = false
+        sawV4LowHalf = false
+        sawV4HighHalf = false
+        sawV6LowHalf = false
+        sawV6HighHalf = false
         routeLog.clear()
         // No addDisallowedApplication here: protect() guards the transport
         // socket, and the app must be able to probe through the tunnel
@@ -448,9 +462,33 @@ class VpnServiceOpenVpnHost(
     override fun tunAddRoute(address: String, prefixLength: Int, ipv6: Boolean): Boolean =
         try {
             builder?.addRoute(address, prefixLength)
-            // redirect-gateway def1 arrives as 0.0.0.0/1 + 128.0.0.0/1.
-            if (!ipv6 && prefixLength <= 1) sawDefaultRoute = true
-            if (ipv6 && prefixLength <= 1) sawV6DefaultRoute = true
+            // redirect-gateway def1 arrives as 0.0.0.0/1 +
+            // 128.0.0.0/1 (v6: ::/1 + 8000::/1): default
+            // only when prefix 0 or both halves arrived.
+            if (prefixLength == 0) {
+                if (ipv6) sawV6DefaultRoute = true
+                else sawDefaultRoute = true
+            } else if (prefixLength == 1) {
+                val highHalf = try {
+                    (java.net.InetAddress.getByName(address)
+                        .address[0].toInt() and 0x80) != 0
+                } catch (_: Throwable) {
+                    false
+                }
+                if (ipv6) {
+                    if (highHalf) sawV6HighHalf = true
+                    else sawV6LowHalf = true
+                    if (sawV6LowHalf && sawV6HighHalf) {
+                        sawV6DefaultRoute = true
+                    }
+                } else {
+                    if (highHalf) sawV4HighHalf = true
+                    else sawV4LowHalf = true
+                    if (sawV4LowHalf && sawV4HighHalf) {
+                        sawDefaultRoute = true
+                    }
+                }
+            }
             routeLog += "route $address/$prefixLength"
             true
         } catch (e: Exception) {
@@ -517,8 +555,25 @@ class VpnServiceOpenVpnHost(
         // default route silently carries nothing.
         if (!sawDefaultRoute) {
             try {
-                b.addRoute("0.0.0.0", 0)
-                routeLog += "route 0.0.0.0/0 (added by app)"
+                when {
+                    // One /1 half present: add only the
+                    // missing half (v0.7.9).
+                    sawV4LowHalf && !sawV4HighHalf -> {
+                        b.addRoute("128.0.0.0", 1)
+                        routeLog +=
+                            "route 128.0.0.0/1 (added by app)"
+                    }
+                    sawV4HighHalf && !sawV4LowHalf -> {
+                        b.addRoute("0.0.0.0", 1)
+                        routeLog +=
+                            "route 0.0.0.0/1 (added by app)"
+                    }
+                    else -> {
+                        b.addRoute("0.0.0.0", 0)
+                        routeLog +=
+                            "route 0.0.0.0/0 (added by app)"
+                    }
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "fallback addRoute failed", e)
             }
@@ -526,11 +581,24 @@ class VpnServiceOpenVpnHost(
         if (!sawV6DefaultRoute) {
             // No v6 default route (v4-only tunnel, or v6 address
             // without ::/0): blackhole IPv6 into the TUN so apps do
-            // not leak/hang on IPv6 outside the VPN.
+            // not leak/hang on IPv6 outside the VPN. One /1
+            // half present: add only the missing half.
             try {
                 if (!sawV6Address) b.addAddress("fd00::2", 128)
-                b.addRoute("::", 0)
-                routeLog += "v6 blackhole"
+                when {
+                    sawV6LowHalf && !sawV6HighHalf -> {
+                        b.addRoute("8000::", 1)
+                        routeLog += "route 8000::/1 (added by app)"
+                    }
+                    sawV6HighHalf && !sawV6LowHalf -> {
+                        b.addRoute("::", 1)
+                        routeLog += "route ::/1 (added by app)"
+                    }
+                    else -> {
+                        b.addRoute("::", 0)
+                        routeLog += "v6 blackhole"
+                    }
+                }
             } catch (_: Exception) {
             }
         }

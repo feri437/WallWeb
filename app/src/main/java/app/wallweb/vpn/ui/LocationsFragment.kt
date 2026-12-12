@@ -815,8 +815,9 @@ class LocationsFragment : Fragment() {
     ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
         // Grouped methods list (Farham v0.6.3): Recommended /
-        // Foreign exit / Light (IP unchanged), Psiphon disabled
-        // at the bottom.
+        // Foreign exit / Light (IP unchanged). Psiphon sits
+        // in Foreign exit (v0.7.9), disabled: it changes the
+        // IP when available, so Light was the wrong group.
         private val rows: List<Row> = buildList {
             fun loc(id: String) =
                 Locations.all.first { it.id == id }
@@ -830,10 +831,10 @@ class LocationsFragment : Fragment() {
             add(Row.Location(loc("vpngate")))
             add(Row.Location(loc("vpnbook")))
             add(Row.Location(loc("tor")))
+            add(Row.Location(loc("psiphon")))
             add(Row.Header(R.string.loc_group_light))
             add(Row.ByeDpi)
             add(Row.DnsOnly)
-            add(Row.Location(loc("psiphon")))
         }
 
         class HeaderHolder(view: View) : RecyclerView.ViewHolder(view) {

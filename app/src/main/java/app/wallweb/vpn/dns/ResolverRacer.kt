@@ -41,15 +41,17 @@ object ResolverRacer {
     private data class DohEndpoint(val ip: String, val host: String, val path: String = "/dns-query")
 
     // Wide endpoint set: in Iran the big three DoH IPs/SNIs are often
-    // filtered, while regional resolvers (AliDNS/DNSPod) and smaller
-    // providers (Mullvad/Quad9/CleanBrowsing/OpenDNS) frequently pass.
+    // filtered, while regional resolvers (AliDNS/DNSPod) frequently
+    // pass. Quad9 + Mullvad removed (v0.7.9): their DoH is
+    // HTTP/2-only (ALPN h2, no http/1.1), and this racer speaks
+    // HTTP/1.1 via HttpsURLConnection — every attempt to them
+    // burned a race slot and could only fail. Quad9 plain DNS
+    // stays in plainServers below.
     private val dohEndpoints = listOf(
         DohEndpoint("1.1.1.1", "cloudflare-dns.com"),
         DohEndpoint("8.8.8.8", "dns.google"),
-        DohEndpoint("9.9.9.9", "dns.quad9.net"),
         DohEndpoint("223.5.5.5", "dns.alidns.com"),
         DohEndpoint("1.12.12.12", "doh.pub"),
-        DohEndpoint("194.242.2.2", "dns.mullvad.net"),
     )
 
     private val plainServers = listOf("1.1.1.1", "8.8.8.8", "9.9.9.9", "223.5.5.5")
