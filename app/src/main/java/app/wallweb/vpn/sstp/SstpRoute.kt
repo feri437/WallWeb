@@ -218,7 +218,7 @@ class SstpRoute(
                 .VpnGateCert.decide(
                     pinned, fingerprint,
                     app.wallweb.vpn.vpngate.VpnGateCert
-                        .chainValidOpengw(peerChain),
+                        .chainValidOpengw(peerChain, server.hostName),
                 )
             if (certDecision == app.wallweb.vpn.vpngate
                     .VpnGateCert.Decision.REJECT_CHANGED

@@ -150,9 +150,14 @@ class ByeDpiProcess(private val context: Context) {
         private const val TAG = "ByeDpiProcess"
 
         /** Endpoints a working strategy should reach over HTTPS. */
+        // Filtered targets first (v0.7.32): google/
+        // wikipedia pass direct on many networks, so a
+        // useless strategy "won". youtube/telegram are
+        // actually filtered in Iran.
         private val TEST_URLS = listOf(
+            "https://www.youtube.com/generate_204",
+            "https://web.telegram.org/",
             "https://www.google.com/generate_204",
-            "https://en.wikipedia.org/",
         )
 
         /**

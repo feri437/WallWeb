@@ -364,7 +364,9 @@ object Diagnostics {
                             connectedMethodRes ==
                             R.string.method_config_chain ||
                             connectedMethodRes ==
-                            R.string.method_config_direct ->
+                            R.string.method_config_direct ||
+                            connectedMethodRes ==
+                            R.string.method_vpnbook_outline ->
                             Config.XRAY_SOCKS_PORT
                         else -> Config.AETHER_SOCKS_PORT
                     }
@@ -1554,6 +1556,8 @@ object Diagnostics {
                 R.string.method_masque_foreign,
                 R.string.method_mim, R.string.method_gool,
                 R.string.method_gool_classic,
+                R.string.method_vpnbook_wg,
+                R.string.method_vpnbook_outline,
             )
             val foreignConnected = connectedNow() &&
                 info.methodNameRes in foreignMethods
@@ -1666,7 +1670,8 @@ object Diagnostics {
                     R.string.method_byedpi -> Config.BYEDPI_SOCKS_PORT
                     R.string.method_xray,
                     R.string.method_config_chain,
-                    R.string.method_config_direct ->
+                    R.string.method_config_direct,
+                    R.string.method_vpnbook_outline ->
                         Config.XRAY_SOCKS_PORT
                     else -> Config.AETHER_SOCKS_PORT
                 }

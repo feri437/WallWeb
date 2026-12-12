@@ -65,6 +65,9 @@ class DnsOnlyForwarder(
         }, "dns-only-tun").apply { isDaemon = true; start() }
     }
 
+    fun isReaderAlive(): Boolean =
+        running.get() && readerThread?.isAlive == true
+
     fun stop() {
         if (!running.compareAndSet(true, false)) return
         // Write barrier (v0.7.7), same fd-reuse guard as
@@ -313,6 +316,36 @@ class DnsOnlyForwarder(
         return null
     }
 
+    private fun ageCachedTtls(response: ByteArray, ageSec: Long) {
+        if (ageSec <= 0 || response.size < 12) return
+        val qd = Tun2Socks.u16(response, 4)
+        val counts = listOf(6, 8, 10).sumOf { Tun2Socks.u16(response, it) }
+        var off = 12
+        fun skip(start: Int): Int {
+            var i = start
+            while (i < response.size) {
+                val len = response[i].toInt() and 0xFF
+                if (len == 0) return i + 1
+                if (len and 0xC0 == 0xC0) return i + 2
+                i += len + 1
+            }
+            return i
+        }
+        repeat(qd) { off = skip(off) + 4 }
+        repeat(counts) {
+            off = skip(off)
+            if (off + 10 > response.size) return
+            val ttl = (Tun2Socks.i32(response, off + 4).toLong()
+                and 0xFFFFFFFFL)
+            val aged = (ttl - ageSec).coerceAtLeast(0)
+            for (i in 0..3) {
+                response[off + 4 + i] =
+                    (aged shr (24 - 8 * i)).toByte()
+            }
+            off += 10 + Tun2Socks.u16(response, off + 8)
+        }
+    }
+
     private fun forwardUdp(clientIp: Int, clientPort: Int, queriedIp: Int, query: ByteArray) {
         // Answer from the exact IP the client queried (primary or secondary).
         val deadlineMs = System.currentTimeMillis() + 8_000
@@ -324,6 +357,9 @@ class DnsOnlyForwarder(
             val now = System.currentTimeMillis()
             if (hit != null && hit.expiresAtMs > now) {
                 val cached = hit.response.copyOf()
+                // Age the TTLs (v0.7.32): clients must not
+                // keep answers past real expiry.
+                ageCachedTtls(cached, (now - hit.storedAtMs) / 1000)
                 if (cached.size >= 2 && query.size >= 2) {
                     cached[0] = query[0]; cached[1] = query[1]
                 }

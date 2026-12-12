@@ -544,11 +544,12 @@ object TunnelProber {
         for ((index, endpoint) in TRACE_ENDPOINTS.withIndex()) {
             val remaining = deadlineMs - System.currentTimeMillis()
             if (remaining < 300) break
-            val attemptDeadline = if (index == 0) {
-                minOf(deadlineMs, startedMs + budgetMs * 3 / 5)
-            } else {
-                deadlineMs
-            }
+            // Fair thirds (v0.7.32): endpoint 2 used to
+            // consume the whole deadline, starving #3.
+            val attemptDeadline = minOf(
+                deadlineMs,
+                startedMs + budgetMs * (index + 1) / 3,
+            )
             val hit = traceAttempt(endpoint, proxy, attemptDeadline)
             if (hit != null) return hit.second
         }
@@ -666,6 +667,11 @@ object TunnelProber {
             timeoutMs.toLong(),
         ) ?: return TunnelProbe(success = false)
         val fields = parseTrace(body)
+        // Strict proof (v0.7.32): a captive/intercepting
+        // 200 without loc+ip is not egress proof.
+        if (fields["loc"].isNullOrBlank() ||
+            fields["ip"].isNullOrBlank()
+        ) return TunnelProbe(success = false)
         val delay = if (fastAccept) {
             null
         } else {

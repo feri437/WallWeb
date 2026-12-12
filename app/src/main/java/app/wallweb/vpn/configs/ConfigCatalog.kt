@@ -290,6 +290,15 @@ object ConfigCatalog {
     @Volatile
     private var reserveItems: List<CheckedConfig> = emptyList()
 
+    /** Chain-only reserve (v0.7.32): usable rows that
+     *  are TCP-dead/unresolved direct — exactly what
+     *  the Aether first hop rescues. trimToCap dropped
+     *  them, making the chain pool branch dead code.
+     *  Memory-only, capped 20/country, never shown. */
+    @Volatile
+    private var chainReserveItems: List<CheckedConfig> =
+        emptyList()
+
     /** Precomputed trim rank for one row (see [trimToCap]). */
     private data class RankedRow(
         val item: CheckedConfig,
@@ -389,6 +398,21 @@ object ConfigCatalog {
             reserveItems = trimToCap(
                 rawItems, MAX_PER_COUNTRY * 2,
             ).filter { it.config.dedupeKey !in keptKeys }
+        }
+        // Rebuild chain reserve from the raw publish.
+        val chainPerCountry = mutableMapOf<String?, Int>()
+        chainReserveItems = rawItems.filter { item ->
+            item.config.isUsable &&
+                item.unsupportedReason == null &&
+                (!item.alive || item.serverIp == null) &&
+                !item.groupCountryCode.equals(
+                    "IR", ignoreCase = true,
+                )
+        }.filter { item ->
+            val c = item.groupCountryCode
+            val n = chainPerCountry[c] ?: 0
+            if (n >= MAX_PER_COUNTRY) false
+            else { chainPerCountry[c] = n + 1; true }
         }
         checked = items
         counters = counters.copy(
@@ -1684,7 +1708,11 @@ object ConfigCatalog {
         // exactly what the Aether first hop rescues, so
         // chain scope admits resolved usable rows even
         // when direct TCP failed (proof decides).
-        val pool = items.filter {
+        val source = if (scope == "chain") {
+            (items + chainReserveItems)
+                .distinctBy { it.config.dedupeKey }
+        } else items
+        val pool = source.filter {
             (it.alive || (scope == "chain" &&
                     it.unsupportedReason == null)) &&
                 !it.groupCountryCode.equals("IR", ignoreCase = true) &&

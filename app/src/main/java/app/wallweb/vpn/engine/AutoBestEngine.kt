@@ -418,18 +418,21 @@ object Candidates {
             LocationKind.WARP2 -> listOf(warpInWarp)
             // No VPNBook in Auto either (v0.6.5): explicit-only.
             LocationKind.AUTO -> when (mode) {
+                // warpScan rescue in Auto too (v0.7.32):
+                // known endpoints blocked is exactly when
+                // scan is needed, before slow OpenVPN/Tor.
                 WarpMode.WIREGUARD -> listOf(
-                    wireGuard, amneziaWg, openVpnGate, sstpGate,
-                    softEtherGate, tor,
+                    wireGuard, amneziaWg, warpScan,
+                    openVpnGate, sstpGate, softEtherGate, tor,
                 )
                 WarpMode.MASQUE -> listOf(
-                    masqueH2, masqueH3, masqueForeign,
+                    masqueH2, masqueH3, masqueForeign, warpScan,
                     openVpnGate, sstpGate, softEtherGate, tor,
                 )
                 WarpMode.AUTO -> listOf(
-                    masqueH2, wireGuard, amneziaWg, masqueH3,
-                    masqueForeign, openVpnGate, sstpGate,
-                    softEtherGate, tor,
+                    masqueH2, wireGuard, amneziaWg, warpScan,
+                    masqueH3, masqueForeign, openVpnGate,
+                    sstpGate, softEtherGate, tor,
                 )
             }
             // Explicit config/chain/VPNBook methods: single route,
@@ -462,10 +465,15 @@ object Candidates {
             // primary ladder) failed -> WARP nearest only, with the
             // plain fell-back notice. No re-probing OpenVPN/Tor.
             when (mode) {
-                WarpMode.WIREGUARD -> listOf(wireGuard, amneziaWg)
-                WarpMode.MASQUE -> listOf(masqueH2, masqueH3)
+                WarpMode.WIREGUARD -> listOf(
+                    wireGuard, amneziaWg, warpScan,
+                )
+                WarpMode.MASQUE -> listOf(
+                    masqueH2, masqueH3, warpScan,
+                )
                 WarpMode.AUTO -> listOf(
-                    masqueH2, wireGuard, amneziaWg, masqueH3,
+                    masqueH2, wireGuard, amneziaWg, warpScan,
+                    masqueH3,
                 )
             }
         } else emptyList()

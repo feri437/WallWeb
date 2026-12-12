@@ -1044,14 +1044,18 @@ class WallWebVpnService : VpnService() {
         // a failed ladder drops it in teardown. No-op
         // when already armed (switch/reconnect) or when
         // the kill switch is off.
-        establishBlockingTun("first connect")
+        val ksArmed = establishBlockingTun("first connect")
         val autoBest = mode == app.wallweb.vpn.WarpMode.AUTO
         VpnState.updateInfo {
             it.copy(
                 stage = if (autoBest) ConnectStage.FINDING_BEST else ConnectStage.CONNECTING,
                 probeResults = emptyList(),
                 awaitingChoice = false,
-                noticeRes = noticeRes,
+                // Preserve unprotected warning (v0.7.32):
+                // updateInfo used to erase it instantly.
+                noticeRes = if (!ksArmed && Prefs.killSwitch) {
+                    R.string.notice_reconnect_unprotected
+                } else noticeRes,
             )
         }
 
@@ -3585,7 +3589,20 @@ class WallWebVpnService : VpnService() {
             ) {
                 builder.setMetered(false)
             }
-            val fd = builder.establish() ?: return false
+            val fd = builder.establish() ?: run {
+                // Never silent fail-open (v0.7.32).
+                DiagLog.log(
+                    "kill-switch placeholder failed",
+                    "$reason establish null",
+                )
+                VpnState.updateInfo {
+                    it.copy(
+                        noticeRes =
+                            R.string.notice_reconnect_unprotected,
+                    )
+                }
+                return false
+            }
             blockingTunFd = fd
             blockingForwarder = Tun2Socks(
                 fd, "127.0.0.1", 0,
@@ -3990,6 +4007,19 @@ class WallWebVpnService : VpnService() {
                 val foreignEscaped = activeCandidate?.foreignExit == true &&
                     probe.success &&
                     probe.exitCountry.equals("IR", ignoreCase = true)
+                // SSTP/SoftEther escape (v0.7.32): explicit
+                // VPN Gate foreignExit=false, so IR exit on
+                // a non-IR server means TUN fell/direct.
+                val gateEscaped = probe.success &&
+                    probe.exitCountry.equals("IR", ignoreCase = true) &&
+                    ((activeKind == CandidateKind.SSTP_VPNGATE &&
+                        sstpRoute.server?.countryShort != "IR") ||
+                        (activeKind ==
+                            CandidateKind.SOFTETHER_VPNGATE &&
+                            softEtherRoute.server?.countryShort != "IR"))
+                // WARP monitor must keep warp=on (v0.7.32).
+                val warpLost = activeCandidate?.kind?.isSocksWarp == true &&
+                    probe.success && !probe.warpOn && !probeSkipped
                 // Pinned-country drift (v0.6.5): a chain/config
                 // session pinned to a country whose exit moved
                 // elsewhere is a failure, not a silent success.
@@ -4066,7 +4096,8 @@ class WallWebVpnService : VpnService() {
                     )
                 }
                 if (probe.success && !openVpnEscaped &&
-                    !foreignEscaped && !pinnedDrift &&
+                    !foreignEscaped && !gateEscaped && !warpLost &&
+                    !pinnedDrift &&
                     !vpnBookDrift && !vpnBookWgDrift &&
                     !torDrift && !vpnGateDrift
                 ) {
@@ -4527,6 +4558,24 @@ class WallWebVpnService : VpnService() {
                             activeNetworkKey, active.id,
                             sessionLocationId,
                         )
+                        // Penalize degraded endpoint
+                        // (v0.7.32) or ranking reselects it
+                        // forever (flap loop).
+                        activeConfig?.let { cfg ->
+                            try {
+                                Prefs.recordProofFailedEndpoints(
+                                    listOf(cfg.endpointKey),
+                                    if (active.kind ==
+                                        CandidateKind.XRAY_CHAIN
+                                    ) "chain" else "direct",
+                                )
+                                Prefs.recordConfigOutcome(
+                                    cfg.endpointKey,
+                                    activeConfigCountry,
+                                    cfg.protocol, false, 0,
+                                )
+                            } catch (_: Throwable) {}
+                        }
                         scheduleReconnect(
                             noticeRes = R.string.notice_quality_switching,
                             reconnectedNoticeRes = R.string.notice_quality_switched,
@@ -7036,13 +7085,16 @@ class WallWebVpnService : VpnService() {
                 ) {
                     break
                 }
-                val ok = withContext(Dispatchers.IO) {
-                    try {
-                        forwarder.probe()
-                    } catch (_: Throwable) {
-                        false
+                // Reader death = blackholed DNS even if
+                // direct probe passes (v0.7.32).
+                val ok = forwarder.isReaderAlive() &&
+                    withContext(Dispatchers.IO) {
+                        try {
+                            forwarder.probe()
+                        } catch (_: Throwable) {
+                            false
+                        }
                     }
-                }
                 if (generation != connectGeneration) break
                 if (ok) {
                     failures = 0
@@ -7402,7 +7454,7 @@ class WallWebVpnService : VpnService() {
         // v0.7.19 stable stretch: 6 clean cycles (~1 min
         // at fast cadence) -> 30 s cycle (60 s screen-off
         // or battery-constrained).
-        private const val MONITOR_INTERVAL_STABLE_MS = 30_000L
+        private const val MONITOR_INTERVAL_STABLE_MS = 60_000L // v0.7.32 battery/data
         private const val MONITOR_STABLE_STREAK = 6
         private const val NETWORK_DEBOUNCE_MS = 2_500L
         private const val SWITCH_COOLDOWN_MS = 60_000L

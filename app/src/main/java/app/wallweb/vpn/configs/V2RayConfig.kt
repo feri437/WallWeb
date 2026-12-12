@@ -153,6 +153,21 @@ data class V2RayConfig(
      * enter the real-ping batch (one bad outbound fails the whole
      * batch instance load).
      */
+    /** Core UUID rules (v0.7.32): 32 hex, or 36 with
+     *  dashes in canonical places; anything else is
+     *  load-fatal and poisons a whole ping chunk. */
+    private fun isValidCoreUuid(u: String): Boolean {
+        val t = u.trim()
+        return when (t.length) {
+            32 -> t.all { it in "0123456789abcdefABCDEF" }
+            36 -> t.withIndex().all { (i, c) ->
+                if (i in setOf(8, 13, 18, 23)) c == '-'
+                else c in "0123456789abcdefABCDEF"
+            }
+            else -> false
+        }
+    }
+
     val unsupportedReason: String?
         get() {
             if (port !in 1..65535) return "port out of range"
@@ -242,7 +257,9 @@ data class V2RayConfig(
             }
             when (protocol) {
                 "vless" -> {
-                    if (uuid.isBlank()) return "vless without uuid"
+                    if (!isValidCoreUuid(uuid)) {
+                        return "vless uuid malformed"
+                    }
                     if (encryption.isNotEmpty() &&
                         !encryption.equals("none", true) &&
                         !isValidPqEncryption(encryption)
@@ -261,7 +278,16 @@ data class V2RayConfig(
                     if (security == "none") return "trojan without TLS"
                 }
                 "vmess" -> {
-                    if (uuid.isBlank()) return "vmess without uuid"
+                    if (!isValidCoreUuid(uuid)) {
+                        return "vmess uuid malformed"
+                    }
+                    // Core ignores alterId / weak scy
+                    // (v0.7.32): reject instead of silent
+                    // normalize + unexplained proof-fail.
+                    if (alterId > 0) return "vmess alterId unsupported"
+                    if (method.lowercase() in
+                        setOf("none", "zero")
+                    ) return "vmess scy unsupported: $method"
                 }
                 "ss" -> {
                     if (plugin.isNotBlank()) {

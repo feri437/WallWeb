@@ -793,7 +793,7 @@ class VpnServiceOpenVpnHost(
                 }
             } catch (_: Throwable) { false }
         }
-        if (prefixLength <= 1 || coversDns) {
+        if (true) { // v0.7.32: refuse ALL server exclude routes; volunteer could carve /2s and leak traffic while UI says connected. Smart routing is not on this route, so no exclude is needed.
             Log.w(
                 TAG,
                 "refusing excludeRoute $address/$prefixLength",

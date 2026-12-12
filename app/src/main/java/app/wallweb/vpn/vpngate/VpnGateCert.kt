@@ -28,6 +28,7 @@ object VpnGateCert {
      *  covers opengw.net / *.opengw.net. */
     fun chainValidOpengw(
         chain: Array<out X509Certificate>?,
+        hostFqdn: String? = null,
     ): Boolean {
         if (chain.isNullOrEmpty()) return false
         val leaf = chain[0]
@@ -39,12 +40,22 @@ object VpnGateCert {
         } catch (_: Throwable) {
             emptyList()
         }
-        if (sans.none {
-                it == "opengw.net" || it == "*.opengw.net"
+        // SAN must cover the ACTUAL host (v0.7.32), not
+        // just any opengw.net name.
+        val host = hostFqdn?.lowercase()
+        val sanOk = sans.any { san ->
+            if (host.isNullOrBlank()) {
+                san == "opengw.net" || san == "*.opengw.net"
+            } else if (san.startsWith("*.")) {
+                val suffix = san.removePrefix("*")
+                host.endsWith(suffix) &&
+                    host.removeSuffix(suffix)
+                        .let { it.isNotEmpty() && '.' !in it }
+            } else {
+                san == host
             }
-        ) {
-            return false
         }
+        if (!sanOk) return false
         return try {
             val tmf = TrustManagerFactory.getInstance(
                 TrustManagerFactory.getDefaultAlgorithm(),
@@ -54,8 +65,15 @@ object VpnGateCert {
                 .filterIsInstance<X509TrustManager>()
                 .firstOrNull() ?: return false
             @Suppress("UNCHECKED_CAST")
+            // authType from leaf key (v0.7.32): "RSA"
+            // rejected ECDSA chains into silent TOFU.
+            val authType = when (leaf.publicKey.algorithm) {
+                "EC" -> "ECDHE_ECDSA"
+                "Ed25519", "EdDSA" -> "Ed25519"
+                else -> "RSA"
+            }
             tm.checkServerTrusted(
-                chain as Array<X509Certificate>, "RSA",
+                chain as Array<X509Certificate>, authType,
             )
             true
         } catch (_: Throwable) {
@@ -79,7 +97,12 @@ object VpnGateCert {
             return Decision.ACCEPT_REPIN
         }
         val fp = storedPin.substringBefore('|')
-        if (fp == fingerprint) return Decision.ACCEPT
+        if (fp == fingerprint) {
+            // Legacy pin without timestamp: re-pin once
+            // so the 90-day TTL starts (v0.7.32).
+            return if ('|' in storedPin) Decision.ACCEPT
+            else Decision.ACCEPT_REPIN
+        }
         val pinnedAt = storedPin.substringAfter('|', "")
             .toLongOrNull()
         return if (pinnedAt != null &&
