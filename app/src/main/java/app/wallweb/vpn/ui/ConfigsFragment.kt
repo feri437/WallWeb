@@ -1062,8 +1062,7 @@ class ConfigsFragment : Fragment() {
         val rows = mutableListOf<ConfigRow>()
         val orderedCountries = grouped.keys.sortedWith(
             compareBy<String?> { if (it == null) 1 else 0 }
-                .thenBy(
-                    Comparator { a: String?, b: String? ->
+                .then { a: String?, b: String? ->
                         val bestA = grouped[a]?.minWithOrNull(rankCmp)
                         val bestB = grouped[b]?.minWithOrNull(rankCmp)
                         when {
@@ -1072,8 +1071,7 @@ class ConfigsFragment : Fragment() {
                             bestB == null -> -1
                             else -> rankCmp.compare(bestA, bestB)
                         }
-                    },
-                )
+                    }
                 .thenBy { it ?: "ZZ" },
         )
         for (code in orderedCountries) {

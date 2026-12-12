@@ -398,7 +398,7 @@ object ConfigChecker {
             return results.sortedWith(
                 compareBy<CheckedConfig> { if (it.alive) 0 else 1 }
                     .thenBy { if (it.config.isUsable) 0 else 1 }
-                    .thenBy(ConfigRanking.comparator()),
+                    .then { a, b -> ConfigRanking.comparator().compare(a, b) },
             )
         } finally {
             pool.shutdownNow()

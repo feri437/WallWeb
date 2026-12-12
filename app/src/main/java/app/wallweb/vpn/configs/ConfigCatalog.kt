@@ -2210,15 +2210,14 @@ object ConfigCatalog {
         return groups.sortedWith(
             compareBy<CountryGroup> {
                 if (it.code == null) 1 else 0
-            }.thenBy(
-                Comparator { a: CountryGroup,
+            }.then { a: CountryGroup,
                     b: CountryGroup ->
                     comparator.compare(
                         bestByCode[a.code]!!,
                         bestByCode[b.code]!!,
                     )
-                },
-            ).thenByDescending { it.aliveCount }
+                }
+                .thenByDescending { it.aliveCount }
                 .thenBy { it.code ?: "ZZ" },
         )
     }
