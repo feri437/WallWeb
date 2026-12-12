@@ -896,9 +896,9 @@ check("26 dead strings gone",
 
 # version bump
 _gradle63 = _read("app/build.gradle.kts")
-check("version 0.7.0 code 29",
-      'versionName = "0.7.0"' in _gradle63
-      and "versionCode = 29" in _gradle63)
+check("version 0.7.1 code 30",
+      'versionName = "0.7.1"' in _gradle63
+      and "versionCode = 30" in _gradle63)
 
 
 # --- v0.6.4 chain/config first-class + country P0 + VPNBook
@@ -1524,7 +1524,7 @@ check("67 P2 loadComplete set only on success path",
       and "Completion (even empty/failed)" not in _cat67
       and "return emptyList()" in _cat67.split(
           "loadComplete = true")[0].split(
-          "fresh.configs.isEmpty()")[1])
+          "fresh.configs.isEmpty()")[-1])
 # Mirror: failed/empty leaves complete False -> ensure retries;
 # success non-empty -> ensure reuses without a second pipeline.
 def _ensure67(complete, checked, load_outcome):
@@ -1623,9 +1623,9 @@ check("67 P3 private-ip literal dead reason",
       and "isPrivateIpLiteral(host)" in _ip67)
 
 # Parity: no new strings this round; EN=FA keys+placeholders
-# already asserted above, version asserted at 0.7.0/29.
+# already asserted above, version asserted at 0.7.1/30.
 check("67 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.0") == 1)
+      _read("app/build.gradle.kts").count("0.7.1") == 1)
 
 
 # --- v0.6.8 night pass5 fix round
@@ -1749,10 +1749,10 @@ check("68 doc prefix exact db8/0db8 only",
       and 'startsWith("2001:db8")' not in _ip68)
 
 # Parity: no new strings this round; EN=FA keys+placeholders
-# already asserted above, version asserted at 0.7.0/29.
+# already asserted above, version asserted at 0.7.1/30.
 check("68 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.0") == 1
-      and "versionCode = 29" in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.7.1") == 1
+      and "versionCode = 30" in _read("app/build.gradle.kts"))
 
 
 # --- v0.6.9 night pass6 fix round
@@ -1940,10 +1940,10 @@ check("69 P3 proof probes deadline-capped",
       and "measureDirectLatencyMs(" in _aether69)
 
 # Parity: no new strings this round; EN=FA keys+placeholders
-# already asserted above, version asserted at 0.7.0/29.
+# already asserted above, version asserted at 0.7.1/30.
 check("69 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.0") == 1
-      and "versionCode = 29" in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.7.1") == 1
+      and "versionCode = 30" in _read("app/build.gradle.kts"))
 
 
 # --- v0.7.0 night pass7 fix round
@@ -2009,9 +2009,9 @@ check("70 P3 diag empty+incomplete SKIP, counters fresh",
       and "returnedAlive" in _diag70
       and "checkedLinks.size, returnedAlive" in _diag70
       and "counters.total, counters.alive" not in _diag70
-      and _diag70.index("val counters = ConfigCatalog.counters")
+      and _diag70.index("val snapshot = ConfigCatalog.snapshot()")
           > _diag70.index("ConfigCatalog.loadBlocking")
-      and _diag70.count("val counters = ConfigCatalog.counters") == 2
+      and _diag70.count("ConfigCatalog.snapshot()") == 2
       and "returned=0 loadComplete=" in _diag70)
 
 # 4 IpInfo lookup name-without-code sanitized cached+final;
@@ -2048,10 +2048,146 @@ check("70 P3 ipinfo sanitize + header first-non-null/Locale",
 
 # Parity: no new strings this round (diag_partial_label
 # reused); EN=FA keys+placeholders asserted above.
-check("70 parity no new string keys, version 0.7.0/29",
-      _read("app/build.gradle.kts").count("0.7.0") == 1
-      and "versionCode = 29" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.0"' in _read("app/build.gradle.kts"))
+check("70 parity no new string keys, version 0.7.1/30",
+      _read("app/build.gradle.kts").count("0.7.1") == 1
+      and "versionCode = 30" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.1"' in _read("app/build.gradle.kts"))
+
+# --- v0.7.1 night pass8 fix round
+_cat71 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigCatalog.kt")
+_ip71 = _read("app/src/main/java/app/wallweb/vpn/configs/IpInfo.kt")
+_diag71 = _read("app/src/main/java/app/wallweb/vpn/diag/Diagnostics.kt")
+_cfg71 = _read("app/src/main/java/app/wallweb/vpn/ui/ConfigsFragment.kt")
+
+# 1 empty verdict from partial evidence only, never
+# !loadComplete (which requires non-empty by construction,
+# so an empty complete fetch could never FAIL); the PASS
+# gate for a non-empty partial keeps !loadComplete.
+def _diag71fn(returned, alive, truncated, unchecked,
+              failures, load_complete):
+    partial = truncated or unchecked > 0 or bool(failures)
+    incomplete = partial or not load_complete
+    if returned == 0:
+        return "SKIP" if partial else "FAIL"
+    if alive > 0 and not incomplete:
+        return "PASS"
+    return "SKIP" if incomplete else "FAIL"
+check("71 P3 diag empty complete FAIL, partial SKIP",
+      _diag71fn(0, 0, False, 0, {}, False) == "FAIL"
+      and _diag71fn(0, 0, True, 0, {}, False) == "SKIP"
+      and _diag71fn(0, 0, False, 0, {"s": "empty"}, False) == "SKIP"
+      and _diag71fn(0, 0, False, 3, {}, False) == "SKIP"
+      and _diag71fn(10, 3, False, 0, {}, False) == "SKIP"
+      and _diag71fn(10, 3, False, 0, {}, True) == "PASS"
+      and _diag71fn(10, 0, False, 0, {}, True) == "FAIL"
+      and "val configsPartial = counters.truncated ||" in _diag71
+      and "counters.sourceFailures.isNotEmpty()\n        val configsIncomplete = configsPartial ||"
+          in _diag71
+      and "if (configsPartial) {" in _diag71
+      and "applyCheckedLocked(emptyList())" in _cat71)
+
+# 2 sanitize nulling the code clears complete +
+# lookupAttempted; lookup treats a null code as
+# incomplete on both cache-serve paths and on the
+# final complete flag.
+def _san71(code, name, complete, attempted):
+    code = (code or "").strip().upper()
+    if len(code) != 2 or not code.isalpha():
+        return (None, None, False, False)
+    return (code, name, complete, attempted)
+def _serve71(complete, attempted, code, age_ms):
+    if complete and code:
+        return True
+    return bool(attempted and code and age_ms < 60 * 60 * 1000)
+check("71 P3 sanitize clears flags, null code incomplete",
+      _san71(None, "Germany", True, True)
+          == (None, None, False, False)
+      and _san71("-", "Germany", True, True)
+          == (None, None, False, False)
+      and _san71("de", "Germany", True, True)
+          == ("DE", "Germany", True, True)
+      and not _serve71(True, True, None, 0)
+      and not _serve71(False, True, None, 0)
+      and _serve71(True, False, "DE", 10**9)
+      and _serve71(False, True, "DE", 0)
+      and not _serve71(False, True, "DE", 2 * 60 * 60 * 1000)
+      and "complete = false, lookupAttempted = false," in _ip71
+      and "cachedInfo.complete &&" in _ip71
+      and _ip71.count("cachedInfo.countryCode != null") == 2
+      and "complete = countryCode != null && ipApi != null &&"
+          in _ip71)
+
+# 3 recordIpInfo (and the detail dialog) must not
+# overwrite a valid batch country with a null-code
+# lookup; a valid new code wins, same code fills gaps.
+def _merge71(existing, info):
+    code = (info.get("code") or "").strip().upper()
+    if len(code) != 2 or not code.isalpha():
+        code = None
+    clean = dict(info, code=code,
+                 name=info.get("name") if code else None,
+                 region=info.get("region") if code else None,
+                 city=info.get("city") if code else None,
+                 complete=info.get("complete", False) if code else False,
+                 attempted=info.get("attempted", False) if code else False)
+    if not existing:
+        return clean
+    ecode = (existing.get("code") or "").strip().upper()
+    if len(ecode) != 2 or not ecode.isalpha():
+        return clean
+    if clean["code"] is None:
+        return dict(clean, code=ecode, name=existing.get("name"),
+                    region=existing.get("region"),
+                    city=existing.get("city"))
+    if clean["code"] == ecode:
+        return dict(clean,
+                    name=clean["name"] or existing.get("name"),
+                    region=clean["region"] or existing.get("region"),
+                    city=clean["city"] or existing.get("city"))
+    return clean
+_batch71 = {"code": "DE", "name": "Germany",
+            "region": "Bavaria", "city": "Munich"}
+_null71 = {"code": None, "name": "Germany", "region": "X",
+           "city": "Y", "range": "203.0.113.0/24",
+           "complete": True, "attempted": True}
+_m71 = _merge71(_batch71, _null71)
+check("71 P3 recordIpInfo keeps batch country on null code",
+      _m71["code"] == "DE" and _m71["name"] == "Germany"
+      and _m71["region"] == "Bavaria" and _m71["city"] == "Munich"
+      and _m71["range"] == "203.0.113.0/24"
+      and _m71["complete"] is False and _m71["attempted"] is False
+      and _merge71(_batch71, {"code": "NL", "name": None})["code"]
+          == "NL"
+      and _merge71(_batch71, {"code": "NL", "name": None})["name"]
+          is None
+      and _merge71(_batch71, {"code": "de", "name": None})["name"]
+          == "Germany"
+      and _merge71(None, _null71)["code"] is None
+      and "fun mergeCountryFallback(" in _ip71
+      and ".mergeCountryFallback(it.ipInfo, info)" in _cat71
+      and ".mergeCountryFallback(currentInfo, full)" in _cfg71
+      and "it.copy(ipInfo = info)" not in _cat71)
+
+# 4 residual: diagnostics counters are an atomic
+# snapshot (list + counters + flag under the catalog
+# lock); candidates come from the snapshot's list.
+check("71 diag atomic snapshot, no torn catalog reads",
+      "fun snapshot(): Snapshot = synchronized(lock) {" in _cat71
+      and "Snapshot(checked, counters, loadComplete)" in _cat71
+      and "items: List<CheckedConfig> = checked," in _cat71
+      and _diag71.count("ConfigCatalog.snapshot()") == 2
+      and "country, snapshot.checked," in _diag71
+      and "snapshot.checked.isEmpty()" in _diag71
+      and "ConfigCatalog.counters" not in _diag71
+      and "ConfigCatalog.loadComplete" not in _diag71
+      and "ConfigCatalog.checked" not in _diag71)
+
+# Parity: no new strings this round (diag_partial_label
+# reused); EN=FA keys+placeholders asserted above.
+check("71 parity no new string keys, version 0.7.1/30",
+      _read("app/build.gradle.kts").count("0.7.1") == 1
+      and "versionCode = 30" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.1"' in _read("app/build.gradle.kts"))
 
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

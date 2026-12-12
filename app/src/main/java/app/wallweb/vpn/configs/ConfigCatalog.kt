@@ -63,6 +63,20 @@ object ConfigCatalog {
         val aliveCount: Int get() = items.count { it.alive }
     }
 
+    /**
+     * One consistent publish (v0.7.1): the list, its
+     * counters and the completeness flag read together
+     * under [lock]. Every writer of the three already
+     * holds that lock, so a snapshot can never pair one
+     * publish's counters with another's list/flag the
+     * way three separate volatile reads could.
+     */
+    data class Snapshot(
+        val checked: List<CheckedConfig>,
+        val counters: Counters,
+        val loadComplete: Boolean,
+    )
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val lock = Any()
 
@@ -99,6 +113,11 @@ object ConfigCatalog {
     @Volatile
     var pinging: Boolean = false
         private set
+
+    /** Atomic [Snapshot] of list + counters + flag. */
+    fun snapshot(): Snapshot = synchronized(lock) {
+        Snapshot(checked, counters, loadComplete)
+    }
 
     /**
      * Single-flight (v0.6.5): load()/loadBlocking()/
@@ -349,6 +368,20 @@ object ConfigCatalog {
                     truncated = fresh.truncated ||
                         fresh.failures.isNotEmpty(),
                 )
+                if (fresh.configs.isEmpty()) {
+                    // Publish the empty result (v0.7.1):
+                    // derived counters (total/alive/
+                    // unchecked/…) reset with the list in
+                    // the same lock, so diagnostics never
+                    // pairs this fetch's flags with a
+                    // previous load's stale unchecked>0 —
+                    // that pairing kept an empty complete
+                    // fetch at SKIP instead of FAIL.
+                    // Fetch counters above survive:
+                    // applyCheckedLocked copies them.
+                    loaded = false
+                    applyCheckedLocked(emptyList())
+                }
             }
             if (fresh.configs.isEmpty()) {
                 DiagLog.log("config counters", counters.logLine())
@@ -639,14 +672,23 @@ object ConfigCatalog {
         }
     }
 
-    /** Merge a full IP lookup result for one config. */
+    /**
+     * Merge a full IP lookup result for one config.
+     * A null-code result never overwrites a valid batch
+     * country (v0.7.1): grouping keeps the batch
+     * code/name/region/city, the lookup contributes its
+     * range/risk/type fields.
+     */
     fun recordIpInfo(item: CheckedConfig, info: IpInfo) {
         mutateCheckedCurrent { current ->
             current.map {
                 if (it.config.dedupeKey ==
                     item.config.dedupeKey
                 ) {
-                    it.copy(ipInfo = info)
+                    it.copy(
+                        ipInfo = IpInfoLookup
+                            .mergeCountryFallback(it.ipInfo, info),
+                    )
                 } else {
                     it
                 }
@@ -707,11 +749,16 @@ object ConfigCatalog {
      * Connect candidates for a country (null = best overall):
      * alive, country-matched, best real ping first; configs
      * never real-pinged rank by TCP ping after tested ones.
+     * [items] lets a caller pass a [snapshot]'s list so
+     * candidates and counters describe one publish.
      */
-    fun candidatesFor(countryCode: String?): List<CheckedConfig> {
+    fun candidatesFor(
+        countryCode: String?,
+        items: List<CheckedConfig> = checked,
+    ): List<CheckedConfig> {
         // Best pool and pinned pool both exclude IR
         // (v0.6.6): pinning IR can never connect.
-        val pool = checked.filter {
+        val pool = items.filter {
             it.alive &&
                 !it.countryCode.equals("IR", ignoreCase = true) &&
                 (countryCode == null ||

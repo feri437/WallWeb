@@ -483,7 +483,11 @@ class ConfigsFragment : Fragment() {
                     IpInfoLookup.lookup(app, ip)
                 }
                 if (!isAdded || full == null) return@launch
-                currentInfo = full
+                // Null-code lookup keeps the batch country
+                // on screen too (v0.7.1), same merge the
+                // catalog applies in recordIpInfo.
+                currentInfo = IpInfoLookup
+                    .mergeCountryFallback(currentInfo, full)
                 ConfigCatalog.recordIpInfo(item, full)
                 renderInfo()
             }

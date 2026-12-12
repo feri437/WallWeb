@@ -705,32 +705,39 @@ object Diagnostics {
             DiagLog.log("diag config load failed", t.toString())
             emptyList()
         }
-        // Fresh counters snapshot, read AFTER the load
-        // returns (v0.7.0); total/alive below come from
-        // the returned list itself, so a lock-timeout
-        // return can never pair a stale list with a newer
-        // partial's counters (or vice versa).
-        val counters = ConfigCatalog.counters
+        // Fresh atomic snapshot, read AFTER the load
+        // returns (v0.7.1): counters + loadComplete are
+        // one consistent trio under the catalog lock,
+        // never a torn pair from two publishes. Total/
+        // alive below come from the returned list itself.
+        val snapshot = ConfigCatalog.snapshot()
+        val counters = snapshot.counters
         val returnedAlive = checkedLinks.count { it.alive }
-        // Truncated/incomplete load (v0.7.0) is partial,
-        // never a PASS — and empty+incomplete cannot prove
-        // FAIL either: SKIP/partial, not FAIL. Only an
-        // empty COMPLETE load is a real failure.
-        val configsIncomplete = counters.truncated ||
+        // Partial evidence (v0.7.1): a truncated fetch, a
+        // source failure or unchecked rows. The EMPTY
+        // verdict is based on this alone, never on
+        // !loadComplete — loadComplete requires a
+        // non-empty list by construction, so gating the
+        // empty case on it made an empty COMPLETE fetch
+        // (every source answered, zero usable configs)
+        // SKIP forever instead of FAIL. !loadComplete
+        // still blocks PASS for a non-empty partial.
+        val configsPartial = counters.truncated ||
             counters.unchecked > 0 ||
-            counters.sourceFailures.isNotEmpty() ||
-            !ConfigCatalog.loadComplete
+            counters.sourceFailures.isNotEmpty()
+        val configsIncomplete = configsPartial ||
+            !snapshot.loadComplete
         if (checkedLinks.isEmpty()) {
             onStep(
                 DiagStep(
                     R.string.diag_configs,
-                    if (configsIncomplete) {
+                    if (configsPartial) {
                         DiagStep.Status.SKIP
                     } else {
                         DiagStep.Status.FAIL
                     },
                     detail = app.getString(R.string.diag_configs_fail) +
-                        if (configsIncomplete) {
+                        if (configsPartial) {
                             "\n" + app.getString(
                                 R.string.diag_partial_label,
                             )
@@ -739,7 +746,7 @@ object Diagnostics {
                         },
                     techDetail = counters.logLine() +
                         " returned=0 loadComplete=" +
-                        ConfigCatalog.loadComplete,
+                        snapshot.loadComplete,
                 )
             )
         } else {
@@ -766,7 +773,7 @@ object Diagnostics {
                     } + "\n" + counters.logLine(),
                     techDetail = counters.logLine() +
                         " loadComplete=" +
-                        ConfigCatalog.loadComplete,
+                        snapshot.loadComplete,
                 )
             )
         }
@@ -875,11 +882,16 @@ object Diagnostics {
             } else {
                 Prefs.configCountry
             }
-            // Fresh counters per step (v0.7.0), read before
-            // the candidates they describe — never the 8c
-            // snapshot reused after the risk/endpoint stages.
-            val counters = ConfigCatalog.counters
-            val candidates = ConfigCatalog.candidatesFor(country)
+            // Fresh atomic snapshot per step (v0.7.1):
+            // candidates, counters and loadComplete all
+            // describe the SAME publish — never the 8c
+            // snapshot reused after the risk/endpoint
+            // stages, never a torn counters/list pair.
+            val snapshot = ConfigCatalog.snapshot()
+            val counters = snapshot.counters
+            val candidates = ConfigCatalog.candidatesFor(
+                country, snapshot.checked,
+            )
             val connectedHere = connectedNow() &&
                 VpnState.info.value.methodNameRes == if (chain) {
                     R.string.method_config_chain
@@ -889,7 +901,7 @@ object Diagnostics {
             val loadIncomplete = counters.truncated ||
                 counters.unchecked > 0 ||
                 counters.sourceFailures.isNotEmpty() ||
-                !ConfigCatalog.loadComplete
+                !snapshot.loadComplete
             val detail = buildString {
                 appendLine(
                     "country=${country ?: "best"} " +
@@ -928,7 +940,7 @@ object Diagnostics {
                         candidates.isEmpty() &&
                             loadIncomplete ->
                             DiagStep.Status.SKIP
-                        ConfigCatalog.checked.isEmpty() ->
+                        snapshot.checked.isEmpty() ->
                             DiagStep.Status.SKIP
                         else -> DiagStep.Status.FAIL
                     },

@@ -162,6 +162,12 @@ object IpInfoLookup {
      * as the unknown country's name. Sanitized on cache
      * read and on the final lookup result alike; a valid
      * code is normalized to uppercase.
+     *
+     * Nulling the code also clears complete +
+     * lookupAttempted (v0.7.1): a country-less entry is
+     * incomplete by definition, so it must never be
+     * served as the full card for 7 days nor suppress a
+     * refetch for the 1 h incomplete-reuse window.
      */
     private fun sanitize(info: IpInfo): IpInfo {
         val code = cleanCountryCode(info.countryCode)
@@ -169,6 +175,7 @@ object IpInfoLookup {
             info.copy(
                 countryCode = null, countryName = null,
                 region = null, city = null,
+                complete = false, lookupAttempted = false,
             )
         } else {
             info.copy(
@@ -177,6 +184,47 @@ object IpInfoLookup {
                 region = cleanField(info.region),
                 city = cleanField(info.city),
             )
+        }
+    }
+
+    /**
+     * Merge a full-lookup [info] over the [existing]
+     * (batch) entry without losing a valid country
+     * (v0.7.1): a null-code lookup result must not
+     * overwrite the batch country grouping relies on —
+     * the existing code/name/region/city travel onto the
+     * new range/risk/type fields. A valid new code wins
+     * outright (name travels with its code); the same
+     * code fills only the name fields the lookup missed.
+     * The merged entry keeps the lookup's (cleared)
+     * complete/lookupAttempted flags: the on-disk cache
+     * is still country-less and must refetch.
+     */
+    fun mergeCountryFallback(
+        existing: IpInfo?,
+        info: IpInfo,
+    ): IpInfo {
+        val clean = sanitize(info)
+        if (existing == null) return clean
+        val existingCode =
+            cleanCountryCode(existing.countryCode)
+                ?: return clean
+        return when {
+            clean.countryCode == null -> clean.copy(
+                countryCode = existingCode,
+                countryName = cleanField(existing.countryName),
+                region = cleanField(existing.region),
+                city = cleanField(existing.city),
+            )
+            clean.countryCode == existingCode -> clean.copy(
+                countryName = clean.countryName
+                    ?: cleanField(existing.countryName),
+                region = clean.region
+                    ?: cleanField(existing.region),
+                city = clean.city
+                    ?: cleanField(existing.city),
+            )
+            else -> clean
         }
     }
 
@@ -395,8 +443,19 @@ object IpInfoLookup {
      */
     fun lookup(context: Context, ip: String): IpInfo? {
         val cachedInfo = cached(context, ip)
-        if (cachedInfo != null && cachedInfo.complete) return cachedInfo
+        // A null code is incomplete (v0.7.1), however the
+        // entry was flagged: sanitize already clears
+        // complete/lookupAttempted on cache read, and
+        // these guards keep a country-less entry from
+        // ever being served as the full card or from
+        // suppressing the refetch that could find one.
+        if (cachedInfo != null && cachedInfo.complete &&
+            cachedInfo.countryCode != null
+        ) {
+            return cachedInfo
+        }
         if (cachedInfo != null && cachedInfo.lookupAttempted &&
+            cachedInfo.countryCode != null &&
             System.currentTimeMillis() - cachedInfo.fetchedAtMs <
             INCOMPLETE_REUSE_MS
         ) {
@@ -510,11 +569,13 @@ object IpInfoLookup {
             isProxy = isProxy,
             isHosting = hosting,
             fetchedAtMs = System.currentTimeMillis(),
-            // Complete only when the flag source (ip-api) and the
-            // range source (RIPEstat) both answered; otherwise the
-            // next lookup refetches instead of caching a partial
-            // card as full for 7 days.
-            complete = ipApi != null &&
+            // Complete only with a country code AND when
+            // the flag source (ip-api) and the range
+            // source (RIPEstat) both answered (v0.7.1:
+            // null code = incomplete); otherwise the next
+            // lookup refetches instead of caching a
+            // partial card as full for 7 days.
+            complete = countryCode != null && ipApi != null &&
                 (ripe?.optJSONObject("data")
                     ?.optString("prefix")?.isNotEmpty() == true ||
                     cachedInfo?.networkRange != null),
