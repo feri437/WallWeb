@@ -39,6 +39,15 @@ object ConfigSources {
     private const val CACHE_FILE = "v2ray-configs-cache.txt"
     private const val CACHE_META = "v2ray-configs-meta.txt"
     /**
+     * Catalog format version (v0.7.18): bump whenever cap,
+     * source set or merge rules change. A cache written by
+     * an older version is refreshed ONCE automatically —
+     * phone log v0.7.17 kept serving the pre-1500-cap
+     * 400-config cache, so all-locations never arrived.
+     * Normal manual-refresh rule is untouched.
+     */
+    const val CATALOG_VERSION = "v2-cap1500-src8-diversity"
+    /**
      * Merge cap 400 -> 1500 (v0.7.16, Farham: «همه
      * لوکیشن‌ها رو می‌خوام»): 400 kept only a slice of
      * ~3400 parsed and whole countries never surfaced.
@@ -125,7 +134,12 @@ object ConfigSources {
          * may still be usable, but it is not complete.
          */
         val truncated: Boolean = false,
-    )
+        /** Cache format version that wrote this list. */
+        val cacheVersion: String? = null,
+    ) {
+        val staleCacheVersion: Boolean
+            get() = fromCache && cacheVersion != CATALOG_VERSION
+    }
 
     private val fetchLock = Any()
 
@@ -179,6 +193,7 @@ object ConfigSources {
                     failures = meta.second,
                     truncated = meta.first ||
                         meta.second.isNotEmpty(),
+                    cacheVersion = meta.third,
                 )
             }
         } catch (_: Throwable) {
@@ -194,15 +209,20 @@ object ConfigSources {
      */
     private fun readCacheMeta(
         context: Context,
-    ): Pair<Boolean, Map<String, String>> {
+    ): Triple<Boolean, Map<String, String>, String?> {
         return try {
             var truncated = false
+            var version: String? = null
             val failures = linkedMapOf<String, String>()
             File(context.filesDir, CACHE_META).readLines()
                 .forEach { line ->
                     when {
                         line == "__truncated=1" ->
                             truncated = true
+                        line.startsWith("__catalog_version=") ->
+                            version = line.removePrefix(
+                                "__catalog_version=",
+                            )
                         line.startsWith("__failures=") ->
                             line.removePrefix("__failures=")
                                 .split(";")
@@ -214,9 +234,9 @@ object ConfigSources {
                                 }
                     }
                 }
-            truncated to failures
+            Triple(truncated, failures, version)
         } catch (_: Throwable) {
-            false to emptyMap()
+            Triple(false, emptyMap(), null)
         }
     }
 
@@ -404,6 +424,7 @@ object ConfigSources {
         // Shrink guard: a partial fetch (mirrors serving truncated
         // or stale bodies) must not replace a much larger cache.
         if (cachedResult != null &&
+            !cachedResult.staleCacheVersion &&
             merged.size < cachedResult.configs.size / 2
         ) {
             DiagLog.log(
@@ -446,6 +467,8 @@ object ConfigSources {
                             "${it.key}=${it.value}"
                         },
                     )
+                    append("\n__catalog_version=")
+                    append(CATALOG_VERSION)
                     append("\n__truncated=")
                     append(if (truncated) "1" else "0")
                     if (failures.isNotEmpty()) {
@@ -473,6 +496,7 @@ object ConfigSources {
             parsedTotal = parsedTotal,
             failures = failures,
             truncated = truncated,
+            cacheVersion = CATALOG_VERSION,
         )
     }
 

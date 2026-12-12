@@ -370,6 +370,31 @@ object VpnGateFeed {
                 }
             }
         }
+        // jsDelivr/raw GitHub mirror of the official CSV
+        // (v0.7.18): SamanTel socket-closes every direct
+        // vpngate.net route (SNI/IP filtering) while
+        // jsDelivr already serves the config sources on
+        // the same phone. Mirror refreshes hourly; rows
+        // still pass the same parse validation, and the
+        // OpenVPN handshake verifies each server.
+        for ((name, url) in listOf(
+            "mirror-jsdelivr" to
+                "https://cdn.jsdelivr.net/gh/" +
+                "GeorgeXie2333/vpngate-list-mirror@latest/" +
+                "data/vpngate.csv",
+            "mirror-fastly" to
+                "https://fastly.jsdelivr.net/gh/" +
+                "GeorgeXie2333/vpngate-list-mirror@latest/" +
+                "data/vpngate.csv",
+            "mirror-raw" to
+                "https://raw.githubusercontent.com/" +
+                "GeorgeXie2333/vpngate-list-mirror/main/" +
+                "data/vpngate.csv",
+        )) {
+            attempts += Triple(name, false) {
+                fetchPlain(url, it)
+            }
+        }
         // Up to 3 DoH IPs (was 1: a single blocked/filtered edge IP
         // killed the whole direct ladder in the field log).
         for (ip in ips.take(2)) {

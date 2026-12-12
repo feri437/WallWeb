@@ -24,6 +24,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import app.wallweb.vpn.ConnectionState
 import app.wallweb.vpn.CrashLog
+import app.wallweb.vpn.DiagLog
 import app.wallweb.vpn.R
 import app.wallweb.vpn.VpnState
 import app.wallweb.vpn.configs.CheckedConfig
@@ -205,7 +206,15 @@ class ConfigsFragment : Fragment() {
         when {
             ConfigCatalog.loading || ConfigCatalog.pinging ->
                 render(view)
-            ConfigCatalog.loaded -> render(view)
+            ConfigCatalog.loaded -> {
+                DiagLog.log(
+                    "configs tab entry reuse",
+                    "total=${ConfigCatalog.checked.size} " +
+                        "alive=${ConfigCatalog.counters.alive} " +
+                        "no fetch",
+                )
+                render(view)
+            }
             retainedAutoLoadAttempted -> render(view)
             else -> {
                 retainedAutoLoadAttempted = true
@@ -420,6 +429,7 @@ class ConfigsFragment : Fragment() {
             checked.isEmpty() -> getString(R.string.configs_empty)
             else -> getString(
                 R.string.configs_counter_line,
+                checked.size,
                 alive,
                 // Dead excludes unchecked/unsupported (v0.6.6).
                 ConfigCatalog.counters.dead, countries,
@@ -526,7 +536,7 @@ class ConfigsFragment : Fragment() {
                         typeface, android.graphics.Typeface.BOLD,
                     )
                 }
-                minHeight = (48 * resources.displayMetrics.density).toInt()
+                minHeight = (40 * resources.displayMetrics.density).toInt()
                 setTextColor(
                     ContextCompat.getColor(
                         ctx,

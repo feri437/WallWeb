@@ -4,7 +4,7 @@
     <string name="tagline">وی‌پی‌ان رایگان — یک ضربه، بدون دردسر</string>
 
     <string name="nav_home">خانه</string>
-    <string name="nav_locations">لوکیشن‌ها</string>
+    <string name="nav_locations">پروتکل‌ها</string>
     <string name="nav_settings">تنظیمات</string>
 
     <string name="status_disconnected">قطع است</string>
@@ -12,10 +12,10 @@
     <string name="status_connected">متصل است</string>
     <string name="connect">اتصال</string>
     <string name="disconnect">قطع اتصال</string>
-    <string name="selected_location">لوکیشن</string>
+    <string name="selected_location">پروتکل</string>
     <string name="phase1_note">همیشه رایگان — وارپ، تور، VPN Gate و بیشتر.</string>
 
-    <string name="loc_auto">خودکار — سریع‌ترین اتصال</string>
+    <string name="loc_auto">خودکار</string>
     <string name="loc_warp">وارپ نزدیک</string>
     <string name="loc_auto_desc">اول نزدیک‌ترین خروجی (معمولاً ایران) را امتحان می‌کند؛ اگر نشد سراغ سرور خارجی و تور می‌رود</string>
     <string name="loc_warp_desc">سریع‌ترین روش؛ برای سایت‌های تحریمی ممکن است جواب ندهد</string>
@@ -69,7 +69,7 @@
     <string name="error_tun_failed">تونل وی‌پی‌ان روی این گوشی شروع نشد.</string>
     <string name="notif_connecting">وال‌وب در حال اتصال است…</string>
     <string name="settings_licenses">مجوزهای متن‌باز</string>
-    <string name="licenses_body">وال‌وب رایگان و متن‌باز است (AGPL-3.0).\n\nهسته اتصال: اتر (CluvexStudio) با مجوز AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nحالت سبک: ByeDPI ciadpi (hufrea) با مجوز MIT — https://github.com/hufrea/byedpi\n\nسرورهای داوطلبانه: VPN Gate (دانشگاه تسوکوبا) — https://www.vpngate.net\nهسته OpenVPN3 با مجوز MPL-2.0 و mbedTLS (Apache-2.0)، Asio (Boost-1.0)، fmt (MIT)، lz4 (BSD-2-Clause). کلاینت SSTP اقتباس از Open SSTP Client (KOBAYASHI Ittoku، MIT). کلاینت SoftEther پیاده‌سازی خود وال‌وب از پروتکل SoftEther SSL-VPN است (پروژه SoftEtherVPN، Apache-2.0).\n\nتور (BSD-3-Clause) با tor-android/jtorctl (Guardian Project)؛ انتقال‌های پل با IPtProxy (MIT) — Lyrebird (GPL-3.0)، Snowflake (BSD-3-Clause)، DNSTT. پل‌ها هنگام استفاده از سرویس Moat پروژه تور گرفته می‌شوند و داخل برنامه نیستند.\n\nAndroidX و Kotlin و Material و coroutines با مجوز Apache-2.0.\n\nفونت: وزیرمتن، مجوز SIL Open Font 1.1.\n\nمتن کامل مجوزها داخل برنامه (assets/licenses) هست. سورس وال‌وب: https://github.com/farham4371/wallweb\n\nکمک‌برنامه DNS رمزنگاری‌شده: quic-go (MIT)، golang.org/x/crypto (BSD-3-Clause).\n\nبخش کانفیگ‌ها: هسته Xray (XTLS، MPL-2.0) — https://github.com/XTLS/Xray-core. لیست‌های عمومی کانفیگ هنگام استفاده از 0xRadikal و Alirewa و morpheusadam و Mahdi0024 و lagzian (گیت‌هاب) گرفته می‌شوند و داخل برنامه نیستند. داده IP: IP2Location.io، RIPE NCC (RIPEstat)، ip-api.com.\n\nارپ استتاری: AmneziaWG (am</string>
+    <string name="licenses_body">وال‌وب رایگان و متن‌باز است (AGPL-3.0).\n\nهسته اتصال: اتر (CluvexStudio) با مجوز AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nحالت سبک: ByeDPI ciadpi (hufrea) با مجوز MIT — https://github.com/hufrea/byedpi\n\nسرورهای داوطلبانه: VPN Gate (دانشگاه تسوکوبا) — https://www.vpngate.net\nهسته OpenVPN3 با مجوز MPL-2.0 و mbedTLS (Apache-2.0)، Asio (Boost-1.0)، fmt (MIT)، lz4 (BSD-2-Clause). کلاینت SSTP اقتباس از Open SSTP Client (KOBAYASHI Ittoku، MIT). کلاینت SoftEther پیاده‌سازی خود وال‌وب از پروتکل SoftEther SSL-VPN است (پروژه SoftEtherVPN، Apache-2.0).\n\nتور (BSD-3-Clause) با tor-android/jtorctl (Guardian Project)؛ انتقال‌های پل با IPtProxy (MIT) — Lyrebird (GPL-3.0)، Snowflake (BSD-3-Clause)، DNSTT. پل‌ها هنگام استفاده از سرویس Moat پروژه تور گرفته می‌شوند و داخل برنامه نیستند.\n\nAndroidX و Kotlin و Material و coroutines با مجوز Apache-2.0.\n\nفونت: وزیرمتن، مجوز SIL Open Font 1.1.\n\nمتن کامل مجوزها داخل برنامه (assets/licenses) هست. سورس وال‌وب: https://github.com/farham4371/wallweb\n\nکمک‌برنامه DNS رمزنگاری‌شده: quic-go (MIT)، golang.org/x/crypto (BSD-3-Clause).\n\nبخش کانفیگ‌ها: هسته Xray (XTLS، MPL-2.0) — https://github.com/XTLS/Xray-core. لیست‌های عمومی کانفیگ هنگام استفاده از 0xRadikal و Alirewa و morpheusadam و Mahdi0024 و lagzian + آینه‌ها (گیت‌هاب) گرفته می‌شوند و داخل برنامه نیستند. داده IP: IP2Location.io، RIPE NCC (RIPEstat)، ip-api.com.\n\nارپ استتاری: AmneziaWG (am</string>
 
     <string name="dns_purpose_public">عمومی</string>
     <string name="dns_purpose_gaming">بازی</string>
@@ -346,9 +346,9 @@
     <string name="error_dns_helper_missing">DNS رمزنگاری‌شده به هسته کمکی نیاز دارد که در این نسخه نیست. در تنظیمات یک سرویس DNS دیگر انتخاب کن.</string>
     <string name="error_dns_only_failed">حالت فقط DNS به سرویس DNS نرسید. اینترنت را چک کن یا در تنظیمات یک سرویس DNS دیگر انتخاب کن.</string>
     <string name="loc_chain">پروکسی زنجیره‌ای</string>
-    <string name="loc_chain_desc">اول اتر ماسک، بعد کانفیگ — خروجی کشور کانفیگ است. برای انتخاب کشور بزن</string>
+    <string name="loc_chain_desc">اول اتر ماسک، بعد کانفیگ — خروجی کشور کانفیگ است</string>
     <string name="loc_config">اتصال کانفیگ</string>
-    <string name="loc_config_desc">بهترین کانفیگ عمومی، مستقیم. برای انتخاب کشور بزن</string>
+    <string name="loc_config_desc">بهترین کانفیگ عمومی، مستقیم</string>
     <string name="loc_vpnbook">VPNBook — سرور رایگان</string>
     <string name="loc_vpnbook_desc">اپراتور ناشناس، آی‌پی و زمان اتصال را ثبت می‌کند؛ برای کار حساس نه. فقط وقتی خودت همین‌جا انتخابش کنی — هیچ‌وقت در خودکار نه</string>
     <string name="method_config_chain">پروکسی زنجیره‌ای</string>
@@ -378,6 +378,7 @@
     <string name="vpnbook_best_any">بهترین سرور (هر کشوری)</string>
     <string name="vpnbook_selected">%1$s انتخاب شد — در خانه «اتصال» را بزن</string>
     <string name="notice_vpnbook_trust">با VPNBook وصل شدی — اپراتور ناشناس، برای کار حساس نه.</string>
+    <string name="error_country_failed_fallback">آن کشور وصل نشد (کانفیگ کمی دارد). «بهترین (هر کشور)» یا کشور دیگری را انتخاب کن، یا کانفیگ‌ها را تازه کن.</string>
     <string name="error_chain_failed">پروکسی زنجیره‌ای وصل نشد. کشور یا روش دیگری انتخاب کن، یا گزارش عیب‌یابی را بفرست.</string>
     <string name="error_config_method_failed">هیچ کانفیگی وصل نشد. کشور یا روش دیگری انتخاب کن، یا در تب کانفیگ‌ها به‌روزرسانی کن.</string>
     <string name="error_vpnbook_failed">VPNBook روی این شبکه وصل نشد. کشور یا روش دیگری را امتحان کن.</string>
@@ -396,7 +397,7 @@
     <string name="diag_stage_ok">%1$s: سالم %2$d میلی‌ثانیه</string>
     <string name="diag_stage_fail">%1$s: ناموفق</string>
     <string name="diag_stage_skip">%1$s: رد شد (%2$s)</string>
-    <string name="configs_counter_line">%1$d زنده • %2$d مرده • %3$d کشور • %4$d کشور نامعلوم</string>
+    <string name="configs_counter_line">%1$d کانفیگ • %2$d زنده • %3$d مرده • %4$d کشور • %5$d نامعلوم</string>
     <string name="ping_ms">%1$d میلی‌ثانیه</string>
     <string name="diag_partial_label">ناقص — فقط بخشی از چک‌ها سالم بود</string>
     <string name="diag_method_not_live">آماده است، ولی اینجا زنده تست نشده — با «اتصال» ثابت می‌شود</string>

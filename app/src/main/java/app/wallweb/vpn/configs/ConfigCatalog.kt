@@ -42,6 +42,7 @@ object ConfigCatalog {
         val deadReasons: Map<String, Int> = emptyMap(),
         val sourceFailures: Map<String, String> = emptyMap(),
         val fromCache: Boolean = false,
+        val cacheVersion: String? = null,
         /** Any stage truncated / source failed (v0.6.9). */
         val truncated: Boolean = false,
     ) {
@@ -51,7 +52,8 @@ object ConfigCatalog {
                 "unknown=$unknown alive=$alive dead=$dead " +
                 "unchecked=$unchecked unsupported=$unsupported " +
                 "deadReasons=$deadReasons sourceFailures=$sourceFailures " +
-                "fromCache=$fromCache truncated=$truncated"
+                "fromCache=$fromCache cacheVersion=$cacheVersion " +
+                "truncated=$truncated"
     }
 
     data class CountryGroup(
@@ -270,6 +272,19 @@ object ConfigCatalog {
         forceFetch: Boolean,
         onDone: () -> Unit = {},
     ): Boolean {
+        // Load-once (v0.7.18, Farham: tab entry must not
+        // auto-refresh): a non-force load with a list
+        // already in memory reuses it — no refetch, no
+        // alive recheck, no country re-lookup.
+        if (!forceFetch && loaded && checked.isNotEmpty()) {
+            DiagLog.log(
+                "config catalog reuse",
+                "inMemory total=${checked.size} " +
+                    "alive=${counters.alive} no fetch",
+            )
+            onDone()
+            return false
+        }
         val loadingToken = synchronized(lock) {
             if (loadJob?.isActive == true ||
                 pingJob?.isActive == true
@@ -373,7 +388,16 @@ object ConfigCatalog {
             // is never reused as fresh, however young its
             // mtime — the next load refetches instead of
             // pinning the partial list for up to 3 h.
+            if (cached != null && cached.staleCacheVersion) {
+                DiagLog.log(
+                    "config cache version stale, refreshing once",
+                    "cached=${cached.cacheVersion ?: "none"} " +
+                        "current=${ConfigSources.CATALOG_VERSION} " +
+                        "cachedTotal=${cached.configs.size}",
+                )
+            }
             val fresh = if (cached != null &&
+                !cached.staleCacheVersion &&
                 !cached.truncated &&
                 cached.failures.isEmpty() &&
                 ConfigSources.cacheAgeMs(context) <
@@ -399,6 +423,7 @@ object ConfigCatalog {
                     parsed = fresh.parsedTotal,
                     sourceFailures = fresh.failures,
                     fromCache = fresh.fromCache,
+                    cacheVersion = fresh.cacheVersion,
                     // Cache reuse of a truncated/failed
                     // fetch is incomplete too (v0.6.9):
                     // fresh carries the persisted flags.

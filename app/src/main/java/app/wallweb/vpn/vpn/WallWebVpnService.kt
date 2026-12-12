@@ -1109,8 +1109,18 @@ class WallWebVpnService : VpnService() {
                         errorRes = when (location.kind) {
                             LocationKind.TOR -> R.string.error_tor_failed
                             LocationKind.VPNGATE -> R.string.error_openvpn_failed
-                            LocationKind.CHAIN -> R.string.error_chain_failed
-                            LocationKind.CONFIG -> R.string.error_config_method_failed
+                            LocationKind.CHAIN ->
+                                if (sessionChainCountry != null) {
+                                    R.string.error_country_failed_fallback
+                                } else {
+                                    R.string.error_chain_failed
+                                }
+                            LocationKind.CONFIG ->
+                                if (sessionConfigCountry != null) {
+                                    R.string.error_country_failed_fallback
+                                } else {
+                                    R.string.error_config_method_failed
+                                }
                             LocationKind.VPNBOOK -> R.string.error_vpnbook_failed
                             else -> R.string.error_all_routes_failed
                         }
@@ -3649,6 +3659,19 @@ class WallWebVpnService : VpnService() {
                 // phone (102 MB moved, tcpOk=280). Dead =
                 // core died or 3 straight failures.
                 val tunnelDead = coreDied || failures >= 3
+                // Post-switch grace (v0.7.18): probes through
+                // a just-switched exit are slow while routes
+                // warm up; phone log flagged degraded ~21 s
+                // after both country switches. Bad-ping
+                // samples inside 45 s of a switch do not
+                // count toward degraded (core-dead still does).
+                val sinceSwitchMs =
+                    System.currentTimeMillis() - lastSwitchAtMs
+                if (lastSwitchAtMs > 0 && sinceSwitchMs < 45_000 &&
+                    !coreDied
+                ) {
+                    badSamples = 0
+                }
                 val degraded = badSamples >= AutoBestPolicy.FAILOVER_SAMPLES
                 if (!tunnelDead && !degraded) continue
                 if (degraded && !tunnelDead && !Prefs.smartAutoSwitch) {
