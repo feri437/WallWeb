@@ -9,9 +9,9 @@
 #
 # Pinned upstreams (source only, everything statically linked):
 #   OpenVPN3  git release/3.11.8 = 4f3bdef73245d4ee9e8216c5d65baccc9568f6ef (verified HEAD)
-#   Asio      asio-1-30-2        (Boost Software License 1.0, header-only)
-#   fmt       11.0.2             (MIT)
-#   lz4       v1.10.0            (BSD-2-Clause)
+#   Asio      asio-1-38-2        (Boost Software License 1.0, header-only)
+#   fmt       12.2.1             (MIT)
+#   lz4       v1.11.1            (BSD-2-Clause)
 #   mbedTLS   3.6.8              (Apache-2.0)
 # License texts ship in app/src/main/assets/licenses/openvpn/.
 set -euo pipefail
@@ -42,9 +42,9 @@ fetch() { # name url file
     rm -f "$3"
   fi
 }
-fetch asio-asio-1-30-2 https://github.com/chriskohlhoff/asio/archive/refs/tags/asio-1-30-2.tar.gz asio.tgz
-fetch fmt-11.0.2       https://github.com/fmtlib/fmt/archive/refs/tags/11.0.2.tar.gz fmt.tgz
-fetch lz4-1.10.0       https://github.com/lz4/lz4/archive/refs/tags/v1.10.0.tar.gz lz4.tgz
+fetch asio-asio-1-38-2 https://github.com/chriskohlhoff/asio/archive/refs/tags/asio-1-38-2.tar.gz asio.tgz
+fetch fmt-12.2.1       https://github.com/fmtlib/fmt/archive/refs/tags/12.2.1.tar.gz fmt.tgz
+fetch lz4-1.11.1       https://github.com/lz4/lz4/archive/refs/tags/v1.11.1.tar.gz lz4.tgz
 fetch mbedtls-3.6.8    https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2 mbedtls.tbz2
 
 OVPN3_PIN=4f3bdef73245d4ee9e8216c5d65baccc9568f6ef

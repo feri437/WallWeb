@@ -19,7 +19,7 @@ set(DEPS_DIR ${APP_DIR}/third_party/openvpn-deps CACHE PATH "Pinned deps")
 # --- static deps (built from pinned release tarballs by build.sh) ---
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 set(FMT_INSTALL OFF CACHE BOOL "" FORCE)
-add_subdirectory(${DEPS_DIR}/fmt-11.0.2 fmt EXCLUDE_FROM_ALL)
+add_subdirectory(${DEPS_DIR}/fmt-12.2.1 fmt EXCLUDE_FROM_ALL)
 
 set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
 set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
@@ -27,8 +27,8 @@ set(MBEDTLS_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
 add_subdirectory(${DEPS_DIR}/mbedtls-3.6.8 mbedtls EXCLUDE_FROM_ALL)
 
 # lz4: compile the single-file library directly (its CMake is optional).
-add_library(lz4_static STATIC ${DEPS_DIR}/lz4-1.10.0/lib/lz4.c)
-target_include_directories(lz4_static PUBLIC ${DEPS_DIR}/lz4-1.10.0/lib)
+add_library(lz4_static STATIC ${DEPS_DIR}/lz4-1.11.1/lib/lz4.c)
+target_include_directories(lz4_static PUBLIC ${DEPS_DIR}/lz4-1.11.1/lib)
 
 add_library(wallwebovpn SHARED
   wallweb_ovpn_jni.cpp
@@ -38,7 +38,7 @@ add_library(wallwebovpn SHARED
 
 target_include_directories(wallwebovpn PRIVATE
   ${OVPN3_DIR}
-  ${DEPS_DIR}/asio-asio-1-30-2/asio/include
+  ${DEPS_DIR}/asio-asio-1-38-2/asio/include
 )
 
 target_compile_definitions(wallwebovpn PRIVATE
