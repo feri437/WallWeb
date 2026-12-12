@@ -12,6 +12,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.appcompat.app.AlertDialog
 import app.wallweb.vpn.ConnectionState
+import app.wallweb.vpn.CrashLog
 import app.wallweb.vpn.CoreAvailability
 import app.wallweb.vpn.LocationKind
 import app.wallweb.vpn.MainActivity
@@ -91,6 +92,28 @@ class LocationsFragment : Fragment() {
                 }
                 list.adapter?.notifyDataSetChanged()
                 updateSections(view)
+                // Scroll the expanded section into view
+                // (v0.7.23 M10): selecting VPN Gate/Tor/
+                // VPNBook expanded below the fold.
+                val sectionId = when (location.id) {
+                    "vpngate" -> R.id.vpngate_title
+                    "tor" -> R.id.tor_title
+                    "vpnbook" -> R.id.vpnbook_title
+                    else -> null
+                }
+                if (sectionId != null) {
+                    view.post {
+                        val target =
+                            view.findViewById<View>(sectionId)
+                        val scroller = view as?
+                            androidx.core.widget.NestedScrollView
+                        if (target != null && scroller != null) {
+                            scroller.smoothScrollTo(
+                                0, target.top,
+                            )
+                        }
+                    }
+                }
                 hintAppliesNextConnect()
                 // Farham: tapping chain/config brings the
                 // countries to pick one.
@@ -152,10 +175,17 @@ class LocationsFragment : Fragment() {
             view.findViewById<View>(id)?.visibility =
                 if (vpnGateVisible) View.VISIBLE else View.GONE
         }
-        // Status line keeps its own show/hide logic when expanded.
-        if (!vpnGateVisible) {
-            view.findViewById<View>(R.id.vpngate_status)?.visibility =
-                View.GONE
+        // Status line (v0.7.23 M11): restore visibility
+        // when the section returns and it has text —
+        // hiding was one-way before.
+        val gateStatus =
+            view.findViewById<TextView>(R.id.vpngate_status)
+        gateStatus?.visibility = if (
+            vpnGateVisible && !gateStatus.text.isNullOrBlank()
+        ) {
+            View.VISIBLE
+        } else {
+            View.GONE
         }
         listOf(R.id.tor_title, R.id.tor_subtitle, R.id.tor_exit_list)
             .forEach { id ->
@@ -230,7 +260,9 @@ class LocationsFragment : Fragment() {
             )
         }
         content.addView(scroll)
-        val refresh = Button(ctx).apply {
+        val refresh = Button(
+            ctx, null, 0, R.style.Widget_WallWeb_Button_Secondary,
+        ).apply {
             setText(R.string.country_picker_refresh)
             isAllCaps = false
             minHeight = (48 * resources.displayMetrics.density).toInt()
@@ -840,6 +872,7 @@ class LocationsFragment : Fragment() {
             val appContext = requireContext().applicationContext
             refresh.isEnabled = false
             viewLifecycleOwner.lifecycleScope.launch {
+              try {
                 // Cached list first: never stare at "Loading…" if we have one.
                 val cachedServers = withContext(Dispatchers.IO) {
                     runCatching { VpnGateFeed.cached(appContext) }.getOrDefault(emptyList())
@@ -911,8 +944,20 @@ class LocationsFragment : Fragment() {
                         status.setText(R.string.vpngate_failed_no_cache)
                     }
                 }
+              } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+              } catch (t: Throwable) {
+                CrashLog.record("vpngate load", t)
+                if (isAdded) {
+                    status.visibility = View.VISIBLE
+                    status.setText(
+                        R.string.vpngate_failed_no_cache,
+                    )
+                }
+              } finally {
                 refresh.isEnabled = true
-                updateSections(view)
+                if (isAdded) updateSections(view)
+              }
             }
         }
 
@@ -1069,7 +1114,19 @@ class LocationsFragment : Fragment() {
             }
             holder.check.visibility =
                 if (selected && available) View.VISIBLE else View.GONE
-            holder.itemView.alpha = if (available) 1f else 0.45f
+            // Token dim instead of whole-row alpha
+            // (v0.7.23 M13 contrast).
+            holder.itemView.alpha = 1f
+            holder.name.setTextColor(
+                ContextCompat.getColor(
+                    holder.itemView.context,
+                    if (available) {
+                        R.color.ww_text
+                    } else {
+                        R.color.ww_on_disabled
+                    },
+                ),
+            )
             holder.itemView.setOnClickListener {
                 if (available) {
                     onSelect(location)

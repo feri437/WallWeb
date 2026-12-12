@@ -294,7 +294,7 @@ check("sstp in-place recovery", "sstp recovered on next server" in svc)
 check("qs tile", (ROOT / "app/src/main/java/app/wallweb/vpn/WallWebTileService.kt").exists())
 dns = (ROOT / "app/src/main/java/app/wallweb/vpn/dns/DnsServices.kt").read_text()
 check("iranian dns iranOnly", dns.count("iranOnly = true") == 2)
-check("tunnel dns never iranOnly", "it.iranOnly" in svc and "dnsOnlyService" in svc)
+check("tunnel dns never iranOnly", "DnsServices.inTunnel" in svc and "dnsOnlyService" in svc)
 
 
 # --- v0.4.1 field-log fixes (2026-12-12 v0.3.8 log)
@@ -486,8 +486,9 @@ check("real ping button wired + sort by real delay",
 check("doh json ip-literal resolution + quiet summary",
       "dohJsonResolve" in _racer and "application/dns-json" in _racer
       and "resolver unresolved" in _racer)
-check("ip-api fallback ip for grouping",
-      "208.95.112.1" in _ipinfo and "ip batch lookup" in _ipinfo)
+check("https ip providers for grouping (ip-api dropped)",
+      "208.95.112.1" not in _ipinfo and "ip batch lookup" in _ipinfo
+      and "ipwho.is" in _ipinfo)
 _ovpn_engine = (ROOT / "app/src/main/java/app/wallweb/vpn/openvpn/OpenVpnEngine.kt").read_text()
 _ovpn_route = (ROOT / "app/src/main/java/app/wallweb/vpn/openvpn/OpenVpnRoute.kt").read_text()
 check("openvpn classic profile retry on decrypt error",
@@ -606,10 +607,10 @@ check("3 spiderX path validation",
       'spiderX.isNotEmpty() && !spiderX.startsWith("/")' in _parser63)
 
 # 4 IpInfo status + unknown risk
-check("4 ip-api status success required",
-      'optStringOrEmpty("status") == "success"' in _ip63)
+check("4 https provider success required (ip-api dropped)",
+      "ipwho.is" in _ip63 and "http://ip-api" not in _ip63)
 check("4 missing flags = unknown risk/native",
-      "riskScore = if (ipApi == null) -1" in _ip63
+      "riskScore = if (security == null) -1" in _ip63
       and '"Unknown"' in _ip63 and "Unknown Risk" in _ip63)
 
 # 5 DoH-JSON endpoints
@@ -819,7 +820,7 @@ check("22 honest card strings FA",
       and "وارپ نزدیک" in _fa63 and "وارپ نزدیک — خروجی ایران" not in _fa63
       and "خارج از ایران — IP خارجی" in _fa63
       and "سرور داوطلبانه خارجی (OpenVPN و SSTP و SoftEther)" in _fa63
-      and "کند و خصوصی — تماس، بازی و UDP کار نمی‌کند" in _fa63
+      and "رله خروجی مقصد را می‌بیند" in _fa63
       and "روش اتر را محدود می‌کند" in _fa63
       and "پینگ فهرست" in _fa63)
 check("22 honest card strings EN",
@@ -900,8 +901,8 @@ check("26 dead strings gone",
 # version bump
 _gradle63 = _read("app/build.gradle.kts")
 check("version 0.7.22 code 42",
-      'versionName = "0.7.22"' in _gradle63
-      and "versionCode = 51" in _gradle63)
+      'versionName = "0.7.23"' in _gradle63
+      and "versionCode = 52" in _gradle63)
 
 
 # --- v0.6.4 chain/config first-class + country P0 + VPNBook
@@ -968,7 +969,7 @@ check("64 dialerProxy + dns through proxy",
       and _bld64.count('"outboundTag", "proxy"') >= 2)
 check("64 bounded same-country fallback tries",
       "val maxTries = 10" in _svc64
-      and "candidatesFor(country)" in _svc64
+      and "candidatesFor(" in _svc64 and "scope = if (chain)" in _svc64
       and "realPingBlocking(" in _svc64 and "this, head," in _svc64)
 # A4 toggle sync
 check("64 chain toggle synced via prefs",
@@ -983,8 +984,8 @@ check("64 ip literal zero dns + host cache + socks dns",
       and "hostCacheRead" in _ip64 and "hostCacheWrite" in _ip64
       and "resolveViaSocks" in _ip64
       and "fun resolveViaSocks" in _racer64)
-check("64 country providers ip-api+ip2location+ripe geoloc",
-      "ip-api.com/batch" in _ip64
+check("64 country providers https+ip2location+ripe geoloc",
+      "ipwho.is" in _ip64 and "ip-api.com/batch" not in _ip64
       and "api.ip2location.io" in _ip64
       and "data/geoloc/data.json" in _ip64
       and "parallelCountryLookup" in _ip64)
@@ -1349,13 +1350,13 @@ check("65 P2 sampling protocol quota (ss not starved)",
       and "sampleRank(usable).take" in _src65  # tier sampling since 79
       and "byProtocol.values" in _src65)
 # P2 diagnostics honesty
-check("65 P2 diag majority/partial, chain skip, vpnbook profile, ip-api http",
+check("65 P2 diag majority/partial, chain skip, vpnbook profile, https endpoints",
       "endpointsOk * 2 > endpointHosts.size" in _diag65
       and "diag_partial_label" in _diag65
       and "diag_method_not_live" in _diag65
       and "diag_vpnbook_partial" in _diag65
-      and 'host == "ip-api.com"' in _diag65
-      and '"HTTP" to httpMs' in _diag65)
+      and '"ipwho.is"' in _diag65
+      and "endpointIdentificationAlgorithm" in _diag65)
 # P2 stats vpnbook + KCP label
 check("65 P2 stats vpnbook via openvpn counters, kcp label",
       "activeCandidate?.kind?.isOpenVpn == true" in _svc65
@@ -1489,8 +1490,8 @@ check("66 P3 refresh clears caches only after fresh fetch",
       < _cat66.index("IpInfoLookup.clearCaches(context)")
       and "clearCaches && !fresh.fromCache" in _cat66)
 check("66 P3 batch lookup keeps complete entry",
-      "existing?.complete == true" in _ip66
-      and "batchInfo" in _ip66)
+      "mergeCountryFallback" in _ip66
+      and "existing?.copy(" in _ip66)
 check("66 P3 monitor drift ignores null/T1, vpnbook country",
       'takeUnless { it == "T1" }' in _svc66
       and "vpnBookDrift" in _svc66
@@ -1603,8 +1604,6 @@ check("67 P3 batch merge name travels with code, flags pair kept",
       and _merge67(_ex67, {"code": None, "name": "X",
                            "region": "Y", "city": "Z"})["name"]
       == "Germany"
-      and "countryChanged" in _ip67
-      and "batchInfo.countryName" in _ip67
       and "countryName = hit.countryName" in _ip67)
 
 # P3 private IP literal dead reason.
@@ -1631,7 +1630,7 @@ check("67 P3 private-ip literal dead reason",
 # Parity: no new strings this round; EN=FA keys+placeholders
 # already asserted above, version asserted at 0.7.22/37.
 check("67 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.22") == 1)
+      _read("app/build.gradle.kts").count("0.7.23") == 1)
 
 
 # --- v0.6.8 night pass5 fix round
@@ -1670,7 +1669,7 @@ check("68 P2 fetch+batch track truncated flag",
       and "data class BatchLookupResult" in _ip68
       and "val truncated: Boolean" in _ip68
       and "return BatchLookupResult(result, truncated)" in _ip68
-      and _ip68.count("truncated = true") >= 4)
+      and _ip68.count("truncated = true") >= 3)
 
 # B P3 real-ping null omitted when probeTimeout<8000
 # (deadline-truncated); success counts; full-8s null fails.
@@ -1757,8 +1756,8 @@ check("68 doc prefix exact db8/0db8 only",
 # Parity: no new strings this round; EN=FA keys+placeholders
 # already asserted above, version asserted at 0.7.22/37.
 check("68 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.22") == 1
-      and "versionCode = 51" in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.7.23") == 1
+      and "versionCode = 52" in _read("app/build.gradle.kts"))
 
 
 # --- v0.6.9 night pass6 fix round
@@ -1860,11 +1859,9 @@ check("69 P3 city from hit, no name without code",
       == (None, None, None, None)
       and _batch69("DE", "Germany", "Bavaria", "Munich")[1]
       == "Germany"
-      and 'json?.optStringOrEmpty("city_name")' in _ip69
+      and 'optStringOrEmpty("city_name")' in _ip69
       and "city = hit.city," in _ip69
-      and "city = hit.city ?: existing.city" not in _ip69
-      and "val batchCode0 = cleanCountryCode" in _ip69
-      and _ip69.count("batchCode0?.let") == 3)
+      and "city = hit.city ?: existing.city" not in _ip69)
 
 # 6 private IPv6 expanded/mapped forms (mirror of hextet
 # parse; ipaddress agrees on these).
@@ -1954,8 +1951,8 @@ check("69 P3 proof probes deadline-capped",
 # Parity: no new strings this round; EN=FA keys+placeholders
 # already asserted above, version asserted at 0.7.22/37.
 check("69 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.22") == 1
-      and "versionCode = 51" in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.7.23") == 1
+      and "versionCode = 52" in _read("app/build.gradle.kts"))
 
 
 # --- v0.7.22 night pass7 fix round
@@ -2060,9 +2057,9 @@ check("70 P3 ipinfo sanitize + header first-non-null/Locale",
 # Parity: no new strings this round (diag_partial_label
 # reused); EN=FA keys+placeholders asserted above.
 check("70 parity no new string keys, version 0.7.22/44",
-      _read("app/build.gradle.kts").count("0.7.22") == 1
-      and "versionCode = 51" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.22"' in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.7.23") == 1
+      and "versionCode = 52" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.23"' in _read("app/build.gradle.kts"))
 
 # --- v0.7.22 night pass8 fix round
 _cat71 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigCatalog.kt")
@@ -2125,8 +2122,7 @@ check("71 P3 sanitize clears flags, null code incomplete",
       and "complete = false, lookupAttempted = false," in _ip71
       and "cachedInfo.complete &&" in _ip71
       and _ip71.count("cachedInfo.countryCode != null") == 2
-      and "complete = countryCode != null && ipApi != null &&"
-          in _ip71)
+      and "complete = countryCode != null" in _ip71)
 
 # 3 recordIpInfo (and the detail dialog) must not
 # overwrite a valid batch country with a null-code
@@ -2196,9 +2192,9 @@ check("71 diag atomic snapshot, no torn catalog reads",
 # Parity: no new strings this round (diag_partial_label
 # reused); EN=FA keys+placeholders asserted above.
 check("71 parity no new string keys, version 0.7.22/44",
-      _read("app/build.gradle.kts").count("0.7.22") == 1
-      and "versionCode = 51" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.22"' in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.7.23") == 1
+      and "versionCode = 52" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.23"' in _read("app/build.gradle.kts"))
 
 # --- v0.7.22 night pass9 fix round
 _loc72 = _read("app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt")
@@ -2272,7 +2268,7 @@ check("72 P3 configs IR no-connect + label, count honest",
       and "fun isIrExit(): Boolean" in _cfg72
       and "if (!item.alive || isIrExit())" in _cfg72
       and "refreshConnectButton()" in _cfg72
-      and 'item.countryCode.equals("IR", ignoreCase = true)'
+      and 'item.groupCountryCode.equals("IR", ignoreCase = true)'
           in _cfg72
       # visible count honest: alive/countries/chips/rows
       # are NOT IR-filtered in this fragment
@@ -2312,9 +2308,9 @@ check("72 P3 diag methods all-skipped SKIP, mixed partial",
 check("72 parity new IR string + version 0.7.22/44",
       _en72.count('name="config_ir_no_connect"') == 1
       and _fa72.count('name="config_ir_no_connect"') == 1
-      and _read("app/build.gradle.kts").count("0.7.22") == 1
-      and "versionCode = 51" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.22"' in _read("app/build.gradle.kts"))
+      and _read("app/build.gradle.kts").count("0.7.23") == 1
+      and "versionCode = 52" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.23"' in _read("app/build.gradle.kts"))
 
 # --- v0.7.22 night pass11+12 fix round
 _home73 = _read("app/src/main/java/app/wallweb/vpn/ui/HomeFragment.kt")
@@ -2386,8 +2382,8 @@ check("73 P2 ipinfo batch deadline through fetchText/getJson",
       and _split73(200) is None
       and _ip73.count("deadlineMs = deadlineMs") >= 3
       and "deadlineMs: Long = Long.MAX_VALUE" in _ip73
-      and "fetchHttpRaw(parsed, host, postBody, deadlineMs)"
-          in _ip73
+      and "fetchText(url, deadlineMs = deadlineMs)" in _ip73
+      and "fetchHttpRaw" not in _ip73
       and _ip73.count("ResolverRacer.resolveA(") >= 2
       and "dohJsonResolve(" in _racer73
       and "jsonDeadline" in _racer73)
@@ -2586,9 +2582,9 @@ check("73 parity new strings + version 0.7.22/44",
       and _fa73.count('name="diag_skip_connecting"') == 1
       and _en73.count('name="country_picker_incomplete"') == 1
       and _fa73.count('name="country_picker_incomplete"') == 1
-      and _read("app/build.gradle.kts").count("0.7.22") == 1
-      and "versionCode = 51" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.22"'
+      and _read("app/build.gradle.kts").count("0.7.23") == 1
+      and "versionCode = 52" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.23"'
           in _read("app/build.gradle.kts"))
 
 
@@ -2794,9 +2790,9 @@ check("74 P3 traffic gen recheck + warp/bye snapshot",
 # Parity: no new string keys this round (EN=FA keys
 # + placeholders asserted above); version 0.7.22/44.
 check("74 parity no new strings, version 0.7.22/44",
-      _read("app/build.gradle.kts").count("0.7.22") == 1
-      and "versionCode = 51" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.22"'
+      _read("app/build.gradle.kts").count("0.7.23") == 1
+      and "versionCode = 52" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.23"'
           in _read("app/build.gradle.kts"))
 
 
@@ -3037,9 +3033,9 @@ check("75 parity new strings + version 0.7.22/44",
       and _fa75.count('name="diag_vpngate_partial"') == 1
       and _en75.count('name="vpngate_partial_list"') == 1
       and _fa75.count('name="vpngate_partial_list"') == 1
-      and _read("app/build.gradle.kts").count("0.7.22") == 1
-      and "versionCode = 51" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.22"'
+      and _read("app/build.gradle.kts").count("0.7.23") == 1
+      and "versionCode = 52" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.23"'
           in _read("app/build.gradle.kts"))
 
 
@@ -3126,7 +3122,7 @@ check("76 P2 vmess+ipinfo json null optStringOrEmpty",
       and ".optString(" not in _vmess76
       and _vmess76.count("optStringOrEmpty") >= 30
       and ".optString(" not in _ip76
-      and _ip76.count("optStringOrEmpty") >= 40
+      and _ip76.count("optStringOrEmpty") >= 35
       and 'equals("null", ignoreCase = true)' in _ip76
       and "org = cleanField(info.org)" in _ip76
       and "networkRange = cleanField(info.networkRange)"
@@ -3215,9 +3211,9 @@ check("76 parity new strings + version 0.7.22/44",
           'name="vpngate_cached_list"')[1].split("</string>")[0]
       and "%1$d" in _fa76.split(
           'name="vpngate_cached_list"')[1].split("</string>")[0]
-      and _read("app/build.gradle.kts").count("0.7.22") == 1
-      and "versionCode = 51" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.22"'
+      and _read("app/build.gradle.kts").count("0.7.23") == 1
+      and "versionCode = 52" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.23"'
           in _read("app/build.gradle.kts"))
 
 
@@ -3560,9 +3556,9 @@ check("77 P3 aether recentLog cleared start",
 # version 0.7.22/44.
 check("77 parity no new strings, version 0.7.22/44",
       en == fa and en_ph == fa_ph
-      and _read("app/build.gradle.kts").count("0.7.22") == 1
-      and "versionCode = 51" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.22"' in _read("app/build.gradle.kts"))
+      and _read("app/build.gradle.kts").count("0.7.23") == 1
+      and "versionCode = 52" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.23"' in _read("app/build.gradle.kts"))
 
 
 
@@ -3923,9 +3919,9 @@ check("78 21P3-15 byedpi probe budget deadline split",
 check("78 parity new string + version 0.7.22/44",
       en == fa and en_ph == fa_ph
       and "log_truncated_note" in en
-      and _read("app/build.gradle.kts").count("0.7.22") == 1
-      and "versionCode = 51" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.22"' in _read("app/build.gradle.kts"))
+      and _read("app/build.gradle.kts").count("0.7.23") == 1
+      and "versionCode = 52" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.23"' in _read("app/build.gradle.kts"))
 
 
 # --- v0.7.22 audit pass23+24 fix round
@@ -4122,9 +4118,9 @@ _new79 = ["diag_tor_builtin", "diag_foreign_routes",
 check("79 parity new strings + version 0.7.22/44",
       en == fa and en_ph == fa_ph
       and all(k in en for k in _new79)
-      and _read("app/build.gradle.kts").count("0.7.22") == 1
-      and "versionCode = 51" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.22"' in _read("app/build.gradle.kts"))
+      and _read("app/build.gradle.kts").count("0.7.23") == 1
+      and "versionCode = 52" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.23"' in _read("app/build.gradle.kts"))
 
 
 # --- v0.7.22 audit fix round (P2-1..P3-6)
@@ -4380,7 +4376,6 @@ check("711 widened country providers + cap 400 + batch retry",
       and '"ip2location" to' in _ipinfo711
       and '"ripe-geoloc" to' in _ipinfo711
       and "MAX_FALLBACK_IPS = 3200" in _ipinfo711
-      and "for (attempt in 0..2)" in _ipinfo711
       and "ip country providers" in _ipinfo711)
 check("711 background country retry with backoff",
       "scheduleCountryRetry" in _catalog711
@@ -4394,8 +4389,8 @@ check("711 diag P3 direct config tab PASS",
       and "methodNameRes in if (chain)" in _diag711)
 check("711 version 0.7.22/44 + string parity",
       en == fa and en_ph == fa_ph
-      and "versionCode = 51" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.22"' in _read("app/build.gradle.kts"))
+      and "versionCode = 52" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.23"' in _read("app/build.gradle.kts"))
 
 
 # --- v0.7.22 audit fixes (Tor/VPNBook/OpenVPN/SSTP/DNS slice)
@@ -4474,8 +4469,8 @@ _bye712 = _read("app/src/main/java/app/wallweb/vpn/byedpi/ByeDpiProcess.kt")
 _gradle712 = _read("app/build.gradle.kts")
 
 check("712 version 0.7.22 code 42",
-      'versionName = "0.7.22"' in _gradle712
-      and "versionCode = 51" in _gradle712)
+      'versionName = "0.7.23"' in _gradle712
+      and "versionCode = 52" in _gradle712)
 
 # 1. Direct Xray hostname must not fall back to system resolver.
 check("712 direct config resolve-fail is fatal, chain unchanged",
@@ -4723,9 +4718,9 @@ check("713 dns case-insensitive+additional+TC probe",
 check("713 servfail/truncated synthesis",
       "fun servfail" in _dns713 and "fun truncated" in _dns713
       and "fun fit" in _dns713)
-check("713 tun validates all upstream", _tun713.count("DnsResponseCheck.isValid")>=5)
-check("713 lan dns smart only no sink",
-      "smartRouting" in _tun713 and "10.10.34" in _tun713)
+check("713 tun validates all upstream", _tun713.count("DnsResponseCheck.isValid")>=4)
+check("713 lan dns direct removed, fail closed",
+      "dnsDirect" not in _tun713 and "dnsResolverIp" in _tun713)
 check("713 dns servfail+budget+waitnotify",
       "GLOBAL_BUFFER_BUDGET_BYTES" in _tun713
       and "32L * 1024 * 1024" in _tun713
@@ -4809,8 +4804,8 @@ check("713 fa/en parity + unused removed + timeout used",
       set(_re713.findall(r'name="([^"]+)"',_en713))==set(_re713.findall(r'name="([^"]+)"',_fa713))
       and "error_core_failed" not in _en713
       and "error_connect_timeout" in _svc713)
-check("713 version", _r713("app/build.gradle.kts").count("0.7.22")==1
-      and "versionCode = 51" in _r713("app/build.gradle.kts"))
+check("713 version", _r713("app/build.gradle.kts").count("0.7.23")==1
+      and "versionCode = 52" in _r713("app/build.gradle.kts"))
 # python mirrors
 def _qname(b):
     out=[];i=12
@@ -4864,8 +4859,8 @@ _en714=_r714("app/src/main/res/values/strings.xml"); _fa714=_r714("app/src/main/
 import re as _re714
 check("714 fa/en parity + version",
       set(_re714.findall(r'name="([^"]+)"',_en714))==set(_re714.findall(r'name="([^"]+)"',_fa714))
-      and _r714("app/build.gradle.kts").count("0.7.22")==1
-      and "versionCode = 51" in _r714("app/build.gradle.kts"))
+      and _r714("app/build.gradle.kts").count("0.7.23")==1
+      and "versionCode = 52" in _r714("app/build.gradle.kts"))
 # python mirror: group rebuild after async country completion
 _rows=[("a",None),("b",None),("c","DE")]
 def _groups(rows):
@@ -5142,7 +5137,8 @@ check("dnscrypt fail-closed forwarder",
 check("dnscrypt helper missing honest + tunnel fallback",
       "error_dns_helper_missing" in _svcdc
       and "DnsHelperProcess.available()" in _svcdc
-      and "it.iranOnly || it.encryptedGroup != null" in _svcdc
+      and "service.iranOnly ||" in _read(
+          "app/src/main/java/app/wallweb/vpn/dns/DnsServices.kt")
       and "encryptedGroup = service.encryptedGroup" in _svcdc)
 check("dnscrypt auto/diag measure real transport",
       "measureServiceMs" in _setdc and "measureServiceMs" in _diagdc
@@ -5500,7 +5496,7 @@ check("76 warm start 1 pinned / 6 best",
       "pool.size >= 1" in _svc76 and "pool.size >= 6" in _svc76)
 check("76 tries cap 10 dynamic pool",
       "val maxTries = 10" in _svc76 and "triedEndpoints" in _svc76
-      and "candidatesFor(country)" in _svc76)
+      and "candidatesFor(" in _svc76)
 check("76 proof budgets shortened",
       "proofBudgetMs = if (index == 0) 6_000 else 8_000" in _svc76
       and "proofBudgetMs = if (chain) 12_000 else 10_000" in _svc76
@@ -5605,8 +5601,8 @@ check("77 home compact + footer padding",
       and '@dimen/ww_connect_ring_size' in _home77)
 check("77 fa/en string parity",
       _en77.count("<string ") == _fa77.count("<string "))
-check("77 version", 'versionName = "0.7.22"' in _read("app/build.gradle.kts")
-      and "versionCode = 51" in _read("app/build.gradle.kts"))
+check("77 version", 'versionName = "0.7.23"' in _read("app/build.gradle.kts")
+      and "versionCode = 52" in _read("app/build.gradle.kts"))
 
 
 # --- v0.7.22 phone-log fixes
@@ -5646,8 +5642,8 @@ check("78 all 12 protocol cards listed",
            "vpngate","vpnbook","tor","psiphon"])
       and "Row.ByeDpi" in _loc78 and "Row.DnsOnly" in _loc78)
 check("78 fa/en parity", _en78.count("<string ") == _fa78.count("<string "))
-check("78 version", 'versionName = "0.7.22"' in _read("app/build.gradle.kts")
-      and "versionCode = 51" in _read("app/build.gradle.kts"))
+check("78 version", 'versionName = "0.7.23"' in _read("app/build.gradle.kts")
+      and "versionCode = 52" in _read("app/build.gradle.kts"))
 
 
 
@@ -5680,31 +5676,31 @@ check("79 exit route display",
 check("79 chip touch 48dp",
       "48 * resources.displayMetrics.density" in _read(
           "app/src/main/java/app/wallweb/vpn/ui/ConfigsFragment.kt"))
-check("79 fa/en parity 400",
-      _en79.count("<string ") == _fa79.count("<string ") == 401)
+check("79 fa/en parity",
+      _en79.count("<string ") == _fa79.count("<string ") == 413)
 check("79 audit docs present",
       all(_os79.path.exists(f"docs/{d}") for d in [
           "design-system-2026-12-12.md",
           "cores-battery-2026-12-12.md",
           "configs-locations-2026-12-12.md",
           "audit-zero-to-hundred-2026-12-12.md"]))
-check("79 version", 'versionName = "0.7.22"' in _read("app/build.gradle.kts")
-      and "versionCode = 51" in _read("app/build.gradle.kts"))
+check("79 version", 'versionName = "0.7.23"' in _read("app/build.gradle.kts")
+      and "versionCode = 52" in _read("app/build.gradle.kts"))
 
 # --- v0.7.22 full audit round 2 fixes
 _en80 = _read("app/src/main/res/values/strings.xml")
 _fa80 = _read("app/src/main/res/values-fa/strings.xml")
 check("80 licenses complete", "\\ntealth WARP" not in _en80 and "amneziawg-go" in _en80 and "amneziawg-go" in _fa80)
 check("80 deadline isDone", "future.isDone" in _read("app/src/main/java/app/wallweb/vpn/configs/ConfigSources.kt"))
-check("80 ip-api pacing + xx reject", "4_300L" in _read("app/src/main/java/app/wallweb/vpn/configs/IpInfo.kt") and '"XX"' in _read("app/src/main/java/app/wallweb/vpn/configs/IpInfo.kt"))
+check("80 xx reject, no cleartext ip-api", '"XX"' in _read("app/src/main/java/app/wallweb/vpn/configs/IpInfo.kt") and "http://" not in _read("app/src/main/java/app/wallweb/vpn/configs/IpInfo.kt"))
 check("80 completeness tolerance", "failures.size <= 2" in _read("app/src/main/java/app/wallweb/vpn/configs/ConfigCatalog.kt"))
 check("80 softether mac+arp pin", "SecureRandom().nextBytes(rnd)" in _read("app/src/main/java/app/wallweb/vpn/softether/SoftEtherRoute.kt") and "gatewayMac == null" in _read("app/src/main/java/app/wallweb/vpn/softether/SoftEtherRoute.kt"))
 check("80 byedpi cluster reject", "noValueShort && token.length > 2" in _read("app/src/main/java/app/wallweb/vpn/byedpi/ByeDpiStrategies.kt"))
-check("80 ssid hashed", "SHA-256" in _read("app/src/main/java/app/wallweb/vpn/NetworkIdentity.kt"))
+check("80 ssid hmac salted", "HmacSHA256" in _read("app/src/main/java/app/wallweb/vpn/NetworkIdentity.kt") and "ssid_salt" in _read("app/src/main/java/app/wallweb/vpn/NetworkIdentity.kt"))
 check("80 dns helper stop", "DnsHelperProcess.stop()" in _read("app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt"))
 check("80 chip drawables", "bg_chip_selected" in _read("app/src/main/java/app/wallweb/vpn/ui/ConfigsFragment.kt"))
 check("80 fa/en parity", _en80.count("<string ") == _fa80.count("<string "))
-check("80 version", 'versionName = "0.7.22"' in _read("app/build.gradle.kts") and "versionCode = 51" in _read("app/build.gradle.kts"))
+check("80 version", 'versionName = "0.7.23"' in _read("app/build.gradle.kts") and "versionCode = 52" in _read("app/build.gradle.kts"))
 
 
 
@@ -5737,14 +5733,15 @@ check("81 protocols nested scroll 12 cards",
       and "Row.ByeDpi" in _read("app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt")
       and "Row.DnsOnly" in _read("app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt"))
 check("81 diagnostics no refetch",
-      "forceFetch = false, clearCaches = false" in _diag81)
+      "allowFetch = false" in _diag81
+      and "withTimeoutOrNull(30_000)" in _diag81)
 check("81 configs search",
       "configs_search" in _read("app/src/main/res/layout/fragment_configs.xml")
       and "configs_search_hint" in _read("app/src/main/res/values-fa/strings.xml"))
 check("81 candidate quality ordering",
       "verified-country + real-ping-known first" in _cat81)
-check("81 version", 'versionName = "0.7.22"' in _read("app/build.gradle.kts")
-      and "versionCode = 51" in _read("app/build.gradle.kts"))
+check("81 version", 'versionName = "0.7.23"' in _read("app/build.gradle.kts")
+      and "versionCode = 52" in _read("app/build.gradle.kts"))
 
 # --- v0.7.22 endpoint dedupe, proof-failed memory, diag no-fetch
 _prefs82 = _read("app/src/main/java/app/wallweb/vpn/Prefs.kt")
@@ -5772,6 +5769,116 @@ check("82 diagnostics allowFetch false never fetches",
       and "allowFetch: Boolean = true" in _cat81
       and "config catalog reuse, no fetch" in _cat81
       and "config catalog no fetch, empty" in _cat81)
+
+
+# --- v0.7.23 code52 fix integration
+_cat83 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigCatalog.kt")
+_ip83 = _read("app/src/main/java/app/wallweb/vpn/configs/IpInfo.kt")
+_svc83 = _read("app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt")
+_diag83 = _read("app/src/main/java/app/wallweb/vpn/diag/Diagnostics.kt")
+_en83 = _read("app/src/main/res/values/strings.xml")
+_fa83 = _read("app/src/main/res/values-fa/strings.xml")
+check("83 restore sanitize null/ip/checked",
+      "isValidIpLiteral" in _cat83 and "sanitizeRestored" in _cat83
+      and "optStringOrEmpty" in _cat83)
+check("83 no auto-refetch incomplete catalog",
+      "No auto-refetch on connect/chain-warm" in _cat83
+      and "if (!loading && checked.isNotEmpty()) return checked"
+          in _cat83)
+check("83 incomplete persists failures+savedAt",
+      "sourceFailures" in _cat83 and "savedAtMs" in _cat83)
+check("83 debounced persist records",
+      "scheduleSaveToDisk" in _cat83)
+check("83 offline merge cache unknown native",
+      "nativeLabel" in _ip83 and '"Unknown"' in _ip83)
+check("83 endpoint suffix transport+security+hash",
+      "endpointSuffix" in _read(
+          "app/src/main/java/app/wallweb/vpn/configs/V2RayConfig.kt"))
+check("83 proof-failed scoped both forms",
+      "recordProofFailedEndpoints" in _svc83
+      and "probe_fail_exit_ir" in _svc83)
+check("83 session snapshot + iran bypass volatile",
+      "sessionAskAfterTest" in _svc83
+      and "sessionIranBypassAllowed" in _svc83
+      and "sessionPrivateDns" in _svc83)
+check("83 proof endpoint fallback",
+      "1.0.0.1" in _read(
+          "app/src/main/java/app/wallweb/vpn/vpn/AetherProcess.kt"))
+check("83 vpngate dead only all ports failed",
+      "deadHosts" in _svc83 and "Reachability" in _svc83)
+check("83 kill-switch blocking recovery",
+      "stopBlockingTun" in _svc83 and "blockingWasActive" in _svc83)
+check("83 chain hop orphan cancel",
+      "hopDeferred?.cancel()" in _svc83)
+check("83 ask sheet skip single success",
+      "successOptions > 1" in _svc83)
+check("83 monitor traffic suppression + idle stats",
+      "lastTrafficBytes" in _svc83 and "idleStreak" in _svc83)
+check("83 openvpn allowlist directives",
+      "allowedDirectives" in _read(
+          "app/src/main/java/app/wallweb/vpn/openvpn/OpenVpnEngine.kt"))
+check("83 byedpi validator values",
+      "isAllowedValue" in _read(
+          "app/src/main/java/app/wallweb/vpn/byedpi/ByeDpiStrategies.kt"))
+check("83 diaglog redaction dedupe clear race",
+      "redactSecrets" in _read(
+          "app/src/main/java/app/wallweb/vpn/DiagLog.kt")
+      and "redactForShare" in _read(
+          "app/src/main/java/app/wallweb/vpn/DiagLog.kt")
+      and "sensitiveClip" in _read(
+          "app/src/main/java/app/wallweb/vpn/ui/DiagnosticsFragment.kt"))
+check("83 ssid hmac + resolver last resort",
+      "HmacSHA256" in _read(
+          "app/src/main/java/app/wallweb/vpn/NetworkIdentity.kt")
+      and "dohLastResort" in _read(
+          "app/src/main/java/app/wallweb/vpn/dns/ResolverRacer.kt"))
+check("83 update allowlist abi + cache prune",
+      "isAllowedUpdateUrl" in _read(
+          "app/src/main/java/app/wallweb/vpn/UpdateChecker.kt")
+      and "pruneExpired" in _ip83)
+check("83 ir merged country + age label",
+      "groupCountryCode.equals" in _read(
+          "app/src/main/java/app/wallweb/vpn/ui/ConfigsFragment.kt")
+      and "configs_age_label" in _en83
+      and "configs_age_label" in _fa83)
+check("83 diag honesty binary/tor/stale/risk/dnsonly",
+      "diag_binary_present" in _diag83
+      and "diag_tor_connected2" in _diag83
+      and "catalogStale" in _diag83
+      and "riskFresh" in _diag83
+      and "dnsOnlyProbeMs" in _diag83
+      and "overBudget" in _diag83)
+check("83 no cleartext anywhere",
+      'cleartextTrafficPermitted="true"' not in _read(
+          "app/src/main/res/xml/network_security_config.xml")
+      and "ip-api.com" not in _en83 and "ip-api.com" not in _fa83)
+check("83 doq keepalive 60s source",
+      "60 * time.Second" in _read("native/dnshelper/doq.go"))
+check("83 fa/en parity + version",
+      _en83.count("<string ") == _fa83.count("<string ") == 413
+      and 'versionName = "0.7.23"' in _read("app/build.gradle.kts")
+      and "versionCode = 52" in _read("app/build.gradle.kts"))
+# Redaction mirror (python): secrets masked, country kept
+import re as _re83
+def _redact83(t):
+    t = _re83.sub(r"(?i)\b(vless|vmess|trojan|ss)://[^\s]+",
+                  r"\1://[redacted]", t)
+    t = _re83.sub(r"(?i)\b(password|token|ssid)\s*[:=]\s*[^\s,;]+",
+                  r"\1=[redacted]", t)
+    return t
+check("83 redaction mirror",
+      _redact83("vless://uuid@host:443 token=abc ssid=Home DE")
+      == "vless://[redacted] token=[redacted] ssid=[redacted] DE")
+# Sinkhole mirror: non-public A rejected, 0.0.0.0 allowed
+import ipaddress as _ipa83
+def _public83(ip):
+    a = _ipa83.ip_address(ip)
+    return ip == "0.0.0.0" or a.is_global
+check("83 sinkhole mirror",
+      _public83("8.8.8.8") and _public83("0.0.0.0")
+      and not _public83("192.168.1.1")
+      and not _public83("100.64.1.1")
+      and not _public83("198.51.100.1"))
 
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

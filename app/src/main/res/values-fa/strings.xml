@@ -70,7 +70,7 @@
     <string name="error_tun_failed">تونل وی‌پی‌ان روی این گوشی شروع نشد.</string>
     <string name="notif_connecting">وال‌وب در حال اتصال است…</string>
     <string name="settings_licenses">مجوزهای متن‌باز</string>
-    <string name="licenses_body">وال‌وب رایگان و متن‌باز است (AGPL-3.0).\n\nهسته اتصال: اتر (CluvexStudio) با مجوز AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nحالت سبک: ByeDPI ciadpi (hufrea) با مجوز MIT — https://github.com/hufrea/byedpi\n\nسرورهای داوطلبانه: VPN Gate (دانشگاه تسوکوبا) — https://www.vpngate.net\nهسته OpenVPN3 با مجوز MPL-2.0 و mbedTLS (Apache-2.0)، Asio (Boost-1.0)، fmt (MIT)، lz4 (BSD-2-Clause). کلاینت SSTP اقتباس از Open SSTP Client (KOBAYASHI Ittoku، MIT). کلاینت SoftEther پیاده‌سازی خود وال‌وب از پروتکل SoftEther SSL-VPN است (پروژه SoftEtherVPN، Apache-2.0).\n\nتور (BSD-3-Clause) با tor-android/jtorctl (Guardian Project)؛ انتقال‌های پل با IPtProxy (MIT) — Lyrebird (GPL-3.0)، Snowflake (BSD-3-Clause)، DNSTT. پل‌ها هنگام استفاده از سرویس Moat پروژه تور گرفته می‌شوند و داخل برنامه نیستند.\n\nAndroidX و Kotlin و Material و coroutines با مجوز Apache-2.0.\n\nفونت: وزیرمتن، مجوز SIL Open Font 1.1.\n\nمتن کامل مجوزها داخل برنامه (assets/licenses) هست. سورس وال‌وب: https://github.com/farham4371/wallweb\n\nکمک‌برنامه DNS رمزنگاری‌شده: quic-go (MIT)، golang.org/x/crypto (BSD-3-Clause).\n\nبخش کانفیگ‌ها: هسته Xray (XTLS، MPL-2.0) — https://github.com/XTLS/Xray-core. لیست‌های عمومی کانفیگ هنگام استفاده از 0xRadikal و Alirewa و morpheusadam و Mahdi0024 و lagzian و mahdibland و free18 و 4n0nymou3 و V2RayRoot + آینه‌ها (گیت‌هاب) گرفته می‌شوند و داخل برنامه نیستند. داده IP: IP2Location.io، RIPE NCC (RIPEstat)، ip-api.com.\n\nوارپ استتاری: AmneziaWG (amnezia-vpn/amneziawg-go) با مجوز MIT — https://github.com/amnezia-vpn/amneziawg-go</string>
+    <string name="licenses_body">وال‌وب رایگان و متن‌باز است (AGPL-3.0).\n\nهسته اتصال: اتر (CluvexStudio) با مجوز AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nحالت سبک: ByeDPI ciadpi (hufrea) با مجوز MIT — https://github.com/hufrea/byedpi\n\nسرورهای داوطلبانه: VPN Gate (دانشگاه تسوکوبا) — https://www.vpngate.net\nهسته OpenVPN3 با مجوز MPL-2.0 و mbedTLS (Apache-2.0)، Asio (Boost-1.0)، fmt (MIT)، lz4 (BSD-2-Clause). کلاینت SSTP اقتباس از Open SSTP Client (KOBAYASHI Ittoku، MIT). کلاینت SoftEther پیاده‌سازی خود وال‌وب از پروتکل SoftEther SSL-VPN است (پروژه SoftEtherVPN، Apache-2.0).\n\nتور (BSD-3-Clause) با tor-android/jtorctl (Guardian Project)؛ انتقال‌های پل با IPtProxy (MIT) — Lyrebird (GPL-3.0)، Snowflake (BSD-3-Clause)، DNSTT. پل‌ها هنگام استفاده از سرویس Moat پروژه تور گرفته می‌شوند و داخل برنامه نیستند.\n\nAndroidX و Kotlin و Material و coroutines با مجوز Apache-2.0.\n\nفونت: وزیرمتن، مجوز SIL Open Font 1.1.\n\nمتن کامل مجوزها داخل برنامه (assets/licenses) هست. سورس وال‌وب: https://github.com/farham4371/wallweb\n\nکمک‌برنامه DNS رمزنگاری‌شده: quic-go (MIT)، golang.org/x/crypto (BSD-3-Clause).\n\nبخش کانفیگ‌ها: هسته Xray (XTLS، MPL-2.0) — https://github.com/XTLS/Xray-core. لیست‌های عمومی کانفیگ هنگام استفاده از 0xRadikal و Alirewa و morpheusadam و Mahdi0024 و lagzian و mahdibland و free18 و 4n0nymou3 و V2RayRoot + آینه‌ها (گیت‌هاب) گرفته می‌شوند و داخل برنامه نیستند. داده IP: DB-IP.com (CC BY 4.0، آفلاین)، IP2Location.io، RIPE NCC (RIPEstat)، ipwho.is، freeipapi.com.\n\nلیست سرورها: لیست VPN Gate وقتی سایت اصلی در دسترس نیست ممکن است از آینه عمومی (GeorgeXie2333/vpngate-list-mirror از راه jsDelivr/Fastly/GitHub) بیاید؛ سرورها باز هم با اتصال واقعی بررسی می‌شوند. DNS راه‌انداز (پیدا کردن آدرس سرورها قبل از اتصال) اول از DNS رمزنگاری‌شده کلودفلر/گوگل استفاده می‌کند؛ AliDNS و DNSPod فقط آخرین راه‌اند و بعد از آن‌ها DNS ساده است.\n\nوارپ استتاری: AmneziaWG (amnezia-vpn/amneziawg-go) با مجوز MIT — https://github.com/amnezia-vpn/amneziawg-go</string>
 
     <string name="dns_purpose_public">عمومی</string>
     <string name="dns_purpose_gaming">بازی</string>
@@ -205,8 +205,8 @@
     <string name="notice_choice_timeout">روشی انتخاب نشد، سریع‌ترین روش خودکار وصل شد.</string>
 
     <string name="loc_vpngate">کشورهای VPN Gate</string>
-    <string name="loc_vpngate_desc">سرور داوطلبانه خارجی (OpenVPN و SSTP و SoftEther) — گرداننده ناشناس است و سرعت و پایداری متغیر است</string>
-    <string name="loc_tor_desc">کند و خصوصی — تماس، بازی و UDP کار نمی‌کند</string>
+    <string name="loc_vpngate_desc">سرور داوطلبانه خارجی (OpenVPN و SSTP و SoftEther) — گرداننده ناشناس است و می‌بیند به چه سایت‌هایی می‌روی؛ برای کار حساس مناسب نیست. سرعت و پایداری متغیر است</string>
+    <string name="loc_tor_desc">کند است؛ آدرست را از سایت‌ها پنهان می‌کند ولی رله خروجی مقصد را می‌بیند — تماس، بازی و UDP کار نمی‌کند</string>
     <string name="loc_psiphon_desc">هنوز فعال نیست — از شرکت سایفون اجازه خواستیم و منتظر جوابشان هستیم</string>
     <string name="tile_connected">متصل</string>
     <string name="tile_connecting">در حال اتصال…</string>
@@ -259,8 +259,8 @@
     <string name="nav_configs">کانفیگ‌ها</string>
     <string name="method_xray">کانفیگ V2Ray</string>
     <string name="configs_title">کانفیگ‌های V2Ray</string>
-    <string name="configs_warning">سرورهای عمومی اینترنت‌اند و صاحبشان معلوم نیست؛ می‌بینند به چه سایت‌هایی می‌روی. برای کار حساس مناسب نیست. همه لینک‌ها داخل برنامه چک می‌شوند: پینگ، تأخیر واقعی و تمیزی IP.</string>
-    <string name="configs_sources">منابع: 0xRadikal، Alirewa، morpheusadam، Mahdi0024، lagzian، mahdibland، free18، 4n0nymou3، V2RayRoot (گیت‌هاب) • داده IP: DB-IP.com (CC BY 4.0)، IP2Location.io، RIPE NCC، ip-api.com</string>
+    <string name="configs_warning">سرورهای عمومی اینترنت‌اند و صاحبشان معلوم نیست؛ می‌بینند به چه سایت‌هایی می‌روی. برای کار حساس مناسب نیست. لینک‌ها تا جایی که بشود داخل برنامه چک می‌شوند (پینگ / تأخیر واقعی)؛ تمیزی IP برآوردی از داده عمومی است، نه تضمین.</string>
+    <string name="configs_sources">منابع: 0xRadikal، Alirewa، morpheusadam، Mahdi0024، lagzian، mahdibland، free18، 4n0nymou3، V2RayRoot (گیت‌هاب) • داده IP: DB-IP.com (CC BY 4.0)، IP2Location.io، RIPE NCC، ipwho.is، freeipapi.com</string>
     <string name="configs_refresh">به‌روزرسانی</string>
     <string name="configs_loading">در حال گرفتن کانفیگ‌ها…</string>
     <string name="configs_checking">در حال چک کردن لینک‌ها… %1$d/%2$d</string>
@@ -347,9 +347,9 @@
     <string name="error_dns_helper_missing">DNS رمزنگاری‌شده به هسته کمکی نیاز دارد که در این نسخه نیست. در تنظیمات یک سرویس DNS دیگر انتخاب کن.</string>
     <string name="error_dns_only_failed">حالت فقط DNS به سرویس DNS نرسید. اینترنت را چک کن یا در تنظیمات یک سرویس DNS دیگر انتخاب کن.</string>
     <string name="loc_chain">پروکسی زنجیره‌ای</string>
-    <string name="loc_chain_desc">اول اتر ماسک، بعد کانفیگ — خروجی کشور کانفیگ است</string>
+    <string name="loc_chain_desc">اول اتر ماسک، بعد کانفیگ عمومی — خروجی کشور کانفیگ است. صاحب کانفیگ می‌بیند به چه سایت‌هایی می‌روی؛ برای کار حساس مناسب نیست</string>
     <string name="loc_config">اتصال کانفیگ</string>
-    <string name="loc_config_desc">بهترین کانفیگ عمومی، مستقیم</string>
+    <string name="loc_config_desc">بهترین کانفیگ عمومی، مستقیم — صاحبش معلوم نیست و می‌بیند به چه سایت‌هایی می‌روی؛ برای کار حساس مناسب نیست</string>
     <string name="loc_vpnbook">VPNBook — سرور رایگان</string>
     <string name="loc_vpnbook_desc">اپراتور ناشناس، آی‌پی و زمان اتصال را ثبت می‌کند؛ برای کار حساس نه. فقط وقتی خودت همین‌جا انتخابش کنی — هیچ‌وقت در خودکار نه</string>
     <string name="method_config_chain">پروکسی زنجیره‌ای</string>
@@ -415,4 +415,16 @@
     <string name="diag_dns_only_skip">اینجا شروع نمی‌شود — رزولورها بالاتر تست شدند؛ برای اثبات، فقط DNS را در تنظیمات روشن کن</string>
     <string name="diag_psiphon">سایفون</string>
     <string name="configs_search_hint">جستجو: نام، کشور، پروتکل…</string>
+    <string name="diag_share_warning_title">گزارش فرستاده شود؟</string>
+    <string name="diag_share_warning">رمزها، لینک کانفیگ‌ها و آدرس‌ها از گزارش حذف شده‌اند، ولی مرحله‌های اتصال و زمان‌ها هنوز در آن هست. فقط برای کسی بفرست که به او اعتماد داری.</string>
+    <string name="diag_share_confirm">ادامه</string>
+    <string name="diag_copy_report">کپی گزارش</string>
+    <string name="diag_clear_logs">پاک کردن گزارش‌ها</string>
+    <string name="diag_clear_confirm">گزارش اتصال و خطا از این گوشی پاک شود؟</string>
+    <string name="action_failed">نشد — دوباره تلاش کن</string>
+    <string name="configs_age_label">لیست ذخیره‌شده از %1$d ساعت پیش — برای کانفیگ تازه به‌روزرسانی کن</string>
+    <string name="diag_binary_present">هسته موجود است — اینجا زنده تست نشد؛ برای اثبات وصل شو</string>
+    <string name="diag_tor_connected2">متصل از راه %1$s — خروجی %2$s</string>
+    <string name="diag_cached_label">نتیجه ذخیره‌شده — تست تازه نیست</string>
+    <string name="dns_fallback_cloudflare_notice">DNS رمزنگاری‌شده‌ای که انتخاب کردی داخل این تونل کار نمی‌کند — داخل تونل DNS کلودفلر استفاده می‌شود</string>
 </resources>

@@ -190,15 +190,17 @@ class AetherProcess(private val context: Context) {
     }
 
     private fun chosenDnsArg(): String = try {
-        val svc = app.wallweb.vpn.dns.DnsServices.effective(
-            app.wallweb.vpn.Prefs.dnsServiceId,
-            app.wallweb.vpn.Prefs.dnsAutoPickedId,
-        ).let {
-            if (it.iranOnly) {
-                app.wallweb.vpn.dns.DnsServices
-                    .byId("cloudflare") ?: it
-            } else it
-        }
+        // Session snapshot + in-tunnel rule
+        // (v0.7.23): an encrypted-only pick falls
+        // back to Cloudflare here instead of silently
+        // downgrading to its plain primary IP.
+        val svc = app.wallweb.vpn.dns.DnsServices.inTunnel(
+            app.wallweb.vpn.dns.DnsServices
+                .effectiveSession(
+                    app.wallweb.vpn.Prefs.dnsServiceId,
+                    app.wallweb.vpn.Prefs.dnsAutoPickedId,
+                ),
+        )
         "${svc.primary},${svc.secondary}"
     } catch (_: Throwable) {
         "1.1.1.1,1.0.0.1"
@@ -451,25 +453,66 @@ object TunnelProber {
         // a fresh timeoutMs/6 s, so one probe could
         // run multiples past the caller's budget.
         val deadlineMs = started + timeoutMs
-        return try {
-            val conn = URL("https://1.1.1.1/cdn-cgi/trace")
-                .openConnection(socksProxy(port)) as HttpURLConnection
-            conn.connectTimeout = timeoutMs
-            conn.readTimeout = timeoutMs
-            conn.setRequestProperty("User-Agent", "WallWeb-Android")
-            // Watchdog disconnect at the deadline
-            // (v0.7.6) covers connect+headers+body;
-            // readTimeout cannot be retimed after
-            // connect, so it is set once above.
-            val (code, body) = HttpBody.withDeadline(
-                conn, deadlineMs,
+        // Proof endpoint fallback (v0.7.23): 1.1.1.1
+        // alone meant one blocked/filtered trace host
+        // failed proof on a working tunnel (and fed the
+        // 24 h proof-failed memory). Fall back to
+        // 1.0.0.1, then the hostname form (remote DNS
+        // through the SOCKS). The first endpoint gets at
+        // most 60% of the budget so fallback time
+        // always remains.
+        val endpoints = listOf(
+            "https://1.1.1.1/cdn-cgi/trace",
+            "https://1.0.0.1/cdn-cgi/trace",
+            "https://www.cloudflare.com/cdn-cgi/trace",
+        )
+        var code = -1
+        var body: String? = null
+        for ((index, endpoint) in endpoints.withIndex()) {
+            val remaining = deadlineMs -
+                System.currentTimeMillis()
+            if (remaining < 300) break
+            val attemptDeadline = if (index == 0 &&
+                endpoints.size > 1
             ) {
-                conn.connect()
-                val code = conn.responseCode
-                code to HttpBody.readText(
-                    conn, deadlineMs, 65_536,
+                minOf(
+                    deadlineMs,
+                    started + (timeoutMs * 3L / 5),
                 )
+            } else {
+                deadlineMs
             }
+            try {
+                val conn = URL(endpoint)
+                    .openConnection(socksProxy(port))
+                    as HttpURLConnection
+                conn.connectTimeout = remaining.toInt()
+                conn.readTimeout = remaining.toInt()
+                conn.setRequestProperty(
+                    "User-Agent", "WallWeb-Android",
+                )
+                val (attemptCode, attemptBody) =
+                    HttpBody.withDeadline(
+                        conn, attemptDeadline,
+                    ) {
+                        conn.connect()
+                        val c = conn.responseCode
+                        c to HttpBody.readText(
+                            conn, attemptDeadline, 65_536,
+                        )
+                    }
+                if (attemptBody != null &&
+                    attemptCode == 200
+                ) {
+                    code = attemptCode
+                    body = attemptBody
+                    break
+                }
+            } catch (_: Throwable) {
+                // next proof endpoint
+            }
+        }
+        return try {
             if (body == null) {
                 return TunnelProbe(success = false)
             }
@@ -492,7 +535,7 @@ object TunnelProber {
             } else {
                 httpsMs
             }
-            val fields = body.lineSequence()
+            val fields = body.orEmpty().lineSequence()
                 .mapNotNull { line ->
                     val idx = line.indexOf('=')
                     if (idx > 0) line.substring(0, idx) to line.substring(idx + 1) else null
@@ -518,31 +561,53 @@ object TunnelProber {
     fun timedTraceMs(port: Int, timeoutMs: Int = 8_000): Long? {
         val started = System.currentTimeMillis()
         val deadlineMs = started + timeoutMs
-        return try {
-            val conn = URL("https://1.1.1.1/cdn-cgi/trace")
-                .openConnection(socksProxy(port)) as HttpURLConnection
-            conn.connectTimeout = timeoutMs
-            conn.readTimeout = timeoutMs
-            conn.setRequestProperty("User-Agent", "WallWeb-Android")
-            // Watchdog at the deadline (v0.7.6),
-            // connect+headers+body.
-            val code = HttpBody.withDeadline(
-                conn, deadlineMs,
-            ) {
-                conn.connect()
-                val code = conn.responseCode
-                HttpBody.readText(conn, deadlineMs, 65_536)
-                    ?: return null
-                code
-            }
-            if (code == 200) {
-                System.currentTimeMillis() - started
+        // Endpoint fallback (v0.7.23), same as probeOnce:
+        // a blocked 1.1.1.1 must not mark every config
+        // real-ping-failed. First endpoint capped at 60%
+        // of the budget so the fallback keeps time.
+        val endpoints = listOf(
+            "https://1.1.1.1/cdn-cgi/trace",
+            "https://1.0.0.1/cdn-cgi/trace",
+        )
+        for ((index, endpoint) in endpoints.withIndex()) {
+            val remaining = deadlineMs -
+                System.currentTimeMillis()
+            if (remaining < 300) break
+            val attemptDeadline = if (index == 0) {
+                minOf(
+                    deadlineMs,
+                    started + (timeoutMs * 3L / 5),
+                )
             } else {
-                null
+                deadlineMs
             }
-        } catch (_: Throwable) {
-            null
+            try {
+                val conn = URL(endpoint)
+                    .openConnection(socksProxy(port))
+                    as HttpURLConnection
+                conn.connectTimeout = remaining.toInt()
+                conn.readTimeout = remaining.toInt()
+                conn.setRequestProperty(
+                    "User-Agent", "WallWeb-Android",
+                )
+                val code = HttpBody.withDeadline(
+                    conn, attemptDeadline,
+                ) {
+                    conn.connect()
+                    val c = conn.responseCode
+                    HttpBody.readText(
+                        conn, attemptDeadline, 65_536,
+                    ) ?: return@withDeadline -1
+                    c
+                }
+                if (code == 200) {
+                    return System.currentTimeMillis() - started
+                }
+            } catch (_: Throwable) {
+                // next proof endpoint
+            }
         }
+        return null
     }
 
     /**

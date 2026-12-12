@@ -51,8 +51,21 @@ object ByeDpiStrategies {
         }
     }
 
-    /** Fetch remote list, cache on success. Blocking — IO dispatcher. */
+    /**
+     * Fetch remote list, cache on success. Blocking — IO.
+     * Cache TTL 24 h (v0.7.23): every connect used to
+     * re-download the strategy list; a fresh cache is
+     * used as-is.
+     */
     fun refresh(context: Context): List<String> {
+        val cacheFile = File(context.filesDir, CACHE_FILE)
+        if (cacheFile.exists() &&
+            System.currentTimeMillis() -
+            cacheFile.lastModified() in 0 until
+            24L * 60 * 60 * 1000
+        ) {
+            return cached(context)
+        }
         return try {
             val conn = URL(REMOTE_URL).openConnection() as HttpURLConnection
             conn.connectTimeout = 10_000
@@ -109,27 +122,37 @@ object ByeDpiStrategies {
         val tokens = argv(strategy)
         if (tokens.isEmpty()) return false
         var expectValue = false
+        var valueFor = ""
         for (token in tokens) {
             if (expectValue) {
-                // Plain value only: no paths, no flag smuggling.
-                // A leading '-' is allowed only for negative numbers
-                // (e.g. --fake -1).
-                if (token.contains('/') || token.contains('\\')) {
-                    return false
-                }
-                if (token.startsWith("-") &&
-                    token.drop(1).toDoubleOrNull() == null
-                ) {
+                // Value validation per flag (v0.7.23):
+                // numeric flags get numeric caps (a
+                // --timeout 999999 or --ttl 999999 from a
+                // compromised list must not hang/poison
+                // the probe), name flags get charset
+                // caps, paths/flag-smuggling rejected.
+                if (!isAllowedValue(valueFor, token)) {
                     return false
                 }
                 expectValue = false
+                valueFor = ""
                 continue
             }
             when {
                 token.startsWith("--") -> {
                     val name = token.substring(2).substringBefore('=')
                     if (name !in allowedLong) return false
+                    if ('=' in token) {
+                        if (!isAllowedValue(
+                                name,
+                                token.substringAfter('='),
+                            )
+                        ) {
+                            return false
+                        }
+                    }
                     expectValue = '=' !in token && name !in noValueLong
+                    valueFor = name
                 }
                 token.startsWith("-") && token.length >= 2 -> {
                     val flag = token[1]
@@ -151,12 +174,66 @@ object ByeDpiStrategies {
                     }
                     expectValue = token.length == 2 &&
                         flag !in noValueShort
+                    valueFor = flag.toString()
                     if (token.contains('/')) return false
                 }
                 else -> return false
             }
         }
         return !expectValue
+    }
+
+    /**
+     * Per-flag value rules (v0.7.23). [flag] is the long
+     * name or single short-flag letter.
+     */
+    private fun isAllowedValue(
+        flag: String, value: String,
+    ): Boolean {
+        if (value.isEmpty() || value.length > 64) return false
+        if (value.contains('/') || value.contains('\\')) {
+            return false
+        }
+        fun intIn(range: IntRange): Boolean =
+            value.toIntOrNull()?.let { it in range } == true
+        return when (flag) {
+            // --timeout is SECONDS in ciadpi; cap it so a
+            // remote list cannot stall every probe.
+            "timeout", "T" -> intIn(1..30)
+            "ttl", "def-ttl", "t" -> intIn(1..255)
+            "cache-ttl" -> intIn(0..86_400)
+            "tlsminor" -> intIn(0..4)
+            "split", "disorder", "oob", "disoob", "fake",
+            "round", "fake-offset", "udp-fake", "pf",
+            "s", "d", "o", "q", "f", "r", "u", "L", "K",
+            "V", "R", "O", "e", "n", "Q", "M", "m", "a",
+            "g",
+            -> value.matches(Regex("-?\\d{1,6}(\\+\\w)?"))
+            "tlsrec" -> value.matches(
+                Regex("-?\\d{1,6}(\\+\\w)?"),
+            )
+            "auto", "auto-mode", "A" -> value.matches(
+                Regex("[a-z][a-z0-9_]{0,15}"),
+            )
+            "proto" -> value.matches(
+                Regex("(tcp|udp|http|tls)(,(tcp|udp|http|tls))*"),
+            )
+            "fake-sni" -> value.matches(
+                Regex(
+                    "[A-Za-z0-9]([A-Za-z0-9-]{0,61}" +
+                        "[A-Za-z0-9])?" +
+                        "(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}" +
+                        "[A-Za-z0-9])?)*",
+                ),
+            )
+            // oob-data / fake-tls-mod / mod-http: plain
+            // printable token, no shell/path characters.
+            "oob-data", "fake-tls-mod", "mod-http" ->
+                value.matches(Regex("[A-Za-z0-9._:+-]{1,64}"))
+            else -> value.matches(
+                Regex("-?\\d{1,6}(\\+\\w)?|[a-z][a-z0-9_]{0,15}"),
+            )
+        }
     }
 
     private fun parse(json: String): List<String> {

@@ -68,14 +68,14 @@ object NetworkIdentity {
                     val ssid = wifiSsid(context, caps)
                     if (ssid != null) {
                         Snapshot(
-                            // v0.7.20: SSID hashed in key and
-                            // never in label/log (shareable
-                            // diagnostic report privacy).
-                            "wifi:" + java.security.MessageDigest
-                                .getInstance("SHA-256")
-                                .digest(ssid.toByteArray())
-                                .joinToString("") { "%02x".format(it) }
-                                .take(12),
+                            // v0.7.23 M1: HMAC-SHA256 with a
+                            // per-install random salt — a
+                            // plain hash of an SSID is
+                            // dictionary-reversible. SSID
+                            // itself never in label/log.
+                            // (Old plain-hash keys orphan
+                            // learning once; acceptable.)
+                            "wifi:" + ssidHmac(context, ssid),
                             "Wi-Fi", "wifi", internet, validated, captive,
                         )
                     } else {
@@ -104,6 +104,47 @@ object NetworkIdentity {
         } catch (_: Throwable) {
             Snapshot("unknown", "—", "unknown", true, false, false)
         }
+    }
+
+    @Volatile private var saltCache: ByteArray? = null
+
+    private fun ssidHmac(context: Context, ssid: String): String {
+        val salt = saltCache ?: synchronized(this) {
+            saltCache ?: run {
+                val prefs = context.getSharedPreferences(
+                    "wallweb_identity", Context.MODE_PRIVATE,
+                )
+                val stored = prefs.getString("ssid_salt", null)
+                val bytes = if (stored != null) {
+                    try {
+                        android.util.Base64.decode(
+                            stored, android.util.Base64.NO_WRAP,
+                        )
+                    } catch (_: Throwable) {
+                        null
+                    }
+                } else {
+                    null
+                } ?: ByteArray(32).also { fresh ->
+                    java.security.SecureRandom().nextBytes(fresh)
+                    prefs.edit().putString(
+                        "ssid_salt",
+                        android.util.Base64.encodeToString(
+                            fresh, android.util.Base64.NO_WRAP,
+                        ),
+                    ).apply()
+                }
+                saltCache = bytes
+                bytes
+            }
+        }
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(
+            javax.crypto.spec.SecretKeySpec(salt, "HmacSHA256"),
+        )
+        return mac.doFinal(ssid.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+            .take(16)
     }
 
     private fun wifiSsid(context: Context, caps: NetworkCapabilities): String? {

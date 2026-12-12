@@ -277,15 +277,17 @@ class AmneziaWgProcess(private val context: Context) {
      *  same rule as AetherProcess (Iranian services fall
      *  back to Cloudflare inside the tunnel). */
     private fun chosenDns(): String = try {
-        val svc = app.wallweb.vpn.dns.DnsServices.effective(
-            app.wallweb.vpn.Prefs.dnsServiceId,
-            app.wallweb.vpn.Prefs.dnsAutoPickedId,
-        ).let {
-            if (it.iranOnly) {
-                app.wallweb.vpn.dns.DnsServices
-                    .byId("cloudflare") ?: it
-            } else it
-        }
+        // Session snapshot + in-tunnel rule
+        // (v0.7.23): an encrypted-only pick falls
+        // back to Cloudflare here instead of silently
+        // downgrading to its plain primary IP.
+        val svc = app.wallweb.vpn.dns.DnsServices.inTunnel(
+            app.wallweb.vpn.dns.DnsServices
+                .effectiveSession(
+                    app.wallweb.vpn.Prefs.dnsServiceId,
+                    app.wallweb.vpn.Prefs.dnsAutoPickedId,
+                ),
+        )
         "${svc.primary},${svc.secondary}"
     } catch (_: Throwable) {
         "1.1.1.1,1.0.0.1"
@@ -306,6 +308,13 @@ class AmneziaWgProcess(private val context: Context) {
 
     private fun stopProcess(current: Process) {
         intentionalStops += current
+        // core.conf carries the device private key:
+        // delete it when the core stops (v0.7.23), it
+        // is rewritten on every start.
+        try {
+            java.io.File(identityDir(), "core.conf").delete()
+        } catch (_: Throwable) {
+        }
         try {
             current.destroy()
             if (!current.waitFor(

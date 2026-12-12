@@ -700,14 +700,27 @@ class Tun2Socks(
         // the clear / a foreign resolver; LAN resolver only
         // direct under smart routing, sink never.
         val isDns = flow.key.dstPort == 53 && dnsUdpPort == null
-        val lanDnsDirect = isDns && smartRouting &&
-            isPrivateOrLan(flow.key.dstIp) && !isSink(flow.key.dstIp)
-        val connectHost = if (isDns && !lanDnsDirect) {
-            dnsResolverIp ?: dstHost
+        // No LAN-resolver direct (v0.7.23): DNS to a
+        // LAN/private resolver leaked queries in clear
+        // and could hit the filter sink; every DNS flow
+        // goes to the CHOSEN resolver through the tunnel.
+        // No chosen resolver = fail closed (RST), never
+        // dial the queried IP.
+        if (isDns && dnsResolverIp == null) {
+            sendRst(
+                flow.key.clientIp, flow.key.clientPort,
+                flow.key.dstIp, flow.key.dstPort,
+                flow.clientSeqNext,
+            )
+            flow.close()
+            return
+        }
+        val connectHost = if (isDns) {
+            dnsResolverIp!!
         } else dstHost
         val socket = try {
-            if (lanDnsDirect ||
-                (!isDns && directBypass(InetAddress.getByName(dstHost)))
+            if (!isDns &&
+                directBypass(InetAddress.getByName(dstHost))
             ) {
                 Socket().apply {
                     connect(java.net.InetSocketAddress(connectHost, flow.key.dstPort), CONNECT_TIMEOUT_MS)
@@ -1091,14 +1104,9 @@ class Tun2Socks(
             val accepted = when {
                 dnsUdpPort != null ->
                     safeExecute(dnsPool) { dnsViaTor(key, payload) }
-                // LAN/private resolver direct ONLY under
-                // smart routing (v0.7.13); the Iran sink
-                // 10.10.34.0/24 is never queried directly —
-                // it is a filter, not a resolver. Otherwise
-                // the chosen tunnel resolver answers.
-                smartRouting && isPrivateOrLan(dstIp) &&
-                    !isSink(dstIp) ->
-                    safeExecute(dnsPool) { dnsDirect(key, payload) }
+                // Every other DNS query (LAN/private/sink
+                // destinations included) is answered by
+                // the chosen tunnel resolver (v0.7.23).
                 else ->
                     safeExecute(dnsPool) { dnsResolve(key, payload) }
             }
@@ -1399,36 +1407,6 @@ class Tun2Socks(
         false
     }
 
-    /** Direct UDP DNS to a LAN/private resolver, reply into the TUN. */
-    private fun dnsDirect(key: FlowKey, query: ByteArray) {
-        try {
-            DatagramSocket().use { socket ->
-                socket.soTimeout = 5_000
-                socket.connect(
-                    java.net.InetSocketAddress(ipToString(key.dstIp), 53)
-                )
-                socket.send(DatagramPacket(query, query.size))
-                val buffer = ByteArray(65535)
-                val packet = DatagramPacket(buffer, buffer.size)
-                socket.receive(packet)
-                val response = buffer.copyOfRange(0, packet.length)
-                if (!DnsResponseCheck.isValid(query, response)) {
-                    dnsFailCount.incrementAndGet()
-                    replyServfail(key, query)
-                    return
-                }
-                dnsOkCount.incrementAndGet()
-                val fitted = fitDnsResponse(response)
-                bytesDown.addAndGet(fitted.size.toLong())
-                writeTun(buildUdpPacket(key, fitted))
-            }
-        } catch (e: Exception) {
-            dnsFailCount.incrementAndGet()
-            Log.d(TAG, "DNS direct to LAN resolver failed: ${e.message}")
-            replyServfail(key, query)
-        }
-    }
-
     /**
      * Answer one DNS query. Order: cache → DoH through the SOCKS tunnel
      * (HTTPS 443, the path proven to work) → DNS-over-TCP through SOCKS
@@ -1689,9 +1667,13 @@ class Tun2Socks(
     private fun dnsOverTcpQuery(
         key: FlowKey, query: ByteArray, timeoutMs: Int,
     ): ByteArray? {
+        // Chosen resolver only (v0.7.23): the fallback
+        // used to dial the QUERIED IP (sink/foreign/
+        // LAN) through the tunnel.
+        val resolver = dnsResolverIp ?: return null
         return try {
             val socket = Socks5.connectTcp(
-                proxyHost, proxyPort, ipToString(key.dstIp), 53,
+                proxyHost, proxyPort, resolver, 53,
                 timeoutMs.coerceAtLeast(300),
             )
             socket.use {
@@ -1716,6 +1698,16 @@ class Tun2Socks(
     private fun dnsViaUdpAssociate(
         key: FlowKey, query: ByteArray, timeoutMs: Int,
     ): ByteArray? {
+        val resolver = dnsResolverIp ?: return null
+        val resolverInt = try {
+            val parts = resolver.split(".")
+            if (parts.size != 4) return null
+            parts.fold(0) { acc, part ->
+                (acc shl 8) or (part.toInt() and 0xFF)
+            }
+        } catch (_: Throwable) {
+            return null
+        }
         return try {
             val association = Socks5.associateUdp(
                 proxyHost, proxyPort,
@@ -1727,7 +1719,7 @@ class Tun2Socks(
                     datagram.soTimeout = timeoutMs.coerceAtLeast(300)
                     val header = ByteArray(10)
                     header[3] = 0x01
-                    put32(header, 4, key.dstIp)
+                    put32(header, 4, resolverInt)
                     put16(header, 8, 53)
                     datagram.send(DatagramPacket(header + query, header.size + query.size))
                     val buffer = ByteArray(65535)

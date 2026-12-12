@@ -1,18 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Cleartext is allowed ONLY for the VPN Gate public server-list feed
-     (www.vpngate.net / vpngate.net). Field log 2026-12-11: HTTPS to the
-     feed is DNS-filtered in Iran (10.10.34.35) and the HTTP fallback
-     died with "Cleartext HTTP traffic not permitted". The feed is
-     public data; every server config from it is still verified by the
-     OpenVPN handshake itself. Everything else stays HTTPS-only. -->
+<!-- HTTPS only everywhere (v0.7.23): the VPN Gate feed and its
+     mirrors are HTTPS, and IP data moved from HTTP ip-api.com to
+     HTTPS providers, so no cleartext exception remains. -->
 <network-security-config>
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="true">vpngate.net</domain>
-    </domain-config>
-    <!-- ip-api.com free tier is HTTP-only; queried server IPs are
-         public data (config section IP risk/type badge). -->
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">ip-api.com</domain>
-    </domain-config>
     <base-config cleartextTrafficPermitted="false" />
 </network-security-config>

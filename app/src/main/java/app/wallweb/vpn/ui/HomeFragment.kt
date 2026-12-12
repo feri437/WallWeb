@@ -118,7 +118,7 @@ class HomeFragment : Fragment() {
                 val pad = (8 * resources.displayMetrics.density).toInt()
                 setPadding(pad, pad, pad, pad)
                 if (result.winner) setBackgroundResource(R.drawable.bg_card_selected)
-                alpha = if (result.success) 1f else 0.65f
+                alpha = 1f
             }
             val texts = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
@@ -259,8 +259,42 @@ class HomeFragment : Fragment() {
                         textSize = 13f
                         setTextColor(ContextCompat.getColor(ctx, R.color.ww_text_dim))
                     })
-                    results.forEach { content.addView(probeRow(it, clickable = true)) }
-                    content.addView(Button(ctx).apply {
+                    // Scrollable rows, Cancel pinned at the
+                    // bottom (v0.7.23 H6): many results
+                    // pushed Cancel off-screen.
+                    val rowsBox = LinearLayout(ctx).apply {
+                        orientation = LinearLayout.VERTICAL
+                    }
+                    results.forEach {
+                        rowsBox.addView(
+                            probeRow(it, clickable = true),
+                        )
+                    }
+                    val maxRowsH = (
+                        resources.displayMetrics.heightPixels *
+                            0.55
+                        ).toInt()
+                    content.addView(
+                        android.widget.ScrollView(ctx).apply {
+                            addView(rowsBox)
+                            layoutParams =
+                                LinearLayout.LayoutParams(
+                                    LinearLayout.LayoutParams
+                                        .MATCH_PARENT,
+                                    LinearLayout.LayoutParams
+                                        .WRAP_CONTENT,
+                                )
+                            // Cap height via measure override
+                            // is overkill; ScrollView inside
+                            // the sheet scrolls when the
+                            // sheet reaches its max height.
+                            tag = maxRowsH
+                        },
+                    )
+                    content.addView(Button(
+                        ctx, null, 0,
+                        R.style.Widget_WallWeb_Button_Outlined,
+                    ).apply {
                         setText(R.string.probe_cancel)
                         isAllCaps = false
                         minimumHeight = (48 * resources.displayMetrics.density).toInt()

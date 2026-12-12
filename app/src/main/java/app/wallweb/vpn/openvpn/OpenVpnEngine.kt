@@ -323,19 +323,70 @@ class OpenVpnEngine(private val host: Host) {
                     "compress", "allow-compression",
                 )
             }).toSet()
+            // Directive ALLOWLIST (v0.7.23): the old
+            // denylist let unknown feed directives
+            // through (setenv, askpass, key file refs,
+            // tls-remote, ...). Only known-safe client
+            // directives and inline cert blocks survive;
+            // everything else is stripped. The strip
+            // set above still wins for allowed-but-
+            // replaced directives (cipher/auth on the
+            // SoftEther profile, ping, persist-*...).
+            val allowedDirectives = setOf(
+                "client", "dev", "proto", "remote", "nobind",
+                "verb", "mute", "explicit-exit-notify",
+                "auth-nocache", "reneg-sec", "connect-retry",
+                "connect-retry-max", "server-poll-timeout",
+                "tls-version-min", "tls-version-max",
+                "verify-x509-name", "key-direction",
+                "remote-random", "float", "inactive",
+                "cipher", "data-ciphers",
+                "data-ciphers-fallback", "auth",
+                "ncp-ciphers", "tls-cipher",
+                "tls-ciphersuites", "ecdh-curve", "fragment",
+                "link-mtu", "sndbuf", "rcvbuf",
+                "socket-flags", "txqueuelen", "comp-lzo",
+                "compress", "allow-compression",
+                "auth-user-pass", "persist-tun",
+                "persist-key", "resolv-retry",
+                "redirect-gateway", "ping", "ping-restart",
+                "keepalive", "tun-mtu", "mssfix", "fast-io",
+                "route-delay", "remote-cert-tls",
+                "ns-cert-type",
+            )
+            val allowedInlineBlocks = setOf(
+                "ca", "cert", "key", "tls-auth", "tls-crypt",
+                "tls-crypt-v2", "dh", "extra-certs",
+            )
             var inInlineBlock = false
+            var inDroppedBlock = false
             val lines = rawLines.filterNot { line ->
                 val t = line.trim()
                 if (t.startsWith("<") && t.endsWith(">")) {
-                    inInlineBlock = !t.startsWith("</")
-                    return@filterNot false
+                    val blockName = t.trim('<', '>', '/')
+                        .lowercase()
+                    if (t.startsWith("</")) {
+                        val wasDropped = inDroppedBlock
+                        inInlineBlock = false
+                        inDroppedBlock = false
+                        return@filterNot wasDropped
+                    }
+                    inInlineBlock =
+                        blockName in allowedInlineBlocks
+                    inDroppedBlock = !inInlineBlock
+                    return@filterNot inDroppedBlock
                 }
                 if (inInlineBlock) return@filterNot false
-                val name = t.trimStart('#', ';', ' ', '\t')
-                    .removePrefix("--")
+                if (inDroppedBlock) return@filterNot true
+                if (t.isEmpty() || t.startsWith("#") ||
+                    t.startsWith(";")
+                ) {
+                    return@filterNot false
+                }
+                val name = t.removePrefix("--")
                     .split(Regex("[ \t]+"))
                     .firstOrNull()?.lowercase() ?: ""
-                name in strip
+                name in strip || name !in allowedDirectives
             }
             val insertAt = lines.indexOfFirst {
                 it.trim().startsWith("<ca>") || it.trim().startsWith("<cert>")

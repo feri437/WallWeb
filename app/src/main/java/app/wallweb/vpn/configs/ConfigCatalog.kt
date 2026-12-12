@@ -45,6 +45,9 @@ object ConfigCatalog {
         val cacheVersion: String? = null,
         /** Any stage truncated / source failed (v0.6.9). */
         val truncated: Boolean = false,
+        /** Disk-save time of this catalog (v0.7.23): age
+         * label + stale-diagnostics honesty. 0 = unknown. */
+        val savedAtMs: Long = 0,
     ) {
         fun logLine(): String =
             "fetched=$fetchedLines parsed=$parsed total=$total " +
@@ -53,7 +56,7 @@ object ConfigCatalog {
                 "unchecked=$unchecked unsupported=$unsupported " +
                 "deadReasons=$deadReasons sourceFailures=$sourceFailures " +
                 "fromCache=$fromCache cacheVersion=$cacheVersion " +
-                "truncated=$truncated"
+                "truncated=$truncated savedAtMs=$savedAtMs"
     }
 
     data class CountryGroup(
@@ -274,18 +277,50 @@ object ConfigCatalog {
      * zero fetch/recheck/lookup; only the manual Refresh
      * button or a catalog-version bump refetches.
      */
-    fun saveToDisk(context: Context? = appContext) {
+    fun saveToDisk(
+        context: Context? = appContext,
+        force: Boolean = false,
+    ) {
         val ctx = context ?: return
         try {
             val items = checked
             if (items.isEmpty()) return
+            // Shrink guard (v0.7.23): a partial publish
+            // (deadline-cut load, half-restored list) must
+            // never overwrite a much larger saved catalog.
+            val existing = java.io.File(ctx.filesDir, DISK_FILE)
+            if (!force && existing.exists()) {
+                val existingRows = try {
+                    existing.bufferedReader().useLines { lines ->
+                        lines.count { it.isNotBlank() } - 1
+                    }
+                } catch (_: Throwable) {
+                    0
+                }
+                if (existingRows > 100 &&
+                    items.size * 2 < existingRows
+                ) {
+                    DiagLog.log(
+                        "config catalog disk save shrink-guarded",
+                        "new=${items.size} existing=$existingRows",
+                    )
+                    return
+                }
+            }
+            val savedAt = System.currentTimeMillis()
+            val failuresJson = org.json.JSONObject()
+            for ((k, v) in counters.sourceFailures) {
+                failuresJson.put(k, v)
+            }
             val meta = org.json.JSONObject()
                 .put("version", ConfigSources.CATALOG_VERSION)
-                .put("savedAtMs", System.currentTimeMillis())
+                .put("savedAtMs", savedAt)
                 .put("fetchedLines", counters.fetchedLines)
                 .put("parsed", counters.parsed)
                 .put("fromCache", counters.fromCache)
                 .put("truncated", counters.truncated)
+                .put("sourceFailures", failuresJson)
+                .put("complete", loadComplete)
             val sb = StringBuilder()
             sb.append(meta.toString()).append("\n")
             for (item in items) {
@@ -301,7 +336,13 @@ object ConfigCatalog {
                 sb.append(row.toString()).append("\n")
             }
             val file = java.io.File(ctx.filesDir, DISK_FILE)
-            val tmp = java.io.File(ctx.filesDir, "$DISK_FILE.tmp")
+            // Unique tmp (v0.7.23): concurrent saves
+            // (load + debounced record) never share one.
+            val tmp = java.io.File(
+                ctx.filesDir,
+                DISK_FILE + "." + System.nanoTime() + "-" +
+                    Thread.currentThread().id + ".tmp",
+            )
             tmp.writeText(sb.toString())
             if (!tmp.renameTo(file)) {
                 file.writeText(sb.toString())
@@ -314,6 +355,28 @@ object ConfigCatalog {
             )
         } catch (t: Throwable) {
             DiagLog.log("config catalog disk save failed", t.toString())
+        }
+    }
+
+    private var saveJob: Job? = null
+
+    /**
+     * Debounced off-main disk save (v0.7.23):
+     * recordRealDelay/recordIpInfo/country-retry used to
+     * live only in memory, so a restart lost fresh
+     * delays/countries. Coalesces bursts into one IO
+     * write ~1.5 s after the last record.
+     */
+    fun scheduleSaveToDisk() {
+        val ctx = appContext ?: return
+        synchronized(lock) {
+            saveJob?.cancel()
+            saveJob = scope.launch {
+                kotlinx.coroutines.delay(1_500)
+                withContext(Dispatchers.IO) {
+                    saveToDisk(ctx)
+                }
+            }
         }
     }
 
@@ -344,40 +407,82 @@ object ConfigCatalog {
             val items = lines.drop(1).mapNotNull { line ->
                 try {
                     val row = org.json.JSONObject(line)
+                    // optStringOrEmpty + validation
+                    // (v0.7.23): a stored JSON null used to
+                    // restore serverIp as the literal
+                    // string "null", which then poisoned
+                    // grouping, endpoint keys and pings.
+                    val link = row.optStringOrEmpty("link")
+                    if (link.isEmpty() ||
+                        link.equals("null", ignoreCase = true)
+                    ) {
+                        return@mapNotNull null
+                    }
+                    val source = row.optStringOrEmpty("source")
+                        .takeIf {
+                            it.isNotEmpty() &&
+                                !it.equals("null", true)
+                        } ?: "?"
                     val config = V2RayConfigParser.parse(
-                        row.optString("link"),
-                        row.optString("source").ifEmpty { "?" },
+                        link, source,
                     ) ?: return@mapNotNull null
+                    val restoredIp = row
+                        .optStringOrEmpty("serverIp")
+                        .takeIf {
+                            it.isNotEmpty() &&
+                                IpInfoLookup.isValidIpLiteral(it)
+                        }
                     CheckedConfig(
                         config = config,
-                        serverIp = row.optString("serverIp")
-                            .ifEmpty { null },
+                        serverIp = restoredIp,
+                        // Absent/null/non-positive = untested,
+                        // never a fake 0 ms (v0.7.23).
                         tcpPingMs = if (row.isNull("tcpPingMs")) {
                             null
                         } else {
                             row.optLong("tcpPingMs")
+                                .takeIf { it > 0 }
                         },
                         realDelayMs = if (row.isNull("realDelayMs")) {
                             null
                         } else {
                             row.optLong("realDelayMs")
+                                .takeIf { it > 0 }
                         },
                         realDelayFailed =
                             row.optBoolean("realDelayFailed"),
                         ipInfo = if (row.isNull("ipInfo")) {
                             null
                         } else {
-                            IpInfo.fromJson(
-                                row.getJSONObject("ipInfo"),
+                            IpInfoLookup.sanitizeRestored(
+                                IpInfo.fromJson(
+                                    row.getJSONObject("ipInfo"),
+                                ),
+                                restoredIp,
                             )
                         },
-                        checked = row.optBoolean("checked", true),
+                        // Absent = never proven checked.
+                        checked = row.optBoolean("checked", false),
                     )
                 } catch (_: Throwable) {
                     null
                 }
             }
             if (items.isEmpty()) return false
+            val restoredFailures = mutableMapOf<String, String>()
+            meta.optJSONObject("sourceFailures")?.let { obj ->
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    restoredFailures[k] =
+                        obj.optStringOrEmpty(k)
+                }
+            }
+            val restoredSavedAt = meta.optLong("savedAtMs")
+                .takeIf {
+                    it > 0 &&
+                        it <= System.currentTimeMillis() + 60_000
+                } ?: 0L
             synchronized(lock) {
                 counters = counters.copy(
                     fetchedLines = meta.optInt("fetchedLines"),
@@ -385,10 +490,21 @@ object ConfigCatalog {
                     fromCache = true,
                     cacheVersion = ConfigSources.CATALOG_VERSION,
                     truncated = meta.optBoolean("truncated"),
+                    sourceFailures = restoredFailures,
+                    savedAtMs = restoredSavedAt,
                 )
                 applyCheckedLocked(items)
                 loaded = true
-                loadComplete = items.none { !it.checked }
+                // Incomplete stays incomplete across a
+                // restart (v0.7.23): persisted complete
+                // flag + no unchecked + no truncation +
+                // tolerable source failures, all required.
+                loadComplete = meta.optBoolean("complete") &&
+                    items.none { !it.checked } &&
+                    !meta.optBoolean("truncated") &&
+                    (restoredFailures.isEmpty() ||
+                        (restoredFailures.size <= 2 &&
+                            items.size >= 1000))
             }
             DiagLog.log(
                 "config catalog disk restore",
@@ -399,6 +515,18 @@ object ConfigCatalog {
                     "no fetch",
             )
             publish()
+            // Country retry after restore (v0.7.23):
+            // rows restored without a country keep
+            // grouping in the background, no refetch.
+            if (items.any {
+                    it.countryCode == null &&
+                        (it.serverIp != null || it.alive)
+                }
+            ) {
+                scheduleCountryRetry(
+                    context, currentGeneration(),
+                )
+            }
             true
         } catch (t: Throwable) {
             DiagLog.log("config catalog disk restore failed", t.toString())
@@ -541,17 +669,26 @@ object ConfigCatalog {
             ) {
                 return checked
             }
-            if (!allowFetch && checked.isNotEmpty()) {
-                // Diagnostics reuse (v0.7.22): memory list
-                // as-is; the old path fell through to the
-                // age check and refetched all sources when
-                // the source cache was >3 h old.
+            if (!allowFetch) {
+                // Diagnostics (v0.7.23): memory/disk only.
+                // The v0.7.22 path still fell through to a
+                // full recheck of the cached sources when
+                // memory was empty — a minutes-long
+                // pipeline inside diagnostics. No catalog
+                // anywhere = empty (caller reports SKIP).
+                if (checked.isNotEmpty()) {
+                    DiagLog.log(
+                        "config catalog reuse, no fetch",
+                        "checked=${checked.size} " +
+                            "complete=$loadComplete",
+                    )
+                    return checked
+                }
                 DiagLog.log(
-                    "config catalog reuse, no fetch",
-                    "checked=${checked.size} " +
-                        "complete=$loadComplete",
+                    "config catalog no fetch, empty",
+                    "diagnostics reuse only",
                 )
-                return checked
+                return emptyList()
             }
             val cached = if (forceFetch) {
                 null
@@ -583,20 +720,6 @@ object ConfigCatalog {
                 3 * 60 * 60 * 1000L
             ) {
                 cached
-            } else if (!allowFetch) {
-                // Diagnostics, no catalog anywhere: check
-                // the cached sources if any, else empty —
-                // never a network fetch (v0.7.22).
-                if (cached == null ||
-                    cached.configs.isEmpty()
-                ) {
-                    DiagLog.log(
-                        "config catalog no fetch, empty",
-                        "diagnostics reuse only",
-                    )
-                    return emptyList()
-                }
-                cached
             } else {
                 ConfigSources.fetch(context, deadlineMs)
             }
@@ -624,6 +747,7 @@ object ConfigCatalog {
                         (fresh.failures.size > 2 ||
                             fresh.configs.size < 1000) &&
                         fresh.failures.isNotEmpty(),
+                    savedAtMs = System.currentTimeMillis(),
                 )
                 if (fresh.configs.isEmpty()) {
                     // Publish the empty result (v0.7.1):
@@ -912,10 +1036,16 @@ object ConfigCatalog {
                 }
                 for ((host, future) in futures) {
                     val ip = try {
-                        future.get(
-                            35,
-                            java.util.concurrent.TimeUnit.SECONDS,
-                        )
+                        // isDone first (v0.7.23).
+                        if (future.isDone) {
+                            future.get()
+                        } else {
+                            future.get(
+                                35,
+                                java.util.concurrent
+                                    .TimeUnit.SECONDS,
+                            )
+                        }
                     } catch (_: Throwable) {
                         null
                     }
@@ -952,6 +1082,7 @@ object ConfigCatalog {
                 }
             }
         }
+        if (moved > 0) scheduleSaveToDisk()
         DiagLog.log(
             "country retry round",
             "unknown=${unknown.size} resolvedHosts=" +
@@ -983,6 +1114,21 @@ object ConfigCatalog {
         // grouping/connect need the completed list, so wait
         // for loadComplete, bounded by the deadline.
         if (loadComplete && checked.isNotEmpty()) return checked
+        // No auto-refetch on connect/chain-warm
+        // (v0.7.23): an existing memory or disk catalog
+        // is used as-is even when incomplete — fetching
+        // the 12 sources happens only when there is no
+        // catalog at all, on first load, on a catalog
+        // version bump (restore refuses), or on the
+        // manual Refresh button.
+        // An in-flight (manual/first) load is waited
+        // for below instead of taking its partials.
+        if (!loading && checked.isNotEmpty()) return checked
+        if (!loading && restoreFromDisk(context) &&
+            checked.isNotEmpty()
+        ) {
+            return checked
+        }
         // A UI load may be launched but not yet holding the
         // lock; wait for it instead of racing a second
         // pipeline ahead of it.
@@ -995,7 +1141,12 @@ object ConfigCatalog {
                 break
             }
         }
-        if (loadComplete && checked.isNotEmpty()) return checked
+        if (checked.isNotEmpty()) return checked
+        if (restoreFromDisk(context) &&
+            checked.isNotEmpty()
+        ) {
+            return checked
+        }
         val remaining = deadlineMs - System.currentTimeMillis()
         val acquired = try {
             loadLock.tryLock(
@@ -1013,9 +1164,15 @@ object ConfigCatalog {
             return checked
         }
         try {
-            // The in-flight load finished while we waited:
-            // reuse its COMPLETE result, never its partial.
-            if (loadComplete && checked.isNotEmpty()) {
+            // The in-flight load finished while we waited,
+            // or a catalog landed meanwhile: reuse it
+            // (complete or not), never refetch over it.
+            if (checked.isNotEmpty()) {
+                return checked
+            }
+            if (restoreFromDisk(context) &&
+                checked.isNotEmpty()
+            ) {
                 return checked
             }
             if (loading && !loadComplete) {
@@ -1110,6 +1267,7 @@ object ConfigCatalog {
                 }
             }
         }
+        scheduleSaveToDisk()
     }
 
     /**
@@ -1134,6 +1292,7 @@ object ConfigCatalog {
                 }
             }
         }
+            scheduleSaveToDisk()
     }
 
     /**
@@ -1195,14 +1354,25 @@ object ConfigCatalog {
     fun candidatesFor(
         countryCode: String?,
         items: List<CheckedConfig> = checked,
+        // Route scope for proof-failed memory
+        // (v0.7.23): direct failures do not blacklist
+        // the chain route and vice versa.
+        scope: String = "direct",
     ): List<CheckedConfig> {
         // Best pool and pinned pool both exclude IR
         // (v0.6.6): pinning IR can never connect.
+        // Pinned country = VERIFIED country only
+        // (v0.7.23): a name-flag hint is provisional
+        // grouping, never proof of exit country, so a
+        // pinned pick must not spend its tries on
+        // hint-only rows. Best-overall may still use
+        // them (exit proof decides). IR excluded via
+        // the merged group code either way.
         val pool = items.filter {
             it.alive &&
                 !it.groupCountryCode.equals("IR", ignoreCase = true) &&
                 (countryCode == null ||
-                    it.groupCountryCode.equals(
+                    it.countryCode.equals(
                         countryCode, ignoreCase = true,
                     ))
         }
@@ -1224,8 +1394,11 @@ object ConfigCatalog {
         } catch (_: Throwable) {
             emptySet()
         }
-        val fresh = pool.filter {
-            it.endpointKey !in proofFailed
+        val fresh = pool.filter { item ->
+            item.endpointKeys.none { key ->
+                key in proofFailed ||
+                    "$scope|$key" in proofFailed
+            }
         }
         val ranked = (if (fresh.isNotEmpty()) fresh else pool)
             .sortedWith(

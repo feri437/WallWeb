@@ -70,7 +70,7 @@
     <string name="error_tun_failed">Could not start the VPN tunnel on this device.</string>
     <string name="notif_connecting">WallWeb is connecting…</string>
     <string name="settings_licenses">Open-source licenses</string>
-    <string name="licenses_body">WallWeb is free and open source under AGPL-3.0.\n\nConnection core: Aether (CluvexStudio), AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nLight mode: ByeDPI ciadpi (hufrea), MIT — https://github.com/hufrea/byedpi\n\nVolunteer servers: VPN Gate (University of Tsukuba) — https://www.vpngate.net\nOpenVPN3 core (MPL-2.0) with mbedTLS (Apache-2.0), Asio (Boost-1.0), fmt (MIT), lz4 (BSD-2-Clause). SSTP client adapted from Open SSTP Client (KOBAYASHI Ittoku, MIT). SoftEther client is an original WallWeb implementation of the SoftEther SSL-VPN protocol (SoftEtherVPN project, Apache-2.0).\n\nTor (BSD-3-Clause) via tor-android/jtorctl (Guardian Project, BSD-3-Clause); pluggable transports via IPtProxy (MIT) — Lyrebird (GPL-3.0), Snowflake (BSD-3-Clause), DNSTT. Bridges are fetched from the Tor Project Moat service at runtime, never bundled.\n\nAndroidX, Kotlin, Material and coroutines: Apache-2.0.\n\nFont: Vazirmatn, SIL Open Font License 1.1.\n\nFull license texts are included in the app package (assets/licenses). WallWeb source: https://github.com/farham4371/wallweb\n\nEncrypted DNS helper: quic-go (MIT), golang.org/x/crypto (BSD-3-Clause).\n\nConfig section: Xray-core (XTLS, MPL-2.0) — https://github.com/XTLS/Xray-core. Public config lists fetched at runtime from 0xRadikal, Alirewa, morpheusadam, Mahdi0024, lagzian, mahdibland, free18, 4n0nymou3 and V2RayRoot (GitHub), never bundled. IP data: IP2Location.io, RIPE NCC (RIPEstat), ip-api.com.\n\nStealth WARP: AmneziaWG (amnezia-vpn/amneziawg-go), MIT — https://github.com/amnezia-vpn/amneziawg-go</string>
+    <string name="licenses_body">WallWeb is free and open source under AGPL-3.0.\n\nConnection core: Aether (CluvexStudio), AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nLight mode: ByeDPI ciadpi (hufrea), MIT — https://github.com/hufrea/byedpi\n\nVolunteer servers: VPN Gate (University of Tsukuba) — https://www.vpngate.net\nOpenVPN3 core (MPL-2.0) with mbedTLS (Apache-2.0), Asio (Boost-1.0), fmt (MIT), lz4 (BSD-2-Clause). SSTP client adapted from Open SSTP Client (KOBAYASHI Ittoku, MIT). SoftEther client is an original WallWeb implementation of the SoftEther SSL-VPN protocol (SoftEtherVPN project, Apache-2.0).\n\nTor (BSD-3-Clause) via tor-android/jtorctl (Guardian Project, BSD-3-Clause); pluggable transports via IPtProxy (MIT) — Lyrebird (GPL-3.0), Snowflake (BSD-3-Clause), DNSTT. Bridges are fetched from the Tor Project Moat service at runtime, never bundled.\n\nAndroidX, Kotlin, Material and coroutines: Apache-2.0.\n\nFont: Vazirmatn, SIL Open Font License 1.1.\n\nFull license texts are included in the app package (assets/licenses). WallWeb source: https://github.com/farham4371/wallweb\n\nEncrypted DNS helper: quic-go (MIT), golang.org/x/crypto (BSD-3-Clause).\n\nConfig section: Xray-core (XTLS, MPL-2.0) — https://github.com/XTLS/Xray-core. Public config lists fetched at runtime from 0xRadikal, Alirewa, morpheusadam, Mahdi0024, lagzian, mahdibland, free18, 4n0nymou3 and V2RayRoot (GitHub), never bundled. IP data: DB-IP.com (CC BY 4.0, offline), IP2Location.io, RIPE NCC (RIPEstat), ipwho.is, freeipapi.com.\n\nServer lists: the VPN Gate list may come from a public mirror (GeorgeXie2333/vpngate-list-mirror via jsDelivr/Fastly/GitHub) when the official site is unreachable; servers are still verified by connecting. Bootstrap DNS (finding server addresses before connecting) uses Cloudflare/Google encrypted DNS first; AliDNS and DNSPod are last-resort only, then plain DNS.\n\nStealth WARP: AmneziaWG (amnezia-vpn/amneziawg-go), MIT — https://github.com/amnezia-vpn/amneziawg-go</string>
 
     <string name="dns_purpose_public">Public</string>
     <string name="dns_purpose_gaming">Gaming</string>
@@ -205,8 +205,8 @@
     <string name="notice_choice_timeout">No method was picked, so the fastest one connected automatically.</string>
 
     <string name="loc_vpngate">VPN Gate countries</string>
-    <string name="loc_vpngate_desc">Foreign volunteer servers (OpenVPN, SSTP, SoftEther) — operator unknown, speed and stability vary</string>
-    <string name="loc_tor_desc">Slow and private — calls, games and UDP do not work</string>
+    <string name="loc_vpngate_desc">Foreign volunteer servers (OpenVPN, SSTP, SoftEther) — operator unknown, they can see which sites you visit; not for sensitive use. Speed and stability vary</string>
+    <string name="loc_tor_desc">Slow; hides your address from sites, but the exit relay can see the destination — calls, games and UDP do not work</string>
     <string name="loc_psiphon_desc">Not yet available — permission requested from Psiphon Inc., waiting for their reply</string>
     <string name="tile_connected">Connected</string>
     <string name="tile_connecting">Connecting…</string>
@@ -259,8 +259,8 @@
     <string name="nav_configs">Configs</string>
     <string name="method_xray">V2Ray config</string>
     <string name="configs_title">V2Ray configs</string>
-    <string name="configs_warning">Public servers from the internet — operator unknown. They can see which sites you visit. Not for sensitive use. Every link is checked in the app: ping, real delay and IP risk.</string>
-    <string name="configs_sources">Sources: 0xRadikal, Alirewa, morpheusadam, Mahdi0024, lagzian, mahdibland, free18, 4n0nymou3, V2RayRoot + mirrors (GitHub) • IP data: DB-IP.com (CC BY 4.0), IP2Location.io, RIPE NCC, ip-api.com</string>
+    <string name="configs_warning">Public servers from the internet — operator unknown. They can see which sites you visit. Not for sensitive use. Links are checked in the app where possible (ping / real delay); IP risk is an estimate from public data, not a guarantee.</string>
+    <string name="configs_sources">Sources: 0xRadikal, Alirewa, morpheusadam, Mahdi0024, lagzian, mahdibland, free18, 4n0nymou3, V2RayRoot + mirrors (GitHub) • IP data: DB-IP.com (CC BY 4.0), IP2Location.io, RIPE NCC, ipwho.is, freeipapi.com</string>
     <string name="configs_refresh">Refresh</string>
     <string name="configs_loading">Fetching configs…</string>
     <string name="configs_checking">Checking links… %1$d/%2$d</string>
@@ -347,9 +347,9 @@
     <string name="error_dns_helper_missing">Encrypted DNS needs the helper core, which is missing in this build. Pick another DNS service in Settings.</string>
     <string name="error_dns_only_failed">DNS-only could not reach the resolver. Check your internet or pick another DNS service in Settings.</string>
     <string name="loc_chain">Proxy chain</string>
-    <string name="loc_chain_desc">Aether MASQUE first, then a config — exit is the config country</string>
+    <string name="loc_chain_desc">Aether MASQUE first, then a public config — exit is the config country. The config operator can see which sites you visit; not for sensitive use</string>
     <string name="loc_config">Config connection</string>
-    <string name="loc_config_desc">Best public config, direct</string>
+    <string name="loc_config_desc">Best public config, direct — operator unknown, can see which sites you visit; not for sensitive use</string>
     <string name="loc_vpnbook">VPNBook — free server</string>
     <string name="loc_vpnbook_desc">Anonymous operator, logs IP and connection time; not for sensitive use. Only when you pick it here — never in Auto</string>
     <string name="method_config_chain">Proxy chain</string>
@@ -415,4 +415,16 @@
     <string name="diag_dns_only_skip">Not started here — resolvers are tested above; turn DNS-only on in Settings to prove it</string>
     <string name="diag_psiphon">Psiphon</string>
     <string name="configs_search_hint">Search name, country, protocol…</string>
+    <string name="diag_share_warning_title">Share report?</string>
+    <string name="diag_share_warning">Passwords, config links and addresses are removed from the report, but it still shows connection stages and times. Share only with someone you trust.</string>
+    <string name="diag_share_confirm">Continue</string>
+    <string name="diag_copy_report">Copy report</string>
+    <string name="diag_clear_logs">Clear logs</string>
+    <string name="diag_clear_confirm">Delete the connection and error logs from this phone?</string>
+    <string name="action_failed">That did not work — try again</string>
+    <string name="configs_age_label">Saved list from %1$d hours ago — refresh for fresh configs</string>
+    <string name="diag_binary_present">Core present — not live-tested here; connect to prove it</string>
+    <string name="diag_tor_connected2">Connected via %1$s — exit %2$s</string>
+    <string name="diag_cached_label">Cached result — not a fresh test</string>
+    <string name="dns_fallback_cloudflare_notice">Your encrypted DNS pick does not run inside this tunnel — Cloudflare DNS is used inside</string>
 </resources>

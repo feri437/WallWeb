@@ -53,9 +53,21 @@ data class CheckedConfig(
 
     /** Endpoint by resolved IP when known (v0.7.22). */
     val endpointKey: String
-        get() = config.protocol.lowercase() + "|" +
-            (serverIp ?: config.server.lowercase()) +
-            "|" + config.port
+        get() = config.endpointKeyFor(
+            serverIp ?: config.server.lowercase(),
+        )
+
+    /**
+     * Canonical proof-failed forms (v0.7.23): BOTH the
+     * resolved-IP form and the hostname form. Recording
+     * only the IP form while a manual tap recorded only
+     * the hostname form meant neither path ever matched
+     * the other's memory.
+     */
+    val endpointKeys: List<String>
+        get() = listOf(
+            endpointKey, config.endpointKey,
+        ).distinct()
 
     /** Flag-hint country from the config name (provisional). */
     val hintCountryCode: String?
@@ -236,15 +248,23 @@ object ConfigChecker {
             val results = configs.mapIndexed { index, config ->
                 val future = futures[index]
                 try {
-                    val remaining = deadlineMs -
-                        System.currentTimeMillis()
-                    if (remaining <= 0) {
-                        throw java.util.concurrent.TimeoutException()
+                    // isDone first (v0.7.23): a finished
+                    // check counts even if collection
+                    // reached it after the deadline.
+                    if (future.isDone) {
+                        future.get()
+                    } else {
+                        val remaining = deadlineMs -
+                            System.currentTimeMillis()
+                        if (remaining <= 0) {
+                            throw java.util.concurrent
+                                .TimeoutException()
+                        }
+                        future.get(
+                            minOf(30_000L, remaining),
+                            TimeUnit.MILLISECONDS,
+                        )
                     }
-                    future.get(
-                        minOf(30_000L, remaining),
-                        TimeUnit.MILLISECONDS,
-                    )
                 } catch (_: Throwable) {
                     CheckedConfig(
                         config,
@@ -587,6 +607,31 @@ object ConfigChecker {
             reportProgress()
         }
         if (usable.isEmpty()) return result
+        // Endpoint dedupe (v0.7.23): configs sharing an
+        // endpoint (protocol+IP+port+transport+security)
+        // share ONE probe; duplicates inherit the result
+        // instead of burning chunk slots re-probing the
+        // same server under other credentials.
+        val endpointOwners = mutableMapOf<String, CheckedConfig>()
+        val endpointDupes = mutableMapOf<String, MutableList<CheckedConfig>>()
+        for (item in usable) {
+            val owner = endpointOwners[item.endpointKey]
+            if (owner == null) {
+                endpointOwners[item.endpointKey] = item
+            } else {
+                endpointDupes.getOrPut(owner.config.dedupeKey) {
+                    mutableListOf()
+                } += item
+            }
+        }
+        val probeItems = endpointOwners.values.toList()
+        if (probeItems.size < usable.size) {
+            DiagLog.log(
+                "config real ping batch",
+                "endpoint dedupe probes=${probeItems.size} " +
+                    "shared=${usable.size - probeItems.size}",
+            )
+        }
 
         val probe = XrayProcess(context)
         if (!probe.binaryPresent()) {
@@ -738,7 +783,25 @@ object ConfigChecker {
                         })
                     }
                     for ((item, future) in futures) {
-                        if (!xray.isRunning && !future.isDone) {
+                        // isDone first (v0.7.23): a probe
+                        // that already finished counts even
+                        // if the core died / deadline passed
+                        // before collection reached it.
+                        if (future.isDone) {
+                            val delay = try {
+                                future.get()
+                            } catch (_: Throwable) {
+                                null
+                            }
+                            if (delay == null &&
+                                probeTimeout < 8_000
+                            ) {
+                                continue
+                            }
+                            outcomes += item to delay
+                            continue
+                        }
+                        if (!xray.isRunning) {
                             // Core died mid-chunk: this
                             // config was never tested.
                             future.cancel(true)
@@ -850,7 +913,7 @@ object ConfigChecker {
             }
         }
 
-        for (chunk in usable.chunked(BATCH_CHUNK)) {
+        for (chunk in probeItems.chunked(BATCH_CHUNK)) {
             if (System.currentTimeMillis() >= deadlineMs) {
                 DiagLog.log(
                     "config real ping batch deadline",
@@ -859,6 +922,16 @@ object ConfigChecker {
                 break
             }
             runChunk(chunk)
+        }
+        // Duplicates inherit their endpoint owner's
+        // outcome (omitted owner = omitted duplicate).
+        for ((ownerKey, dupes) in endpointDupes) {
+            if (ownerKey in result) {
+                for (dupe in dupes) {
+                    result[dupe.config.dedupeKey] =
+                        result[ownerKey]
+                }
+            }
         }
         val ok = result.values.count { it != null }
         // Dead excludes omitted/untested (v0.6.8): only a
@@ -870,6 +943,11 @@ object ConfigChecker {
             "total=${items.size} ok=$ok dead=$dead " +
                 "omitted=$omitted",
         )
+        // Progress completes honestly (v0.7.23): omitted
+        // rows count toward done so the bar reaches the
+        // total instead of freezing short; the omitted
+        // count itself is in the log line above.
+        onProgress(items.size, items.size)
         return result
     }
 }

@@ -27,9 +27,16 @@ object OfflineGeoIp {
     @Volatile
     private var codes: ByteArray? = null
 
+    // Negative cache (v0.7.23): a failed asset load
+    // retried the full parse on every lookup.
+    @Volatile private var loadFailedUntilMs = 0L
+
     @Synchronized
     private fun ensureLoaded(context: Context): Boolean {
         if (starts != null) return true
+        if (System.currentTimeMillis() < loadFailedUntilMs) {
+            return false
+        }
         return try {
             val raw = context.assets.open(ASSET).use { input ->
                 InflaterInputStream(input).readBytes()
@@ -67,6 +74,8 @@ object OfflineGeoIp {
             )
             true
         } catch (t: Throwable) {
+            loadFailedUntilMs =
+                System.currentTimeMillis() + 10 * 60_000
             DiagLog.log("offline geoip load failed", t.toString())
             false
         }

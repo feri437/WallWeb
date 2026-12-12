@@ -94,7 +94,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginEnd="8dp"
                 android:layout_weight="1"
-                android:text="@string/error_log_copy" />
+                android:text="@string/diag_copy_report" />
 
             <Button
                 android:id="@+id/diag_share_button"
@@ -111,6 +111,6 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:text="@string/error_log_clear" />
+            android:text="@string/diag_clear_logs" />
     </LinearLayout>
 </ScrollView>

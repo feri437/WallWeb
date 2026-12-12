@@ -112,16 +112,31 @@ data class V2RayConfig(
         ).joinToString("\u001F")
 
     /**
-     * Endpoint identity (v0.7.22): protocol + server + port.
-     * Two links to the same endpoint with different
-     * credentials/params share it — phone log attempts 1-2
-     * were the same IP:port and both proof-failed, burning
-     * ~18 s. Connect tries dedupe/remember by endpoint,
-     * never by full outbound (dedupeKey).
+     * Endpoint identity (v0.7.22, refined v0.7.23):
+     * protocol + server + port + transport + security +
+     * SNI/host/path hash. Two links to the same endpoint
+     * with different credentials share it — phone log
+     * attempts 1-2 were the same IP:port and both
+     * proof-failed, burning ~18 s. But a ws+tls link and
+     * a tcp+reality link to the same IP:port are NOT the
+     * same endpoint: one proof-failing must not blacklist
+     * the other for 24 h. Credentials stay out (rotating
+     * uuid/password must not resurrect a dead endpoint).
      */
+    val endpointSuffix: String
+        get() = network.lowercase() + "|" +
+            security.lowercase() + "|" +
+            (sni.lowercase() + "|" + host.lowercase() +
+                "|" + path + "|" + serviceName)
+                .hashCode().toString(16)
+
+    fun endpointKeyFor(hostOrIp: String): String =
+        protocol.lowercase() + "|" +
+            hostOrIp.lowercase() + "|" + port + "|" +
+            endpointSuffix
+
     val endpointKey: String
-        get() = protocol.lowercase() + "|" +
-            server.lowercase() + "|" + port
+        get() = endpointKeyFor(server)
 
     val isIpServer: Boolean
         get() = server.matches(Regex("""\d{1,3}(\.\d{1,3}){3}""")) ||

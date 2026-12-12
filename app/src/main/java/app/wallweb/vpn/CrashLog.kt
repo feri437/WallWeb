@@ -102,7 +102,11 @@ object CrashLog {
         }
     }
 
-    private fun append(context: Context, text: String) {
+    private fun append(context: Context, rawText: String) {
+        // Central secret redaction (v0.7.23 H2): core
+        // tails / stack messages can carry config links
+        // or tokens; they never reach disk.
+        val text = DiagLog.redactSecrets(rawText)
         synchronized(this) {
             try {
                 val file = File(context.filesDir, FILE_NAME)

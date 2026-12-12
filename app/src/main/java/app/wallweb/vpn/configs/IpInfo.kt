@@ -5,11 +5,9 @@ import app.wallweb.vpn.DiagLog
 import app.wallweb.vpn.HttpBody
 import app.wallweb.vpn.dns.ResolverRacer
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.InetAddress
-import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
 
@@ -21,8 +19,14 @@ import java.net.URL
  *  - ip2location.io keyless: country/region/city + ASN (attribution
  *    required, shown in UI), is_proxy = open proxies only.
  *  - RIPEstat network-info: network range CIDR + announcing ASN.
- *  - ip-api.com (HTTP, non-commercial): hosting/proxy/mobile flags
- *    -> Data Center / Residential / Mobile badge.
+ *  - ipwho.is (HTTPS): country/region/city + connection
+ *    ASN/org; hosting/proxy flags when its security
+ *    object is present, else honestly Unknown.
+ *    (v0.7.23: cleartext HTTP ip-api dropped — the
+ *    queried IPs must not travel in plain text.)
+ *  - Batch grouping: offline DB-IP first, then HTTPS
+ *    ip2location / RIPEstat geoloc / ipwho.is /
+ *    freeipapi per-IP fallbacks.
  *  - Risk score 0-100: transparent local estimate (documented in UI),
  *    Low <34, Medium 34-66, High >66. Never claimed as ipin.io's.
  * Cached per IP for 7 days; lookups on demand only.
@@ -93,11 +97,19 @@ data class IpInfo(
             networkRange = json.optStringOrEmpty("networkRange")
                 .ifEmpty { null },
             nativeLabel = json.optStringOrEmpty("nativeLabel")
-                .ifEmpty { "Likely Non-native" },
-            riskScore = json.optInt("riskScore", 50),
+                .takeIf {
+                    it.isNotEmpty() &&
+                        !it.equals("null", true)
+                } ?: "Unknown",
+            riskScore = json.optInt("riskScore", -1)
+                .coerceIn(-1, 100),
             isProxy = json.optBoolean("isProxy"),
             isHosting = json.optBoolean("isHosting"),
-            fetchedAtMs = json.optLong("fetchedAtMs"),
+            fetchedAtMs = json.optLong("fetchedAtMs")
+                .takeIf {
+                    it > 0 &&
+                        it <= System.currentTimeMillis() + 60_000
+                } ?: 0L,
             // Entries cached before this field existed are partial.
             complete = json.optBoolean("complete", false),
             lookupAttempted = json.optBoolean("lookupAttempted", false),
@@ -197,7 +209,7 @@ object IpInfoLookup {
                 ?: "Unknown",
             networkRange = cleanField(info.networkRange),
             nativeLabel = cleanField(info.nativeLabel)
-                ?: "Likely Non-native",
+                ?: "Unknown",
         )
         return if (code == null) {
             cleaned.copy(
@@ -213,6 +225,50 @@ object IpInfoLookup {
                 city = cleanField(info.city),
             )
         }
+    }
+
+    /**
+     * Strict IP-literal validation for restored data
+     * (v0.7.23): dotted-quad with strict octets, or a
+     * parseable IPv6 literal. The literal string "null",
+     * hostnames and malformed quads are rejected.
+     */
+    fun isValidIpLiteral(value: String): Boolean {
+        val host = value.trim().trim('[', ']')
+        if (host.isEmpty() ||
+            host.equals("null", ignoreCase = true)
+        ) {
+            return false
+        }
+        if (host.contains(":")) {
+            return parseIpv6(host) != null
+        }
+        val parts = host.split(".")
+        return parts.size == 4 && parts.all { part ->
+            part.length in 1..3 &&
+                part.all { it.isDigit() } &&
+                !(part.length > 1 && part[0] == '0') &&
+                part.toInt() in 0..255
+        }
+    }
+
+    /**
+     * Sanitize an IpInfo restored from the disk catalog
+     * (v0.7.23): full field cleaning, and an entry whose
+     * ip does not match the row's server IP is dropped
+     * (stale pairing must not group/rank the config).
+     */
+    fun sanitizeRestored(
+        info: IpInfo,
+        serverIp: String?,
+    ): IpInfo? {
+        if (!isValidIpLiteral(info.ip)) return null
+        if (serverIp != null &&
+            !info.ip.equals(serverIp, ignoreCase = true)
+        ) {
+            return null
+        }
+        return sanitize(info)
     }
 
     /**
@@ -541,6 +597,30 @@ object IpInfoLookup {
         }
     }
 
+    /**
+     * Delete expired cache files (v0.7.23 M9): ipinfo /
+     * hostip entries older than the TTL were only
+     * ignored on read, never removed, so the dirs grew
+     * forever. Call off the main thread.
+     */
+    fun pruneExpired(context: Context) {
+        try {
+            val now = System.currentTimeMillis()
+            for (dirName in listOf("hostip", CACHE_DIR)) {
+                val dir = File(context.filesDir, dirName)
+                dir.listFiles()?.forEach { file ->
+                    if (now - file.lastModified() > CACHE_TTL_MS) {
+                        try {
+                            file.delete()
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     fun cached(context: Context, ip: String): IpInfo? {
         val file = cacheFile(context, ip)
         if (!file.exists()) return null
@@ -592,26 +672,30 @@ object IpInfoLookup {
         // reserved IPs; only status=success carries real flags.
         // Treating a fail body as flags made hosting/proxy/mobile
         // all false -> fake "Residential / Low Risk" (audit).
-        val ipApi = getJson(
-            "http://ip-api.com/json/$ip?fields=status,country,countryCode," +
-                "regionName,city,isp,org,as,asname,mobile,proxy,hosting,query",
-        )?.takeIf { it.optStringOrEmpty("status") == "success" }
+        // HTTPS only (v0.7.23): cleartext ip-api dropped.
+        val ipApi = getJson("https://ipwho.is/$ip")
+            ?.takeIf { it.optBoolean("success", true) }
         if (ip2 == null && ripe == null && ipApi == null) {
             DiagLog.log("ip info lookup failed", "ip=$ip")
             return cachedInfo
         }
-        val hosting = ipApi?.optBoolean("hosting") == true
-        val mobile = ipApi?.optBoolean("mobile") == true
-        val proxyFlag = ipApi?.optBoolean("proxy") == true
+        val security = ipApi?.optJSONObject("security")
+        val hosting = security?.optBoolean("hosting") == true
+        val proxyFlag = security?.optBoolean("proxy") == true ||
+            security?.optBoolean("vpn") == true
         val openProxy = ip2?.optBoolean("is_proxy") == true
         val typeBadge = when {
             hosting -> "Data Center"
-            mobile -> "Mobile"
-            ipApi != null -> "Residential"
+            security != null -> "Residential"
             else -> "Unknown"
         }
-        val org = cleanField(ipApi?.optStringOrEmpty("org"))
-            ?: cleanField(ipApi?.optStringOrEmpty("isp"))
+        val org = cleanField(
+            ipApi?.optJSONObject("connection")
+                ?.optStringOrEmpty("org"),
+        ) ?: cleanField(
+            ipApi?.optJSONObject("connection")
+                ?.optStringOrEmpty("isp"),
+        )
             ?: cleanField(ip2?.optStringOrEmpty("as"))
             ?: cleanField(
                 ripe?.optJSONObject("data")?.optStringOrEmpty("holder"),
@@ -619,8 +703,9 @@ object IpInfoLookup {
         val asn = cleanField(ip2?.optStringOrEmpty("asn"))
             ?: ripe?.optJSONObject("data")?.optJSONArray("asns")
                 ?.optStringOrEmpty(0)?.ifEmpty { null }
-            ?: ipApi?.optStringOrEmpty("as")?.substringBefore(" ")
-                ?.removePrefix("AS")?.ifEmpty { null }
+            ?: ipApi?.optJSONObject("connection")
+                ?.optLong("asn")?.takeIf { it > 0 }
+                ?.toString()
         val isProxy = proxyFlag || openProxy
         val native = !isProxy &&
             (typeBadge == "Residential" || typeBadge == "Mobile")
@@ -633,7 +718,7 @@ object IpInfoLookup {
         // neither provider gave one.
         val ip2Code = cleanCountryCode(ip2?.optStringOrEmpty("country_code"))
         val ipApiCode = cleanCountryCode(
-            ipApi?.optStringOrEmpty("countryCode"),
+            ipApi?.optStringOrEmpty("country_code"),
         )
         val countryCode = ip2Code ?: ipApiCode
             ?: cachedInfo?.countryCode
@@ -648,7 +733,7 @@ object IpInfoLookup {
             ip2Code != null ->
                 cleanField(ip2?.optStringOrEmpty("region_name"))
             ipApiCode != null ->
-                cleanField(ipApi?.optStringOrEmpty("regionName"))
+                cleanField(ipApi?.optStringOrEmpty("region"))
             else -> cachedInfo?.region
         }
         val city = when {
@@ -676,11 +761,11 @@ object IpInfoLookup {
             // No flag source: native/risk are unknown, never
             // "Likely Native" / Low by default (audit).
             nativeLabel = when {
-                ipApi == null -> "Unknown"
+                security == null -> "Unknown"
                 native -> "Likely Native"
                 else -> "Likely Non-native"
             },
-            riskScore = if (ipApi == null) -1 else riskScore(
+            riskScore = if (security == null) -1 else riskScore(
                 proxy = proxyFlag,
                 hosting = hosting,
                 openProxy = openProxy,
@@ -697,7 +782,8 @@ object IpInfoLookup {
             // null code = incomplete); otherwise the next
             // lookup refetches instead of caching a
             // partial card as full for 7 days.
-            complete = countryCode != null && ipApi != null &&
+            complete = countryCode != null &&
+                security != null &&
                 (ripe?.optJSONObject("data")
                     ?.optStringOrEmpty("prefix")?.isNotEmpty() == true ||
                     cachedInfo?.networkRange != null),
@@ -756,8 +842,8 @@ object IpInfoLookup {
     )
 
     /**
-     * Batch country/type lookup for grouping (ip-api /batch, up to
-     * 100 IPs per call). Returns ip -> partial IpInfo (no network
+     * Batch country lookup for grouping (offline DB-IP +
+     * cache + HTTPS providers). Returns ip -> partial IpInfo (no network
      * range; full card via [lookup] on demand). Blocking — IO.
      * Cached entries are reused and not re-queried.
      */
@@ -777,16 +863,47 @@ object IpInfoLookup {
             // is what makes grouping work at catalog scale.
             val offlineCode = OfflineGeoIp.countryCode(context, ip)
             if (offlineCode != null) {
-                result[ip] = IpInfo(
-                    ip = ip, countryCode = offlineCode,
-                    countryName = null, region = null, city = null,
-                    asn = null, org = null, typeBadge = "Unknown",
-                    networkRange = null,
-                    nativeLabel = "Likely Non-native",
-                    riskScore = -1, isProxy = false,
-                    isHosting = false,
-                    fetchedAtMs = System.currentTimeMillis(),
-                )
+                // Merge the cached rich entry (v0.7.23):
+                // the offline branch used to discard
+                // cached org/risk/type/range and fabricate
+                // "Likely Non-native" with no flag source.
+                val cachedRich = cached(context, ip)
+                result[ip] = if (cachedRich != null) {
+                    val sameCountry = offlineCode.equals(
+                        cachedRich.countryCode,
+                        ignoreCase = true,
+                    )
+                    cachedRich.copy(
+                        countryCode = offlineCode,
+                        countryName = if (sameCountry) {
+                            cachedRich.countryName
+                        } else {
+                            null
+                        },
+                        region = if (sameCountry) {
+                            cachedRich.region
+                        } else {
+                            null
+                        },
+                        city = if (sameCountry) {
+                            cachedRich.city
+                        } else {
+                            null
+                        },
+                    )
+                } else {
+                    IpInfo(
+                        ip = ip, countryCode = offlineCode,
+                        countryName = null, region = null,
+                        city = null, asn = null, org = null,
+                        typeBadge = "Unknown",
+                        networkRange = null,
+                        nativeLabel = "Unknown",
+                        riskScore = -1, isProxy = false,
+                        isHosting = false,
+                        fetchedAtMs = System.currentTimeMillis(),
+                    )
+                }
                 continue
             }
             val cachedInfo = cached(context, ip)
@@ -809,189 +926,12 @@ object IpInfoLookup {
             if (cachedInfo?.countryCode == null) missing += ip
         }
         if (result.isNotEmpty()) onProgress(result.toMap())
-        for ((chunkIndex, chunk) in missing.chunked(100).withIndex()) {
-            // v0.7.20 audit: ip-api free batch allows
-            // 15/min/IP; cap3000 needs ~24 chunks. Pace
-            // chunks instead of 429-ing into fallback storm.
-            if (chunkIndex > 0) {
-                val paceMs = 4_300L
-                if (System.currentTimeMillis() + paceMs >= deadlineMs) {
-                    truncated = true
-                    break
-                }
-                try { Thread.sleep(paceMs) } catch (_: InterruptedException) { break }
-            }
-            if (System.currentTimeMillis() >= deadlineMs) {
-                truncated = true
-                break
-            }
-            try {
-                val body = org.json.JSONArray(chunk).toString()
-                // v0.6.0: ip-api.com via DoH-resolved IP + Host header.
-                // Field log: system DNS cannot resolve ip-api.com in
-                // Iran (UnknownHost), so every batch lookup failed and
-                // risk badges/country grouping were empty.
-                // Retry with backoff (v0.7.11): one 429/timeout
-                // used to leave the whole 100-IP chunk country-
-                // unknown until manual refresh.
-                var text: String? = null
-                for (attempt in 0..2) {
-                    text = fetchText(
-                        "http://ip-api.com/batch?fields=status,country," +
-                            "countryCode,regionName,city,isp,org,as,mobile," +
-                            "proxy,hosting,query",
-                        postBody = body,
-                        deadlineMs = deadlineMs,
-                    )
-                    if (text != null) break
-                    val backoffMs = 1_500L * (attempt + 1)
-                    if (System.currentTimeMillis() + backoffMs >=
-                        deadlineMs
-                    ) {
-                        break
-                    }
-                    Thread.sleep(backoffMs)
-                }
-                if (text == null) continue
-                val array = org.json.JSONArray(text)
-                for (i in 0 until array.length()) {
-                    val item = array.optJSONObject(i) ?: continue
-                    if (item.optStringOrEmpty("status") != "success") continue
-                    val ip = item.optStringOrEmpty("query")
-                    if (ip.isEmpty()) continue
-                    val hosting = item.optBoolean("hosting")
-                    val mobile = item.optBoolean("mobile")
-                    val proxyFlag = item.optBoolean("proxy")
-                    val typeBadge = when {
-                        hosting -> "Data Center"
-                        mobile -> "Mobile"
-                        else -> "Residential"
-                    }
-                    val org = cleanField(
-                        item.optStringOrEmpty("org"),
-                    ) ?: cleanField(
-                        item.optStringOrEmpty("isp"),
-                    )
-                    val batchCode0 = cleanCountryCode(
-                        item.optStringOrEmpty("countryCode"),
-                    )
-                    val batchInfo = IpInfo(
-                        ip = ip,
-                        countryCode = batchCode0,
-                        // Name/region/city only WITH a code
-                        // (v0.6.9): a nameless-code partial
-                        // must not carry a country name.
-                        countryName = batchCode0?.let {
-                            cleanField(item.optStringOrEmpty("country"))
-                        },
-                        region = batchCode0?.let {
-                            cleanField(item.optStringOrEmpty("regionName"))
-                        },
-                        city = batchCode0?.let {
-                            cleanField(item.optStringOrEmpty("city"))
-                        },
-                        asn = cleanField(
-                            item.optStringOrEmpty("as")
-                                .substringBefore(" ")
-                                .removePrefix("AS"),
-                        ),
-                        org = org ?: result[ip]?.org,
-                        typeBadge = typeBadge,
-                        networkRange = null,
-                        nativeLabel = if (
-                            !proxyFlag && typeBadge != "Data Center"
-                        ) {
-                            "Likely Native"
-                        } else {
-                            "Likely Non-native"
-                        },
-                        riskScore = riskScore(
-                            proxy = proxyFlag,
-                            hosting = hosting,
-                            openProxy = false,
-                            org = org ?: result[ip]?.org,
-                            residential = typeBadge != "Data Center",
-                        ),
-                        isProxy = proxyFlag,
-                        isHosting = hosting,
-                        fetchedAtMs = System.currentTimeMillis(),
-                    )
-                    // Never overwrite a COMPLETE entry with a
-                    // batch partial (v0.6.6): keep its network
-                    // range / completeness and its coherent
-                    // hosting/proxy/risk/type/native pair-set
-                    // (batch flags would need a risk recompute
-                    // without the open-proxy signal, v0.6.7).
-                    // Only the country travels from the batch,
-                    // and its name/region/city travel WITH the
-                    // code: a changed code must never keep the
-                    // old country's name (NL code + "Germany").
-                    val existing = result[ip]
-                    val info = if (existing?.complete == true) {
-                        val batchCode = batchInfo.countryCode
-                        val countryChanged = batchCode != null &&
-                            !batchCode.equals(
-                                existing.countryCode,
-                                ignoreCase = true,
-                            )
-                        existing.copy(
-                            countryCode = batchCode
-                                ?: existing.countryCode,
-                            countryName = when {
-                                countryChanged ->
-                                    batchInfo.countryName
-                                // No code anywhere: no name
-                                // either (v0.6.9).
-                                batchCode == null &&
-                                    existing.countryCode == null ->
-                                    null
-                                else -> existing.countryName
-                                    ?: batchInfo.countryName
-                            },
-                            region = when {
-                                countryChanged -> batchInfo.region
-                                batchCode == null &&
-                                    existing.countryCode == null ->
-                                    null
-                                else -> existing.region
-                                    ?: batchInfo.region
-                            },
-                            city = when {
-                                countryChanged -> batchInfo.city
-                                batchCode == null &&
-                                    existing.countryCode == null ->
-                                    null
-                                else -> existing.city
-                                    ?: batchInfo.city
-                            },
-                        )
-                    } else if (existing != null) {
-                        batchInfo.copy(
-                            networkRange = existing.networkRange,
-                            complete = existing.complete,
-                            lookupAttempted =
-                                existing.lookupAttempted,
-                        )
-                    } else {
-                        batchInfo
-                    }
-                    result[ip] = info
-                    try {
-                        writeAtomic(
-                            cacheFile(context, ip),
-                            info.toJson().toString(),
-                        )
-                    } catch (_: Throwable) {
-                    }
-                }
-            } catch (t: Throwable) {
-                DiagLog.log("ip batch lookup failed", t.toString())
-            }
-            // Progressive grouping: UI renders countries as each
-            // chunk lands instead of all-or-nothing (v0.6.4).
-            onProgress(result.toMap())
-        }
-        // Provider fallbacks for IPs ip-api missed (v0.6.4,
+        // v0.7.23: the cleartext ip-api /batch stage is
+        // gone (queried IPs in plain HTTP). IPs the
+        // offline DB and cache missed go straight to the
+        // HTTPS provider fallbacks below; risk/type stay
+        // honestly Unknown without a flag source.
+        // Provider fallbacks for IPs offline/cache missed (v0.6.4,
         // widened v0.7.11): ip2location keyless per-IP,
         // RIPEstat geoloc, ipwho.is, freeipapi — all keyless
         // HTTPS. Country-only partials keep risk honestly
@@ -1201,6 +1141,10 @@ object IpInfoLookup {
             val out = mutableMapOf<String, CountryHit>()
             for ((ip, future) in futures) {
                 val hit = try {
+                    // isDone first (v0.7.23).
+                    if (future.isDone) {
+                        future.get()
+                    } else {
                     val remaining = deadlineMs -
                         System.currentTimeMillis()
                     if (remaining <= 0) {
@@ -1210,6 +1154,7 @@ object IpInfoLookup {
                             minOf(12_000L, remaining),
                             java.util.concurrent.TimeUnit.MILLISECONDS,
                         )
+                    }
                     }
                 } catch (_: Throwable) {
                     null
@@ -1323,14 +1268,10 @@ object IpInfoLookup {
         }
         val parsed = URL(url)
         val host = parsed.host
-        if (parsed.protocol.equals("http", true)) {
-            // ip-api.com free tier is HTTP-only, and connecting by IP
-            // literal makes HttpURLConnection a cleartext-to-IP
-            // request that Android's network security config blocks
-            // outright — country/risk batch silently returned
-            // nothing. A raw socket is not subject to the cleartext
-            // policy, so speak HTTP/1.1 manually.
-            return fetchHttpRaw(parsed, host, postBody, deadlineMs)
+        if (!parsed.protocol.equals("https", true)) {
+            // HTTPS only (v0.7.23): no cleartext fetch
+            // path remains for IP lookups.
+            return null
         }
         val ips = try {
             ResolverRacer.resolveA(
@@ -1346,14 +1287,7 @@ object IpInfoLookup {
         } catch (_: Throwable) {
             emptyList()
         }
-        // Known IP fallback for ip-api.com (country grouping died
-        // in v0.6.0 when its hostname would not resolve); Host
-        // header below keeps virtual hosting correct.
-        val fallbackIps = when (host) {
-            "ip-api.com" -> listOf("208.95.112.1")
-            else -> emptyList()
-        }
-        val targets = (ips.take(3) + fallbackIps + host).distinct()
+        val targets = (ips.take(3) + host).distinct()
         for (target in targets) {
             // No target starts with <300 ms left; each
             // target's phases split what remains.
@@ -1473,164 +1407,4 @@ object IpInfoLookup {
         return null
     }
 
-    /** Plain HTTP/1.1 over a raw socket to a DoH-resolved IP. */
-    private fun fetchHttpRaw(
-        parsed: URL,
-        host: String,
-        postBody: String?,
-        deadlineMs: Long = Long.MAX_VALUE,
-    ): String? {
-        val ips = try {
-            ResolverRacer.resolveA(
-                host,
-                timeoutMs = minOf(
-                    9_000L,
-                    // Half the remaining budget: resolution
-                    // must leave time for the fetch itself.
-                    ((deadlineMs - System.currentTimeMillis())
-                        .coerceAtLeast(0)) / 2,
-                ),
-            )
-        } catch (_: Throwable) {
-            emptyList()
-        }
-        val fallbackIps = when (host) {
-            "ip-api.com" -> listOf("208.95.112.1")
-            else -> emptyList()
-        }
-        val port = if (parsed.port > 0) parsed.port else 80
-        val path = parsed.file.ifEmpty { "/" }
-        for (target in (ips.take(3) + fallbackIps).distinct()) {
-            if (deadlineMs - System.currentTimeMillis() < 300) {
-                return null
-            }
-            val result = try {
-                Socket().use { socket ->
-                    // Connect cap + read gets the
-                    // remainder (v0.7.4), old cap kept.
-                    val remaining1 = deadlineMs -
-                        System.currentTimeMillis()
-                    if (remaining1 < 100) return@use null
-                    socket.connect(
-                        InetSocketAddress(target, port),
-                        minOf(
-                            TIMEOUT_MS.toLong(), remaining1,
-                        ).toInt(),
-                    )
-                    val readRemaining = deadlineMs -
-                        System.currentTimeMillis()
-                    if (readRemaining < 100) return@use null
-                    socket.soTimeout = minOf(
-                        TIMEOUT_MS.toLong(), readRemaining,
-                    ).toInt()
-                    val bodyBytes = postBody?.toByteArray(Charsets.UTF_8)
-                    val request = buildString {
-                        append(
-                            if (bodyBytes != null) "POST" else "GET",
-                        )
-                        append(" ").append(path).append(" HTTP/1.1\r\n")
-                        append("Host: ").append(host).append("\r\n")
-                        append("User-Agent: WallWeb-Android\r\n")
-                        append("Accept: application/json\r\n")
-                        append("Connection: close\r\n")
-                        if (bodyBytes != null) {
-                            append(
-                                "Content-Type: application/json\r\n",
-                            )
-                            append("Content-Length: ")
-                                .append(bodyBytes.size).append("\r\n")
-                        }
-                        append("\r\n")
-                    }
-                    val out = socket.getOutputStream()
-                    out.write(request.toByteArray(Charsets.US_ASCII))
-                    if (bodyBytes != null) out.write(bodyBytes)
-                    out.flush()
-                    val raw = ByteArrayOutputStream()
-                    val buffer = ByteArray(8192)
-                    val input = socket.getInputStream()
-                    while (true) {
-                        // Deadline per chunk (v0.7.3):
-                        // soTimeout is inactivity only.
-                        if (System.currentTimeMillis() >=
-                            deadlineMs
-                        ) {
-                            return@use null
-                        }
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        raw.write(buffer, 0, read)
-                        if (raw.size() > 1024 * 1024) break
-                        val left = deadlineMs -
-                            System.currentTimeMillis()
-                        if (left < 100) return@use null
-                        socket.soTimeout = minOf(
-                            TIMEOUT_MS.toLong(), left,
-                        ).toInt()
-                    }
-                    val response = raw.toByteArray()
-                    val headerEnd = indexOfHeaderEnd(response)
-                    if (headerEnd < 0) return@use null
-                    val headers = String(
-                        response, 0, headerEnd, Charsets.US_ASCII,
-                    )
-                    val status = headers.lineSequence().firstOrNull()
-                        ?.split(" ")?.getOrNull(1)?.toIntOrNull()
-                    if (status != 200) return@use null
-                    var body = response.copyOfRange(
-                        headerEnd + 4, response.size,
-                    )
-                    if (headers.contains(
-                            "transfer-encoding: chunked", true,
-                        )
-                    ) {
-                        body = decodeChunked(body)
-                    }
-                    String(body, Charsets.UTF_8)
-                }
-            } catch (_: Throwable) {
-                null // next resolved IP
-            }
-            if (result != null) return result
-        }
-        return null
-    }
-
-    private fun indexOfHeaderEnd(bytes: ByteArray): Int {
-        for (i in 0 until bytes.size - 3) {
-            if (bytes[i] == '\r'.code.toByte() &&
-                bytes[i + 1] == '\n'.code.toByte() &&
-                bytes[i + 2] == '\r'.code.toByte() &&
-                bytes[i + 3] == '\n'.code.toByte()
-            ) {
-                return i
-            }
-        }
-        return -1
-    }
-
-    private fun decodeChunked(body: ByteArray): ByteArray {
-        val out = ByteArrayOutputStream()
-        var offset = 0
-        while (offset < body.size) {
-            var lineEnd = offset
-            while (lineEnd + 1 < body.size &&
-                !(body[lineEnd] == '\r'.code.toByte() &&
-                    body[lineEnd + 1] == '\n'.code.toByte())
-            ) {
-                lineEnd++
-            }
-            if (lineEnd + 1 >= body.size) break
-            val sizeText = String(
-                body, offset, lineEnd - offset, Charsets.US_ASCII,
-            ).substringBefore(';').trim()
-            val size = sizeText.toIntOrNull(16) ?: break
-            if (size <= 0) break
-            val chunkStart = lineEnd + 2
-            val chunkEnd = minOf(chunkStart + size, body.size)
-            out.write(body, chunkStart, chunkEnd - chunkStart)
-            offset = chunkEnd + 2 // trailing CRLF
-        }
-        return out.toByteArray()
-    }
 }

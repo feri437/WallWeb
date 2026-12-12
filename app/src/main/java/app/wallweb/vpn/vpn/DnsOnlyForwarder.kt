@@ -120,8 +120,12 @@ class DnsOnlyForwarder(
         if (encryptedGroup != null) {
             return valid(queryViaHelper(query, 6_000))
         }
-        return valid(queryViaDoh(query, 4_000)) ||
-            valid(queryResolver(resolverPrimary, query, 2_500)) ||
+        if (dohUrl != null) {
+            // DoH-only probe (v0.7.23): plain success
+            // must not claim a DoH service works.
+            return valid(queryViaDoh(query, 6_000))
+        }
+        return valid(queryResolver(resolverPrimary, query, 2_500)) ||
             valid(queryResolver(resolverSecondary, query, 2_500))
     }
 
@@ -285,10 +289,12 @@ class DnsOnlyForwarder(
         val deadlineMs = System.currentTimeMillis() + 8_000
         fun remaining(): Long =
             deadlineMs - System.currentTimeMillis()
-        if (remaining() > 300) {
-            queryViaDoh(
-                query, minOf(4_000L, remaining()).toInt(),
-            )?.let { return it }
+        if (dohUrl != null) {
+            // DoH service = DoH only (v0.7.23): a DoH
+            // failure used to fall back silently to
+            // plain UDP/TCP DNS, leaking every query.
+            // Fail closed; caller answers SERVFAIL.
+            return queryViaDoh(query, 6_000)
         }
         if (remaining() > 300) {
             queryResolver(

@@ -49,14 +49,22 @@ object ResolverRacer {
     // HTTP/1.1 via HttpsURLConnection — every attempt to them
     // burned a race slot and could only fail. Quad9 plain DNS
     // stays in plainServers below.
+    // Primary encrypted bootstrap (v0.7.23 M2):
+    // Cloudflare/Google first. AliDNS/DNSPod are
+    // LAST-RESORT only — raced after the primary DoH
+    // wave fails, before plain DNS — and disclosed in
+    // the licenses text.
     private val dohEndpoints = listOf(
         DohEndpoint("1.1.1.1", "cloudflare-dns.com"),
         DohEndpoint("8.8.8.8", "dns.google"),
+    )
+    private val dohLastResort = listOf(
         DohEndpoint("223.5.5.5", "dns.alidns.com"),
         DohEndpoint("1.12.12.12", "doh.pub"),
     )
 
-    private val plainServers = listOf("1.1.1.1", "8.8.8.8", "9.9.9.9", "223.5.5.5")
+    private val plainServers = listOf("1.1.1.1", "8.8.8.8", "9.9.9.9")
+    private val plainLastResort = listOf("223.5.5.5")
 
     // v0.6.0: result cache + single-flight. Field log: checking 300
     // config links fired a full 28-task race per host (many repeats),
@@ -145,7 +153,9 @@ object ResolverRacer {
         // DoH tasks used the WHOLE deadline, so plain —
         // the last resort — usually got no time at all.
         val dohDeadline = startedMs +
-            (timeoutMs * 3 / 4).coerceAtLeast(300)
+            (timeoutMs / 2).coerceAtLeast(300)
+        val lastResortDeadline = startedMs +
+            (timeoutMs * 3 / 4).coerceAtLeast(450)
         val dohTasks = mutableListOf<Pair<String, Callable<Result?>>>()
         // Encrypted bootstrap via the DNS helper (DoQ +
         // DNSCrypt group races internally): runs alongside
@@ -204,15 +214,43 @@ object ResolverRacer {
         }
         val dohWinner = raceTasks(dohTasks, dohDeadline)
         if (dohWinner != null) return dohWinner
+        // Last-resort encrypted wave (AliDNS/DNSPod):
+        // only after primary DoH failed.
+        if (System.currentTimeMillis() < lastResortDeadline) {
+            val lastTasks = mutableListOf<Pair<String, Callable<Result?>>>()
+            for (endpoint in dohLastResort) {
+                lastTasks.add(
+                    "doh-lastresort:${endpoint.host}" to Callable {
+                        dohQuery(
+                            endpoint, query, sendSni = true,
+                            deadlineMs = lastResortDeadline,
+                        )
+                    },
+                )
+                lastTasks.add(
+                    "doh-lastresort-nosni:${endpoint.host}" to Callable {
+                        dohQuery(
+                            endpoint, query, sendSni = false,
+                            deadlineMs = lastResortDeadline,
+                        )
+                    },
+                )
+            }
+            val lastWinner = raceTasks(
+                lastTasks, lastResortDeadline,
+            )
+            if (lastWinner != null) return lastWinner
+        }
         // Plain DNS is LAST RESORT ONLY, after every DoH transport
         // failed: racing it in parallel let Iran's hijack answers
         // (and plain-DNS exposure) into every lookup.
         if (System.currentTimeMillis() >= deadline) return null
-        val plainTasks = plainServers.map { server ->
-            "plain:$server" to Callable {
-                plainQuery(server, query, deadline)
+        val plainTasks = (plainServers + plainLastResort)
+            .map { server ->
+                "plain:$server" to Callable {
+                    plainQuery(server, query, deadline)
+                }
             }
-        }
         val winner = raceTasks(plainTasks, deadline)
         if (winner == null) {
             // Dedupe per host per session (v0.7.14):

@@ -90,37 +90,89 @@ class DiagnosticsFragment : Fragment() {
             }
         }
 
+        // Pre-share warning (v0.7.23 H2): report text is
+        // redacted, but the user still confirms before
+        // it leaves the phone (copy or share).
+        fun confirmShare(action: () -> Unit) {
+            val ctx = context ?: return
+            androidx.appcompat.app.AlertDialog.Builder(ctx)
+                .setTitle(R.string.diag_share_warning_title)
+                .setMessage(R.string.diag_share_warning)
+                .setPositiveButton(R.string.diag_share_confirm) {
+                    _, _ -> action()
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        }
         view.findViewById<Button>(R.id.diag_copy_button).setOnClickListener {
             val ctx = context ?: return@setOnClickListener
-            try {
-                val clipboard = ctx.getSystemService(Context.CLIPBOARD_SERVICE)
-                    as? ClipboardManager
-                clipboard?.setPrimaryClip(
-                    ClipData.newPlainText("WallWeb report", DiagLog.fullReport(ctx))
-                )
-                Toast.makeText(ctx, R.string.error_log_copied, Toast.LENGTH_SHORT).show()
-            } catch (t: Throwable) {
-                CrashLog.record("diag copy", t)
+            confirmShare {
+                try {
+                    val clipboard = ctx.getSystemService(
+                        Context.CLIPBOARD_SERVICE,
+                    ) as? ClipboardManager
+                    clipboard?.setPrimaryClip(
+                        DiagLog.sensitiveClip(
+                            "WallWeb report",
+                            DiagLog.fullReport(ctx),
+                        ),
+                    )
+                    Toast.makeText(
+                        ctx, R.string.error_log_copied,
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                } catch (t: Throwable) {
+                    CrashLog.record("diag copy", t)
+                    Toast.makeText(
+                        ctx, R.string.action_failed,
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
             }
         }
         view.findViewById<Button>(R.id.diag_share_button).setOnClickListener {
             val ctx = context ?: return@setOnClickListener
-            try {
-                val send = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_SUBJECT, "WallWeb diagnostic report")
-                    putExtra(Intent.EXTRA_TEXT, DiagLog.fullReport(ctx))
+            confirmShare {
+                try {
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(
+                            Intent.EXTRA_SUBJECT,
+                            "WallWeb diagnostic report",
+                        )
+                        putExtra(
+                            Intent.EXTRA_TEXT,
+                            DiagLog.fullReport(ctx),
+                        )
+                    }
+                    startActivity(
+                        Intent.createChooser(
+                            send,
+                            getString(R.string.diag_share_report),
+                        ),
+                    )
+                } catch (t: Throwable) {
+                    CrashLog.record("diag share", t)
+                    Toast.makeText(
+                        ctx, R.string.action_failed,
+                        Toast.LENGTH_LONG,
+                    ).show()
                 }
-                startActivity(Intent.createChooser(send, getString(R.string.diag_share_report)))
-            } catch (t: Throwable) {
-                CrashLog.record("diag share", t)
             }
         }
         view.findViewById<Button>(R.id.diag_clear_button).setOnClickListener {
             val ctx = context ?: return@setOnClickListener
-            DiagLog.clear(ctx)
-            CrashLog.clear(ctx)
-            refreshLog()
+            androidx.appcompat.app.AlertDialog.Builder(ctx)
+                .setTitle(R.string.diag_clear_logs)
+                .setMessage(R.string.diag_clear_confirm)
+                .setPositiveButton(R.string.diag_clear_logs) {
+                    _, _ ->
+                    DiagLog.clear(ctx)
+                    CrashLog.clear(ctx)
+                    refreshLog()
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
         }
     }
 

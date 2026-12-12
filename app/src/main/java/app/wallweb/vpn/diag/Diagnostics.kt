@@ -130,6 +130,12 @@ object Diagnostics {
         fun connectedNow() = stateNow() == ConnectionState.CONNECTED &&
             !VpnState.info.value.dnsOnly
         fun busyNow() = stateNow() != ConnectionState.DISCONNECTED
+        // Per-step budget (v0.7.23): heavy steps past
+        // ~330 s report SKIP instead of running into
+        // the global 360 s cut with no line at all.
+        val diagStartedAt = System.currentTimeMillis()
+        fun overBudget() =
+            System.currentTimeMillis() - diagStartedAt > 330_000
 
         // 1) Internet reachable. Our app is excluded from the
         // TUN on the SOCKS routes, so this is a direct check —
@@ -250,9 +256,13 @@ object Diagnostics {
         onStep(
             DiagStep(
                 R.string.diag_core_binary,
-                if (binaryOk) DiagStep.Status.PASS else DiagStep.Status.FAIL,
-                detail = if (binaryOk) "${binary.length() / 1024}KB"
-                else app.getString(R.string.error_core_missing),
+                // Present != works (v0.7.23): SKIP unless
+                // live-tested by the tunnel step below.
+                if (binaryOk) DiagStep.Status.SKIP else DiagStep.Status.FAIL,
+                detail = if (binaryOk) {
+                    app.getString(R.string.diag_binary_present) +
+                        " (${binary.length() / 1024}KB)"
+                } else app.getString(R.string.error_core_missing),
                 techDetail = "path=${binary.absolutePath} exec=${binary.canExecute()} " +
                     "abis=${Build.SUPPORTED_ABIS.joinToString(",")}",
             )
@@ -660,8 +670,8 @@ object Diagnostics {
         onStep(
             DiagStep(
                 R.string.diag_openvpn,
-                if (ovpnOk) DiagStep.Status.PASS else DiagStep.Status.FAIL,
-                detail = if (ovpnOk) app.getString(R.string.diag_openvpn_ok)
+                if (ovpnOk) DiagStep.Status.SKIP else DiagStep.Status.FAIL,
+                detail = if (ovpnOk) app.getString(R.string.diag_binary_present)
                 else app.getString(R.string.diag_openvpn_missing),
                 techDetail = "path=${ovpnLib.absolutePath} size=${ovpnLib.length()} " +
                     "country=${Prefs.vpnGateCountry ?: "any"}",
@@ -764,9 +774,12 @@ object Diagnostics {
                         R.string.diag_tor,
                         if (probe.success) DiagStep.Status.PASS else DiagStep.Status.FAIL,
                         detail = if (probe.success) {
+                            // No invented bootstrap %
+                            // (v0.7.23): probe success is
+                            // the proof, exit is shown.
                             app.getString(
-                                R.string.diag_tor_connected,
-                                "Tor", 100, probe.exitCountry ?: "?",
+                                R.string.diag_tor_connected2,
+                                "Tor", probe.exitCountry ?: "?",
                             )
                         } else {
                             app.getString(R.string.diag_tor_fail)
@@ -897,7 +910,9 @@ object Diagnostics {
         // Fresh snapshot: state may have changed during earlier steps.
         alreadyConnected = connectedNow()
         connecting = stateNow() == ConnectionState.CONNECTING
-        if (alreadyConnected || connecting || !binaryOk) {
+        if (alreadyConnected || connecting || !binaryOk ||
+            overBudget()
+        ) {
             onStep(
                 DiagStep(
                     R.string.diag_methods, DiagStep.Status.SKIP,
@@ -1054,12 +1069,12 @@ object Diagnostics {
             DiagStep(
                 R.string.diag_xray,
                 if (xray.binaryPresent()) {
-                    DiagStep.Status.PASS
+                    DiagStep.Status.SKIP
                 } else {
                     DiagStep.Status.FAIL
                 },
                 detail = if (xray.binaryPresent()) {
-                    app.getString(R.string.diag_xray_ok)
+                    app.getString(R.string.diag_binary_present)
                 } else {
                     app.getString(R.string.diag_xray_missing)
                 },
@@ -1070,13 +1085,16 @@ object Diagnostics {
         onStep(DiagStep(R.string.diag_configs, DiagStep.Status.RUNNING))
         currentCoroutineContext().ensureActive()
         val checkedLinks = try {
-            // v0.7.21: diagnostics must NOT refetch all
-            // sources (phone log: diag re-downloaded 12
-            // sources). Disk/memory catalog, light check.
-            ConfigCatalog.loadBlocking(
-                app, forceFetch = false, clearCaches = false,
-                allowFetch = false,
-            )
+            // Memory/disk only, short deadline
+            // (v0.7.23): no refetch, no source-cache
+            // recheck, never blocks diag past 30 s.
+            withTimeoutOrNull(30_000) {
+                ConfigCatalog.loadBlocking(
+                    app, forceFetch = false,
+                    clearCaches = false,
+                    allowFetch = false,
+                )
+            } ?: emptyList()
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
@@ -1105,15 +1123,20 @@ object Diagnostics {
             counters.sourceFailures.isNotEmpty()
         val configsIncomplete = configsPartial ||
             !snapshot.loadComplete
+        val catalogAgeMs = if (counters.savedAtMs > 0) {
+            System.currentTimeMillis() - counters.savedAtMs
+        } else {
+            0L
+        }
+        val catalogStale = catalogAgeMs > 24L * 3_600_000
         if (checkedLinks.isEmpty()) {
             onStep(
                 DiagStep(
                     R.string.diag_configs,
-                    if (configsPartial) {
-                        DiagStep.Status.SKIP
-                    } else {
-                        DiagStep.Status.FAIL
-                    },
+                    // No catalog on disk/memory is SKIP,
+                    // not FAIL (v0.7.23): diag does not
+                    // fetch, so empty proves nothing.
+                    DiagStep.Status.SKIP,
                     detail = app.getString(R.string.diag_configs_fail) +
                         if (configsPartial) {
                             "\n" + app.getString(
@@ -1133,16 +1156,24 @@ object Diagnostics {
                     R.string.diag_configs,
                     when {
                         returnedAlive > 0 &&
-                            !configsIncomplete ->
+                            !configsIncomplete &&
+                            !catalogStale ->
                             DiagStep.Status.PASS
-                        configsIncomplete ->
+                        configsIncomplete || catalogStale ->
                             DiagStep.Status.SKIP
                         else -> DiagStep.Status.FAIL
                     },
                     detail = app.getString(
                         R.string.diag_configs_ok,
                         checkedLinks.size, returnedAlive,
-                    ) + if (configsIncomplete) {
+                    ) + if (catalogAgeMs >= 3_600_000) {
+                        "\n" + app.getString(
+                            R.string.configs_age_label,
+                            (catalogAgeMs / 3_600_000).toInt(),
+                        )
+                    } else {
+                        ""
+                    } + if (configsIncomplete) {
                         "\n" + app.getString(
                             R.string.diag_partial_label,
                         )
@@ -1165,23 +1196,40 @@ object Diagnostics {
         } catch (_: Throwable) {
             null
         }
+        val riskAgeMs = if (riskInfo != null &&
+            riskInfo.fetchedAtMs > 0
+        ) {
+            System.currentTimeMillis() - riskInfo.fetchedAtMs
+        } else {
+            Long.MAX_VALUE
+        }
+        val riskFresh = riskAgeMs < 10 * 60_000
         onStep(
             DiagStep(
                 R.string.diag_ip_risk,
                 when {
-                    // PASS only when risk is actually known
-                    // (v0.6.6): providers answering without
-                    // the flag source = unknown risk = partial.
-                    riskInfo != null && riskInfo.riskScore >= 0 ->
+                    // PASS only fresh + risk known
+                    // (v0.7.23): a cached answer is
+                    // labelled cached and reads SKIP.
+                    riskInfo != null && riskInfo.riskScore >= 0 &&
+                        riskFresh ->
                         DiagStep.Status.PASS
                     riskInfo != null -> DiagStep.Status.SKIP
                     else -> DiagStep.Status.FAIL
                 },
                 detail = when {
-                    riskInfo != null && riskInfo.riskScore >= 0 ->
+                    riskInfo != null && riskInfo.riskScore >= 0 &&
+                        riskFresh ->
                         app.getString(R.string.diag_ip_risk_ok)
                     riskInfo != null ->
-                        app.getString(R.string.diag_ip_risk_partial)
+                        app.getString(R.string.diag_ip_risk_partial) +
+                            if (!riskFresh) {
+                                "\n" + app.getString(
+                                    R.string.diag_cached_label,
+                                )
+                            } else {
+                                ""
+                            }
                     else ->
                         app.getString(R.string.diag_ip_risk_fail)
                 },
@@ -1206,7 +1254,7 @@ object Diagnostics {
             "bridges.torproject.org",
             "api.github.com",
             "www.vpnbook.com",
-            "ip-api.com",
+            "ipwho.is",
             "api.ip2location.io",
             "stat.ripe.net",
         )
@@ -1307,6 +1355,7 @@ object Diagnostics {
             val counters = snapshot.counters
             val candidates = ConfigCatalog.candidatesFor(
                 country, snapshot.checked,
+                scope = if (chain) "chain" else "direct",
             )
             // Direct config connect reports method_xray
             // when started from the Configs tab and
@@ -1514,13 +1563,29 @@ object Diagnostics {
             val dnsOnlyConnected =
                 stateNow() == ConnectionState.CONNECTED &&
                     info.dnsOnly
+            // DNS-only PASS needs a live answer from
+            // the chosen resolver (v0.7.23), not state
+            // alone.
+            val dnsOnlyProbeMs = if (dnsOnlyConnected) {
+                DnsServices.byId(Prefs.dnsServiceId)
+                    ?.let {
+                        DnsPing.measureServiceMs(
+                            it, samples = 1, timeoutMs = 4_000,
+                        )
+                    }
+            } else {
+                null
+            }
             onStep(
                 DiagStep(
                     R.string.diag_dns_only,
-                    if (dnsOnlyConnected) {
-                        DiagStep.Status.PASS
-                    } else {
-                        DiagStep.Status.SKIP
+                    when {
+                        dnsOnlyConnected &&
+                            dnsOnlyProbeMs != null ->
+                            DiagStep.Status.PASS
+                        dnsOnlyConnected ->
+                            DiagStep.Status.FAIL
+                        else -> DiagStep.Status.SKIP
                     },
                     detail = if (dnsOnlyConnected) {
                         app.getString(
@@ -1651,11 +1716,7 @@ object Diagnostics {
             // SKIP, never "failed".
             return listOf("DNS" to null, "TCP" to -1L, "TLS" to -1L)
         }
-        // ip-api.com free tier is HTTP/80 only (v0.6.5): its
-        // stage must test the path the app actually uses,
-        // not TLS/443 which the service does not serve.
-        val httpOnly = host == "ip-api.com"
-        val port = if (httpOnly) 80 else 443
+        val port = 443
         started = System.currentTimeMillis()
         val tcpMs = try {
             Socket().use { socket ->
@@ -1667,35 +1728,7 @@ object Diagnostics {
         }
         if (tcpMs == null) {
             return listOf(
-                "DNS" to dnsMs, "TCP" to null,
-                (if (httpOnly) "HTTP" else "TLS") to -1L,
-            )
-        }
-        if (httpOnly) {
-            started = System.currentTimeMillis()
-            val httpMs = try {
-                Socket().use { socket ->
-                    socket.connect(InetSocketAddress(ip, 80), 4_000)
-                    socket.soTimeout = 4_000
-                    socket.getOutputStream().write(
-                        ("GET /json/8.8.8.8?fields=status HTTP/1.1\r\n" +
-                            "Host: $host\r\n" +
-                            "Connection: close\r\n\r\n")
-                            .toByteArray(Charsets.US_ASCII),
-                    )
-                    val statusLine = socket.getInputStream()
-                        .bufferedReader().readLine()
-                    if (statusLine?.contains(" 200") == true) {
-                        System.currentTimeMillis() - started
-                    } else {
-                        null
-                    }
-                }
-            } catch (_: Throwable) {
-                null
-            }
-            return listOf(
-                "DNS" to dnsMs, "TCP" to tcpMs, "HTTP" to httpMs,
+                "DNS" to dnsMs, "TCP" to null, "TLS" to -1L,
             )
         }
         started = System.currentTimeMillis()
@@ -1711,6 +1744,11 @@ object Diagnostics {
                             serverNames = listOf(
                                 javax.net.ssl.SNIHostName(host),
                             )
+                            // Hostname verification
+                            // (v0.7.23): handshake alone
+                            // accepted any cert for the IP.
+                            endpointIdentificationAlgorithm =
+                                "HTTPS"
                         }
                     socket.startHandshake()
                     System.currentTimeMillis() - started

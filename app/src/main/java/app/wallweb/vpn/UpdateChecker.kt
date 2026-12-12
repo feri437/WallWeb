@@ -101,19 +101,37 @@ object UpdateChecker {
             val json = chosen
                 ?: return@withContext Result.Failed("no releases")
 
-            var apkUrl: String? = null
+            // Host allowlist + ABI-matched asset
+            // (v0.7.23 M8): a tampered/compromised API
+            // answer must not point the download button
+            // at an arbitrary host, and an arm64 phone
+            // must not get the armeabi build.
+            val apkCandidates = mutableListOf<Pair<String, String>>()
             val assets = json.optJSONArray("assets")
             if (assets != null) {
                 for (i in 0 until assets.length()) {
                     val asset = assets.optJSONObject(i) ?: continue
                     val name = asset.optString("name")
-                    if (name.endsWith(".apk", ignoreCase = true)) {
-                        apkUrl = asset.optString("browser_download_url").ifEmpty { null }
-                        break
+                    val url = asset.optString("browser_download_url")
+                    if (name.endsWith(".apk", ignoreCase = true) &&
+                        isAllowedUpdateUrl(url)
+                    ) {
+                        apkCandidates += name.lowercase() to url
                     }
                 }
             }
-            val releaseUrl = json.optString("html_url").ifEmpty { null }
+            val abis = android.os.Build.SUPPORTED_ABIS
+                .map { it.lowercase() }
+            val apkUrl = apkCandidates.firstOrNull { (name, _) ->
+                abis.any { abi -> abi in name }
+            }?.second
+                ?: apkCandidates.firstOrNull { (name, _) ->
+                    "arm64" !in name && "armeabi" !in name &&
+                        "x86" !in name
+                }?.second
+            val releaseUrl = json.optString("html_url")
+                .ifEmpty { null }
+                ?.takeIf { isAllowedUpdateUrl(it) }
 
             if (isNewer(chosenTag, currentVersion)) {
                 Result.UpdateAvailable(chosenTag, apkUrl, releaseUrl)
@@ -130,6 +148,22 @@ object UpdateChecker {
             } catch (_: Throwable) {
             }
         }
+    }
+
+    /** GitHub hosts only for update download/release URLs. */
+    internal fun isAllowedUpdateUrl(url: String): Boolean {
+        val host = try {
+            java.net.URI(url).host?.lowercase()
+        } catch (_: Throwable) {
+            null
+        } ?: return false
+        if (!url.startsWith("https://", ignoreCase = true)) {
+            return false
+        }
+        return host == "github.com" ||
+            host == "api.github.com" ||
+            host == "objects.githubusercontent.com" ||
+            host.endsWith(".githubusercontent.com")
     }
 
     /** "0.7.0-beta", "0.7.0-rc1" … (anything after a '-'). */

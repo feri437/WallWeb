@@ -27,7 +27,7 @@ object DiagLog {
     // Async file writer (v0.7.13): log() did file IO on
     // the caller's thread (often main/connect path).
     private val writeQueue =
-        java.util.concurrent.LinkedBlockingQueue<String>(512)
+        java.util.concurrent.LinkedBlockingQueue<Pair<Long, String>>(512)
     @Volatile private var writerStarted = false
 
     private fun ensureWriter() {
@@ -38,7 +38,8 @@ object DiagLog {
             Thread({
                 while (true) {
                     try {
-                        val line = writeQueue.take()
+                        val (gen, line) = writeQueue.take()
+                        if (gen != generation) continue
                         val ctx = appContext ?: continue
                         synchronized(this) {
                             val file = File(ctx.filesDir, FILE_NAME)
@@ -74,6 +75,115 @@ object DiagLog {
 
     private val memory = ArrayDeque<String>()
 
+    // Clear generation (v0.7.23): lines queued before a
+    // clear must not resurrect the deleted file. Each
+    // queued line carries the generation it was logged
+    // in; the writer drops stale generations.
+    @Volatile private var generation = 0L
+
+    // Log dedupe (v0.7.23): identical consecutive lines
+    // inside 10 s collapse into one line + repeat count
+    // instead of flooding the 128 KB log.
+    private var lastLineKey: String? = null
+    private var lastLineAtMs = 0L
+    private var repeatCount = 0
+
+    /**
+     * Central secret redaction (v0.7.23 H2): config
+     * links, UUIDs, password/token/secret/key values,
+     * SSIDs and emails never reach memory or disk, no
+     * matter which caller logged them. Destinations/IPs
+     * stay in the LOCAL log (exit proof the user reads
+     * on their own phone) and are redacted at share
+     * time in [fullReport]/[redactForShare].
+     */
+    fun redactSecrets(text: String): String {
+        var out = text
+        out = out.replace(
+            Regex(
+                "(?i)\\b(vless|vmess|trojan|ss|hysteria2|hy2)://" +
+                    "[^\\s\"']+",
+            ),
+            "\$1://[redacted]",
+        )
+        out = out.replace(
+            Regex(
+                "(?i)\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-" +
+                    "[0-9a-f]{4}-[0-9a-f]{12}\\b",
+            ),
+            "[uuid]",
+        )
+        out = out.replace(
+            Regex(
+                "(?i)\\b(password|passwd|pwd|token|secret|" +
+                    "api[_-]?key|private[_-]?key|preshared[_-]?key|" +
+                    "psk|ssid)\\s*[:=]\\s*[^\\s,;]+",
+            ),
+            "\$1=[redacted]",
+        )
+        out = out.replace(
+            Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"),
+            "[email]",
+        )
+        return out
+    }
+
+    /**
+     * Share-level redaction (v0.7.23 H2): on top of
+     * [redactSecrets], IPv4/IPv6 addresses and hostnames
+     * in destinations are masked so a shared report does
+     * not carry the user's exit IPs or visited hosts.
+     * Country codes and stage names survive.
+     */
+    fun redactForShare(text: String): String {
+        var out = redactSecrets(text)
+        out = out.replace(
+            Regex("\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b"),
+            "[ip]",
+        )
+        out = out.replace(
+            Regex("\\b(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}\\b"),
+            "[ip6]",
+        )
+        out = out.replace(
+            Regex(
+                "(?i)\\b(?:[a-z0-9-]+\\.)+" +
+                    "(?:com|net|org|io|dev|app|me|info|xyz|online|" +
+                    "site|cloud|host|pro|ir|de|nl|fr|uk|us|jp|sg)\\b",
+            ),
+            "[host]",
+        )
+        return out
+    }
+
+    /**
+     * Sensitive clipboard clip (v0.7.23 H2): marks the
+     * clip sensitive on API 33+ so the system preview
+     * does not show report text.
+     */
+    fun sensitiveClip(
+        label: String,
+        text: String,
+    ): android.content.ClipData {
+        val clip = android.content.ClipData.newPlainText(
+            label, text,
+        )
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            try {
+                clip.description.extras =
+                    android.os.PersistableBundle().apply {
+                        putBoolean(
+                            android.content.ClipDescription
+                                .EXTRA_IS_SENSITIVE,
+                            true,
+                        )
+                    }
+            } catch (_: Throwable) {
+            }
+        }
+        return clip
+    }
+
     fun init(context: Context) {
         try {
             appContext = context.applicationContext
@@ -85,10 +195,29 @@ object DiagLog {
     fun log(stage: String, detail: String? = null) {
         try {
             val stamp = SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date())
-            val cleanStage = stage.replace(Regex("[\r\n]+"), " ")
-            val cleanDetail = detail?.replace(Regex("[\r\n]+"), " ")
-            val line = if (cleanDetail.isNullOrBlank()) "[$stamp] $cleanStage"
-            else "[$stamp] $cleanStage — $cleanDetail"
+            val cleanStage = redactSecrets(
+                stage.replace(Regex("[\r\n]+"), " "),
+            )
+            val cleanDetail = detail?.let {
+                redactSecrets(it.replace(Regex("[\r\n]+"), " "))
+            }
+            val body = if (cleanDetail.isNullOrBlank()) cleanStage
+            else "$cleanStage — $cleanDetail"
+            // Dedupe identical consecutive lines (10 s).
+            synchronized(memory) {
+                val now = System.currentTimeMillis()
+                if (body == lastLineKey &&
+                    now - lastLineAtMs < 10_000
+                ) {
+                    repeatCount++
+                    lastLineAtMs = now
+                    return
+                }
+                lastLineKey = body
+                lastLineAtMs = now
+                repeatCount = 0
+            }
+            val line = "[$stamp] $body"
             synchronized(memory) {
                 memory.addLast(line)
                 while (memory.size > MAX_MEMORY_LINES) memory.removeFirst()
@@ -97,9 +226,10 @@ object DiagLog {
             ensureWriter()
             // Bounded queue: drop oldest under flood
             // rather than block the caller.
-            if (!writeQueue.offer(line)) {
+            val item = generation to line
+            if (!writeQueue.offer(item)) {
                 writeQueue.poll()
-                writeQueue.offer(line)
+                writeQueue.offer(item)
             }
         } catch (_: Throwable) {
         }
@@ -129,8 +259,14 @@ object DiagLog {
             // (v0.7.8): clear racing an append could
             // resurrect the deleted file with one line
             // or lose the clear entirely.
+            generation++
+            writeQueue.clear()
             synchronized(this) {
-                synchronized(memory) { memory.clear() }
+                synchronized(memory) {
+                    memory.clear()
+                    lastLineKey = null
+                    repeatCount = 0
+                }
                 File(context.filesDir, FILE_NAME).delete()
             }
         } catch (_: Throwable) {
@@ -194,14 +330,18 @@ object DiagLog {
         sb.append("\n--- Connection log ---\n")
         sb.append(
             capTail(
-                read(context).ifBlank { "(empty)" },
+                redactForShare(
+                    read(context).ifBlank { "(empty)" },
+                ),
                 SHARE_LOG_BYTES / 2, note,
             ),
         )
         sb.append("\n\n--- Error log ---\n")
         sb.append(
             capTail(
-                CrashLog.read(context).ifBlank { "(empty)" },
+                redactForShare(
+                    CrashLog.read(context).ifBlank { "(empty)" },
+                ),
                 SHARE_LOG_BYTES / 2, note,
             ),
         )

@@ -619,7 +619,21 @@ object Prefs {
         emptySet()
     }
 
-    fun recordProofFailedEndpoint(endpointKey: String) {
+    fun recordProofFailedEndpoint(endpointKey: String) =
+        recordProofFailedEndpoints(listOf(endpointKey), null)
+
+    /**
+     * Record under BOTH canonical forms, scoped by
+     * route (v0.7.23): a direct proof failure (local
+     * network cannot reach the endpoint) says nothing
+     * about the chain route through WARP, and vice
+     * versa. [scope] = "direct" | "chain" | null
+     * (legacy unscoped, matches both on read).
+     */
+    fun recordProofFailedEndpoints(
+        endpointKeys: Collection<String>,
+        scope: String?,
+    ) {
         synchronized(memoryLock) {
             try {
                 val now = System.currentTimeMillis()
@@ -627,7 +641,13 @@ object Prefs {
                     prefs.getString(KEY_PROOF_FAILED, null)
                         ?: "{}",
                 )
-                obj.put(endpointKey, now)
+                for (key in endpointKeys) {
+                    obj.put(
+                        if (scope == null) key
+                        else "$scope|$key",
+                        now,
+                    )
+                }
                 val stale = obj.keys().asSequence().filter {
                     now - obj.optLong(it) !in
                         0..PROOF_FAILED_TTL_MS
@@ -647,21 +667,48 @@ object Prefs {
         }
     }
 
-    fun clearProofFailedEndpoint(endpointKey: String) {
+    fun clearProofFailedEndpoint(endpointKey: String) =
+        clearProofFailedEndpoints(listOf(endpointKey))
+
+    /** Clear every form/scope of an endpoint (success). */
+    fun clearProofFailedEndpoints(
+        endpointKeys: Collection<String>,
+    ) {
         synchronized(memoryLock) {
             try {
                 val obj = JSONObject(
                     prefs.getString(KEY_PROOF_FAILED, null)
                         ?: return,
                 )
-                if (obj.has(endpointKey)) {
-                    obj.remove(endpointKey)
+                var changed = false
+                for (key in endpointKeys) {
+                    for (scoped in listOf(
+                        key, "direct|$key", "chain|$key",
+                    )) {
+                        if (obj.has(scoped)) {
+                            obj.remove(scoped)
+                            changed = true
+                        }
+                    }
+                }
+                if (changed) {
                     prefs.edit().putString(
                         KEY_PROOF_FAILED, obj.toString(),
                     ).apply()
                 }
             } catch (_: Throwable) {
             }
+        }
+    }
+
+    /** Scoped proof-failed check (legacy unscoped matches). */
+    fun isProofFailed(
+        endpointKeys: Collection<String>,
+        scope: String,
+    ): Boolean {
+        val failed = proofFailedEndpoints()
+        return endpointKeys.any { key ->
+            key in failed || "$scope|$key" in failed
         }
     }
 

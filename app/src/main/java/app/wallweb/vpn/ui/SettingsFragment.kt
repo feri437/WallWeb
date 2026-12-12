@@ -181,6 +181,7 @@ class SettingsFragment : Fragment() {
             updateStatus.visibility = View.VISIBLE
             updateStatus.setText(R.string.checking_update)
             viewLifecycleOwner.lifecycleScope.launch {
+              try {
                 when (val result = UpdateChecker.check(version)) {
                     is UpdateChecker.Result.UpToDate -> {
                         updateStatus.setText(R.string.up_to_date)
@@ -219,7 +220,14 @@ class SettingsFragment : Fragment() {
                         updateStatus.setText(R.string.update_failed)
                     }
                 }
+              } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+              } catch (t: Throwable) {
+                CrashLog.record("update check", t)
+                updateStatus.setText(R.string.update_failed)
+              } finally {
                 checkButton.isEnabled = true
+              }
             }
         }
     }
@@ -348,6 +356,7 @@ class SettingsFragment : Fragment() {
             pingButton.isEnabled = false
             pingButton.setText(R.string.dns_pinging)
             viewLifecycleOwner.lifecycleScope.launch {
+              try {
                 // Auto-pick by actual transport timing
                 // (v0.7.13): plain-UDP ping ranked resolvers
                 // whose real transport was dead. Encrypted
@@ -383,11 +392,32 @@ class SettingsFragment : Fragment() {
                 )
                 scored.filter { it.second != null }
                     .filter { DnsServices.byId(it.first)?.iranOnly != true }
+                    // Auto-pick is encrypted/DoH only
+                    // (v0.7.23): a plain-only service is
+                    // a manual choice, never auto-picked
+                    // into silent plain DNS.
+                    .filter {
+                        val svc = DnsServices.byId(it.first)
+                        svc?.dohUrl != null ||
+                            svc?.encryptedGroup != null
+                    }
                     .minByOrNull { it.third }
                     ?.let { Prefs.dnsAutoPickedId = it.first }
                 renderDnsList()
+              } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+              } catch (t: Throwable) {
+                CrashLog.record("dns ping", t)
+                context?.let {
+                    Toast.makeText(
+                        it, R.string.action_failed,
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+              } finally {
                 pingButton.isEnabled = true
                 pingButton.setText(R.string.dns_ping_test)
+              }
             }
         }
 
@@ -473,19 +503,28 @@ class SettingsFragment : Fragment() {
                 .setTitle(R.string.settings_error_log)
                 .setView(scroll)
                 .setPositiveButton(R.string.error_log_copy) { _, _ ->
+                    // Pre-share warning (v0.7.23 H2), same
+                    // as the diagnostics screen.
+                    AlertDialog.Builder(ctx)
+                        .setTitle(R.string.diag_share_warning_title)
+                        .setMessage(R.string.diag_share_warning)
+                        .setPositiveButton(
+                            R.string.diag_share_confirm,
+                        ) { _, _ ->
                     try {
                         val clipboard = ctx.getSystemService(
                             android.content.Context.CLIPBOARD_SERVICE
                         ) as? android.content.ClipboardManager
                         clipboard?.setPrimaryClip(
-                            android.content.ClipData.newPlainText(
+                            app.wallweb.vpn.DiagLog.sensitiveClip(
                                 "WallWeb error log",
                                 // Tail-capped (v0.7.8): the
                                 // 256 KB log in one clip /
                                 // EXTRA_TEXT risked
                                 // TransactionTooLarge.
                                 app.wallweb.vpn.DiagLog.capTail(
-                                    log,
+                                    app.wallweb.vpn.DiagLog
+                                        .redactForShare(log),
                                     app.wallweb.vpn.DiagLog
                                         .SHARE_LOG_BYTES,
                                     getString(
@@ -497,9 +536,24 @@ class SettingsFragment : Fragment() {
                         Toast.makeText(ctx, R.string.error_log_copied, Toast.LENGTH_SHORT).show()
                     } catch (t: Throwable) {
                         CrashLog.record("error log copy", t)
+                        Toast.makeText(
+                            ctx, R.string.action_failed,
+                            Toast.LENGTH_LONG,
+                        ).show()
                     }
+                        }
+                        .setNegativeButton(
+                            android.R.string.cancel, null,
+                        )
+                        .show()
                 }
                 .setNeutralButton(R.string.error_log_share) { _, _ ->
+                    AlertDialog.Builder(ctx)
+                        .setTitle(R.string.diag_share_warning_title)
+                        .setMessage(R.string.diag_share_warning)
+                        .setPositiveButton(
+                            R.string.diag_share_confirm,
+                        ) { _, _ ->
                     try {
                         val send = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
@@ -507,7 +561,8 @@ class SettingsFragment : Fragment() {
                             putExtra(
                                 Intent.EXTRA_TEXT,
                                 app.wallweb.vpn.DiagLog.capTail(
-                                    log,
+                                    app.wallweb.vpn.DiagLog
+                                        .redactForShare(log),
                                     app.wallweb.vpn.DiagLog
                                         .SHARE_LOG_BYTES,
                                     getString(
@@ -519,10 +574,28 @@ class SettingsFragment : Fragment() {
                         startActivity(Intent.createChooser(send, getString(R.string.error_log_share)))
                     } catch (t: Throwable) {
                         CrashLog.record("error log share", t)
+                        Toast.makeText(
+                            ctx, R.string.action_failed,
+                            Toast.LENGTH_LONG,
+                        ).show()
                     }
+                        }
+                        .setNegativeButton(
+                            android.R.string.cancel, null,
+                        )
+                        .show()
                 }
                 .setNegativeButton(R.string.error_log_clear) { _, _ ->
-                    CrashLog.clear(ctx)
+                    AlertDialog.Builder(ctx)
+                        .setTitle(R.string.diag_clear_logs)
+                        .setMessage(R.string.diag_clear_confirm)
+                        .setPositiveButton(R.string.diag_clear_logs) {
+                            _, _ -> CrashLog.clear(ctx)
+                        }
+                        .setNegativeButton(
+                            android.R.string.cancel, null,
+                        )
+                        .show()
                 }
                 .show()
         } catch (t: Throwable) {

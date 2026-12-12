@@ -129,6 +129,41 @@ object DnsServices {
     /** Effective service for a stored selection; AUTO falls back to Cloudflare until measured. */
     fun effective(selectedId: String?, autoPickedId: String?): DnsService =
         byId(selectedId) ?: byId(autoPickedId) ?: all.first()
+
+    // Session snapshot for cores (v0.7.23): Aether/
+    // AmneziaWG read DNS at process start; the service
+    // publishes its connect-time snapshot here so a
+    // mid-session settings change cannot re-aim a
+    // failover restart. Null = no session yet (Prefs).
+    @Volatile var sessionSelectedId: String? = null
+    @Volatile var sessionAutoPickedId: String? = null
+    @Volatile var sessionSnapshotSet: Boolean = false
+
+    fun effectiveSession(
+        prefsSelectedId: String?,
+        prefsAutoPickedId: String?,
+    ): DnsService = if (sessionSnapshotSet) {
+        effective(sessionSelectedId, sessionAutoPickedId)
+    } else {
+        effective(prefsSelectedId, prefsAutoPickedId)
+    }
+
+    /**
+     * In-tunnel/core resolver rule (v0.7.23): Iranian
+     * anti-sanction and encrypted-only picks cannot be
+     * spoken by the tunnel/core DNS path, so they fall
+     * back to Cloudflare — explicitly, with a UI
+     * notice, never a silent plain downgrade to the
+     * encrypted service's plain primary.
+     */
+    fun inTunnel(service: DnsService): DnsService =
+        if (service.iranOnly ||
+            service.encryptedGroup != null
+        ) {
+            byId("cloudflare") ?: service
+        } else {
+            service
+        }
 }
 
 /**
@@ -213,15 +248,83 @@ internal object DnsResponseCheck {
             val rdata = pos + 10
             if (rdata + rdLength > response.size) return truncated
             if (type == 1 && rdLength == 4 &&
-                (response[rdata].toInt() and 0xFF) == 10 &&
-                (response[rdata + 1].toInt() and 0xFF) == 10 &&
-                (response[rdata + 2].toInt() and 0xFF) == 34
+                !isPublicAnswerV4(response, rdata)
             ) {
-                return false // Iran filter sink 10.10.34.0/24
+                // Sinkhole/rebinding (v0.7.23): any
+                // non-public A answer (Iran filter sink
+                // 10.10.34.0/24, private, CGNAT,
+                // loopback, link-local, documentation,
+                // multicast, reserved) rejects the
+                // whole response. 0.0.0.0 stays allowed:
+                // it is an explicit block answer
+                // (AdGuard-style), connects nowhere.
+                return false
+            }
+            if (type == 28 && rdLength == 16 &&
+                !isPublicAnswerV6(response, rdata)
+            ) {
+                return false
             }
             pos = rdata + rdLength
         }
         return true
+    }
+
+    private fun isPublicAnswerV4(
+        response: ByteArray, offset: Int,
+    ): Boolean {
+        val a = response[offset].toInt() and 0xFF
+        val b = response[offset + 1].toInt() and 0xFF
+        val c = response[offset + 2].toInt() and 0xFF
+        if (a == 0 && b == 0 && c == 0 &&
+            (response[offset + 3].toInt() and 0xFF) == 0
+        ) {
+            return true // explicit block answer
+        }
+        return when {
+            a == 0 || a == 10 || a == 127 -> false
+            a == 100 && b in 64..127 -> false // CGNAT
+            a == 169 && b == 254 -> false // link-local
+            a == 172 && b in 16..31 -> false
+            a == 192 && b == 168 -> false
+            a == 192 && b == 0 && c == 0 -> false
+            a == 192 && b == 0 && c == 2 -> false // TEST-NET-1
+            a == 198 && b == 51 && c == 100 -> false
+            a == 203 && b == 0 && c == 113 -> false
+            a == 198 && b in 18..19 -> false // benchmarking
+            a >= 224 -> false // multicast/reserved
+            else -> true
+        }
+    }
+
+    private fun isPublicAnswerV6(
+        response: ByteArray, offset: Int,
+    ): Boolean {
+        val bytes = (0 until 16).map {
+            response[offset + it].toInt() and 0xFF
+        }
+        if (bytes.all { it == 0 }) return true // block
+        if (bytes.dropLast(1).all { it == 0 } &&
+            bytes[15] == 1
+        ) {
+            return false // loopback
+        }
+        val first = bytes[0]
+        val second = bytes[1]
+        return when {
+            first == 0xFF -> false // multicast
+            first == 0xFE && (second and 0xC0) == 0x80 ->
+                false // link-local fe80::/10
+            (first and 0xFE) == 0xFC -> false // ULA fc00::/7
+            first == 0x20 && second == 0x01 &&
+                bytes[2] == 0x0D && bytes[3] == 0xB8 ->
+                false // documentation
+            // IPv4-mapped ::ffff:a.b.c.d judged by v4.
+            bytes.take(10).all { it == 0 } &&
+                bytes[10] == 0xFF && bytes[11] == 0xFF ->
+                isPublicAnswerV4(response, offset + 12)
+            else -> true
+        }
     }
 
     /** SERVFAIL echoing the query (header+question only,

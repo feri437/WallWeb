@@ -76,7 +76,7 @@ func (u *doqUpstream) getConn(
 	quicConf := &quic.Config{
 		HandshakeIdleTimeout: 5 * time.Second,
 		MaxIdleTimeout:       30 * time.Second,
-		KeepAlivePeriod:      15 * time.Second,
+		KeepAlivePeriod:      60 * time.Second,
 	}
 	conn, err := quic.DialAddr(ctx, u.addr, tlsConf, quicConf)
 	if err != nil {

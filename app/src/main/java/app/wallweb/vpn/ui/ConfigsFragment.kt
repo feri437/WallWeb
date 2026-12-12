@@ -460,7 +460,26 @@ class ConfigsFragment : Fragment() {
                 // it (v0.7.9): dead/unchecked unknowns made
                 // the counter line inconsistent with chips.
                 checked.count { it.alive && it.groupCountryCode == null },
-            )
+            ) + run {
+                // Age label (v0.7.23): a restored saved
+                // list says how old it is instead of
+                // reading as fresh.
+                val savedAt = ConfigCatalog.counters.savedAtMs
+                val ageH = if (savedAt > 0) {
+                    (System.currentTimeMillis() - savedAt) /
+                        3_600_000
+                } else {
+                    0
+                }
+                if (ageH >= 1) {
+                    "\n" + getString(
+                        R.string.configs_age_label,
+                        ageH.toInt(),
+                    )
+                } else {
+                    ""
+                }
+            }
         }
         renderChips(view)
         val query = searchQuery.trim().lowercase()
@@ -542,7 +561,9 @@ class ConfigsFragment : Fragment() {
                 }.thenBy { it.key ?: "ZZ" },
             )
         fun chip(label: String, code: String?) {
-            val button = Button(ctx).apply {
+            val button = Button(
+                ctx, null, 0, R.style.Widget_WallWeb_Button_Chip,
+            ).apply {
                 text = label
                 isAllCaps = false
                 // Programmatic Button inherits the filled
@@ -649,7 +670,7 @@ class ConfigsFragment : Fragment() {
         // currentInfo is authoritative once the lookup
         // lands (a valid new code wins over the batch).
         fun isIrExit(): Boolean =
-            (currentInfo?.countryCode ?: item.countryCode)
+            (currentInfo?.countryCode ?: item.groupCountryCode)
                 .equals("IR", ignoreCase = true)
 
         fun renderInfo() {
@@ -755,6 +776,7 @@ class ConfigsFragment : Fragment() {
             button.isEnabled = false
             button.text = getString(R.string.config_real_delay_running)
             lifecycleScope.launch {
+              try {
                 val app = ctx.applicationContext
                 val result = withContext(Dispatchers.IO) {
                     ConfigChecker.realDelay(app, item.config, serverIp = item.serverIp)
@@ -797,6 +819,24 @@ class ConfigsFragment : Fragment() {
                         ).show()
                     }
                 }
+              } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+              } catch (t: Throwable) {
+                CrashLog.record("config real delay", t)
+                if (isAdded) {
+                    Toast.makeText(
+                        ctx, R.string.action_failed,
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+              } finally {
+                // Button always restored (v0.7.23 M17).
+                if (isAdded) {
+                    button.isEnabled = true
+                    button.text =
+                        getString(R.string.config_real_delay)
+                }
+              }
             }
         }
         // Full ipin-style lookup (network range etc.) on demand.
@@ -861,7 +901,7 @@ class ConfigsFragment : Fragment() {
         val ctx = context ?: return
         // IR exit excluded from connect (v0.7.2), same
         // as picker/candidates; rows stay visible.
-        if (item.countryCode.equals("IR", ignoreCase = true)) {
+        if (item.groupCountryCode.equals("IR", ignoreCase = true)) {
             Toast.makeText(
                 ctx, R.string.config_ir_no_connect, Toast.LENGTH_LONG,
             ).show()
@@ -1025,7 +1065,7 @@ class ConfigsFragment : Fragment() {
                     // IR label first (v0.7.2) so the
                     // single-line meta cannot ellipsize
                     // it away; the row itself stays.
-                    if (item.countryCode
+                    if (item.groupCountryCode
                             .equals("IR", ignoreCase = true)
                     ) {
                         append(
@@ -1147,7 +1187,21 @@ class ConfigsFragment : Fragment() {
                     )
                 }
             }
-            view.alpha = if (item.alive) 1f else 0.55f
+            // No whole-row alpha (v0.7.23 M13): it
+            // crushed text contrast; dead rows use the
+            // dim text token instead.
+            view.alpha = 1f
+            view.findViewById<TextView>(R.id.config_name)
+                .setTextColor(
+                    ContextCompat.getColor(
+                        view.context,
+                        if (item.alive) {
+                            R.color.ww_text
+                        } else {
+                            R.color.ww_text_dim
+                        },
+                    ),
+                )
             view.setOnClickListener { onTap(item) }
         }
     }
