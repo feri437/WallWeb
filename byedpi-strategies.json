@@ -16,5 +16,11 @@
   "-o1+s -q1+s -Ar -o5 -At -f-1 -r1+s -As",
   "-s1 -s2+s -s3+s -Ar -f-1 -t5 -r1+s -As",
   "-d1 -f1 -t3 -Ar -o5 -At -f-1 -r1+s -As",
-  "-S -s1+s -Ar -o5 -At -f-1 -r1+s -As"
+  "-S -s1+s -Ar -o5 -At -f-1 -r1+s -As",
+  "-f-1 -S -r1+s",
+  "-d1 -f-1 -S",
+  "-s1+s -o1+s -r1+s",
+  "-f-1 -t2",
+  "-f-1 -t4 -r1+s",
+  "-Y -s1+s -Ar -o5 -At -f-1 -r1+s -As"
 ]

@@ -845,7 +845,7 @@ object Diagnostics {
             )
             torConnected -> {
                 val probe = TunnelProber.probeOnce(
-                    timeoutMs = 15_000, port = Config.TOR_SOCKS_PORT,
+                    timeoutMs = 15_000, port = Config.TOR_SOCKS_PORT, allowTorExit = true,
                 )
                 onStep(
                     DiagStep(

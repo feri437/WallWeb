@@ -3615,11 +3615,11 @@ class WallWebVpnService : VpnService() {
                 )
             }
             if (stale(generation)) break
-            Prefs.recordVpnGateResult(
+            DiagLog.log("sstp attempt result", "host=${server.hostName} lastEvent=${sstpRoute.lastEvent} auth=${sstpRoute.authFailed}")
+            val sstpLocalFail = listOf("PROTECT_FAILED","TUN_","BUDGET_TOO_SMALL","CONNECT_BUSY","SUPERSEDED","CERT_EXPIRED").any { sstpRoute.lastEvent.startsWith(it) }
+            if (!sstpLocalFail) Prefs.recordVpnGateResult(
                 server.hostName, false, ok = false,
                 authFailed = sstpRoute.authFailed,
-                // Reachable TCP but TLS/PPP never completed
-                // (public-vpn read-timeout): dead/filtered host.
                 dead = !sstpRoute.authFailed,
                 ip = server.ip,
             )
@@ -3894,7 +3894,9 @@ class WallWebVpnService : VpnService() {
                 )
             }
             if (stale(generation)) break
-            Prefs.recordVpnGateResult(
+            DiagLog.log("softether attempt result", "host=${server.hostName} lastEvent=${softEtherRoute.lastEvent} auth=${softEtherRoute.authFailed}")
+            val seLocalFail = listOf("PROTECT_FAILED","TUN_","BUDGET_TOO_SMALL","CONNECT_BUSY","SUPERSEDED","CERT_EXPIRED").any { softEtherRoute.lastEvent.startsWith(it) }
+            if (!seLocalFail) Prefs.recordVpnGateResult(
                 server.hostName, false, ok = false,
                 authFailed = softEtherRoute.authFailed,
                 dead = !softEtherRoute.authFailed,
@@ -4536,6 +4538,7 @@ class WallWebVpnService : VpnService() {
                                 timeoutMs = 20_000,
                                 port = Config.TOR_SOCKS_PORT,
                                 samples = 4,
+                                allowTorExit = true,
                             )
                             // Tor country drift: trace loc=T1
                             // for Tor exits made torDrift
@@ -7379,6 +7382,9 @@ class WallWebVpnService : VpnService() {
                     "vpnbook auth failed",
                     "server=${server.hostName} protocol=$protocol",
                 )
+            }
+            if (openVpnRoute.pollTimedOut || openVpnRoute.tlsFailed || openVpnRoute.decryptFailed) {
+                queue.removeAll { it.first.hostName == server.hostName }
             }
             if (!stale(generation)) {
                 openVpnRoute.stop(waitMs = 1_500)
