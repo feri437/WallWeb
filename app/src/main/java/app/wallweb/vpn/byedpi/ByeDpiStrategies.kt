@@ -3,6 +3,7 @@ package app.wallweb.vpn.byedpi
 import android.content.Context
 import android.util.Log
 import app.wallweb.vpn.Config
+import app.wallweb.vpn.HttpBody
 import org.json.JSONArray
 import java.io.File
 import java.net.HttpURLConnection
@@ -56,7 +57,10 @@ object ByeDpiStrategies {
             val conn = URL(REMOTE_URL).openConnection() as HttpURLConnection
             conn.connectTimeout = 10_000
             conn.readTimeout = 10_000
-            val text = conn.inputStream.bufferedReader().use { it.readText() }
+            val text = HttpBody.readText(
+                conn, System.currentTimeMillis() + 10_000,
+                256 * 1024, readCapMs = 10_000,
+            ) ?: return cached(context)
             val list = parse(text)
             if (list.isNotEmpty()) {
                 File(context.filesDir, CACHE_FILE).writeText(text)

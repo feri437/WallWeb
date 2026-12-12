@@ -52,7 +52,11 @@ object UpdateChecker {
             if (code != 200) {
                 return@withContext Result.Failed("HTTP $code")
             }
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            // Per-chunk readTimeout refresh (v0.7.5).
+            val body = HttpBody.readText(
+                conn!!, System.currentTimeMillis() + 10_000,
+                1024 * 1024, readCapMs = 10_000,
+            ) ?: return@withContext Result.Failed("body cut")
             currentCoroutineContext().ensureActive()
             val releases = JSONArray(body)
             val currentIsPrerelease = isPrereleaseTag(currentVersion)

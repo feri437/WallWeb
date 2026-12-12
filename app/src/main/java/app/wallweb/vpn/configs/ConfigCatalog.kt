@@ -323,8 +323,15 @@ object ConfigCatalog {
     ): List<CheckedConfig> {
         val generation = synchronized(lock) {
             loadComplete = false
+            // Loading flag here (v0.7.5), not only in
+            // load(): direct loadBlocking callers
+            // (connect, diagnostics) left the UI and
+            // ensureLoadedBlocking blind to the
+            // in-flight pipeline.
+            loading = true
             ++loadGeneration
         }
+        publish()
         try {
             val cached = if (forceFetch) {
                 null
@@ -526,6 +533,7 @@ object ConfigCatalog {
             }
             return current
         } finally {
+            synchronized(lock) { loading = false }
             publish()
         }
     }

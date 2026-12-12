@@ -130,9 +130,7 @@ class ConfigsFragment : Fragment() {
         // (v0.6.5): the toggle reflects the selected method,
         // and flipping it selects that method — previously it
         // only flipped a flag Home/Connect ignored.
-        chainBox.isChecked = Prefs.selectedLocationId == "chain" ||
-            (Prefs.selectedLocationId != "config" &&
-                Prefs.configChainEnabled)
+        chainBox.isChecked = chainEnabled()
         chainBox.setOnCheckedChangeListener { _, isChecked ->
             Prefs.configChainEnabled = isChecked
             if (isChecked) {
@@ -566,6 +564,14 @@ class ConfigsFragment : Fragment() {
         },
     )
 
+    /** Chain on/off as the toggle shows it: the
+     *  selected location decides, the flag only
+     *  breaks the tie for other locations. */
+    private fun chainEnabled(): Boolean =
+        Prefs.selectedLocationId == "chain" ||
+            (Prefs.selectedLocationId != "config" &&
+                Prefs.configChainEnabled)
+
     private fun connect(item: CheckedConfig) {
         val ctx = context ?: return
         // IR exit excluded from connect (v0.7.2), same
@@ -619,7 +625,11 @@ class ConfigsFragment : Fragment() {
                 )
                 .putExtra(
                     WallWebVpnService.EXTRA_CONFIG_CHAIN,
-                    Prefs.configChainEnabled,
+                    // Same derivation as the toggle
+                    // (v0.7.5): location "chain" wins
+                    // even when the flag desynced false,
+                    // "config" wins over a stale flag.
+                    chainEnabled(),
                 )
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 ctx.startForegroundService(intent)

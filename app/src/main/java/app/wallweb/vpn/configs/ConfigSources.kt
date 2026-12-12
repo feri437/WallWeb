@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import app.wallweb.vpn.Config
 import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.HttpBody
 import app.wallweb.vpn.dns.ResolverRacer
 import java.io.File
 import java.net.HttpURLConnection
@@ -691,23 +692,13 @@ object ConfigSources {
             FETCH_TIMEOUT_MS.toLong(), readRemaining,
         ).toInt()
         if (conn.contentLength > MAX_BODY_BYTES) return null
-        val body = conn.inputStream.use { input ->
-            val out = java.io.ByteArrayOutputStream()
-            val buffer = ByteArray(8192)
-            while (true) {
-                // Per-chunk deadline (v0.7.4):
-                // readTimeout is inactivity only, a
-                // trickling body ran past the bound.
-                if (System.currentTimeMillis() >= deadlineMs) {
-                    return null
-                }
-                val read = input.read(buffer)
-                if (read < 0) break
-                out.write(buffer, 0, read)
-                if (out.size() > MAX_BODY_BYTES) return null
-            }
-            String(out.toByteArray(), Charsets.UTF_8)
-        }
+        // Per-chunk readTimeout refresh (v0.7.5,
+        // HttpBody): the last chunk cannot block
+        // past the fetch deadline.
+        val body = HttpBody.readText(
+            conn, deadlineMs, MAX_BODY_BYTES,
+            readCapMs = FETCH_TIMEOUT_MS.toLong(),
+        ) ?: return null
         return body.takeIf { it.contains("://") || it.length > 100 }
     }
 

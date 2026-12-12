@@ -27,7 +27,16 @@ object IranRoutes {
                     val parts = line.trim().split("/")
                     if (parts.size != 2) continue
                     val base = ipv4ToLong(parts[0]) ?: continue
-                    val prefix = parts[1].toIntOrNull() ?: continue
+                    // Strict prefix (v0.7.5): digits
+                    // only, 0..32 — a signed/oversized
+                    // prefix made a bogus huge range.
+                    val prefix = parts[1]
+                        .takeIf {
+                            it.length in 1..2 &&
+                                it.all { c -> c.isDigit() }
+                        }?.toIntOrNull()
+                        ?.takeIf { it in 0..32 }
+                        ?: continue
                     val size = 1L shl (32 - prefix)
                     list.add(base)
                     list.add(base + size - 1)
@@ -66,7 +75,18 @@ object IranRoutes {
         if (parts.size != 4) return null
         var value = 0L
         for (part in parts) {
-            val octet = part.toLongOrNull() ?: return null
+            // Strict octets (v0.7.5): digits only,
+            // no sign/leading zero, 0..255 — an
+            // out-of-range octet used to shift into
+            // the neighbouring octet's bits.
+            if (part.length !in 1..3 ||
+                !part.all { it.isDigit() } ||
+                (part.length > 1 && part[0] == '0')
+            ) {
+                return null
+            }
+            val octet = part.toLong()
+            if (octet !in 0..255) return null
             value = (value shl 8) or octet
         }
         return value

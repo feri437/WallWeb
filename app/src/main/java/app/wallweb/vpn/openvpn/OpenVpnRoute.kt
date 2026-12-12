@@ -137,17 +137,29 @@ class OpenVpnRoute(
         if (first || !decryptFailed) return first
         // AEAD profile decrypt-failed on this server: one classic
         // (AES-128-CBC/SHA1, no NCP) retry on the SAME host before
-        // the service skips it (v0.6.1). Bounded by remaining
-        // budget, at least 8 s so the retry is meaningful.
+        // the service skips it (v0.6.1). Capped by the
+        // REMAINING budget (v0.7.5): the old 8 s floor
+        // blew the per-server/route budget whenever
+        // the first attempt had eaten most of it. A
+        // retry with <3 s left is not meaningful —
+        // skip it and let the next server use the time.
         val remaining = timeoutMs - (System.currentTimeMillis() - startedAt)
         DiagLog.log(
             "openvpn classic profile retry",
             "server=$hostLabel remaining=${remaining}ms",
         )
+        if (remaining < 3_000) return false
+        // Stop the failed core inside the budget too:
+        // connectOnce's own stop(3 s) would otherwise
+        // run on top of the retry timeout.
+        stop(waitMs = minOf(1_500L, remaining / 4))
+        val retryMs = timeoutMs -
+            (System.currentTimeMillis() - startedAt)
+        if (retryMs < 3_000) return false
         return connectOnce(
             server.configText, "vpn", "vpn", server.hostName,
             server.countryShort, server.usesUdp,
-            remaining.coerceAtLeast(8_000),
+            retryMs,
             classicProfile = true, genericProfile = false,
             vpnGateServer = server,
         )

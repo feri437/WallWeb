@@ -5,6 +5,7 @@ import android.util.Base64
 import android.util.Log
 import app.wallweb.vpn.Config
 import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.HttpBody
 import app.wallweb.vpn.dns.ResolverRacer
 import java.io.File
 import java.net.HttpURLConnection
@@ -158,6 +159,18 @@ object VpnGateFeed {
     // gets the cache/seed quietly.
     @Volatile private var lastFetchAttemptMs = 0L
     @Volatile private var lastFetchOkMs = 0L
+    // Salvaged-partial backoff (v0.7.5): restoring the
+    // pre-attempt throttle let every Locations open /
+    // connect background refresh re-run the whole
+    // 25 s ladder immediately. A partial now backs
+    // off briefly (manual force still retries at
+    // once) instead of the full 30 min failure pin.
+    @Volatile private var partialBackoffUntilMs = 0L
+    // Rows from the last salvage, served during the
+    // short backoff window instead of re-laddering.
+    @Volatile private var lastSalvaged: List<VpnGateServer> =
+        emptyList()
+    private const val PARTIAL_BACKOFF_MS = 2L * 60 * 1000
     // v0.3.7: throttle state persists across app restarts (field log:
     // resolver race + full ladder on every launch/Locations open).
     // Seed/cache is a usable list, so failures back off 30 min and
@@ -171,6 +184,9 @@ object VpnGateFeed {
             val prefs = context.getSharedPreferences("wallweb", Context.MODE_PRIVATE)
             lastFetchAttemptMs = prefs.getLong("vpngate_fetch_attempt", 0L)
             lastFetchOkMs = prefs.getLong("vpngate_fetch_ok", 0L)
+            partialBackoffUntilMs = prefs.getLong(
+                "vpngate_fetch_partial_until", 0L,
+            )
         } catch (_: Throwable) {
         }
     }
@@ -180,59 +196,112 @@ object VpnGateFeed {
             context.getSharedPreferences("wallweb", Context.MODE_PRIVATE).edit()
                 .putLong("vpngate_fetch_attempt", lastFetchAttemptMs)
                 .putLong("vpngate_fetch_ok", lastFetchOkMs)
+                .putLong(
+                    "vpngate_fetch_partial_until",
+                    partialBackoffUntilMs,
+                )
                 .apply()
         } catch (_: Throwable) {
         }
     }
 
-    /**
-     * Fetch fresh feed unless throttled. [force] (manual refresh,
-     * diagnostics) bypasses the fresh-cache shortcut but still
-     * respects the failure backoff when a usable list exists, so a
-     * filtered network cannot spam 50 s ladders. Callers queued on
-     * the lock re-check inside it — single-flight with shared result.
-     */
+    /** Fetch outcome for UI/diagnostics (v0.7.5):
+     *  [salvagedPartial] rows came from a feed cut off
+     *  mid-body — usable, never a fresh-complete PASS;
+     *  [fromCache] = saved/seed list, no live fetch. */
+    data class FetchResult(
+        val servers: List<VpnGateServer>,
+        val salvagedPartial: Boolean = false,
+        val fromCache: Boolean = false,
+    )
+
     fun fetch(context: Context, force: Boolean = false): List<VpnGateServer> =
-        synchronized(fetchLock) {
-            loadThrottle(context)
-            val now = System.currentTimeMillis()
-            val age = cacheAgeMs(context)
-            if (!force && age in 0 until CACHE_STALE_MS) {
-                return@synchronized cached(context)
-            }
-            val sinceAttempt = now - lastFetchAttemptMs
-            val backoff = if (lastFetchOkMs >= lastFetchAttemptMs) {
-                FETCH_MIN_INTERVAL_MS
-            } else {
-                FETCH_FAIL_BACKOFF_MS
-            }
-            if (!force && lastFetchAttemptMs > 0 && sinceAttempt < backoff) {
-                val saved = cached(context)
-                if (saved.isNotEmpty()) return@synchronized saved
-            }
-            val previousAttemptMs = lastFetchAttemptMs
-            lastFetchAttemptMs = now
-            saveThrottle(context)
-            val outcome = try {
-                fetchLocked(context)
-            } catch (t: Throwable) {
-                saveThrottle(context)
-                throw t
-            }
-            if (outcome.salvagedPartial) {
-                // Usable partial feed (v0.7.4): neither
-                // fresh-complete (no lastFetchOk, so no
-                // 12 h pin) nor a failure (restore the
-                // pre-attempt throttle, so no 30 min
-                // backoff blocks the next try for the
-                // complete feed).
-                lastFetchAttemptMs = previousAttemptMs
-            } else {
-                lastFetchOkMs = System.currentTimeMillis()
-            }
-            saveThrottle(context)
-            outcome.servers
+        fetchResult(context, force).servers
+
+    /**
+     * Fetch fresh feed unless throttled. [force] (manual
+     * refresh, diagnostics) bypasses the fresh-cache
+     * shortcut and the partial short backoff. Callers
+     * queued on the lock re-check inside it —
+     * single-flight with shared result.
+     */
+    fun fetchResult(
+        context: Context,
+        force: Boolean = false,
+    ): FetchResult = synchronized(fetchLock) {
+        loadThrottle(context)
+        val now = System.currentTimeMillis()
+        val age = cacheAgeMs(context)
+        if (!force && age in 0 until CACHE_STALE_MS) {
+            return@synchronized FetchResult(
+                cached(context), fromCache = true,
+            )
         }
+        if (!force && now < partialBackoffUntilMs) {
+            if (lastSalvaged.isNotEmpty()) {
+                return@synchronized FetchResult(
+                    lastSalvaged, salvagedPartial = true,
+                )
+            }
+            val saved = cached(context)
+            if (saved.isNotEmpty()) {
+                return@synchronized FetchResult(
+                    saved, fromCache = true,
+                )
+            }
+        }
+        val sinceAttempt = now - lastFetchAttemptMs
+        val backoff = if (lastFetchOkMs >= lastFetchAttemptMs) {
+            FETCH_MIN_INTERVAL_MS
+        } else {
+            FETCH_FAIL_BACKOFF_MS
+        }
+        // partialBackoffUntilMs > 0 = last outcome was
+        // a salvage (cleared on success/failure): once
+        // its short window passes the next try is due
+        // at once, never held by the 30 min failure
+        // backoff the stamped attempt would imply.
+        if (!force && partialBackoffUntilMs == 0L &&
+            lastFetchAttemptMs > 0 && sinceAttempt < backoff
+        ) {
+            val saved = cached(context)
+            if (saved.isNotEmpty()) {
+                return@synchronized FetchResult(
+                    saved, fromCache = true,
+                )
+            }
+        }
+        lastFetchAttemptMs = now
+        saveThrottle(context)
+        val outcome = try {
+            fetchLocked(context)
+        } catch (t: Throwable) {
+            partialBackoffUntilMs = 0L
+            lastSalvaged = emptyList()
+            saveThrottle(context)
+            throw t
+        }
+        if (outcome.salvagedPartial) {
+            // Usable partial feed (v0.7.4, v0.7.5):
+            // neither fresh-complete (no lastFetchOk,
+            // so no 12 h pin) nor a failure (no 30 min
+            // backoff) — a SHORT backoff instead of
+            // the old full throttle restore, which
+            // re-ran the ladder on every open.
+            partialBackoffUntilMs =
+                System.currentTimeMillis() + PARTIAL_BACKOFF_MS
+            lastSalvaged = outcome.servers
+        } else {
+            lastFetchOkMs = System.currentTimeMillis()
+            partialBackoffUntilMs = 0L
+            lastSalvaged = emptyList()
+        }
+        saveThrottle(context)
+        FetchResult(
+            outcome.servers,
+            salvagedPartial = outcome.salvagedPartial,
+        )
+    }
 
     /** [salvagedPartial]: rows salvaged from a feed
      *  cut off mid-body — usable, never fresh. */
@@ -464,42 +533,24 @@ object VpnGateFeed {
                 readCapMs.toLong(), readRemaining,
             ).toInt()
             val expectedBytes = conn.contentLengthLong
-            val out = java.io.ByteArrayOutputStream()
-            var complete = true
-            try {
-                conn.inputStream.use { input ->
-                    val buffer = ByteArray(8192)
-                    while (true) {
-                        if (System.currentTimeMillis() >=
-                            deadlineMs
-                        ) {
-                            complete = false
-                            break
-                        }
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        out.write(buffer, 0, read)
-                        if (out.size() > 4 * 1024 * 1024) {
-                            complete = false
-                            break
-                        }
-                    }
-                }
-            } catch (t: Throwable) {
-                // Mid-body failure with rows already in
-                // hand is salvage, not a lost feed.
-                if (out.size() == 0) throw t
-                complete = false
+            // Per-chunk readTimeout refresh (v0.7.5,
+            // HttpBody); mid-body failure with rows
+            // already in hand is salvage, not a lost
+            // feed, an empty failure still throws.
+            val body = HttpBody.read(
+                conn, deadlineMs, 4 * 1024 * 1024,
+                readCapMs = readCapMs.toLong(),
+            )
+            if (body.error != null && body.bytes.isEmpty()) {
+                throw body.error
             }
+            var complete = body.complete
             if (expectedBytes > 0 &&
-                out.size().toLong() < expectedBytes
+                body.bytes.size.toLong() < expectedBytes
             ) {
                 complete = false
             }
-            return FeedBody(
-                String(out.toByteArray(), Charsets.UTF_8),
-                complete,
-            )
+            return FeedBody(body.text(), complete)
         } finally {
             conn.disconnect()
         }

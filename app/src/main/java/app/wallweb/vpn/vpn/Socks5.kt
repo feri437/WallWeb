@@ -2,7 +2,6 @@ package app.wallweb.vpn.vpn
 
 import java.io.EOFException
 import java.io.InputStream
-import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.channels.SocketChannel
@@ -22,10 +21,18 @@ object Socks5 {
     ): Socket {
         val socket = Socket()
         socket.tcpNoDelay = true
+        // timeoutMs is the TOTAL budget (v0.7.5):
+        // connect + every handshake read share one
+        // deadline, soTimeout refreshed per read —
+        // each phase used to get a fresh full timeout.
+        val deadlineMs = System.currentTimeMillis() + timeoutMs
         socket.connect(InetSocketAddress(proxyHost, proxyPort), timeoutMs)
-        socket.soTimeout = timeoutMs
+        socket.soTimeout = (deadlineMs - System.currentTimeMillis())
+            .coerceAtLeast(1).toInt()
         try {
-            handshake(socket.getInputStream(), socket.getOutputStream(), CMD_CONNECT, host, port)
+            handshake(
+                socket, CMD_CONNECT, host, port, deadlineMs,
+            )
         } catch (e: Exception) {
             try { socket.close() } catch (_: Exception) {}
             throw e
@@ -40,12 +47,14 @@ object Socks5 {
     fun associateUdp(proxyHost: String, proxyPort: Int, timeoutMs: Int = 10_000): UdpAssociation {
         val socket = Socket()
         socket.tcpNoDelay = true
+        val deadlineMs = System.currentTimeMillis() + timeoutMs
         socket.connect(InetSocketAddress(proxyHost, proxyPort), timeoutMs)
-        socket.soTimeout = timeoutMs
+        socket.soTimeout = (deadlineMs - System.currentTimeMillis())
+            .coerceAtLeast(1).toInt()
         try {
             val relay = handshake(
-                socket.getInputStream(), socket.getOutputStream(),
-                CMD_UDP_ASSOCIATE, "0.0.0.0", 0,
+                socket, CMD_UDP_ASSOCIATE, "0.0.0.0", 0,
+                deadlineMs,
             )
             socket.soTimeout = 0
             // Aether binds the relay on loopback; if it reports 0.0.0.0, use proxy host.
@@ -64,13 +73,18 @@ object Socks5 {
 
     /** Returns the bound address from the reply. */
     private fun handshake(
-        input: InputStream, output: OutputStream,
+        socket: Socket,
         cmd: Int, host: String, port: Int,
+        deadlineMs: Long,
     ): InetSocketAddress {
+        val input = socket.getInputStream()
+        val output = socket.getOutputStream()
+        fun read(count: Int): ByteArray =
+            readFully(socket, input, count, deadlineMs)
         // Greeting: version 5, one method: no-auth.
         output.write(byteArrayOf(0x05, 0x01, 0x00))
         output.flush()
-        val greeting = readFully(input, 2)
+        val greeting = read(2)
         if (greeting[0] != 0x05.toByte() || greeting[1] != 0x00.toByte()) {
             throw IllegalStateException("SOCKS5 greeting rejected")
         }
@@ -92,24 +106,24 @@ object Socks5 {
         output.write(request.toByteArray())
         output.flush()
 
-        val head = readFully(input, 4)
+        val head = read(4)
         if (head[0] != 0x05.toByte()) throw IllegalStateException("bad SOCKS5 reply version")
         if (head[1] != 0x00.toByte()) {
             throw IllegalStateException("SOCKS5 request failed, code ${head[1].toInt() and 0xFF}")
         }
         val boundHost: String = when (head[3].toInt() and 0xFF) {
-            0x01 -> readFully(input, 4).joinToString(".") { (it.toInt() and 0xFF).toString() }
+            0x01 -> read(4).joinToString(".") { (it.toInt() and 0xFF).toString() }
             0x03 -> {
-                val len = readFully(input, 1)[0].toInt() and 0xFF
-                String(readFully(input, len), Charsets.UTF_8)
+                val len = read(1)[0].toInt() and 0xFF
+                String(read(len), Charsets.UTF_8)
             }
             0x04 -> {
-                val bytes = readFully(input, 16)
+                val bytes = read(16)
                 java.net.InetAddress.getByAddress(bytes).hostAddress ?: "::"
             }
             else -> throw IllegalStateException("bad SOCKS5 address type")
         }
-        val portBytes = readFully(input, 2)
+        val portBytes = read(2)
         val boundPort = ((portBytes[0].toInt() and 0xFF) shl 8) or (portBytes[1].toInt() and 0xFF)
         return InetSocketAddress(boundHost, boundPort)
     }
@@ -119,17 +133,50 @@ object Socks5 {
         if (parts.size != 4) return null
         val bytes = ByteArray(4)
         for (i in 0..3) {
-            val value = parts[i].toIntOrNull() ?: return null
+            // Strict octets (v0.7.5): digits only, no
+            // sign, no leading zero (octal ambiguity)
+            // — "+1.2.3.4" / "01.2.3.4" are hostnames
+            // to the proxy, never a literal we invent.
+            val part = parts[i]
+            if (part.length !in 1..3 ||
+                !part.all { it.isDigit() } ||
+                (part.length > 1 && part[0] == '0')
+            ) {
+                return null
+            }
+            val value = part.toInt()
             if (value !in 0..255) return null
             bytes[i] = value.toByte()
         }
         return bytes
     }
 
-    fun readFully(input: InputStream, count: Int): ByteArray {
+    fun readFully(input: InputStream, count: Int): ByteArray =
+        readFully(null, input, count, Long.MAX_VALUE)
+
+    /** [deadlineMs]-bounded read: soTimeout refreshed
+     *  per chunk to what remains (v0.7.5). */
+    fun readFully(
+        socket: Socket?,
+        input: InputStream,
+        count: Int,
+        deadlineMs: Long,
+    ): ByteArray {
         val buffer = ByteArray(count)
         var offset = 0
         while (offset < count) {
+            if (socket != null && deadlineMs != Long.MAX_VALUE) {
+                val remaining = deadlineMs -
+                    System.currentTimeMillis()
+                if (remaining <= 0) {
+                    throw java.net.SocketTimeoutException(
+                        "SOCKS5 handshake deadline",
+                    )
+                }
+                socket.soTimeout = remaining
+                    .coerceAtMost(Int.MAX_VALUE.toLong())
+                    .toInt()
+            }
             val read = input.read(buffer, offset, count - offset)
             if (read < 0) throw EOFException("unexpected end of SOCKS5 stream")
             offset += read

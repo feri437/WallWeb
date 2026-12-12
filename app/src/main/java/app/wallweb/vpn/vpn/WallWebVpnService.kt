@@ -2944,6 +2944,12 @@ class WallWebVpnService : VpnService() {
     /** Serializes stats-job counter mutation against
      *  teardown's fold/reset (v0.7.4). */
     private val trafficLock = Any()
+    /** Stats started for a live session and its
+     *  counters not yet folded (v0.7.5): a session
+     *  shorter than the first stats sample (1-3 s)
+     *  has sessionLast=-1 but real live counters —
+     *  the fold must take them, exactly once. */
+    @Volatile private var sessionTrafficActive = false
 
     /** Current core counters, same source pick as stats. */
     private fun currentTrafficCounters(): Pair<Long, Long>? = try {
@@ -2979,7 +2985,17 @@ class WallWebVpnService : VpnService() {
      */
     private fun foldSessionTraffic() {
         synchronized(trafficLock) {
+            if (!sessionTrafficActive) return
+            sessionTrafficActive = false
+            // Short session (v0.7.5): never sampled,
+            // sessionLast still -1 — fold the live
+            // counters below instead of dropping the
+            // whole session's traffic.
             if (sessionLastUp < 0 && sessionLastDown < 0) {
+                val (up, down) = currentTrafficCounters()
+                    ?: (0L to 0L)
+                sessionBaseUp += up.coerceAtLeast(0)
+                sessionBaseDown += down.coerceAtLeast(0)
                 return
             }
             val (up, down) = currentTrafficCounters()
@@ -3008,6 +3024,9 @@ class WallWebVpnService : VpnService() {
     @Volatile private var lastNotifText: String? = null
 
     private fun startStats() {
+        synchronized(trafficLock) {
+            sessionTrafficActive = true
+        }
         // Every (re)connect restarts the session clock: keeping the
         // old value across a reconnect made the notification
         // chronometer count the dead session too (audit).
@@ -3228,6 +3247,7 @@ class WallWebVpnService : VpnService() {
                 sessionBaseDown = 0L
                 sessionLastUp = -1L
                 sessionLastDown = -1L
+                sessionTrafficActive = false
             }
             lastNotifText = null
         }

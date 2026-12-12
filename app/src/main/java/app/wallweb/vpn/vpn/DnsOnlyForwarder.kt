@@ -2,6 +2,7 @@ package app.wallweb.vpn.vpn
 
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import app.wallweb.vpn.HttpBody
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.DatagramPacket
@@ -174,7 +175,11 @@ class DnsOnlyForwarder(
                 conn.disconnect()
                 return null
             }
-            val body = conn.inputStream.use { it.readBytes() }
+            val body = HttpBody.read(
+                conn, System.currentTimeMillis() + 4_000,
+                65_536, readCapMs = 4_000,
+            ).takeIf { it.complete }?.bytes
+                ?: return null
             conn.disconnect()
             body.takeIf { validResponse(query, it) }
         } catch (e: Exception) {

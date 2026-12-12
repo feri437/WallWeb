@@ -3,6 +3,7 @@ package app.wallweb.vpn.vpnbook
 import android.content.Context
 import app.wallweb.vpn.Config
 import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.HttpBody
 import app.wallweb.vpn.configs.IpInfoLookup
 import app.wallweb.vpn.dns.ResolverRacer
 import org.json.JSONArray
@@ -182,11 +183,18 @@ object VpnBookFeed {
                 match.range.first,
                 minOf(html.length, match.range.first + 900),
             )
+            // Trailing escaped quote required (v0.7.5):
+            // without it "1.2.3.456" matched the head
+            // of "1.2.3.4567" / "US" the head of
+            // "USA", truncating a longer value. The
+            // captured IP must also be a real public
+            // IPv4, not 999-style page garbage.
             val ip = Regex(
-                """ipAddress\\?"\s*:\s*\\?"(\d{1,3}(?:\.\d{1,3}){3})""",
+                """ipAddress\\?"\s*:\s*\\?"(\d{1,3}(?:\.\d{1,3}){3})\\?"""",
             ).find(window)?.groupValues?.get(1)
+                ?.takeIf { ResolverRacer.isPublicIpv4(it) }
             val cc = Regex(
-                """countryCode\\?"\s*:\s*\\?"([A-Z]{2})""",
+                """countryCode\\?"\s*:\s*\\?"([A-Z]{2})\\?"""",
             ).find(window)?.groupValues?.get(1)
             val prefix = short.take(2)
             val fallback = COUNTRY_BY_PREFIX[prefix]
@@ -278,8 +286,11 @@ object VpnBookFeed {
             // FAQ: "Password: abc123." / "Password: abc123"
             Regex("""Password:\s*([A-Za-z0-9]{4,32})[.\s<]"""),
 
+            // Trailing escaped quote required
+            // (v0.7.5): a >32-char value must not
+            // truncate into a wrong password.
             Regex(
-                """password\\?"\s*:\s*\\?"([A-Za-z0-9]{4,32})""",
+                """password\\?"\s*:\s*\\?"([A-Za-z0-9]{4,32})\\?"""",
                 RegexOption.IGNORE_CASE,
             ),
         )
@@ -530,23 +541,13 @@ object VpnBookFeed {
         conn.readTimeout = minOf(
             TIMEOUT_MS.toLong(), readRemaining,
         ).toInt()
-        val body = conn.inputStream.use { input ->
-            val out = java.io.ByteArrayOutputStream()
-            val buffer = ByteArray(8192)
-            while (true) {
-                // Per-chunk deadline (v0.7.4):
-                // readTimeout is inactivity only, a
-                // trickling body ran past the bound.
-                if (System.currentTimeMillis() >= deadlineMs) {
-                    return null
-                }
-                val read = input.read(buffer)
-                if (read < 0) break
-                out.write(buffer, 0, read)
-                if (out.size() > MAX_BODY_BYTES) return null
-            }
-            String(out.toByteArray(), Charsets.UTF_8)
-        }
+        // Per-chunk readTimeout refresh (v0.7.5,
+        // HttpBody): the last chunk cannot block
+        // past the attempt deadline.
+        val body = HttpBody.readText(
+            conn, deadlineMs, MAX_BODY_BYTES,
+            readCapMs = TIMEOUT_MS.toLong(),
+        ) ?: return null
         return body.takeIf { it.isNotBlank() }
     }
 

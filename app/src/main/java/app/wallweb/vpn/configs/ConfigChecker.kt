@@ -284,21 +284,37 @@ object ConfigChecker {
         }
         val xray = XrayProcess(context)
         if (!xray.binaryPresent()) return null
-        val ip = serverIp ?: IpInfoLookup.resolveServerIp(config.server)
+        // timeoutMs is the TOTAL budget (v0.7.5):
+        // resolve + SOCKS wait + both probes share
+        // one deadline — each used to get its own
+        // full timeout (15 s x2 probes + 5 s wait +
+        // unbounded resolve).
+        val deadlineMs = System.currentTimeMillis() + timeoutMs
+        fun remainingMs(): Long =
+            deadlineMs - System.currentTimeMillis()
+        val ip = serverIp ?: IpInfoLookup.resolveServerIp(
+            context, config.server, deadlineMs = deadlineMs,
+        )
+        if (remainingMs() < 300) return null
         val port = allocateFreePorts(1) ?: return null
         val json = XrayConfigBuilder.build(
             config, port, serverIpOverride = ip,
         )
         if (!xray.start(json, tag = "test-${System.nanoTime()}")) return null
         try {
-            if (!waitForSocks(xray, port)) return null
+            if (!waitForSocks(xray, port, deadlineMs)) return null
+            // First probe gets 3/5 of what remains so a
+            // retry still fits inside the budget.
             var probe = TunnelProber.probeOnce(
-                timeoutMs = timeoutMs, port = port,
+                timeoutMs = (remainingMs() * 3 / 5)
+                    .coerceAtLeast(300).toInt(),
+                port = port,
                 latencyAttempts = 2,
             )
-            if (!probe.success) {
+            if (!probe.success && remainingMs() >= 300) {
                 probe = TunnelProber.probeOnce(
-                    timeoutMs = timeoutMs, port = port,
+                    timeoutMs = remainingMs().toInt(),
+                    port = port,
                     latencyAttempts = 2,
                 )
             }
@@ -314,18 +330,40 @@ object ConfigChecker {
         }
     }
 
-    /** Wait until the SOCKS inbound accepts, core dies, or 5 s pass. */
-    private fun waitForSocks(xray: XrayProcess, port: Int): Boolean {
-        val deadline = System.currentTimeMillis() + 5_000
+    /** Wait until the SOCKS inbound accepts, core
+     *  dies, 5 s pass, or [deadlineMs] hits. */
+    private fun waitForSocks(
+        xray: XrayProcess,
+        port: Int,
+        deadlineMs: Long = Long.MAX_VALUE,
+    ): Boolean {
+        val deadline = minOf(
+            System.currentTimeMillis() + 5_000, deadlineMs,
+        )
         while (System.currentTimeMillis() < deadline) {
             if (!xray.isRunning) return false
             try {
                 Socket().use {
-                    it.connect(InetSocketAddress("127.0.0.1", port), 800)
+                    it.connect(
+                        InetSocketAddress("127.0.0.1", port),
+                        minOf(
+                            800L,
+                            (deadline -
+                                System.currentTimeMillis())
+                                .coerceAtLeast(50),
+                        ).toInt(),
+                    )
                 }
                 return true
             } catch (_: Throwable) {
-                Thread.sleep(200)
+                Thread.sleep(
+                    minOf(
+                        200L,
+                        (deadline -
+                            System.currentTimeMillis())
+                            .coerceAtLeast(0),
+                    ),
+                )
             }
         }
         return false
@@ -405,8 +443,14 @@ object ConfigChecker {
 
         val probe = XrayProcess(context)
         if (!probe.binaryPresent()) {
-            DiagLog.log("config real ping batch", "xray binary missing")
-            usable.forEach { result[it.config.dedupeKey] = null }
+            // Missing core = untested, not failed
+            // (v0.7.5): omit usable configs from the
+            // result like a deadline cut, so they are
+            // not marked realDelayFailed / dead.
+            DiagLog.log(
+                "config real ping batch",
+                "xray binary missing, omitted=${usable.size}",
+            )
             return result
         }
 
@@ -426,7 +470,7 @@ object ConfigChecker {
                 tag = "batch-${System.nanoTime()}",
             )
             val up = started && basePort != null &&
-                waitForSocks(xray, basePort)
+                waitForSocks(xray, basePort, deadlineMs)
             if (!up) {
                 val tail = xray.logTail().takeLast(2)
                 xray.stop()

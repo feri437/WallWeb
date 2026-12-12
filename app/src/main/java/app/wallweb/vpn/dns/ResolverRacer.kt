@@ -2,6 +2,7 @@ package app.wallweb.vpn.dns
 
 import android.util.Log
 import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.HttpBody
 import java.io.ByteArrayOutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -263,24 +264,23 @@ object ResolverRacer {
                         }
                     }
                 }
-                // Negative-cache only a full-budget
-                // failure (v0.7.4): a deadline-starved
-                // call (batch tail, single-flight wait
-                // ate the budget) failing in a few
-                // hundred ms must not poison the host
-                // for 60 s against the next caller with
-                // a real budget. Positive always caches.
-                if (ips.isNotEmpty() || budget >= 4_000) {
-                    cache[key] = CacheEntry(
-                        ips,
-                        System.currentTimeMillis() +
-                            if (ips.isEmpty()) {
-                                60_000
-                            } else {
-                                600_000
-                            },
-                    )
-                }
+                // Negative cache (v0.7.4, v0.7.5): a
+                // full-budget failure caches 60 s; a
+                // sub-4 s (deadline-starved) failure
+                // caches only 5 s — long enough that a
+                // batch tail does not re-race the same
+                // dead host per config, short enough
+                // not to poison it against the next
+                // caller with a real budget. Positive
+                // always caches 10 min.
+                cache[key] = CacheEntry(
+                    ips,
+                    System.currentTimeMillis() + when {
+                        ips.isNotEmpty() -> 600_000
+                        budget >= 4_000 -> 60_000
+                        else -> 5_000
+                    },
+                )
                 return ips
             } finally {
                 inFlight.remove(key, lock)
@@ -353,24 +353,13 @@ object ResolverRacer {
                     if (conn.responseCode != 200) {
                         emptyList()
                     } else {
-                        val out = ByteArrayOutputStream()
-                        conn.inputStream.use { input ->
-                            val buffer = ByteArray(4096)
-                            while (true) {
-                                if (System.currentTimeMillis() >=
-                                    deadlineMs
-                                ) {
-                                    break
-                                }
-                                val read = input.read(buffer)
-                                if (read < 0) break
-                                out.write(buffer, 0, read)
-                                if (out.size() > 65_536) break
-                            }
-                        }
-                        val text = String(
-                            out.toByteArray(), Charsets.UTF_8,
-                        )
+                        // Per-chunk readTimeout refresh
+                        // (v0.7.5, HttpBody): the last
+                        // chunk cannot block past the
+                        // JSON phase deadline.
+                        val text = HttpBody.readText(
+                            conn, deadlineMs, 65_536,
+                        ) ?: return@Callable emptyList<String>()
                         val answers = org.json.JSONObject(text)
                             .optJSONArray("Answer")
                         val ips = mutableListOf<String>()
@@ -589,8 +578,23 @@ object ResolverRacer {
 
     /** True for routable public IPv4 (not private/reserved/filter sink). */
     fun isPublicIpv4(ip: String): Boolean {
-        val parts = ip.split(".").mapNotNull { it.toIntOrNull() }
-        if (parts.size != 4 || parts.any { it !in 0..255 }) return false
+        // Strict octets (v0.7.5): exactly four parts,
+        // digits only, no sign, no leading zero —
+        // mapNotNull/toIntOrNull accepted "+1.2.3.4"
+        // and silently dropped empty parts, so a
+        // malformed literal could pass as public.
+        val rawParts = ip.split(".")
+        if (rawParts.size != 4) return false
+        val parts = rawParts.map { part ->
+            if (part.length !in 1..3 ||
+                !part.all { it.isDigit() } ||
+                (part.length > 1 && part[0] == '0')
+            ) {
+                return false
+            }
+            part.toInt()
+        }
+        if (parts.any { it !in 0..255 }) return false
         val (a, b) = parts[0] to parts[1]
         return when {
             a == 0 || a == 10 || a == 127 -> false
@@ -672,7 +676,9 @@ object ResolverRacer {
             if (readRemaining < 100) return null
             conn.readTimeout = readRemaining.toInt()
             if (conn.responseCode != 200) return null
-            val response = conn.inputStream.use { it.readBytes() }
+            val response = HttpBody.read(
+                conn, deadlineMs, 65_536,
+            ).takeIf { it.complete }?.bytes ?: return null
             if (!isValidResponse(query, response)) return null
             Result(
                 if (sendSni) Transport.DOH else Transport.DOH_NO_SNI,

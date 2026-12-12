@@ -7,6 +7,7 @@ import androidx.annotation.StringRes
 import app.wallweb.vpn.Config
 import app.wallweb.vpn.ConnectionState
 import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.HttpBody
 import app.wallweb.vpn.Prefs
 import app.wallweb.vpn.R
 import app.wallweb.vpn.VpnState
@@ -121,7 +122,10 @@ object Diagnostics {
             conn.connectTimeout = 8_000
             conn.readTimeout = 8_000
             conn.setRequestProperty("User-Agent", "WallWeb-Android")
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val body = HttpBody.readText(
+                conn, started + 8_000, 65_536,
+                readCapMs = 8_000,
+            ) ?: throw java.io.IOException("trace body cut")
             val fields = parseTrace(body)
             val ok = conn.responseCode == 200
             conn.disconnect()
@@ -396,14 +400,15 @@ object Diagnostics {
         //    list alone still counts as usable, with a plain note.
         onStep(DiagStep(R.string.diag_vpngate, DiagStep.Status.RUNNING))
         currentCoroutineContext().ensureActive()
-        val feedServers = try {
-            VpnGateFeed.fetch(app, force = true)
+        val feedResult = try {
+            VpnGateFeed.fetchResult(app, force = true)
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
             DiagLog.log("VPN Gate feed check failed", t.toString())
-            emptyList()
+            VpnGateFeed.FetchResult(emptyList())
         }
+        val feedServers = feedResult.servers
         val cachedServers = if (feedServers.isEmpty()) {
             VpnGateFeed.cached(app)
         } else {
@@ -413,6 +418,11 @@ object Diagnostics {
             DiagStep(
                 R.string.diag_vpngate,
                 when {
+                    // Salvaged partial is SKIP/partial
+                    // (v0.7.5), never a fresh PASS.
+                    feedResult.salvagedPartial &&
+                        feedServers.isNotEmpty() ->
+                        DiagStep.Status.SKIP
                     feedServers.isNotEmpty() -> DiagStep.Status.PASS
                     // Seed/cache only is NOT a live pass (audit):
                     // label it honestly as skipped/live-unverified.
@@ -420,6 +430,12 @@ object Diagnostics {
                     else -> DiagStep.Status.FAIL
                 },
                 detail = when {
+                    feedResult.salvagedPartial &&
+                        feedServers.isNotEmpty() ->
+                        app.getString(
+                            R.string.diag_vpngate_partial,
+                            feedServers.size,
+                        )
                     feedServers.isNotEmpty() ->
                         app.getString(R.string.diag_vpngate_ok, feedServers.size)
                     cachedServers.isNotEmpty() ->
@@ -428,7 +444,9 @@ object Diagnostics {
                         )
                     else -> app.getString(R.string.diag_fix_vpngate)
                 },
-                techDetail = "fresh=${feedServers.size} cached=${cachedServers.size} " +
+                techDetail = "fresh=${feedServers.size} " +
+                    "partial=${feedResult.salvagedPartial} " +
+                    "cached=${cachedServers.size} " +
                     "cacheAgeH=${VpnGateFeed.cacheAgeMs(app) / 3_600_000}",
             )
         )
@@ -1003,8 +1021,13 @@ object Diagnostics {
         //     hijack; live connect proof happens on Connect).
         onStep(DiagStep(R.string.diag_vpnbook, DiagStep.Status.RUNNING))
         currentCoroutineContext().ensureActive()
+        // ONE shared deadline for page + profile
+        // (v0.7.5): each used to get its own 60 s,
+        // so this step alone could run 2 minutes.
+        val vpnBookDeadlineMs =
+            System.currentTimeMillis() + 60_000
         val vpnBookData = try {
-            VpnBookFeed.fetch(app)
+            VpnBookFeed.fetch(app, vpnBookDeadlineMs)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
@@ -1015,6 +1038,7 @@ object Diagnostics {
                 try {
                     VpnBookFeed.profileResult(
                         app, server, "tcp443",
+                        deadlineMs = vpnBookDeadlineMs,
                     )
                 } catch (_: Throwable) {
                     null

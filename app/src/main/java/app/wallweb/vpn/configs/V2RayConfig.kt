@@ -227,8 +227,13 @@ data class V2RayConfig(
             }
             if (h.contains(":")) return isValidIpv6(h)
             if (h.matches(Regex("""\d{1,3}(\.\d{1,3}){3}"""))) {
-                return h.split(".").all {
-                    (it.toIntOrNull() ?: 256) in 0..255
+                // Strict octets (v0.7.5), same rule as
+                // ResolverRacer.isPublicIpv4.
+                return h.split(".").all { part ->
+                    part.length in 1..3 &&
+                        part.all { it.isDigit() } &&
+                        !(part.length > 1 && part[0] == '0') &&
+                        part.toInt() in 0..255
                 }
             }
             val labels = h.removeSuffix(".").split(".")
@@ -256,7 +261,8 @@ data class V2RayConfig(
                     .map { part ->
                         part.takeIf {
                             it.length in 1..3 &&
-                                it.all { c -> c.isDigit() }
+                                it.all { c -> c.isDigit() } &&
+                                !(it.length > 1 && it[0] == '0')
                         }?.toIntOrNull() ?: return false
                     }
                 if (octets.size != 4 ||
@@ -424,8 +430,17 @@ object V2RayConfigParser {
                     continue
                 }
             }
-            out.write(c.toString().toByteArray(Charsets.UTF_8))
-            i++
+            // Whole code point (v0.7.5): encoding each
+            // UTF-16 surrogate separately turned a
+            // non-BMP char (emoji in a config name)
+            // into replacement chars whenever a %
+            // appeared anywhere in the string.
+            val codePoint = Character.codePointAt(raw, i)
+            out.write(
+                String(Character.toChars(codePoint))
+                    .toByteArray(Charsets.UTF_8),
+            )
+            i += Character.charCount(codePoint)
         }
         return String(out.toByteArray(), Charsets.UTF_8)
     }

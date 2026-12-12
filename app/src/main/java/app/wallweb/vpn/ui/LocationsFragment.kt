@@ -722,16 +722,32 @@ class LocationsFragment : Fragment() {
                 }
                 // Fresh fetch with a hard UI cap; on timeout/failure keep the
                 // cached list (or a clear error + retry when there is none).
-                val fresh = withTimeoutOrNull(VpnGateFeed.FETCH_TIMEOUT_MS) {
+                val freshResult = withTimeoutOrNull(VpnGateFeed.FETCH_TIMEOUT_MS) {
                     withContext(Dispatchers.IO) {
-                        runCatching { VpnGateFeed.fetch(appContext, force = fetchFresh) }.getOrNull()
+                        runCatching {
+                            VpnGateFeed.fetchResult(
+                                appContext, force = fetchFresh,
+                            )
+                        }.getOrNull()
                     }
                 }
+                val fresh = freshResult?.servers
                 if (!isAdded) return@launch
                 when {
                     !fresh.isNullOrEmpty() -> {
                         render(VpnGateFeed.countries(fresh))
-                        status.visibility = View.GONE
+                        // Salvaged partial is labelled
+                        // (v0.7.5), not shown as a fresh
+                        // complete list.
+                        if (freshResult?.salvagedPartial == true) {
+                            status.visibility = View.VISIBLE
+                            status.text = getString(
+                                R.string.vpngate_partial_list,
+                                fresh.size,
+                            )
+                        } else {
+                            status.visibility = View.GONE
+                        }
                     }
                     cachedServers.isNotEmpty() -> {
                         status.visibility = View.VISIBLE

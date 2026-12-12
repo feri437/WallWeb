@@ -4,6 +4,7 @@ import IPtProxy.IPtProxy
 import android.content.Context
 import android.util.Log
 import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.HttpBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -288,9 +289,24 @@ object MoatFetcher {
                 conn.setRequestProperty("Content-Type", "application/json")
                 conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             }
+            // Refresh readTimeout for the header wait
+            // and per body chunk (v0.7.5, HttpBody).
+            val headerRemaining = deadlineMs -
+                System.currentTimeMillis()
+            if (headerRemaining < 100) return null
+            conn.readTimeout = minOf(
+                20_000L, headerRemaining,
+            ).toInt()
             val code = conn.responseCode
-            val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
-                ?.bufferedReader()?.use { it.readText() } ?: return null
+            val stream = if (code in 200..299) {
+                conn.inputStream
+            } else {
+                conn.errorStream
+            } ?: return null
+            val text = HttpBody.readText(
+                conn, deadlineMs, 1024 * 1024,
+                readCapMs = 20_000, input = stream,
+            ) ?: return null
             if (text.isBlank()) return null
             return JSONObject(text)
         } catch (t: Throwable) {

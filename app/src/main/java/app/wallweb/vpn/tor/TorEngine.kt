@@ -8,6 +8,7 @@ import android.os.IBinder
 import android.util.Log
 import app.wallweb.vpn.Config
 import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.HttpBody
 import app.wallweb.vpn.R
 import app.wallweb.vpn.vpn.TunnelProbe
 import app.wallweb.vpn.vpn.TunnelProber
@@ -438,8 +439,11 @@ class TorEngine(private val context: Context) {
                 conn.connectTimeout = 5_000
                 conn.readTimeout = 5_000
                 conn.setRequestProperty("User-Agent", "WallWeb-Android")
-                val body = conn.inputStream.bufferedReader()
-                    .use { it.readText() }.trim()
+                val body = HttpBody.readText(
+                    conn,
+                    System.currentTimeMillis() + 5_000,
+                    65_536, readCapMs = 5_000,
+                )?.trim().orEmpty()
                 val code = regex.find(body)?.groupValues?.getOrNull(1)
                     ?.uppercase()
                     ?.takeIf { it.length == 2 && it != "T1" }

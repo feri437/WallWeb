@@ -3,6 +3,7 @@ package app.wallweb.vpn.vpn
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.HttpBody
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.DatagramPacket
@@ -1147,7 +1148,11 @@ class Tun2Socks(
             conn.setRequestProperty("Accept", "application/dns-message")
             conn.outputStream.use { it.write(query) }
             if (conn.responseCode != 200) return null
-            val body = conn.inputStream.use { it.readBytes() }
+            val body = HttpBody.read(
+                conn, System.currentTimeMillis() + 8_000,
+                65_536, readCapMs = 8_000,
+            ).takeIf { it.complete }?.bytes
+                ?: return null
             body.takeIf { it.size >= 12 }
         } catch (e: Exception) {
             Log.d(TAG, "DNS via DoH failed: ${e.message}")

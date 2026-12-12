@@ -120,6 +120,7 @@
     <string name="diag_byedpi">ByeDPI light mode</string>
     <string name="diag_vpngate">VPN Gate server list reachable</string>
     <string name="diag_vpngate_ok">Server list loaded (%1$d servers).</string>
+    <string name="diag_vpngate_partial">Partial server list (%1$d servers) — the live list was cut off, not a full pass</string>
     <string name="diag_fix_internet">No internet answer. Check Wi-Fi/mobile data, then try again.</string>
     <string name="diag_fix_tunnel">Tunnel did not come up. Try another connection mode in Settings, or share the report.</string>
     <string name="diag_fix_vpngate">Server list did not load. It may be filtered on this network; the saved list still shows.</string>
@@ -142,6 +143,7 @@
     <string name="vpngate_saved_list">Showing the last saved list — refreshing…</string>
     <string name="vpngate_saved_list_failed">Could not refresh — showing the last saved list.</string>
     <string name="vpngate_saved_list_age">Could not refresh — showing the saved list from %1$d hours ago.</string>
+    <string name="vpngate_partial_list">Partial list (%1$d servers) — the live list was cut off; tap Refresh list to try again.</string>
 
     <string name="suggestion_fastest">Fastest on this network before: %1$s — ping %2$dms. Tap to use it</string>
     <string name="suggestion_applied">Fastest method selected ✓</string>

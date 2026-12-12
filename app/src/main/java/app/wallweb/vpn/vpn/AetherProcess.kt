@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import app.wallweb.vpn.Config
 import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.HttpBody
 import app.wallweb.vpn.CrashLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -308,20 +309,46 @@ object TunnelProber {
         latencyAttempts: Int = 2,
     ): TunnelProbe {
         val started = System.currentTimeMillis()
+        // timeoutMs is the TOTAL deadline (v0.7.5),
+        // latency measure included: connect, headers,
+        // body and the RTT connects used to each get
+        // a fresh timeoutMs/6 s, so one probe could
+        // run multiples past the caller's budget.
+        val deadlineMs = started + timeoutMs
         return try {
             val conn = URL("https://1.1.1.1/cdn-cgi/trace")
                 .openConnection(socksProxy(port)) as HttpURLConnection
             conn.connectTimeout = timeoutMs
             conn.readTimeout = timeoutMs
             conn.setRequestProperty("User-Agent", "WallWeb-Android")
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            conn.connect()
+            val headerRemaining = deadlineMs -
+                System.currentTimeMillis()
+            if (headerRemaining < 100) {
+                return TunnelProbe(success = false)
+            }
+            conn.readTimeout = headerRemaining.toInt()
+            val code = conn.responseCode
+            val body = HttpBody.readText(
+                conn, deadlineMs, 65_536,
+            ) ?: return TunnelProbe(success = false)
             val httpsMs = System.currentTimeMillis() - started
             // Real tunnel latency, not probe duration: the trace request
             // includes DNS + TLS + HTTP through the tunnel and read
             // 3758 ms in the field while the core reported 497 ms to
             // Cloudflare. TCP-connect RTT through the SOCKS is honest.
-            val latency = measureLatencyMs(port, latencyAttempts)
-                .takeIf { it > 0 } ?: httpsMs
+            // Capped by what is left of the deadline; a
+            // starved measure falls back to httpsMs.
+            val latencyRemaining = deadlineMs -
+                System.currentTimeMillis()
+            val latency = if (latencyRemaining > 300) {
+                measureLatencyMs(
+                    port, latencyAttempts,
+                    deadlineMs = deadlineMs,
+                ).takeIf { it > 0 } ?: httpsMs
+            } else {
+                httpsMs
+            }
             val fields = body.lineSequence()
                 .mapNotNull { line ->
                     val idx = line.indexOf('=')
@@ -329,7 +356,7 @@ object TunnelProber {
                 }
                 .toMap()
             TunnelProbe(
-                success = conn.responseCode == 200,
+                success = code == 200,
                 latencyMs = latency,
                 exitCountry = fields["loc"],
                 warpOn = fields["warp"] == "on" || fields["warp"] == "plus",
@@ -347,15 +374,26 @@ object TunnelProber {
      */
     fun timedTraceMs(port: Int, timeoutMs: Int = 8_000): Long? {
         val started = System.currentTimeMillis()
+        val deadlineMs = started + timeoutMs
         return try {
             val conn = URL("https://1.1.1.1/cdn-cgi/trace")
                 .openConnection(socksProxy(port)) as HttpURLConnection
             conn.connectTimeout = timeoutMs
             conn.readTimeout = timeoutMs
             conn.setRequestProperty("User-Agent", "WallWeb-Android")
+            conn.connect()
+            val headerRemaining = deadlineMs -
+                System.currentTimeMillis()
+            if (headerRemaining < 100) return null
+            conn.readTimeout = headerRemaining.toInt()
             val code = conn.responseCode
-            conn.inputStream.bufferedReader().use { it.readText() }
-            if (code == 200) System.currentTimeMillis() - started else null
+            HttpBody.readText(conn, deadlineMs, 65_536)
+                ?: return null
+            if (code == 200) {
+                System.currentTimeMillis() - started
+            } else {
+                null
+            }
         } catch (_: Throwable) {
             null
         }
@@ -398,7 +436,12 @@ object TunnelProber {
             conn.readTimeout = minOf(
                 timeoutMs.toLong(), readRemaining,
             ).toInt()
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            // Per-chunk refresh (v0.7.5, HttpBody)
+            // inside the caller's route deadline.
+            val body = HttpBody.readText(
+                conn, deadlineMs, 65_536,
+                readCapMs = timeoutMs.toLong(),
+            ) ?: return TunnelProbe(success = false)
             val httpsMs = System.currentTimeMillis() - started
             val latencyRemaining = deadlineMs -
                 System.currentTimeMillis()
@@ -435,18 +478,30 @@ object TunnelProber {
     fun measureLatencyMs(
         port: Int = Config.AETHER_SOCKS_PORT,
         attempts: Int = 2,
+        deadlineMs: Long = Long.MAX_VALUE,
     ): Long {
         // Tor field log: ping showed 11881 ms — the first stream pays
         // circuit building, so a cold connect is not RTT. With
         // attempts > 2 the first connect only warms the circuit and
         // is discarded; the best warm connect is the honest RTT.
         var best = Long.MAX_VALUE
-        repeat(attempts.coerceAtLeast(1)) { index ->
+        val totalAttempts = attempts.coerceAtLeast(1)
+        repeat(totalAttempts) { index ->
+            // Fair share of the remaining deadline per
+            // attempt (v0.7.5): the measure as a whole
+            // cannot outlive the probe budget.
+            val remaining = deadlineMs -
+                System.currentTimeMillis()
+            if (remaining < 100) return@repeat
+            val cap = if (attempts > 2) 10_000L else 6_000L
+            val attemptTimeout = minOf(
+                cap, remaining / (totalAttempts - index),
+            ).coerceAtLeast(50).toInt()
             val started = System.currentTimeMillis()
             try {
                 Socks5.connectTcp(
                     "127.0.0.1", port, "1.1.1.1", 443,
-                    timeoutMs = if (attempts > 2) 10_000 else 6_000,
+                    timeoutMs = attemptTimeout,
                 ).use { }
                 if (attempts <= 2 || index > 0) {
                     best = minOf(best, System.currentTimeMillis() - started)
@@ -479,21 +534,26 @@ object TunnelProber {
     /** Quick throughput sample (~256 KB). Blocking — call on IO dispatcher. */
     fun probeThroughputKbps(timeoutMs: Int = 20_000): Long {
         val started = System.currentTimeMillis()
+        val deadlineMs = started + timeoutMs
         return try {
             val conn = URL("https://speed.cloudflare.com/__down?bytes=262144")
                 .openConnection(socksProxy()) as HttpURLConnection
             conn.connectTimeout = timeoutMs
             conn.readTimeout = timeoutMs
             conn.setRequestProperty("User-Agent", "WallWeb-Android")
-            var total = 0L
-            conn.inputStream.use { input ->
-                val buffer = ByteArray(16384)
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    total += read
-                }
-            }
+            conn.connect()
+            val headerRemaining = deadlineMs -
+                System.currentTimeMillis()
+            if (headerRemaining < 100) return 0
+            conn.readTimeout = headerRemaining.toInt()
+            if (conn.responseCode != 200) return 0
+            // Per-chunk refresh (v0.7.5, HttpBody): a
+            // trickling download cannot run past the
+            // sample window; partial bytes still count
+            // toward the rate.
+            val total = HttpBody.read(
+                conn, deadlineMs, 262_144 + 65_536,
+            ).bytes.size.toLong()
             val elapsedMs = (System.currentTimeMillis() - started).coerceAtLeast(1)
             if (total == 0L) 0 else (total * 8) / elapsedMs // bits/ms == kbps
         } catch (t: Throwable) {

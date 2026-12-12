@@ -2,6 +2,7 @@ package app.wallweb.vpn.configs
 
 import android.content.Context
 import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.HttpBody
 import app.wallweb.vpn.dns.ResolverRacer
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -249,8 +250,15 @@ object IpInfoLookup {
     fun isPrivateIpLiteral(server: String): Boolean {
         val host = server.trim().trim('[', ']')
         if (host.matches(Regex("""\d{1,3}(\.\d{1,3}){3}"""))) {
-            val valid = host.split(".")
-                .all { (it.toIntOrNull() ?: 256) in 0..255 }
+            // Strict octets (v0.7.5): "01.2.3.4" is a
+            // malformed literal (dns-failed), not a
+            // private IP.
+            val valid = host.split(".").all { part ->
+                part.length in 1..3 &&
+                    part.all { it.isDigit() } &&
+                    !(part.length > 1 && part[0] == '0') &&
+                    part.toInt() in 0..255
+            }
             return valid && !ResolverRacer.isPublicIpv4(host)
         }
         if (!host.contains(":")) return false
@@ -301,7 +309,8 @@ object IpInfoLookup {
                 .map { part ->
                     part.takeIf {
                         it.length in 1..3 &&
-                            it.all { c -> c.isDigit() }
+                            it.all { c -> c.isDigit() } &&
+                            !(it.length > 1 && it[0] == '0')
                     }?.toIntOrNull() ?: return null
                 }
             if (octets.size != 4 ||
@@ -406,7 +415,9 @@ object IpInfoLookup {
                 if (resolved != null) break
             }
         }
+        var systemPhaseRan = false
         if (resolved == null && remaining() >= 1_000) {
+            systemPhaseRan = true
             // System resolver last, and never started
             // with <1 s left (v0.7.4): it has no timeout
             // knob, so a starved start only guarantees
@@ -420,10 +431,15 @@ object IpInfoLookup {
             }
         }
         // Negative host-cache only on a full-budget
-        // failure, same rule as the racer (v0.7.4): a
-        // deadline-starved miss must not pin the host
-        // as dead for 10 min.
-        if (resolved != null || startBudget >= 4_000) {
+        // failure where the SYSTEM phase actually ran
+        // (v0.7.4, v0.7.5): when the racer/SOCKS
+        // phases ate the budget and the system
+        // fallback was skipped (<1 s left), the miss
+        // proves nothing about the host — pinning it
+        // dead for 10 min was wrong.
+        if (resolved != null ||
+            (startBudget >= 4_000 && systemPhaseRan)
+        ) {
             context?.let { hostCacheWrite(it, host, resolved) }
         }
         return resolved
@@ -1286,26 +1302,16 @@ object IpInfoLookup {
                 conn.readTimeout = minOf(
                     TIMEOUT_MS.toLong(), readRemaining,
                 ).toInt()
-                // Chunked read with a deadline check per
-                // chunk: readTimeout alone is per-read
-                // inactivity, a trickling body could
-                // otherwise run past the deadline.
-                return conn.inputStream.use { input ->
-                    val out = ByteArrayOutputStream()
-                    val buffer = ByteArray(8192)
-                    while (true) {
-                        if (System.currentTimeMillis() >=
-                            deadlineMs
-                        ) {
-                            return@use null
-                        }
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        out.write(buffer, 0, read)
-                        if (out.size() > 1024 * 1024) break
-                    }
-                    String(out.toByteArray(), Charsets.UTF_8)
-                }
+                // Chunked read, readTimeout refreshed
+                // per chunk (v0.7.5, HttpBody): a
+                // trickling body cannot block one
+                // stale timeout past the deadline, and
+                // an over-size body is incomplete, not
+                // silently truncated JSON.
+                return HttpBody.readText(
+                    conn, deadlineMs, 1024 * 1024,
+                    readCapMs = TIMEOUT_MS.toLong(),
+                )
             } catch (_: Throwable) {
                 // next resolved IP
             }
