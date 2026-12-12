@@ -1279,6 +1279,12 @@ object Diagnostics {
             "ipwho.is",
             "api.ip2location.io",
             "stat.ripe.net",
+            "free.freeipapi.com",
+            "api.country.is",
+            "ipapi.co",
+            "wallweb-0721.stackap.com",
+            "api.cloudflareclient.com",
+            "tns1.bypasscensorship.org",
         )
         val endpointLines = mutableListOf<String>()
         var endpointsOk = 0

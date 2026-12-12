@@ -60,7 +60,11 @@ object UpdateChecker {
                 val code = conn!!.responseCode
                 if (code != 200) {
                     return@withContext Result.Failed(
-                        "HTTP $code",
+                        if (code == 404) {
+                            "not published yet"
+                        } else {
+                            "HTTP $code"
+                        },
                     )
                 }
                 HttpBody.readText(

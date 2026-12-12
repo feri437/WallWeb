@@ -57,6 +57,7 @@ object ResolverRacer {
     private val dohEndpoints = listOf(
         DohEndpoint("1.1.1.1", "cloudflare-dns.com"),
         DohEndpoint("8.8.8.8", "dns.google"),
+        DohEndpoint("94.140.14.14", "dns.adguard-dns.com"),
     )
     private val dohLastResort = listOf(
         DohEndpoint("223.5.5.5", "dns.alidns.com"),

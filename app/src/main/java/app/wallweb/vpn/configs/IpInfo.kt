@@ -684,9 +684,17 @@ object IpInfoLookup {
             return cachedInfo
         }
         val security = ipApi?.optJSONObject("security")
+        // v0.7.40 live: ipwho dropped security object;
+        // flags from ip2location is_proxy + freeipapi.
+        val free = getJson(
+            "https://free.freeipapi.com/api/v1/json/$ip",
+        )
+        val flagsKnown = security != null ||
+            ip2?.has("is_proxy") == true || free != null
         val hosting = security?.optBoolean("hosting") == true
         val proxyFlag = security?.optBoolean("proxy") == true ||
-            security?.optBoolean("vpn") == true
+            security?.optBoolean("vpn") == true ||
+            free?.optBoolean("isProxy") == true
         val openProxy = ip2?.optBoolean("is_proxy") == true
         // v0.7.31: not-hosting is NOT proof of residential;
         // badge stays Unknown without an explicit signal.
@@ -766,11 +774,11 @@ object IpInfoLookup {
             // No flag source: native/risk are unknown, never
             // "Likely Native" / Low by default (audit).
             nativeLabel = when {
-                security == null -> "Unknown"
+                !flagsKnown -> "Unknown"
                 native -> "Likely Native"
                 else -> "Likely Non-native"
             },
-            riskScore = if (security == null) -1 else riskScore(
+            riskScore = if (!flagsKnown) -1 else riskScore(
                 proxy = proxyFlag,
                 hosting = hosting,
                 openProxy = openProxy,
@@ -788,7 +796,7 @@ object IpInfoLookup {
             // lookup refetches instead of caching a
             // partial card as full for 7 days.
             complete = countryCode != null &&
-                security != null &&
+                flagsKnown &&
                 (ripe?.optJSONObject("data")
                     ?.optStringOrEmpty("prefix")?.isNotEmpty() == true ||
                     cachedInfo?.networkRange != null),
@@ -1041,7 +1049,7 @@ object IpInfoLookup {
                 },
                 "freeipapi" to { ip ->
                     val json = getJson(
-                        "https://freeipapi.com/api/json/$ip",
+                        "https://free.freeipapi.com/api/v1/json/$ip",
                         deadlineMs = deadlineMs,
                     )
                     cleanCountryCode(
@@ -1056,6 +1064,17 @@ object IpInfoLookup {
                                 json?.optStringOrEmpty("cityName"),
                             ),
                         )
+                    }
+                },
+                "country.is" to { ip ->
+                    val json = getJson(
+                        "https://api.country.is/$ip",
+                        deadlineMs = deadlineMs,
+                    )
+                    cleanCountryCode(
+                        json?.optStringOrEmpty("country"),
+                    )?.let { code ->
+                        CountryHit(code, null, null)
                     }
                 },
             )
@@ -1198,6 +1217,60 @@ object IpInfoLookup {
             "https://ipwho.is/$ip", deadlineMs = deadlineMs,
         )?.takeIf { it.optBoolean("success", true) }
         val security = json?.optJSONObject("security")
+        if (security == null) {
+            // v0.7.40: ipwho security gone live; derive
+            // from ip2location is_proxy + freeipapi isProxy.
+            val ip2 = getJson(
+                "https://api.ip2location.io/?ip=$ip",
+                deadlineMs = deadlineMs,
+            )
+            val free = getJson(
+                "https://free.freeipapi.com/api/v1/json/$ip",
+                deadlineMs = deadlineMs,
+            )
+            if (ip2?.has("is_proxy") == true || free != null) {
+                val proxy = ip2?.optBoolean("is_proxy") == true ||
+                    free?.optBoolean("isProxy") == true
+                val org2 = existing?.org ?: cleanField(
+                    json?.optJSONObject("connection")
+                        ?.optStringOrEmpty("org"),
+                )
+                val filled = sanitize((existing ?: IpInfo(
+                    ip = ip, countryCode = cleanCountryCode(
+                        json?.optStringOrEmpty("country_code"),
+                    ), countryName = null, region = null,
+                    city = null, asn = null, org = org2,
+                    typeBadge = "Unknown", networkRange = null,
+                    nativeLabel = "Unknown", riskScore = -1,
+                    isProxy = proxy, isHosting = false,
+                    fetchedAtMs = System.currentTimeMillis(),
+                    complete = false, lookupAttempted = true,
+                )).copy(
+                    org = org2,
+                    riskScore = riskScore(
+                        proxy = proxy, hosting = false,
+                        openProxy = proxy, org = org2,
+                        residential = false,
+                    ),
+                    isProxy = proxy,
+                    nativeLabel = if (proxy) {
+                        "Likely Non-native"
+                    } else {
+                        "Unknown"
+                    },
+                    fetchedAtMs = System.currentTimeMillis(),
+                    lookupAttempted = true,
+                ))
+                try {
+                    writeAtomic(
+                        cacheFile(context, ip),
+                        filled.toJson().toString(),
+                    )
+                } catch (_: Throwable) {
+                }
+                return filled
+            }
+        }
         if (json == null || security == null) {
             // Honest unknown; remember the attempt so a
             // refresh within the hour does not refetch

@@ -46,7 +46,7 @@ object ConfigSources {
      * 400-config cache, so all-locations never arrived.
      * Normal manual-refresh rule is untouched.
      */
-    const val CATALOG_VERSION = "v4-cap1500-src12-offlinegeoip"
+    const val CATALOG_VERSION = "v5-cap1500-src11-offlinegeoip"
     /**
      * Merge cap 1500 -> 3000 (v0.7.19, Farham:
      * «لوکیشنا هم کانفیگاشون خیلی کمه»): live measure
@@ -85,7 +85,7 @@ object ConfigSources {
     /** Global fetch deadline: worst case is bounded, not minutes. */
     private const val GLOBAL_DEADLINE_MS = 45_000L
     /** Hard cap on a source body; aggregator files are ~100 KB. */
-    private const val MAX_BODY_BYTES = 2 * 1024 * 1024
+    private const val MAX_BODY_BYTES = 3 * 1024 * 1024
 
     // Attribution (also in UI sources line): 0xRadikal (MIT),
     // Alirewa, lagzian, morpheusadam (MIT), Mahdi0024,
@@ -156,10 +156,8 @@ object ConfigSources {
             "4n0nymou3/multi-proxy-config-fetcher/main/" +
                 "configs/proxy_configs.txt",
         ),
-        ConfigSource(
-            "V2RayRoot",
-            "V2RayRoot/V2RayConfig/main/Config/vless.txt",
-        ),
+        // V2RayRoot dropped v0.7.40: file frozen
+        // 2026-07-05 (live check), dead configs.
     )
 
     data class FetchResult(
@@ -758,17 +756,17 @@ object ConfigSources {
             attempt(fetchPlain(url, deadline))?.let { return it }
         }
         // Through an already-connected tunnel (WARP/Tor/ByeDPI/Xray).
-        for (port in listOf(
+        for ((portIndex, port) in listOf(
             Config.AETHER_SOCKS_PORT, Config.TOR_SOCKS_PORT,
             Config.BYEDPI_SOCKS_PORT, Config.XRAY_SOCKS_PORT,
-        )) {
+        ).withIndex()) {
             if (System.currentTimeMillis() >= deadline) break
             attempt(
-                fetchViaSocks(urls.first(), port, deadline),
+                fetchViaSocks(urls.getOrElse(portIndex) { urls.first() }, port, deadline),
             )?.let { return it }
         }
         // DoH-resolved IP + SNI (Iran DNS filtering bypass, feed pattern).
-        for (host in listOf("raw.githubusercontent.com", "cdn.jsdelivr.net")) {
+        for (host in listOf("raw.githubusercontent.com", "fastly.jsdelivr.net", "cdn.jsdelivr.net", "gcore.jsdelivr.net")) {
             if (System.currentTimeMillis() >= deadline) break
             val path = if (host.startsWith("raw")) {
                 "/${source.repoPath}"

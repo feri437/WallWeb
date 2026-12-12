@@ -374,21 +374,27 @@ object VpnGateFeed {
         // (v0.7.18): SamanTel socket-closes every direct
         // vpngate.net route (SNI/IP filtering) while
         // jsDelivr already serves the config sources on
-        // the same phone. Mirror refreshes hourly; rows
+        // the same phone. Mirror refreshes every 30 min; rows
         // still pass the same parse validation, and the
         // OpenVPN handshake verifies each server.
         for ((name, url) in listOf(
-            "mirror-jsdelivr" to
-                "https://cdn.jsdelivr.net/gh/" +
-                "GeorgeXie2333/vpngate-list-mirror@latest/" +
-                "data/vpngate.csv",
-            "mirror-fastly" to
-                "https://fastly.jsdelivr.net/gh/" +
-                "GeorgeXie2333/vpngate-list-mirror@latest/" +
-                "data/vpngate.csv",
+            // v0.7.40 live check: raw mirror ~30min fresh,
+            // jsDelivr branch cache up to ~11h stale.
             "mirror-raw" to
                 "https://raw.githubusercontent.com/" +
                 "GeorgeXie2333/vpngate-list-mirror/main/" +
+                "data/vpngate.csv",
+            "mirror-gcore" to
+                "https://gcore.jsdelivr.net/gh/" +
+                "GeorgeXie2333/vpngate-list-mirror@main/" +
+                "data/vpngate.csv",
+            "mirror-fastly" to
+                "https://fastly.jsdelivr.net/gh/" +
+                "GeorgeXie2333/vpngate-list-mirror@main/" +
+                "data/vpngate.csv",
+            "mirror-jsdelivr" to
+                "https://cdn.jsdelivr.net/gh/" +
+                "GeorgeXie2333/vpngate-list-mirror@main/" +
                 "data/vpngate.csv",
         )) {
             attempts += Triple(name, false) {
