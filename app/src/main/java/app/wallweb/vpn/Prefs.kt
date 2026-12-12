@@ -273,14 +273,20 @@ object Prefs {
         // Per-location scoring (v0.3.8 audit): a Tor success under the
         // Tor location must not reorder the Foreign ladder ahead of
         // untried nested routes. Null location = any (best-for-network).
+        // Age must be 0..window (v0.7.8): a future-dated
+        // record (clock moved back) has negative age,
+        // which passed a plain <= window check and got
+        // exp(+age) > 1 weight / penalty, distorting the
+        // ranking until real time caught up. Same guard
+        // bestForNetwork already had.
         val successes = connectionHistory().filter {
             it.candidateId == candidateId && sameNetwork(it.networkKey, networkKey) &&
-                now - it.atMs <= HISTORY_RETENTION_MS &&
+                now - it.atMs in 0..HISTORY_RETENTION_MS &&
                 (locationId == null || it.locationId == locationId)
         }
         val failures = failureHistory().filter {
             it.candidateId == candidateId && sameNetwork(it.networkKey, networkKey) &&
-                now - it.atMs <= FAILURE_PENALTY_WINDOW_MS &&
+                now - it.atMs in 0..FAILURE_PENALTY_WINDOW_MS &&
                 (locationId == null || it.locationId == locationId)
         }
         if (successes.isEmpty() && failures.isEmpty()) return null
@@ -290,7 +296,8 @@ object Prefs {
             var weightSum = 0.0
             var weighted = 0.0
             for (r in successes) {
-                val ageDays = (now - r.atMs) / 86_400_000.0
+                val ageDays = ((now - r.atMs) / 86_400_000.0)
+                    .coerceAtLeast(0.0)
                 var w = exp(-ageDays / 7.0)
                 if (r.timeBucket == bucket) w *= 1.8
                 if (locationId != null && r.locationId == locationId) w *= 1.3
@@ -304,7 +311,8 @@ object Prefs {
         // Failure memory: each recent failure pushes the method back for a
         // while; the penalty decays as failures age out of the window.
         for (f in failures) {
-            val ageHours = (now - f.atMs) / 3_600_000.0
+            val ageHours = ((now - f.atMs) / 3_600_000.0)
+                .coerceAtLeast(0.0)
             // 450, not 900: one outage must not demote a proven h2
             // below untried h3 and burn its scan next connect.
             score += 450.0 * exp(-ageHours / 6.0)
@@ -328,11 +336,13 @@ object Prefs {
         val now = System.currentTimeMillis()
         val failures = failureHistory().count {
             it.candidateId == candidateId && sameNetwork(it.networkKey, networkKey) &&
-                it.locationId == locationId && now - it.atMs <= windowMs
+                it.locationId == locationId &&
+                now - it.atMs in 0..windowMs
         }
         val successes = connectionHistory().count {
             it.candidateId == candidateId && sameNetwork(it.networkKey, networkKey) &&
-                it.locationId == locationId && now - it.atMs <= windowMs
+                it.locationId == locationId &&
+                now - it.atMs in 0..windowMs
         }
         return failures to successes
     }
@@ -424,11 +434,11 @@ object Prefs {
         val now = System.currentTimeMillis()
         val successes = connectionHistory().filter {
             sameNetwork(it.networkKey, networkKey) &&
-                now - it.atMs <= HISTORY_RETENTION_MS
+                now - it.atMs in 0..HISTORY_RETENTION_MS
         }
         val failures = failureHistory().filter {
             sameNetwork(it.networkKey, networkKey) &&
-                now - it.atMs <= HISTORY_RETENTION_MS
+                now - it.atMs in 0..HISTORY_RETENTION_MS
         }
         return candidateIds.associateWith { id ->
             val mine = successes.filter { it.candidateId == id }
@@ -686,4 +696,152 @@ object Prefs {
     fun forgetBest(networkKey: String) {
         prefs.edit().remove("best:$networkKey").apply()
     }
+
+    // ------------------------------------------------- session restore
+    //
+    // Persisted session (v0.7.8): process death + sticky
+    // restart redelivers a NULL intent, which used to fall
+    // into the default full-tunnel ladder — a config or
+    // DNS-only session silently became a full tunnel. The
+    // session kind + the ids needed to restore THAT type
+    // are persisted on connect (commit: must survive an
+    // immediate kill) and cleared on user stop. A config
+    // is stored by dedupe KEY only; restore refetches the
+    // catalog and connects that config, or stays down.
+
+    data class PersistedSession(
+        /** "tunnel" | "dns" | "config" */
+        val kind: String,
+        val configKey: String? = null,
+        val chain: Boolean = false,
+        val locationId: String = "auto",
+        val warpMode: String = "AUTO",
+        val chainCountry: String? = null,
+        val configCountry: String? = null,
+        val vpnGateCountry: String? = null,
+        val vpnBookCountry: String? = null,
+        val torExitCountry: String? = null,
+        val byeDpiEnabled: Boolean = false,
+        val atMs: Long = 0L,
+    )
+
+    fun savePersistedSession(session: PersistedSession) {
+        try {
+            val obj = JSONObject()
+                .put("kind", session.kind)
+                .put("configKey", session.configKey ?: "")
+                .put("chain", session.chain)
+                .put("locationId", session.locationId)
+                .put("warpMode", session.warpMode)
+                .put("chainCountry", session.chainCountry ?: "")
+                .put("configCountry", session.configCountry ?: "")
+                .put("vpnGateCountry", session.vpnGateCountry ?: "")
+                .put("vpnBookCountry", session.vpnBookCountry ?: "")
+                .put("torExitCountry", session.torExitCountry ?: "")
+                .put("byeDpiEnabled", session.byeDpiEnabled)
+                .put("atMs", System.currentTimeMillis())
+            prefs.edit()
+                .putString(KEY_PERSISTED_SESSION, obj.toString())
+                .commit()
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun persistedSession(): PersistedSession? = try {
+        val raw = prefs.getString(KEY_PERSISTED_SESSION, null)
+            ?: return null
+        val obj = JSONObject(raw)
+        val kind = obj.optString("kind")
+        if (kind !in setOf("tunnel", "dns", "config")) {
+            null
+        } else {
+            PersistedSession(
+                kind = kind,
+                configKey = obj.optString("configKey")
+                    .ifEmpty { null },
+                chain = obj.optBoolean("chain", false),
+                locationId = obj.optString("locationId", "auto")
+                    .ifEmpty { "auto" },
+                warpMode = obj.optString("warpMode", "AUTO")
+                    .ifEmpty { "AUTO" },
+                chainCountry = obj.optString("chainCountry")
+                    .ifEmpty { null },
+                configCountry = obj.optString("configCountry")
+                    .ifEmpty { null },
+                vpnGateCountry = obj.optString("vpnGateCountry")
+                    .ifEmpty { null },
+                vpnBookCountry = obj.optString("vpnBookCountry")
+                    .ifEmpty { null },
+                torExitCountry = obj.optString("torExitCountry")
+                    .ifEmpty { null },
+                byeDpiEnabled = obj.optBoolean(
+                    "byeDpiEnabled", false,
+                ),
+                atMs = obj.optLong("atMs", 0L),
+            )
+        }
+    } catch (_: Throwable) {
+        null
+    }
+
+    fun clearPersistedSession() {
+        try {
+            prefs.edit().remove(KEY_PERSISTED_SESSION).commit()
+        } catch (_: Throwable) {
+        }
+    }
+
+    // Pending VPN-consent config (v0.7.8): the config the
+    // user tapped while the system consent dialog was up.
+    // Process death during consent used to lose it (only
+    // a savedInstanceState key, re-found in a catalog that
+    // is empty after death). Persisted by key + chain;
+    // cleared after restore, denial, or timeout.
+
+    data class PendingConfig(
+        val configKey: String,
+        val chain: Boolean,
+        val atMs: Long,
+    )
+
+    fun savePendingConfig(configKey: String, chain: Boolean) {
+        try {
+            val obj = JSONObject()
+                .put("configKey", configKey)
+                .put("chain", chain)
+                .put("atMs", System.currentTimeMillis())
+            prefs.edit()
+                .putString(KEY_PENDING_CONFIG, obj.toString())
+                .commit()
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun pendingConfig(): PendingConfig? = try {
+        val raw = prefs.getString(KEY_PENDING_CONFIG, null)
+            ?: return null
+        val obj = JSONObject(raw)
+        val key = obj.optString("configKey")
+        if (key.isEmpty()) {
+            null
+        } else {
+            PendingConfig(
+                key,
+                obj.optBoolean("chain", false),
+                obj.optLong("atMs", 0L),
+            )
+        }
+    } catch (_: Throwable) {
+        null
+    }
+
+    fun clearPendingConfig() {
+        try {
+            prefs.edit().remove(KEY_PENDING_CONFIG).commit()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private const val KEY_PERSISTED_SESSION = "persisted_session"
+    private const val KEY_PENDING_CONFIG = "pending_config"
 }

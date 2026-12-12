@@ -81,8 +81,16 @@ class ConfigsFragment : Fragment() {
     private val vpnPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
+        // Consent answered: the persisted pending config
+        // has served its purpose either way (v0.7.8).
+        val persistedChain = Prefs.pendingConfig()?.chain
+        Prefs.clearPendingConfig()
         if (result.resultCode == Activity.RESULT_OK) {
-            pendingConfig?.let { startConfigService(it) }
+            pendingConfig?.let {
+                startConfigService(
+                    it, persistedChain ?: chainEnabled(),
+                )
+            }
         } else {
             context?.let {
                 Toast.makeText(
@@ -110,6 +118,12 @@ class ConfigsFragment : Fragment() {
                 }
             }
         }
+        // Persisted pending config (v0.7.8): process death
+        // during VPN consent left only the key, and the
+        // catalog is empty after death, so the restore
+        // above found nothing. Re-run the restore after
+        // the catalog load completes.
+        restorePendingConfig()
         val list = view.findViewById<RecyclerView>(R.id.configs_list)
         list.layoutManager = LinearLayoutManager(view.context)
         val configAdapter = ConfigAdapter(emptyList(), ::showDetail)
@@ -193,6 +207,80 @@ class ConfigsFragment : Fragment() {
         super.onSaveInstanceState(outState)
         pendingConfig?.let {
             outState.putString(KEY_PENDING, it.config.dedupeKey)
+        }
+    }
+
+    /**
+     * Restore a config tapped before VPN consent when the
+     * process died during the consent dialog (v0.7.8).
+     * Waits for the catalog load to complete, then either
+     * connects (consent was granted) or re-asks consent.
+     * Cleared after restore, not-found, or timeout.
+     * Skipped while a live pending config exists (normal
+     * consent flow — its result handler owns it).
+     */
+    private fun restorePendingConfig() {
+        if (pendingConfig != null) return
+        val persisted = Prefs.pendingConfig() ?: return
+        val ageMs = System.currentTimeMillis() - persisted.atMs
+        if (ageMs !in 0..PENDING_TIMEOUT_MS) {
+            Prefs.clearPendingConfig()
+            return
+        }
+        if (retainedRestoreKey == persisted.configKey) return
+        retainedRestoreKey = persisted.configKey
+        lifecycleScope.launch {
+            try {
+                val app = appContext ?: return@launch
+                val item = withContext(Dispatchers.IO) {
+                    ConfigCatalog.ensureLoadedBlocking(
+                        app,
+                        System.currentTimeMillis() + 180_000,
+                    ).firstOrNull {
+                        it.config.dedupeKey == persisted.configKey
+                    }
+                }
+                if (!isAdded) return@launch
+                if (item == null) {
+                    // Config rotated out of the catalog:
+                    // honest dead end, clear and stop.
+                    Prefs.clearPendingConfig()
+                    return@launch
+                }
+                if (VpnState.state.value !=
+                    ConnectionState.DISCONNECTED
+                ) {
+                    Prefs.clearPendingConfig()
+                    return@launch
+                }
+                val ctx = context ?: return@launch
+                val prepareIntent = try {
+                    VpnService.prepare(ctx)
+                } catch (_: Throwable) {
+                    null
+                }
+                if (prepareIntent == null) {
+                    Prefs.clearPendingConfig()
+                    startConfigService(item, persisted.chain)
+                } else {
+                    // Consent never completed: ask again,
+                    // keeping the persisted pending config
+                    // for another death during the dialog.
+                    pendingConfig = item
+                    Prefs.savePendingConfig(
+                        item.config.dedupeKey, persisted.chain,
+                    )
+                    vpnPermissionLauncher.launch(prepareIntent)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                CrashLog.record("restorePendingConfig", t)
+            } finally {
+                if (retainedRestoreKey == persisted.configKey) {
+                    retainedRestoreKey = null
+                }
+            }
         }
     }
 
@@ -614,8 +702,15 @@ class ConfigsFragment : Fragment() {
             val prepareIntent = VpnService.prepare(ctx)
             if (prepareIntent != null) {
                 pendingConfig = item
+                // Persist by key (v0.7.8) so process death
+                // during the consent dialog does not lose
+                // the tapped config.
+                Prefs.savePendingConfig(
+                    item.config.dedupeKey, chainEnabled(),
+                )
                 vpnPermissionLauncher.launch(prepareIntent)
             } else {
+                Prefs.clearPendingConfig()
                 startConfigService(item)
             }
         } catch (t: Throwable) {
@@ -626,7 +721,10 @@ class ConfigsFragment : Fragment() {
         }
     }
 
-    private fun startConfigService(item: CheckedConfig) {
+    private fun startConfigService(
+        item: CheckedConfig,
+        chain: Boolean = chainEnabled(),
+    ) {
         val ctx = context ?: appContext ?: return
         if (VpnState.state.value != ConnectionState.DISCONNECTED) {
             Toast.makeText(
@@ -645,11 +743,9 @@ class ConfigsFragment : Fragment() {
                 )
                 .putExtra(
                     WallWebVpnService.EXTRA_CONFIG_CHAIN,
-                    // Same derivation as the toggle
-                    // (v0.7.5): location "chain" wins
-                    // even when the flag desynced false,
-                    // "config" wins over a stale flag.
-                    chainEnabled(),
+                    // Caller derivation (toggle, v0.7.5) or
+                    // the persisted pending chain (v0.7.8).
+                    chain,
                 )
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 ctx.startForegroundService(intent)
@@ -669,6 +765,8 @@ class ConfigsFragment : Fragment() {
 
     companion object {
         private const val KEY_PENDING = "pending_config_key"
+        private const val PENDING_TIMEOUT_MS = 10L * 60 * 1000
+        private var retainedRestoreKey: String? = null
 
         // Filter/pending state retained across tab switches;
         // the config list itself lives in ConfigCatalog.

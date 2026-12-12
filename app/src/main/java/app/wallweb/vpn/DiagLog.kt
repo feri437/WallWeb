@@ -17,6 +17,8 @@ object DiagLog {
 
     private const val FILE_NAME = "diag.log"
     private const val MAX_BYTES = 128 * 1024
+    /** Total share/clipboard budget for log text. */
+    const val SHARE_LOG_BYTES = 60_000
     private const val MAX_MEMORY_LINES = 300
 
     @Volatile
@@ -60,9 +62,13 @@ object DiagLog {
         // File holds previous sessions too; memory alone would hide the
         // crashed/failed session after a restart (audit). File is the
         // superset (every log() appends), so prefer it when present.
+        // Synchronized with append/clear (v0.7.8) so a read
+        // never sees a half-truncated file.
         val fromFile = try {
-            val file = File(context.filesDir, FILE_NAME)
-            if (file.exists()) file.readText().trim() else ""
+            synchronized(this) {
+                val file = File(context.filesDir, FILE_NAME)
+                if (file.exists()) file.readText().trim() else ""
+            }
         } catch (_: Throwable) {
             ""
         }
@@ -72,10 +78,43 @@ object DiagLog {
 
     fun clear(context: Context) {
         try {
-            synchronized(memory) { memory.clear() }
-            File(context.filesDir, FILE_NAME).delete()
+            // Same lock as the file append in log()
+            // (v0.7.8): clear racing an append could
+            // resurrect the deleted file with one line
+            // or lose the clear entirely.
+            synchronized(this) {
+                synchronized(memory) { memory.clear() }
+                File(context.filesDir, FILE_NAME).delete()
+            }
         } catch (_: Throwable) {
         }
+    }
+
+    /**
+     * Tail-cap [text] to [maxBytes] UTF-8 bytes for
+     * share/clipboard (v0.7.8): the full logs (128 KB
+     * diag + 256 KB crash) in one EXTRA_TEXT blew the
+     * ~1 MB Binder transaction buffer shared by the
+     * whole process (TransactionTooLargeException).
+     * Keeps the NEWEST part, prefixed with [note].
+     */
+    fun capTail(text: String, maxBytes: Int, note: String): String {
+        if (text.toByteArray(Charsets.UTF_8).size <= maxBytes) {
+            return text
+        }
+        var tail = text.takeLast(maxBytes)
+        // Trim from the front until the byte budget fits
+        // (multi-byte scripts), then to a line boundary.
+        while (tail.isNotEmpty() &&
+            tail.toByteArray(Charsets.UTF_8).size > maxBytes
+        ) {
+            tail = tail.drop(maxOf(1, tail.length / 8))
+        }
+        val firstNewline = tail.indexOf('\n')
+        if (firstNewline in 0 until tail.length - 1) {
+            tail = tail.substring(firstNewline + 1)
+        }
+        return note + "\n" + tail
     }
 
     /** Full shareable report: device + connection log + crash/error log. */
@@ -92,10 +131,28 @@ object DiagLog {
                 " | ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}" +
                 " | ABI ${android.os.Build.SUPPORTED_ABIS.joinToString(",")}\n"
         )
+        // Each log tail-capped (v0.7.8) so the whole
+        // report stays far under the Binder limit:
+        // ~30 KB + ~30 KB + header.
+        val note = try {
+            context.getString(R.string.log_truncated_note)
+        } catch (_: Throwable) {
+            "[... earlier log truncated ...]"
+        }
         sb.append("\n--- Connection log ---\n")
-        sb.append(read(context).ifBlank { "(empty)" })
+        sb.append(
+            capTail(
+                read(context).ifBlank { "(empty)" },
+                SHARE_LOG_BYTES / 2, note,
+            ),
+        )
         sb.append("\n\n--- Error log ---\n")
-        sb.append(CrashLog.read(context).ifBlank { "(empty)" })
+        sb.append(
+            capTail(
+                CrashLog.read(context).ifBlank { "(empty)" },
+                SHARE_LOG_BYTES / 2, note,
+            ),
+        )
         return sb.toString()
     }
 }

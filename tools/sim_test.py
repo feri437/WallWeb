@@ -896,9 +896,9 @@ check("26 dead strings gone",
 
 # version bump
 _gradle63 = _read("app/build.gradle.kts")
-check("version 0.7.7 code 36",
-      'versionName = "0.7.7"' in _gradle63
-      and "versionCode = 36" in _gradle63)
+check("version 0.7.8 code 37",
+      'versionName = "0.7.8"' in _gradle63
+      and "versionCode = 37" in _gradle63)
 
 
 # --- v0.6.4 chain/config first-class + country P0 + VPNBook
@@ -1628,9 +1628,9 @@ check("67 P3 private-ip literal dead reason",
       and "isPrivateIpLiteral(host)" in _ip67)
 
 # Parity: no new strings this round; EN=FA keys+placeholders
-# already asserted above, version asserted at 0.7.7/36.
+# already asserted above, version asserted at 0.7.8/37.
 check("67 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.7") == 1)
+      _read("app/build.gradle.kts").count("0.7.8") == 1)
 
 
 # --- v0.6.8 night pass5 fix round
@@ -1754,10 +1754,10 @@ check("68 doc prefix exact db8/0db8 only",
       and 'startsWith("2001:db8")' not in _ip68)
 
 # Parity: no new strings this round; EN=FA keys+placeholders
-# already asserted above, version asserted at 0.7.7/36.
+# already asserted above, version asserted at 0.7.8/37.
 check("68 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.7") == 1
-      and "versionCode = 36" in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.7.8") == 1
+      and "versionCode = 37" in _read("app/build.gradle.kts"))
 
 
 # --- v0.6.9 night pass6 fix round
@@ -1951,10 +1951,10 @@ check("69 P3 proof probes deadline-capped",
       and "measureDirectLatencyMs(" in _aether69)
 
 # Parity: no new strings this round; EN=FA keys+placeholders
-# already asserted above, version asserted at 0.7.7/36.
+# already asserted above, version asserted at 0.7.8/37.
 check("69 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.7") == 1
-      and "versionCode = 36" in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.7.8") == 1
+      and "versionCode = 37" in _read("app/build.gradle.kts"))
 
 
 # --- v0.7.0 night pass7 fix round
@@ -2059,10 +2059,10 @@ check("70 P3 ipinfo sanitize + header first-non-null/Locale",
 
 # Parity: no new strings this round (diag_partial_label
 # reused); EN=FA keys+placeholders asserted above.
-check("70 parity no new string keys, version 0.7.7/36",
-      _read("app/build.gradle.kts").count("0.7.7") == 1
-      and "versionCode = 36" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.7"' in _read("app/build.gradle.kts"))
+check("70 parity no new string keys, version 0.7.8/37",
+      _read("app/build.gradle.kts").count("0.7.8") == 1
+      and "versionCode = 37" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.8"' in _read("app/build.gradle.kts"))
 
 # --- v0.7.1 night pass8 fix round
 _cat71 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigCatalog.kt")
@@ -2195,10 +2195,10 @@ check("71 diag atomic snapshot, no torn catalog reads",
 
 # Parity: no new strings this round (diag_partial_label
 # reused); EN=FA keys+placeholders asserted above.
-check("71 parity no new string keys, version 0.7.7/36",
-      _read("app/build.gradle.kts").count("0.7.7") == 1
-      and "versionCode = 36" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.7"' in _read("app/build.gradle.kts"))
+check("71 parity no new string keys, version 0.7.8/37",
+      _read("app/build.gradle.kts").count("0.7.8") == 1
+      and "versionCode = 37" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.8"' in _read("app/build.gradle.kts"))
 
 # --- v0.7.2 night pass9 fix round
 _loc72 = _read("app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt")
@@ -2308,13 +2308,13 @@ check("72 P3 diag methods all-skipped SKIP, mixed partial",
       and '"skipped=$skipCount"' in _diag72)
 
 # Parity: one new string key both locales (EN=FA keys +
-# placeholders asserted above); version 0.7.7/36.
-check("72 parity new IR string + version 0.7.7/36",
+# placeholders asserted above); version 0.7.8/37.
+check("72 parity new IR string + version 0.7.8/37",
       _en72.count('name="config_ir_no_connect"') == 1
       and _fa72.count('name="config_ir_no_connect"') == 1
-      and _read("app/build.gradle.kts").count("0.7.7") == 1
-      and "versionCode = 36" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.7"' in _read("app/build.gradle.kts"))
+      and _read("app/build.gradle.kts").count("0.7.8") == 1
+      and "versionCode = 37" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.8"' in _read("app/build.gradle.kts"))
 
 # --- v0.7.3 night pass11+12 fix round
 _home73 = _read("app/src/main/java/app/wallweb/vpn/ui/HomeFragment.kt")
@@ -2582,15 +2582,15 @@ check("73 P3 detail real-delay failure recorded",
           < _cfg73.index("R.string.config_real_delay_failed"))
 
 # Parity: two new string keys both locales (EN=FA keys +
-# placeholders asserted above); version 0.7.7/36.
-check("73 parity new strings + version 0.7.7/36",
+# placeholders asserted above); version 0.7.8/37.
+check("73 parity new strings + version 0.7.8/37",
       _en73.count('name="diag_skip_connecting"') == 1
       and _fa73.count('name="diag_skip_connecting"') == 1
       and _en73.count('name="country_picker_incomplete"') == 1
       and _fa73.count('name="country_picker_incomplete"') == 1
-      and _read("app/build.gradle.kts").count("0.7.7") == 1
-      and "versionCode = 36" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.7"'
+      and _read("app/build.gradle.kts").count("0.7.8") == 1
+      and "versionCode = 37" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.8"'
           in _read("app/build.gradle.kts"))
 
 
@@ -2794,11 +2794,11 @@ check("74 P3 traffic gen recheck + warp/bye snapshot",
           in _svc74)
 
 # Parity: no new string keys this round (EN=FA keys
-# + placeholders asserted above); version 0.7.7/36.
-check("74 parity no new strings, version 0.7.7/36",
-      _read("app/build.gradle.kts").count("0.7.7") == 1
-      and "versionCode = 36" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.7"'
+# + placeholders asserted above); version 0.7.8/37.
+check("74 parity no new strings, version 0.7.8/37",
+      _read("app/build.gradle.kts").count("0.7.8") == 1
+      and "versionCode = 37" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.8"'
           in _read("app/build.gradle.kts"))
 
 
@@ -3033,15 +3033,15 @@ check("75 P3 diag vpnbook shared deadline",
       and "deadlineMs = vpnBookDeadlineMs" in _diag75)
 
 # Parity: two new string keys both locales, same
-# placeholder; version 0.7.7/36.
-check("75 parity new strings + version 0.7.7/36",
+# placeholder; version 0.7.8/37.
+check("75 parity new strings + version 0.7.8/37",
       _en75.count('name="diag_vpngate_partial"') == 1
       and _fa75.count('name="diag_vpngate_partial"') == 1
       and _en75.count('name="vpngate_partial_list"') == 1
       and _fa75.count('name="vpngate_partial_list"') == 1
-      and _read("app/build.gradle.kts").count("0.7.7") == 1
-      and "versionCode = 36" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.7"'
+      and _read("app/build.gradle.kts").count("0.7.8") == 1
+      and "versionCode = 37" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.8"'
           in _read("app/build.gradle.kts"))
 
 
@@ -3207,8 +3207,8 @@ check("76 P3 locations fromCache label",
       and "R.string.vpngate_cached_list" in _loc76)
 
 # Parity: three new string keys both locales, same
-# placeholders; version 0.7.7/36.
-check("76 parity new strings + version 0.7.7/36",
+# placeholders; version 0.7.8/37.
+check("76 parity new strings + version 0.7.8/37",
       all(_en76.count(f'name="{k}"') == 1
           and _fa76.count(f'name="{k}"') == 1
           for k in ("config_real_delay_untested",
@@ -3218,9 +3218,9 @@ check("76 parity new strings + version 0.7.7/36",
           'name="vpngate_cached_list"')[1].split("</string>")[0]
       and "%1$d" in _fa76.split(
           'name="vpngate_cached_list"')[1].split("</string>")[0]
-      and _read("app/build.gradle.kts").count("0.7.7") == 1
-      and "versionCode = 36" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.7"'
+      and _read("app/build.gradle.kts").count("0.7.8") == 1
+      and "versionCode = 37" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.8"'
           in _read("app/build.gradle.kts"))
 
 
@@ -3257,7 +3257,7 @@ check("77 P2 ss mislabeled vless reparse",
           == "vless"
       and _ss77("aes-256-gcm:secret", {"plugin": "obfs"}) == "ss"
       and _ss77("123e4567-e89b-12d3-a456-426614174000", {}) == "ss"
-      and "UUID_REGEX" in _parser77
+      and "!decodedUserInfo.contains" in _parser77
       and 'listOf("security", "pbk", "flow")' in _parser77
       and '"vless://" + link.substringAfter("://")' in _parser77)
 
@@ -3560,13 +3560,370 @@ check("77 P3 aether recentLog cleared start",
       "synchronized(logLock) { recentLog.clear() }" in _start77)
 
 # Parity: no new string keys this round (notice reused);
-# version 0.7.7/36.
-check("77 parity no new strings, version 0.7.7/36",
+# version 0.7.8/37.
+check("77 parity no new strings, version 0.7.8/37",
       en == fa and en_ph == fa_ph
-      and _read("app/build.gradle.kts").count("0.7.7") == 1
-      and "versionCode = 36" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.7"' in _read("app/build.gradle.kts"))
+      and _read("app/build.gradle.kts").count("0.7.8") == 1
+      and "versionCode = 37" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.8"' in _read("app/build.gradle.kts"))
 
+
+
+# --- v0.7.8 audit pass21+22 fix round
+_parser78 = _read("app/src/main/java/app/wallweb/vpn/configs/V2RayConfig.kt")
+_builder78 = _read("app/src/main/java/app/wallweb/vpn/configs/XrayConfigBuilder.kt")
+_svc78 = _read("app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt")
+_ovpn78 = _read("app/src/main/java/app/wallweb/vpn/openvpn/OpenVpnEngine.kt")
+_ovpnroute78 = _read("app/src/main/java/app/wallweb/vpn/openvpn/OpenVpnRoute.kt")
+_dnsfwd78 = _read("app/src/main/java/app/wallweb/vpn/vpn/DnsOnlyForwarder.kt")
+_xrayproc78 = _read("app/src/main/java/app/wallweb/vpn/configs/XrayProcess.kt")
+_checker78 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigChecker.kt")
+_moat_src78 = _read("app/src/main/java/app/wallweb/vpn/tor/MoatFetcher.kt")
+_tor78 = _read("app/src/main/java/app/wallweb/vpn/tor/TorEngine.kt")
+_pt78 = _read("app/src/main/java/app/wallweb/vpn/tor/PtController.kt")
+_upd78 = _read("app/src/main/java/app/wallweb/vpn/UpdateChecker.kt")
+_prefs78 = _read("app/src/main/java/app/wallweb/vpn/Prefs.kt")
+_diag78 = _read("app/src/main/java/app/wallweb/vpn/DiagLog.kt")
+_crash78 = _read("app/src/main/java/app/wallweb/vpn/CrashLog.kt")
+_byedpi78 = _read("app/src/main/java/app/wallweb/vpn/byedpi/ByeDpiProcess.kt")
+_configs78 = _read("app/src/main/java/app/wallweb/vpn/ui/ConfigsFragment.kt")
+_en78 = _read("app/src/main/res/values/strings.xml")
+_fa78 = _read("app/src/main/res/values-fa/strings.xml")
+
+# 22-P2 &amp; inside a base64 sub body: unescape runs on
+# the DECODED text too, not only before decoding.
+def _unescape78(t):
+    while True:
+        n = (t.replace("&amp;", "&").replace("&#38;", "&")
+             .replace("&#x26;", "&").replace("\\u0026", "&"))
+        if n == t:
+            return t
+        t = n
+_body78 = base64.b64encode(
+    b"vless://u@h.example:443?security=tls&amp;sni=a.com"
+    b"&amp;type=ws#n").decode()
+_decoded78 = _unescape78(base64.b64decode(_body78).decode())
+check("78 22P2 amp unescaped inside base64 body",
+      _decoded78.count("&") == 2 and "&amp;" not in _decoded78
+      and "unescapeAll(\n            maybeBase64Decode(unescapeAll(text))" in _parser78)
+
+# 22-P3-1 ss-as-vless gate widened: non-UUID id + VLESS
+# vocab reroutes; real ss (plain colon / base64 cipher)
+# never does.
+_ciphers78 = {"aes-128-gcm", "aes-256-gcm", "chacha20-poly1305",
+              "chacha20-ietf-poly1305", "xchacha20-ietf-poly1305",
+              "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm",
+              "2022-blake3-chacha20-poly1305"}
+def _ss_gate78(userinfo, query):
+    if not userinfo or ":" in userinfo:
+        return "ss"
+    try:
+        dec = base64.b64decode(
+            userinfo + "=" * (-len(userinfo) % 4)).decode()
+        if dec.split(":")[0].strip().lower() in _ciphers78:
+            return "ss"
+    except Exception:
+        pass
+    if any(query.get(k) for k in ("security", "pbk", "flow")):
+        return "vless"
+    return "ss"
+_b64ss78 = base64.b64encode(b"aes-256-gcm:secret").decode()
+check("78 22P3-1 ss gate non-uuid id, real ss safe",
+      _ss_gate78("my-custom-id-42", {"security": "reality"}) == "vless"
+      and _ss_gate78("123e4567-e89b-12d3-a456-426614174000",
+                     {"flow": "xtls-rprx-vision"}) == "vless"
+      and _ss_gate78("aes-256-gcm:secret", {"security": "tls"}) == "ss"
+      and _ss_gate78(_b64ss78, {"security": "tls", "flow": "x"}) == "ss"
+      and _ss_gate78("someid", {"plugin": "obfs"}) == "ss"
+      and "base64SsCipher" in _parser78
+      and "KNOWN_SS_CIPHERS" in _parser78)
+
+# 22-P3-2 type=tcp%23<name>: transport is before '#'.
+def _norm_net78(v):
+    v = v.split("#")[0].strip().lower()
+    return {"websocket": "ws", "splithttp": "xhttp",
+            "raw": "tcp", "": "tcp"}.get(v, v)
+check("78 22P3-2 normalizeNetwork hash suffix",
+      _norm_net78("tcp#MyName") == "tcp"
+      and _norm_net78("ws#x") == "ws"
+      and _norm_net78("grpc") == "grpc"
+      and "substringBefore('#')" in _parser78)
+
+# 22-P3-3 ALPN +-prefixed tokens stripped + whitelisted,
+# h3 still filtered off-xhttp.
+def _alpn78(raw, network):
+    out = []
+    for tok in raw.split(","):
+        tok = tok.strip()
+        if tok.startswith("+"):
+            tok = tok[1:].strip()
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9./_-]{0,31}", tok):
+            if network == "xhttp" or tok.lower() != "h3":
+                out.append(tok)
+    return out
+check("78 22P3-3 alpn plus-prefix strip whitelist",
+      _alpn78("+h2,+http/1.1", "ws") == ["h2", "http/1.1"]
+      and _alpn78("h2,h3", "tcp") == ["h2"]
+      and _alpn78("h2,h3", "xhttp") == ["h2", "h3"]
+      and _alpn78("+h2, bad token!,", "ws") == ["h2"]
+      and 'removePrefix("+")' in _builder78)
+
+# 22-P3-4 licenses attribution complete EN+FA.
+check("78 22P3-4 licenses morpheusadam Mahdi0024",
+      "morpheusadam" in _en78 and "Mahdi0024" in _en78
+      and "morpheusadam" in _fa78 and "Mahdi0024" in _fa78
+      and _en78.count("licenses_body") == 1)
+
+# 21-P1-1 DNS-only deferred start supersede guard.
+_dns_deferred78 = _svc78[_svc78.index("val deferredGeneration"):]
+_dns_deferred78 = _dns_deferred78[:900]
+check("78 21P1-1 dns-only superseded start guard",
+      "deferredGeneration != connectGeneration" in _dns_deferred78
+      and "cancelled.get()" in _dns_deferred78
+      and "userStopped.get()" in _dns_deferred78
+      and "byeDpi === byeToStop" in _dns_deferred78)
+
+# 21-P1-2 OpenVPN handle refcount: destroy waits for
+# in-flight, later calls no-op, stop allowed while
+# destroy waits on connect.
+class _Handle78:
+    def __init__(self):
+        self.destroyed = False
+        self.in_flight = 0
+        self.connect_in_flight = 0
+        self.deleted = False
+    def acquire(self, allow_during_destroy):
+        if not self.destroyed:
+            self.in_flight += 1
+            return True
+        if allow_during_destroy and self.connect_in_flight > 0:
+            self.in_flight += 1
+            return True
+        return False
+    def destroy(self):
+        self.destroyed = True
+        if self.in_flight == 0:
+            self.deleted = True
+        return self.deleted
+_h78 = _Handle78()
+assert _h78.acquire(False)  # stats in flight
+_h78.connect_in_flight = 1
+check("78 21P1-2 openvpn handle refcount destroy waits",
+      _h78.destroy() is False  # waits, does not delete
+      and _h78.acquire(False) is False  # stats after destroy no-op
+      and _h78.acquire(True) is True  # stop still allowed
+      and "handleLock" in _ovpn78 and "inFlight" in _ovpn78
+      and "handleLock.wait()" in _ovpn78
+      and "handleRef" not in _ovpn78)
+
+# 21-P2-3 DNS TC bit falls through to TCP.
+def _dns_udp_accept78(resp):
+    return resp is not None and len(resp) >= 3 and not (resp[2] & 0x02)
+check("78 21P2-3 dns truncated udp falls to tcp",
+      _dns_udp_accept78(bytes([0, 0, 0x81, 0x80])) is True
+      and _dns_udp_accept78(bytes([0, 0, 0x83, 0x80])) is False
+      and "valid[2].toInt() and 0x02 == 0" in _dnsfwd78
+      and "retrying TCP" in _dnsfwd78)
+
+# 21-P2-4 Xray predecessor alive: start aborts, ref kept.
+check("78 21P2-4 xray surviving predecessor guard",
+      "xray start aborted" in _xrayproc78
+      and "previous core still running" in _xrayproc78
+      and "if (proc == null || !proc.isAlive)" in _xrayproc78
+      and "get() = process?.isAlive == true" in _xrayproc78)
+
+# 21-P2-5 persisted session restore on null intent.
+def _restore78(kind):
+    return {"dns": "dns", "config": "config",
+            "tunnel": "tunnel"}.get(kind, "tunnel")
+check("78 21P2-5 persisted session restore kinds",
+      _restore78("dns") == "dns" and _restore78("config") == "config"
+      and _restore78(None) == "tunnel"
+      and "fun restorePersistedSession()" in _svc78
+      and "ensureLoadedBlocking" in _svc78
+      and "config restore impossible" in _svc78
+      and 'kind = "config"' in _svc78
+      and 'kind = "dns"' in _svc78
+      and 'kind = "tunnel"' in _svc78
+      and "clearPersistedSession()" in _svc78
+      and "fun savePersistedSession" in _prefs78
+      and "fun persistedSession()" in _prefs78)
+
+# 21-P2-6 batch poisoning: core death -> failures
+# suspect (bisect/retry once, then omit), successes
+# count; non-base inbound bind checked.
+def _chunk78(outcomes, core_alive):
+    if core_alive:
+        return dict(outcomes), []
+    recorded = {k: v for k, v in outcomes if v is not None}
+    suspect = [k for k, v in outcomes if v is None]
+    return recorded, suspect
+_rec78, _sus78 = _chunk78([("a", 100), ("b", None), ("c", None)], False)
+check("78 21P2-6 checker core-death suspect retry omit",
+      _rec78 == {"a": 100} and _sus78 == ["b", "c"]
+      and _chunk78([("a", None)], True)[0] == {"a": None}
+      and "core died mid-chunk" in _checker78
+      and "coreDeathRetried" in _checker78
+      and "allInboundsUp()" in _checker78
+      and "not recorded dead" in _checker78)
+
+# 21-P3-7 OpenVPN external stop releases connect wait,
+# result generation-scoped.
+_wait78 = _ovpnroute78[_ovpnroute78.index("var arrived = false"):]
+check("78 21P3-7 openvpn stop releases wait gen-scoped",
+      _wait78.count("gen != generation.get()") >= 2
+      and "arrived && gen == generation.get() && isConnected" in _ovpnroute78)
+
+# 21-P3-8 Moat error JSON never cached as DIRECT.
+def _moat78(root, http_code=200):
+    if http_code not in range(200, 300):
+        return []
+    if "settings" not in root:
+        return []
+    if not root["settings"] and not root.get("errors"):
+        return ["direct"]
+    return ["bridges"] if root["settings"] else []
+check("78 21P3-8 moat error json not direct",
+      _moat78({"settings": []}) == ["direct"]
+      and _moat78({}) == [] and _moat78({"errors": ["x"]}) == []
+      and _moat78({"settings": []}, 500) == []
+      and "Moat HTTP $code" in _moat_src78
+      and "settings == null" in _moat_src78)
+
+# 21-P3-9 Tor async teardown identity/token/generation.
+class _Pt78:
+    def __init__(self):
+        self.active = {}
+        self.next_token = 0
+        self.stopped = []
+    def start(self, transport):
+        self.next_token += 1
+        self.active[transport] = self.next_token
+        return self.next_token
+    def stop_if_current(self, transport, token):
+        if self.active.get(transport) == token:
+            del self.active[transport]
+            self.stopped.append(transport)
+            return True
+        return False
+_ptm78 = _Pt78()
+_old_tok78 = _ptm78.start("obfs4")
+_new_tok78 = _ptm78.start("obfs4")
+check("78 21P3-9 tor pt token stale stop no-op",
+      _ptm78.stop_if_current("obfs4", _old_tok78) is False
+      and _ptm78.stop_if_current("obfs4", _new_tok78) is True
+      and "fun stopIfCurrent" in _pt78
+      and "startWithToken" in _pt78
+      and "sessionGeneration" in _tor78
+      and "stopIfCurrent" in _tor78
+      and "stopIfCurrent" in _moat_src78)
+
+# 21-P3-10 UpdateChecker max eligible + beta10 > beta2.
+def _ver_key78(v):
+    core, _, suffix = v.lstrip("v").partition("-")
+    nums = tuple(int(x) for x in core.split("."))
+    if not suffix:
+        return (nums, (1,))
+    toks = tuple(
+        (0, int(t)) if t.isdigit() else (0, t)
+        for t in re.findall(r"[0-9]+|[^0-9]+", suffix.lower())
+        if t.strip(".-_"))
+    # numeric tokens compare as numbers via (len, str) trick
+    toks = tuple(
+        (len(str(t[1])), str(t[1])) if isinstance(t[1], int)
+        else (0, t[1]) for t in toks)
+    return (nums, (0, toks))
+def _cmp78(a, b):
+    ka, kb = _ver_key78(a), _ver_key78(b)
+    return (ka > kb) - (ka < kb)
+_releases78 = ["0.7.1", "0.8.0-beta2", "0.8.0-beta10", "0.7.9"]
+check("78 21P3-10 updatechecker max beta10 numeric",
+      _cmp78("0.8.0-beta10", "0.8.0-beta2") > 0
+      and _cmp78("0.8.0", "0.8.0-beta10") > 0
+      and max(_releases78, key=_ver_key78) == "0.8.0-beta10"
+      and "compareVersions(tag, chosenTag) > 0" in _upd78
+      and "fun compareVersions" in _upd78)
+
+# 21-P3-11 future-dated learning records excluded.
+def _age_ok78(age, window):
+    return 0 <= age <= window
+check("78 21P3-11 future learning records excluded",
+      _age_ok78(1000, 86400000) and not _age_ok78(-1000, 86400000)
+      and not _age_ok78(90000000, 86400000)
+      and _prefs78.count("in 0..HISTORY_RETENTION_MS") >= 3
+      and "in 0..FAILURE_PENALTY_WINDOW_MS" in _prefs78
+      and _prefs78.count("in 0..windowMs") == 2
+      and "coerceAtLeast(0.0)" in _prefs78)
+
+# 21-P3-12 share cap 60KB tail + clear/append sync.
+def _cap78(text, max_bytes, note):
+    if len(text.encode()) <= max_bytes:
+        return text
+    tail = text[-max_bytes:]
+    while tail and len(tail.encode()) > max_bytes:
+        tail = tail[max(1, len(tail) // 8):]
+    nl = tail.find("\n")
+    if 0 <= nl < len(tail) - 1:
+        tail = tail[nl + 1:]
+    return note + "\n" + tail
+_big78 = ("x" * 100 + "\n") * 2000
+_capped78 = _cap78(_big78, 60_000, "[truncated]")
+check("78 21P3-12 log share cap tail sync clear",
+      len(_capped78.encode()) <= 60_000 + 20
+      and _capped78.startswith("[truncated]")
+      and _cap78("small", 60_000, "n") == "small"
+      and "SHARE_LOG_BYTES = 60_000" in _diag78
+      and "fun capTail" in _diag78
+      and _diag78.count("synchronized(this)") >= 3
+      and _crash78.count("synchronized(this)") >= 3
+      and "log_truncated_note" in _en78
+      and "log_truncated_note" in _fa78)
+
+# 21-P3-13 pending consent config persisted + restore
+# after catalog load, cleared after restore/timeout.
+check("78 21P3-13 pending consent config restore",
+      "savePendingConfig" in _configs78
+      and "fun restorePendingConfig()" in _configs78
+      and "ensureLoadedBlocking" in _configs78
+      and "PENDING_TIMEOUT_MS" in _configs78
+      and "clearPendingConfig()" in _configs78
+      and "fun savePendingConfig" in _prefs78
+      and "fun pendingConfig()" in _prefs78)
+
+# 21-P3-14 ask-sheet zombie service.
+_choose78 = _svc78[_svc78.index("ACTION_CHOOSE_ROUTE ->"):]
+_choose78 = _choose78[:1600]
+check("78 21P3-14 choose route zombie not sticky",
+      "deferred == null || deferred.isCompleted" in _choose78
+      and "stopSelf()" in _choose78
+      and _choose78.count("START_NOT_STICKY") >= 2
+      and "return START_STICKY" not in _choose78)
+
+# 21-P3-15 ByeDPI probe budget threaded + cancel between.
+def _bye_split78(remaining, urls=2):
+    out = []
+    for i in range(urls):
+        if remaining < 300:
+            break
+        t = min(6000, remaining // (urls - i))
+        out.append(t)
+        remaining -= t
+    return out
+check("78 21P3-15 byedpi probe budget deadline split",
+      sum(_bye_split78(5000)) <= 5000
+      and sum(_bye_split78(20000)) == 12000
+      and _bye_split78(200) == []
+      and "testThroughSocks(deadline, cancelled)" in _byedpi78
+      and "remaining / (TEST_URLS.size - index)" in _byedpi78)
+
+# Parity: one new string key (log_truncated_note) EN+FA;
+# version 0.7.8/37.
+check("78 parity new string + version 0.7.8/37",
+      en == fa and en_ph == fa_ph
+      and "log_truncated_note" in en
+      and _read("app/build.gradle.kts").count("0.7.8") == 1
+      and "versionCode = 37" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.8"' in _read("app/build.gradle.kts"))
 
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

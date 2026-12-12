@@ -32,8 +32,13 @@ class XrayProcess(private val context: Context) {
     private val generation = AtomicInteger(0)
     private val logLines = ArrayDeque<String>()
 
+    // Process identity is the truth (v0.7.8): a predecessor
+    // that survived stop()'s waits still holds its SOCKS
+    // port, so isRunning must stay true for it even though
+    // the running flag was cleared — the gate/checker rely
+    // on this to refuse reusing the port.
     val isRunning: Boolean
-        get() = running.get() && process?.isAlive == true
+        get() = process?.isAlive == true
 
     fun binaryFile(): File =
         File(context.applicationInfo.nativeLibraryDir, "libxray.so")
@@ -45,6 +50,20 @@ class XrayProcess(private val context: Context) {
     @Synchronized
     fun start(configJson: String, tag: String = "main"): Boolean {
         stop()
+        if (process?.isAlive == true) {
+            // Predecessor survived destroy+destroyForcibly
+            // waits (v0.7.8, ByeDpiProcess guard parity):
+            // starting a second core would bind-fail on
+            // the SOCKS port and probes would be answered
+            // by the OLD config. Abort honestly; the
+            // reference is kept so a later stop()/start()
+            // can reap it once it finally exits.
+            DiagLog.log(
+                "xray start aborted",
+                "previous core still running tag=$tag",
+            )
+            return false
+        }
         val binary = binaryFile()
         if (!binaryPresent()) {
             DiagLog.log("xray binary missing", "path=${binary.absolutePath}")
@@ -131,7 +150,6 @@ class XrayProcess(private val context: Context) {
         // the destroy below) must not touch a later instance.
         generation.incrementAndGet()
         val proc = process
-        process = null
         running.set(false)
         if (proc != null) {
             try {
@@ -145,8 +163,23 @@ class XrayProcess(private val context: Context) {
             } catch (_: Throwable) {
             }
         }
-        configFile?.let { runCatching { it.delete() } }
-        configFile = null
+        // Drop the references only once exit is confirmed
+        // (v0.7.8): discarding them while the core still
+        // lives made isRunning lie and let start() spawn
+        // a second core over the same SOCKS port. The
+        // config file (credentials) likewise stays until
+        // the core that reads it is actually dead; the
+        // next stop() deletes it.
+        if (proc == null || !proc.isAlive) {
+            if (process === proc) process = null
+            configFile?.let { runCatching { it.delete() } }
+            configFile = null
+        } else {
+            DiagLog.log(
+                "xray stop: core still alive",
+                "keeping reference for later reap",
+            )
+        }
     }
 
     fun logTail(): List<String> = synchronized(logLines) { logLines.toList() }

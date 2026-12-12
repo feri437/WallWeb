@@ -81,10 +81,18 @@ object UpdateChecker {
                 val prerelease = release.optBoolean("prerelease") ||
                     isPrereleaseTag(tag)
                 if (prerelease && !currentIsPrerelease) continue
-                // Releases come newest-first; first eligible wins.
-                chosen = release
-                chosenTag = tag
-                break
+                // Pick the MAXIMUM eligible version
+                // (v0.7.8), not the first listed: GitHub
+                // order is by creation date, so a hotfix
+                // on an old line (0.7.1 after 0.8.0-beta)
+                // or a re-published release could shadow
+                // the real newest.
+                if (chosen == null ||
+                    compareVersions(tag, chosenTag) > 0
+                ) {
+                    chosen = release
+                    chosenTag = tag
+                }
             }
             val json = chosen ?: return@withContext Result.UpToDate(currentVersion)
 
@@ -127,24 +135,52 @@ object UpdateChecker {
      * Numeric dotted-version compare: "0.2.0" > "0.1.9", and a stable
      * release outranks its own prereleases: "0.7.0" > "0.7.0-beta".
      */
-    internal fun isNewer(latest: String, current: String): Boolean {
+    internal fun isNewer(latest: String, current: String): Boolean =
+        compareVersions(latest, current) > 0
+
+    /**
+     * Version order: numeric core, stable > its prereleases,
+     * prerelease suffix compared token-wise with NUMERIC
+     * runs compared as numbers (v0.7.8): beta10 > beta2,
+     * where plain string compare said the opposite.
+     */
+    internal fun compareVersions(a: String, b: String): Int {
         fun core(v: String) = v.trim().removePrefix("v")
             .substringBefore('-').split(".")
             .map { it.takeWhile { c -> c.isDigit() }.toIntOrNull() ?: 0 }
         fun suffix(v: String) = v.trim().removePrefix("v")
             .substringAfter('-', "")
-        val l = core(latest)
-        val c = core(current)
-        for (i in 0 until maxOf(l.size, c.size)) {
-            val lv = l.getOrElse(i) { 0 }
-            val cv = c.getOrElse(i) { 0 }
-            if (lv != cv) return lv > cv
+        val ac = core(a)
+        val bc = core(b)
+        for (i in 0 until maxOf(ac.size, bc.size)) {
+            val av = ac.getOrElse(i) { 0 }
+            val bv = bc.getOrElse(i) { 0 }
+            if (av != bv) return av.compareTo(bv)
         }
-        val ls = suffix(latest)
-        val cs = suffix(current)
-        if (ls == cs) return false
-        if (ls.isEmpty()) return true // stable > prerelease
-        if (cs.isEmpty()) return false
-        return ls > cs
+        val aSuffix = suffix(a)
+        val bSuffix = suffix(b)
+        if (aSuffix == bSuffix) return 0
+        if (aSuffix.isEmpty()) return 1 // stable > prerelease
+        if (bSuffix.isEmpty()) return -1
+        fun tokens(s: String): List<String> =
+            Regex("[0-9]+|[^0-9]+").findAll(s.lowercase())
+                .map { it.value.trim('.', '-', '_') }
+                .filter { it.isNotEmpty() }
+                .toList()
+        val at = tokens(aSuffix)
+        val bt = tokens(bSuffix)
+        for (i in 0 until maxOf(at.size, bt.size)) {
+            val av = at.getOrNull(i) ?: return -1
+            val bv = bt.getOrNull(i) ?: return 1
+            val an = av.toLongOrNull()
+            val bn = bv.toLongOrNull()
+            val cmp = if (an != null && bn != null) {
+                an.compareTo(bn)
+            } else {
+                av.compareTo(bv)
+            }
+            if (cmp != 0) return cmp
+        }
+        return 0
     }
 }

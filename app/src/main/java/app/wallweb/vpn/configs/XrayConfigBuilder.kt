@@ -421,9 +421,23 @@ object XrayConfigBuilder {
                         // grpc/httpupgrade/kcp) breaks the TLS
                         // handshake / config load; only xhttp can
                         // legitimately negotiate h3 (audit).
+                        // +-prefixed tokens (v0.7.8): live
+                        // links spell alpn=+h2,+http/1.1 (the
+                        // '+' is a list marker from Clash-style
+                        // exporters); emitted verbatim, Xray
+                        // offered a bogus "+h2" ALPN. Strip the
+                        // prefix and whitelist sane tokens
+                        // (letters/digits plus . / _ -), so a
+                        // garbage token cannot reach the core.
                         val alpn = config.alpn.split(",")
-                            .map { it.trim() }
-                            .filter { it.isNotEmpty() }
+                            .map { it.trim().removePrefix("+").trim() }
+                            .filter {
+                                it.matches(
+                                    Regex(
+                                        "[A-Za-z0-9][A-Za-z0-9./_-]{0,31}",
+                                    ),
+                                )
+                            }
                             .filter {
                                 network == "xhttp" ||
                                     !it.equals("h3", ignoreCase = true)

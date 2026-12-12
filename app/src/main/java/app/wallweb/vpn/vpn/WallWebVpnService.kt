@@ -420,8 +420,30 @@ class WallWebVpnService : VpnService() {
                 ACTION_CHOOSE_ROUTE -> {
                     val chosen = intent.getStringExtra(EXTRA_CANDIDATE_ID)
                     DiagLog.log("user picked tested method", "method=$chosen")
-                    choiceDeferred?.complete(chosen)
-                    return START_STICKY
+                    val deferred = choiceDeferred
+                    if (deferred == null || deferred.isCompleted) {
+                        // Ask-sheet zombie (v0.7.8): this
+                        // start created/reached a service
+                        // with no pending choice (process
+                        // death, stale sheet). Returning
+                        // START_STICKY left an idle service
+                        // Android kept resurrecting. Stop
+                        // when nothing is connected or
+                        // connecting; never sticky for a
+                        // choice action.
+                        if (VpnState.state.value ==
+                            ConnectionState.DISCONNECTED
+                        ) {
+                            DiagLog.log(
+                                "choose route with no pending " +
+                                    "choice, stopping zombie",
+                            )
+                            stopSelf()
+                        }
+                        return START_NOT_STICKY
+                    }
+                    deferred.complete(chosen)
+                    return START_NOT_STICKY
                 }
                 ACTION_START_CONFIG -> {
                     startForegroundSafe(connected = false)
@@ -451,6 +473,19 @@ class WallWebVpnService : VpnService() {
                     startForegroundSafe(connected = false, dnsOnly = true)
                     startDnsOnly()
                 }
+                ACTION_START -> {
+                    startForegroundSafe(connected = false)
+                    startTunnel()
+                }
+                null -> {
+                    // Sticky restart / always-on after
+                    // process death (v0.7.8): restore the
+                    // PERSISTED session type instead of
+                    // silently converting a config or
+                    // DNS-only session into the default
+                    // full-tunnel ladder.
+                    restorePersistedSession()
+                }
                 else -> {
                     startForegroundSafe(connected = false)
                     startTunnel()
@@ -467,6 +502,116 @@ class WallWebVpnService : VpnService() {
             return START_NOT_STICKY
         }
         return START_STICKY
+    }
+
+    /**
+     * Null-intent restart (v0.7.8): restore the persisted
+     * session type. Normal tunnel sessions keep the
+     * always-on auto behavior (full ladder with the
+     * session snapshot); DNS-only restarts DNS-only; a
+     * config session refetches the catalog and reconnects
+     * THAT config — if it is gone, the service stays down
+     * with a notice instead of substituting the ladder.
+     * No persisted session (always-on first start) keeps
+     * the old auto behavior.
+     */
+    private fun restorePersistedSession() {
+        val persisted = Prefs.persistedSession()
+        DiagLog.log(
+            "sticky restart restore",
+            "kind=${persisted?.kind ?: "none"}",
+        )
+        when (persisted?.kind) {
+            "dns" -> {
+                startForegroundSafe(connected = false, dnsOnly = true)
+                startDnsOnly()
+            }
+            "config" -> {
+                startForegroundSafe(connected = false)
+                val key = persisted.configKey
+                if (key.isNullOrEmpty()) {
+                    Prefs.clearPersistedSession()
+                    VpnState.updateInfo {
+                        it.copy(errorRes = R.string.error_config_failed)
+                    }
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                    return
+                }
+                val generationAtRestore = connectGeneration
+                connectJob = scope.launch {
+                    val item = withContext(Dispatchers.IO) {
+                        ConfigCatalog.ensureLoadedBlocking(
+                            this@WallWebVpnService,
+                            System.currentTimeMillis() + 180_000,
+                        ).firstOrNull {
+                            it.config.dedupeKey == key
+                        }
+                    }
+                    // Superseded / user stopped meanwhile:
+                    // their intent owns the service now.
+                    if (generationAtRestore != connectGeneration ||
+                        userStopped.get() ||
+                        VpnState.state.value !=
+                        ConnectionState.DISCONNECTED
+                    ) {
+                        return@launch
+                    }
+                    if (item == null) {
+                        DiagLog.log(
+                            "config restore impossible",
+                            "key not in catalog, staying down",
+                        )
+                        Prefs.clearPersistedSession()
+                        VpnState.updateInfo {
+                            it.copy(
+                                errorRes =
+                                    R.string.error_config_failed,
+                            )
+                        }
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                        return@launch
+                    }
+                    // Internal: state was just verified
+                    // DISCONNECTED and this restore job
+                    // itself would trip the gate's busy
+                    // check (connectJob active).
+                    startConfigTunnel(
+                        item.config,
+                        chain = persisted.chain,
+                        internal = true,
+                    )
+                }
+            }
+            "tunnel" -> {
+                // Restore the session snapshot, then the
+                // normal ladder (always-on auto).
+                sessionLocationId = persisted.locationId
+                sessionWarpMode = try {
+                    app.wallweb.vpn.WarpMode.valueOf(
+                        persisted.warpMode,
+                    )
+                } catch (_: Throwable) {
+                    app.wallweb.vpn.WarpMode.AUTO
+                }
+                sessionChainCountry = persisted.chainCountry
+                sessionConfigCountry = persisted.configCountry
+                sessionVpnGateCountry = persisted.vpnGateCountry
+                sessionVpnBookCountry = persisted.vpnBookCountry
+                sessionTorExitCountry = persisted.torExitCountry
+                sessionByeDpiEnabled = persisted.byeDpiEnabled
+                startForegroundSafe(connected = false)
+                startTunnel(
+                    internal = true,
+                    reuseSessionSnapshot = true,
+                )
+            }
+            else -> {
+                startForegroundSafe(connected = false)
+                startTunnel()
+            }
+        }
     }
 
     /**
@@ -580,6 +725,19 @@ class WallWebVpnService : VpnService() {
         // New connect snapshots the selection; a recovery
         // reconnect reuses the session's (v0.7.3).
         if (!reuseSessionSnapshot) captureSessionSnapshot()
+        Prefs.savePersistedSession(
+            Prefs.PersistedSession(
+                kind = "tunnel",
+                locationId = sessionLocationId,
+                warpMode = sessionWarpMode.name,
+                chainCountry = sessionChainCountry,
+                configCountry = sessionConfigCountry,
+                vpnGateCountry = sessionVpnGateCountry,
+                vpnBookCountry = sessionVpnBookCountry,
+                torExitCountry = sessionTorExitCountry,
+                byeDpiEnabled = sessionByeDpiEnabled,
+            ),
+        )
         VpnState.clearError()
         VpnState.set(ConnectionState.CONNECTING)
         DiagLog.log(
@@ -3243,7 +3401,13 @@ class WallWebVpnService : VpnService() {
     // ------------------------------------------------------------- stop
 
     private fun stopTunnel(userInitiated: Boolean) {
-        if (userInitiated) userStopped.set(true)
+        if (userInitiated) {
+            userStopped.set(true)
+            // User stop ends the persisted session
+            // (v0.7.8): a later sticky/always-on restart
+            // must not resurrect what the user turned off.
+            Prefs.clearPersistedSession()
+        }
         if (VpnState.state.value != ConnectionState.DISCONNECTED) {
             DiagLog.log(if (userInitiated) "disconnect tapped" else "connection stopped")
         }
@@ -4061,6 +4225,13 @@ class WallWebVpnService : VpnService() {
         activeConfigChain = chain
         activeConfigCountry = null
         activeConfigMethodId = null
+        Prefs.savePersistedSession(
+            Prefs.PersistedSession(
+                kind = "config",
+                configKey = config.dedupeKey,
+                chain = chain,
+            ),
+        )
         VpnState.clearError()
         VpnState.set(ConnectionState.CONNECTING)
         VpnState.updateInfo {
@@ -4286,17 +4457,37 @@ class WallWebVpnService : VpnService() {
             // routes — establish() would replace the TUN while
             // the old core kept running. Stop routes on IO
             // (OpenVPN stop can wait), then start for real.
-            // Teardown cancels connectJob, so a superseded
-            // start never establishes over the new session.
+            // Supersede guard (v0.7.8): teardown cancelling
+            // connectJob is NOT enough — the IO stop below
+            // is non-cancellable, and a newer session
+            // resets userStopped to false, so this start
+            // established DNS-only over the new session.
+            // Capture a generation and re-check
+            // cancelled/generation/userStopped after the
+            // IO stop, before establishing (ByeDPI path
+            // parity).
             userStopped.set(false)
+            cancelled.set(false)
+            val deferredGeneration = ++connectGeneration
             VpnState.set(ConnectionState.CONNECTING)
             connectJob = scope.launch {
+                val byeToStop = byeDpi
                 withContext(Dispatchers.IO) {
                     stopRoutesExcept(null)
-                    try { byeDpi?.stop() } catch (_: Throwable) {}
-                    byeDpi = null
+                    try { byeToStop?.stop() } catch (_: Throwable) {}
                 }
-                if (userStopped.get()) return@launch
+                if (byeDpi === byeToStop) byeDpi = null
+                if (cancelled.get() ||
+                    deferredGeneration != connectGeneration ||
+                    userStopped.get()
+                ) {
+                    DiagLog.log(
+                        "dns-only start superseded",
+                        "gen=$deferredGeneration " +
+                            "current=$connectGeneration",
+                    )
+                    return@launch
+                }
                 startDnsOnly(internal = true, routesStopped = true)
             }
             return
@@ -4319,6 +4510,9 @@ class WallWebVpnService : VpnService() {
         activeNetworkKey = snapshot.key
         activeNetworkLabel = snapshot.label
         cancelled.set(false)
+        Prefs.savePersistedSession(
+            Prefs.PersistedSession(kind = "dns"),
+        )
         VpnState.clearError()
         VpnState.set(ConnectionState.CONNECTING)
         val service = dnsOnlyService()

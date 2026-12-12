@@ -25,6 +25,18 @@ object PtController {
     @Volatile
     private var loadFailed = false
 
+    // Per-transport start token (v0.7.8): transports are
+    // stopped by NAME, so an async teardown of an old
+    // session could stop a newer session's same-name
+    // transport (Tor obfs4 vs Moat dnstt, or Tor vs Tor).
+    // Every start mints a token; stopIfCurrent only stops
+    // when the caller's token is still the active one.
+    // Check+stop and start+token-assign are atomic under
+    // this lock.
+    private val tokenLock = Any()
+    private val activeTokens = mutableMapOf<String, Long>()
+    private var nextToken = 0L
+
     /** Transports this build knows how to run for Tor bridges. */
     val bridgeTransports = listOf(
         IPtProxy.Webtunnel, IPtProxy.Obfs4, IPtProxy.Snowflake, IPtProxy.Dnstt,
@@ -77,9 +89,18 @@ object PtController {
      * the broker before start. Returns the local SOCKS5 port, or 0.
      * Blocking-ish (binds a listener) — call on IO dispatcher.
      */
-    fun start(context: Context, transport: String, snowflakeLine: String? = null): Int {
-        val ctrl = ensure(context) ?: return 0
+    fun start(context: Context, transport: String, snowflakeLine: String? = null): Int =
+        startWithToken(context, transport, snowflakeLine).first
+
+    /** Start and return (port, token); token 0 = failed. */
+    fun startWithToken(
+        context: Context,
+        transport: String,
+        snowflakeLine: String? = null,
+    ): Pair<Int, Long> {
+        val ctrl = ensure(context) ?: return 0 to 0L
         return try {
+            synchronized(tokenLock) {
             if (transport == IPtProxy.Snowflake && snowflakeLine != null) {
                 val params = parseBridgeParams(snowflakeLine)
                 ctrl.snowflakeIceServers = params["ice"] ?: ""
@@ -94,11 +115,18 @@ object PtController {
             ctrl.start(transport, null)
             val port = ctrl.port(transport).toInt()
             DiagLog.log("pt started", "transport=$transport port=$port")
-            port
+            if (port <= 0) {
+                0 to 0L
+            } else {
+                val token = ++nextToken
+                activeTokens[transport] = token
+                port to token
+            }
+            }
         } catch (t: Throwable) {
             Log.e(TAG, "PT start failed: $transport", t)
             DiagLog.log("pt start failed", "transport=$transport error=$t")
-            0
+            0 to 0L
         }
     }
 
@@ -109,9 +137,28 @@ object PtController {
     }
 
     fun stop(context: Context, transport: String) {
-        try {
-            ensure(context)?.stop(transport)
-        } catch (_: Throwable) {
+        synchronized(tokenLock) {
+            activeTokens.remove(transport)
+            try {
+                ensure(context)?.stop(transport)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    /** Stop only if [token] is still the active start for
+     *  [transport] — atomic check+stop (v0.7.8). A stale
+     *  teardown whose transport was restarted by a newer
+     *  session is a no-op. */
+    fun stopIfCurrent(context: Context, transport: String, token: Long) {
+        if (token == 0L) return
+        synchronized(tokenLock) {
+            if (activeTokens[transport] != token) return
+            activeTokens.remove(transport)
+            try {
+                ensure(context)?.stop(transport)
+            } catch (_: Throwable) {
+            }
         }
     }
 

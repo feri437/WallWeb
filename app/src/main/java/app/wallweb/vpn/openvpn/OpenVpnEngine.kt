@@ -64,16 +64,56 @@ class OpenVpnEngine(private val host: Host) {
         fun socketProtect(fd: Int): Boolean
     }
 
-    // Atomic: stop()/stats() run on monitor/teardown threads while
-    // destroy() runs on the connect thread. A plain var let a racing
-    // stats()/stop() read the handle, then call into native after
-    // destroy() freed it (use-after-free). destroy() exchanges the
-    // handle to 0 FIRST; every other entry point captures the handle
-    // once and no-ops when it is already 0 (audit).
-    private val handleRef =
-        java.util.concurrent.atomic.AtomicLong(nativeCreate(host))
+    // Handle lifetime (v0.7.8): stop()/stats()/reconnect() run on
+    // monitor/teardown threads while destroy() runs on the connect
+    // thread. The old AtomicLong exchange was NOT enough: a caller
+    // could capture the handle, destroy() could then exchange it
+    // to 0 and nativeDestroy() delete the client, and the caller
+    // would still invoke nativeStop/nativeStats on the freed
+    // pointer (use-after-free; the JNI side only null-checks).
+    // Refcount under a lock instead: every native call registers
+    // in-flight BEFORE releasing the lock, destroy() marks the
+    // engine destroyed (later calls no-op) and WAITS for the
+    // in-flight count to drain before deleting. stop()/reconnect()
+    // stay allowed while destroy() waits on a still-running
+    // connect() — they are what makes connect() return, so
+    // refusing them would deadlock destroy().
+    private val handleLock = Object()
+    private var handle: Long = nativeCreate(host)
+    private var destroyed = false
+    private var inFlight = 0
+    private var connectInFlight = 0
 
-    val isCreated: Boolean get() = handleRef.get() != 0L
+    val isCreated: Boolean
+        get() = synchronized(handleLock) { handle != 0L && !destroyed }
+
+    /** Register a native call; returns the handle or 0 = no-op. */
+    private fun acquire(
+        allowDuringDestroy: Boolean,
+        isConnect: Boolean = false,
+    ): Long =
+        synchronized(handleLock) {
+            when {
+                handle == 0L -> 0L
+                !destroyed -> {
+                    inFlight++
+                    if (isConnect) connectInFlight++
+                    handle
+                }
+                allowDuringDestroy && connectInFlight > 0 -> {
+                    inFlight++
+                    handle
+                }
+                else -> 0L
+            }
+        }
+
+    private fun release() {
+        synchronized(handleLock) {
+            inFlight--
+            if (inFlight <= 0) handleLock.notifyAll()
+        }
+    }
 
     /**
      * Blocking connect. Returns null on clean disconnect, else
@@ -89,23 +129,40 @@ class OpenVpnEngine(private val host: Host) {
         classicProfile: Boolean = false,
         genericProfile: Boolean = false,
     ): String? {
-        val handle = handleRef.get()
-        check(handle != 0L) { "nativeCreate failed" }
-        return nativeConnect(
-            handle,
-            prepareConfig(configText, classicProfile, genericProfile),
-            username, password, connTimeoutSec,
+        val acquired = acquire(
+            allowDuringDestroy = false, isConnect = true,
         )
+        check(acquired != 0L) { "nativeCreate failed" }
+        try {
+            return nativeConnect(
+                acquired,
+                prepareConfig(configText, classicProfile, genericProfile),
+                username, password, connTimeoutSec,
+            )
+        } finally {
+            synchronized(handleLock) { connectInFlight-- }
+            release()
+        }
     }
 
     fun stop() {
-        val handle = handleRef.get()
-        if (handle != 0L) nativeStop(handle)
+        val acquired = acquire(allowDuringDestroy = true)
+        if (acquired == 0L) return
+        try {
+            nativeStop(acquired)
+        } finally {
+            release()
+        }
     }
 
     fun reconnect(seconds: Int = 0) {
-        val handle = handleRef.get()
-        if (handle != 0L) nativeReconnect(handle, seconds)
+        val acquired = acquire(allowDuringDestroy = true)
+        if (acquired == 0L) return
+        try {
+            nativeReconnect(acquired, seconds)
+        } finally {
+            release()
+        }
     }
 
     data class Stats(
@@ -118,18 +175,43 @@ class OpenVpnEngine(private val host: Host) {
     )
 
     fun stats(): Stats {
-        val handle = handleRef.get()
-        if (handle == 0L) return Stats(0, 0, 0, 0, -1)
-        val v = nativeStats(handle)
-        return Stats(v[0], v[1], v[2], v[3], v[4])
+        val acquired = acquire(allowDuringDestroy = false)
+        if (acquired == 0L) return Stats(0, 0, 0, 0, -1)
+        try {
+            val v = nativeStats(acquired)
+            return Stats(v[0], v[1], v[2], v[3], v[4])
+        } finally {
+            release()
+        }
     }
 
-    /** Only after connect() has returned. Idempotent and safe
-     *  against concurrent stop()/stats(): the exchange to 0 happens
-     *  before nativeDestroy, so later callers no-op. */
+    /** Idempotent. Marks destroyed first (later calls no-op,
+     *  except stop/reconnect while connect() still runs), then
+     *  waits for every in-flight native call to finish before
+     *  deleting — the handle can never be freed under a caller
+     *  that captured it. Normally called after connect()
+     *  returned, so the wait is only for a racing stats/stop. */
     fun destroy() {
-        val handle = handleRef.getAndSet(0L)
-        if (handle != 0L) nativeDestroy(handle)
+        val toDestroy = synchronized(handleLock) {
+            if (destroyed) return
+            destroyed = true
+            var interrupted = false
+            while (inFlight > 0) {
+                try {
+                    handleLock.wait()
+                } catch (_: InterruptedException) {
+                    // Keep waiting: deleting under an
+                    // in-flight call is the UAF this
+                    // refcount exists to prevent.
+                    interrupted = true
+                }
+            }
+            if (interrupted) Thread.currentThread().interrupt()
+            val h = handle
+            handle = 0L
+            h
+        }
+        if (toDestroy != 0L) nativeDestroy(toDestroy)
     }
 
     private external fun nativeCreate(host: Host): Long

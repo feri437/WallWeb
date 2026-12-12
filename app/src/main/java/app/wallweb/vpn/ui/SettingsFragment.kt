@@ -431,7 +431,21 @@ class SettingsFragment : Fragment() {
                             android.content.Context.CLIPBOARD_SERVICE
                         ) as? android.content.ClipboardManager
                         clipboard?.setPrimaryClip(
-                            android.content.ClipData.newPlainText("WallWeb error log", log)
+                            android.content.ClipData.newPlainText(
+                                "WallWeb error log",
+                                // Tail-capped (v0.7.8): the
+                                // 256 KB log in one clip /
+                                // EXTRA_TEXT risked
+                                // TransactionTooLarge.
+                                app.wallweb.vpn.DiagLog.capTail(
+                                    log,
+                                    app.wallweb.vpn.DiagLog
+                                        .SHARE_LOG_BYTES,
+                                    getString(
+                                        R.string.log_truncated_note,
+                                    ),
+                                ),
+                            )
                         )
                         Toast.makeText(ctx, R.string.error_log_copied, Toast.LENGTH_SHORT).show()
                     } catch (t: Throwable) {
@@ -443,7 +457,17 @@ class SettingsFragment : Fragment() {
                         val send = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
                             putExtra(Intent.EXTRA_SUBJECT, "WallWeb error log")
-                            putExtra(Intent.EXTRA_TEXT, log)
+                            putExtra(
+                                Intent.EXTRA_TEXT,
+                                app.wallweb.vpn.DiagLog.capTail(
+                                    log,
+                                    app.wallweb.vpn.DiagLog
+                                        .SHARE_LOG_BYTES,
+                                    getString(
+                                        R.string.log_truncated_note,
+                                    ),
+                                ),
+                            )
                         }
                         startActivity(Intent.createChooser(send, getString(R.string.error_log_share)))
                     } catch (t: Throwable) {

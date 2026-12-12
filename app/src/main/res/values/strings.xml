@@ -60,7 +60,7 @@
     <string name="error_tun_failed">Could not start the VPN tunnel on this device.</string>
     <string name="notif_connecting">WallWeb is connecting…</string>
     <string name="settings_licenses">Open-source licenses</string>
-    <string name="licenses_body">WallWeb is free and open source under AGPL-3.0.\n\nConnection core: Aether (CluvexStudio), AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nLight mode: ByeDPI ciadpi (hufrea), MIT — https://github.com/hufrea/byedpi\n\nVolunteer servers: VPN Gate (University of Tsukuba) — https://www.vpngate.net\nOpenVPN3 core (MPL-2.0) with mbedTLS (Apache-2.0), Asio (Boost-1.0), fmt (MIT), lz4 (BSD-2-Clause). SSTP client adapted from Open SSTP Client (KOBAYASHI Ittoku, MIT).\n\nTor (BSD-3-Clause) via tor-android/jtorctl (Guardian Project, BSD-3-Clause); pluggable transports via IPtProxy (MIT) — Lyrebird (GPL-3.0), Snowflake (BSD-3-Clause). Bridges are fetched from the Tor Project Moat service at runtime, never bundled.\n\nFont: Vazirmatn, SIL Open Font License 1.1.\n\nFull license texts are included in the app package (assets/licenses) and in the source repository.\n\nConfig section: Xray-core (XTLS, MPL-2.0) — https://github.com/XTLS/Xray-core. Public config lists fetched at runtime from 0xRadikal, Alirewa and lagzian (GitHub), never bundled. IP data: IP2Location.io, RIPE NCC (RIPEstat), ip-api.com.</string>
+    <string name="licenses_body">WallWeb is free and open source under AGPL-3.0.\n\nConnection core: Aether (CluvexStudio), AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nLight mode: ByeDPI ciadpi (hufrea), MIT — https://github.com/hufrea/byedpi\n\nVolunteer servers: VPN Gate (University of Tsukuba) — https://www.vpngate.net\nOpenVPN3 core (MPL-2.0) with mbedTLS (Apache-2.0), Asio (Boost-1.0), fmt (MIT), lz4 (BSD-2-Clause). SSTP client adapted from Open SSTP Client (KOBAYASHI Ittoku, MIT).\n\nTor (BSD-3-Clause) via tor-android/jtorctl (Guardian Project, BSD-3-Clause); pluggable transports via IPtProxy (MIT) — Lyrebird (GPL-3.0), Snowflake (BSD-3-Clause). Bridges are fetched from the Tor Project Moat service at runtime, never bundled.\n\nFont: Vazirmatn, SIL Open Font License 1.1.\n\nFull license texts are included in the app package (assets/licenses) and in the source repository.\n\nConfig section: Xray-core (XTLS, MPL-2.0) — https://github.com/XTLS/Xray-core. Public config lists fetched at runtime from 0xRadikal, Alirewa, morpheusadam, Mahdi0024 and lagzian (GitHub), never bundled. IP data: IP2Location.io, RIPE NCC (RIPEstat), ip-api.com.</string>
 
     <string name="dns_purpose_public">Public</string>
     <string name="dns_purpose_gaming">Gaming</string>
@@ -98,6 +98,7 @@
     <string name="error_log_share">Share</string>
     <string name="error_log_clear">Clear</string>
     <string name="error_log_copied">Error log copied ✓</string>
+    <string name="log_truncated_note">[… earlier log truncated for sharing; newest part below …]</string>
     <string name="error_core_missing">Connection core is not available for this phone (needs a 64-bit ARM processor).</string>
 
     <string name="settings_diagnostics">Troubleshooting</string>

@@ -130,7 +130,13 @@ class ByeDpiProcess(private val context: Context) {
                 onProgress(index + 1, ordered.size)
                 if (!runner.start(strategy)) return@forEachIndexed
                 val token = runner.processToken
-                if (testThroughSocks() && runner.isRunning &&
+                // Deadline + cancellation threaded into the
+                // per-strategy probes (v0.7.8): each probe
+                // used to get a fresh 6 s x2 regardless of
+                // the remaining budget, overshooting it by
+                // up to ~12 s per strategy.
+                if (testThroughSocks(deadline, cancelled) &&
+                    runner.isRunning &&
                     runner.processToken === token
                 ) {
                     Log.i(TAG, "strategy ${index + 1}/${ordered.size} passed")
@@ -141,23 +147,43 @@ class ByeDpiProcess(private val context: Context) {
             return null
         }
 
-        private fun testThroughSocks(): Boolean {
+        private fun testThroughSocks(
+            deadlineMs: Long,
+            cancelled: java.util.concurrent.atomic.AtomicBoolean?,
+        ): Boolean {
             val proxy = Proxy(
                 Proxy.Type.SOCKS,
                 InetSocketAddress("127.0.0.1", Config.BYEDPI_SOCKS_PORT)
             )
-            return TEST_URLS.all { url ->
-                try {
+            for ((index, url) in TEST_URLS.withIndex()) {
+                // Cancellation checked between the two
+                // probes too (v0.7.8), not only between
+                // strategies.
+                if (cancelled?.get() == true) return false
+                val remaining = deadlineMs -
+                    System.currentTimeMillis()
+                if (remaining < 300) return false
+                // Split what remains across the probes
+                // still to run, capped at the usual 6 s:
+                // the pair can never overshoot the budget.
+                val timeoutMs = minOf(
+                    6_000L,
+                    remaining / (TEST_URLS.size - index),
+                ).toInt().coerceAtLeast(1)
+                val ok = try {
                     val conn = URL(url).openConnection(proxy) as HttpURLConnection
-                    conn.connectTimeout = 6_000
-                    conn.readTimeout = 6_000
+                    conn.connectTimeout = timeoutMs
+                    conn.readTimeout = timeoutMs
                     conn.instanceFollowRedirects = false
-                    // Watchdog at a 6 s total deadline
-                    // (v0.7.6) covers connect+headers;
-                    // no body is read on this probe.
+                    // Watchdog at the probe deadline
+                    // covers connect+headers; no body is
+                    // read on this probe.
                     val code = HttpBody.withDeadline(
                         conn,
-                        System.currentTimeMillis() + 6_000,
+                        minOf(
+                            deadlineMs,
+                            System.currentTimeMillis() + timeoutMs,
+                        ),
                     ) {
                         conn.responseCode
                     }
@@ -167,7 +193,9 @@ class ByeDpiProcess(private val context: Context) {
                     Log.d(TAG, "probe $url failed: ${e.message}")
                     false
                 }
+                if (!ok) return false
             }
+            return true
         }
     }
 }

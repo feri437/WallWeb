@@ -507,7 +507,10 @@ object ConfigChecker {
             return result
         }
 
-        fun runChunk(chunk: List<CheckedConfig>) {
+        fun runChunk(
+            chunk: List<CheckedConfig>,
+            coreDeathRetried: Boolean = false,
+        ) {
             // Bisect recursion re-enters here (v0.6.8): a
             // chunk reached at/after the deadline is omitted
             // untested, never started or marked failed.
@@ -522,8 +525,53 @@ object ConfigChecker {
                 ),
                 tag = "batch-${System.nanoTime()}",
             )
+            // Every inbound must accept, not just the base
+            // (v0.7.8): a non-base inbound that lost its
+            // bind race left the core running, and that
+            // config's probe failure was recorded as dead
+            // without any retry. Treat a missing inbound
+            // like a bind failure below (bisect/retry).
+            fun allInboundsUp(): Boolean {
+                val base = basePort ?: return false
+                val pending = (0 until chunk.size).toMutableSet()
+                val bindDeadline = minOf(
+                    deadlineMs,
+                    System.currentTimeMillis() + 3_000,
+                )
+                while (pending.isNotEmpty() &&
+                    System.currentTimeMillis() < bindDeadline
+                ) {
+                    if (!xray.isRunning) return false
+                    val iterator = pending.iterator()
+                    while (iterator.hasNext()) {
+                        val offset = iterator.next()
+                        try {
+                            Socket().use {
+                                it.connect(
+                                    InetSocketAddress(
+                                        "127.0.0.1",
+                                        base + offset,
+                                    ),
+                                    250,
+                                )
+                            }
+                            iterator.remove()
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    if (pending.isNotEmpty()) {
+                        try {
+                            Thread.sleep(100)
+                        } catch (_: InterruptedException) {
+                            return false
+                        }
+                    }
+                }
+                return pending.isEmpty() && xray.isRunning
+            }
             val up = started && basePort != null &&
-                waitForSocks(xray, basePort, deadlineMs)
+                waitForSocks(xray, basePort, deadlineMs) &&
+                allInboundsUp()
             if (!up) {
                 val tail = xray.logTail().takeLast(2)
                 xray.stop()
@@ -549,8 +597,13 @@ object ConfigChecker {
                             "bisecting tail=$tail",
                     )
                     val mid = chunk.size / 2
-                    runChunk(chunk.subList(0, mid))
-                    runChunk(chunk.subList(mid, chunk.size))
+                    runChunk(
+                        chunk.subList(0, mid), coreDeathRetried,
+                    )
+                    runChunk(
+                        chunk.subList(mid, chunk.size),
+                        coreDeathRetried,
+                    )
                 } else {
                     DiagLog.log(
                         "config real ping batch",
@@ -563,6 +616,16 @@ object ConfigChecker {
                 }
                 return
             }
+            // Batch poisoning guard (v0.7.8): outcomes are
+            // collected, not recorded, until the core is
+            // known to have survived the chunk. If it died
+            // mid-chunk, every failure is untested (the
+            // probe hit a dead SOCKS port, not a dead
+            // config) — successes still count, failures
+            // are bisected/retried once, then omitted.
+            val outcomes =
+                mutableListOf<Pair<CheckedConfig, Long?>>()
+            val suspect = mutableListOf<CheckedConfig>()
             try {
                 val pool = Executors.newFixedThreadPool(chunk.size)
                 try {
@@ -581,6 +644,13 @@ object ConfigChecker {
                         })
                     }
                     for ((item, future) in futures) {
+                        if (!xray.isRunning && !future.isDone) {
+                            // Core died mid-chunk: this
+                            // config was never tested.
+                            future.cancel(true)
+                            suspect += item
+                            continue
+                        }
                         val remaining = deadlineMs -
                             System.currentTimeMillis()
                         if (remaining <= 0) {
@@ -626,15 +696,63 @@ object ConfigChecker {
                             omit = true
                         }
                         if (omit) continue
-                        result[item.config.dedupeKey] = delay
-                        done.incrementAndGet()
-                        reportProgress()
+                        outcomes += item to delay
                     }
                 } finally {
                     pool.shutdownNow()
                 }
+                if (xray.isRunning) {
+                    for ((item, delay) in outcomes) {
+                        result[item.config.dedupeKey] = delay
+                        done.incrementAndGet()
+                        reportProgress()
+                    }
+                } else {
+                    // Core died during/after the probes:
+                    // successes are real, failures prove
+                    // nothing about their configs.
+                    for ((item, delay) in outcomes) {
+                        if (delay != null) {
+                            result[item.config.dedupeKey] = delay
+                            done.incrementAndGet()
+                            reportProgress()
+                        } else {
+                            suspect += item
+                        }
+                    }
+                    DiagLog.log(
+                        "config real ping batch",
+                        "core died mid-chunk size=${chunk.size} " +
+                            "suspect=${suspect.size} " +
+                            "retried=$coreDeathRetried",
+                    )
+                }
             } finally {
                 xray.stop()
+            }
+            if (suspect.isNotEmpty()) {
+                if (!coreDeathRetried &&
+                    System.currentTimeMillis() < deadlineMs
+                ) {
+                    // Bisect/retry the untested remainder
+                    // once, inside the same deadline.
+                    if (suspect.size > 1) {
+                        val mid = suspect.size / 2
+                        runChunk(suspect.subList(0, mid), true)
+                        runChunk(
+                            suspect.subList(mid, suspect.size),
+                            true,
+                        )
+                    } else {
+                        runChunk(suspect, true)
+                    }
+                } else {
+                    DiagLog.log(
+                        "config real ping batch",
+                        "core-death suspect omitted=" +
+                            "${suspect.size} (not recorded dead)",
+                    )
+                }
             }
         }
 

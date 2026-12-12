@@ -230,7 +230,27 @@ class DnsOnlyForwarder(
                 socket.connect(address, 53)
                 socket.receive(packet)
                 val response = buffer.copyOf(packet.length)
-                return response.takeIf { validResponse(query, it) }
+                val valid = response.takeIf {
+                    validResponse(query, it)
+                }
+                // TC bit (v0.7.8): a truncated UDP answer
+                // was returned as-is, so the client got an
+                // incomplete record set with no retry cue
+                // (we answer over UDP ourselves). Fall
+                // through to the TCP path below instead;
+                // only a non-truncated answer returns here.
+                if (valid != null &&
+                    valid.size >= 3 &&
+                    valid[2].toInt() and 0x02 == 0
+                ) {
+                    return valid
+                }
+                if (valid != null) {
+                    Log.d(
+                        TAG,
+                        "UDP DNS truncated (TC), retrying TCP",
+                    )
+                }
             }
         } catch (e: Exception) {
             Log.d(TAG, "UDP DNS to $resolver failed: ${e.message}")

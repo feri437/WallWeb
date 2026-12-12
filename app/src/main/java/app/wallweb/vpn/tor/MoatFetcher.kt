@@ -208,10 +208,14 @@ object MoatFetcher {
     ): List<BridgeOption>? {
         var proxy: Proxy? = null
         var startedPt: String? = null
+        var startedPtToken = 0L
         if (tunnel.ptName != null) {
-            val port = PtController.start(context, tunnel.ptName)
+            val (port, token) = PtController.startWithToken(
+                context, tunnel.ptName,
+            )
             if (port <= 0) return null
             startedPt = tunnel.ptName
+            startedPtToken = token
             proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port))
         }
         // SOCKS-auth username carries the fronting config (Orbot design).
@@ -263,7 +267,13 @@ object MoatFetcher {
                 Authenticator.setDefault(previousAuthenticator)
             } catch (_: Throwable) {
             }
-            startedPt?.let { PtController.stop(context, it) }
+            // Token-checked stop (v0.7.8): never kill a
+            // newer session's same-name transport.
+            startedPt?.let {
+                PtController.stopIfCurrent(
+                    context, it, startedPtToken,
+                )
+            }
         }
     }
 
@@ -301,12 +311,17 @@ object MoatFetcher {
                     }
                 }
                 val code = conn.responseCode
-                val stream = if (code in 200..299) {
-                    conn.inputStream
-                } else {
-                    conn.errorStream
+                // Non-2xx is an error, never a settings
+                // body (v0.7.8): an error JSON like
+                // {"errors":[...]} or {} used to parse as
+                // "empty settings" and got cached as a
+                // DIRECT (no-bridge) option for 7 days.
+                if (code !in 200..299) {
+                    throw IllegalStateException(
+                        "Moat HTTP $code",
+                    )
                 }
-                stream?.let {
+                conn.inputStream?.let {
                     HttpBody.readText(
                         conn, deadlineMs, 1024 * 1024,
                         input = it,
@@ -331,7 +346,14 @@ object MoatFetcher {
      */
     private fun parseSettings(root: JSONObject): List<BridgeOption> {
         val settings = root.optJSONArray("settings")
-        if (settings == null || settings.length() == 0) {
+        if (settings == null) {
+            // No settings array at all = error/empty-shape
+            // response, NOT "no transport needed"
+            // (v0.7.8): DIRECT is only for an explicit
+            // valid settings response (below).
+            return emptyList()
+        }
+        if (settings.length() == 0) {
             val errors = root.optJSONArray("errors")
             return if (errors == null || errors.length() == 0) {
                 listOf(BridgeOption(BridgeOption.DIRECT, emptyList(), "direct"))

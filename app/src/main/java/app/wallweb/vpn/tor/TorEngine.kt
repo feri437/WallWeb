@@ -60,6 +60,14 @@ class TorEngine(private val context: Context) {
     @Volatile private var connection: ServiceConnection? = null
     @Volatile private var control: TorControlConnection? = null
     private var ptTransport: String? = null
+    private var ptToken: Long = 0L
+    // Session generation (v0.7.8): bumped per transport
+    // attempt. An async teardown stop() that resumes
+    // after a newer session started must not reset the
+    // new session's state or stop its PT (token-checked
+    // in PtController).
+    private val sessionGeneration =
+        java.util.concurrent.atomic.AtomicInteger(0)
     @Volatile private var geoIpReady: Boolean = false
     private val circuitEstablished = AtomicBoolean(false)
 
@@ -237,20 +245,26 @@ class TorEngine(private val context: Context) {
         cancelled: AtomicBoolean,
         progress: Progress,
     ): TunnelProbe {
+        sessionGeneration.incrementAndGet()
         bootstrapPct = 0
         circuitEstablished.set(false)
         // 1) Pluggable transport (unless direct).
         var ptPort = 0
         if (option.transport != BridgeOption.DIRECT) {
-            ptPort = PtController.start(
+            val (port, token) = PtController.startWithToken(
                 context, option.transport,
                 snowflakeLine = option.lines.firstOrNull(),
             )
+            ptPort = port
             if (ptPort <= 0) {
                 DiagLog.log("tor PT start failed", "transport=${option.transport}")
                 return TunnelProbe(success = false)
             }
             ptTransport = option.transport
+            ptToken = token
+        } else {
+            ptTransport = null
+            ptToken = 0L
         }
         // 2) torrc (bridge lines only from Moat cache/fetch).
         writeTorrc(option, ptPort, exitCountryCode)
@@ -495,14 +509,24 @@ class TorEngine(private val context: Context) {
     /** Stop Tor + PT. Safe from any thread; never throws. */
     fun stop() {
         // Capture-and-null first: a reconnect may start a new session
-        // while this stop runs on a teardown thread.
+        // while this stop runs on a teardown thread. Identity
+        // (captured instances + PT token + generation) makes
+        // every later step safe against that newer session
+        // (v0.7.8): the PT stop is token-checked and the
+        // state reset at the end is generation-checked.
+        val capturedGeneration = sessionGeneration.get()
         val capturedControl = control
-        control = null
+        if (control === capturedControl) control = null
         val conn = connection
-        connection = null
-        boundService = null
+        if (connection === conn) connection = null
+        val capturedBound = boundService
+        if (boundService === capturedBound) boundService = null
         val capturedPt = ptTransport
-        ptTransport = null
+        val capturedPtToken = ptToken
+        if (ptTransport == capturedPt && ptToken == capturedPtToken) {
+            ptTransport = null
+            ptToken = 0L
+        }
         try {
             capturedControl?.removeRawEventListener(rawListener)
         } catch (_: Throwable) {
@@ -517,10 +541,18 @@ class TorEngine(private val context: Context) {
             } catch (_: Throwable) {
             }
         }
-        capturedPt?.let { PtController.stop(context, it) }
-        activeTransport = null
-        bootstrapPct = 0
-        circuitEstablished.set(false)
+        capturedPt?.let {
+            PtController.stopIfCurrent(
+                context, it, capturedPtToken,
+            )
+        }
+        // Reset shared state only when no newer session
+        // started while this stop was shutting down.
+        if (sessionGeneration.get() == capturedGeneration) {
+            activeTransport = null
+            bootstrapPct = 0
+            circuitEstablished.set(false)
+        }
     }
 
     fun corePresent(): Boolean =

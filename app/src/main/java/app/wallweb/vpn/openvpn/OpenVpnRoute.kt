@@ -368,6 +368,13 @@ class OpenVpnRoute(
         var arrived = false
         try {
             while (true) {
+                // External stop() bumps the generation but
+                // cannot count down this session's latch
+                // (v0.7.8): without this check the wait ran
+                // to the full timeout after a stop, and the
+                // return read the SHARED isConnected, which a
+                // newer session may already have set true.
+                if (gen != generation.get()) break
                 val elapsed = System.currentTimeMillis() - connectStartedAt
                 val slice = minOf(250L, timeoutMs - elapsed)
                 if (slice <= 0) break
@@ -375,6 +382,7 @@ class OpenVpnRoute(
                     arrived = true
                     break
                 }
+                if (gen != generation.get()) break
                 if (!sawConnecting && elapsed >= silentLimitMs &&
                     timeoutMs > silentLimitMs
                 ) {
@@ -390,7 +398,9 @@ class OpenVpnRoute(
         } catch (_: InterruptedException) {
             arrived = false
         }
-        return arrived && isConnected
+        // Generation-scoped result: a superseded session
+        // never reports the newer session's CONNECTED.
+        return arrived && gen == generation.get() && isConnected
     }
 
     /**

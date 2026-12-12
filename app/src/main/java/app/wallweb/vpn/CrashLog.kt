@@ -81,15 +81,23 @@ object CrashLog {
     }
 
     fun read(context: Context): String = try {
-        val file = File(context.filesDir, FILE_NAME)
-        if (file.exists()) file.readText() else ""
+        // Synchronized with append/clear (v0.7.8).
+        synchronized(this) {
+            val file = File(context.filesDir, FILE_NAME)
+            if (file.exists()) file.readText() else ""
+        }
     } catch (_: Throwable) {
         ""
     }
 
     fun clear(context: Context) {
         try {
-            File(context.filesDir, FILE_NAME).delete()
+            // Same lock append() holds (v0.7.8): an
+            // unsynchronized delete racing an append
+            // could resurrect or half-clear the log.
+            synchronized(this) {
+                File(context.filesDir, FILE_NAME).delete()
+            }
         } catch (_: Throwable) {
         }
     }

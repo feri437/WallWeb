@@ -385,11 +385,6 @@ data class V2RayConfig(
 
 object V2RayConfigParser {
 
-    private val UUID_REGEX = Regex(
-        "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-" +
-            "[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
-    )
-
     private val linkRegex = Regex(
         """(vless|vmess|trojan|ss)://[^\s"'<>]+""",
         RegexOption.IGNORE_CASE,
@@ -402,20 +397,30 @@ object V2RayConfigParser {
         // after the first is lost.
         // Double-escaped bodies (&amp;amp;) need unescaping until
         // stable; each pass strictly shrinks the text, so this ends.
-        var unescaped = text
-        while (true) {
-            val next = unescaped
-                .replace("&amp;", "&")
-                .replace("&#38;", "&")
-                .replace("&#x26;", "&")
-                // Literal JSON escape as separator (v0.7.7):
-                // 7 live links join query params with the
-                // six characters \u0026 instead of &.
-                .replace("\\u0026", "&")
-            if (next == unescaped) break
-            unescaped = next
+        fun unescapeAll(raw: String): String {
+            var unescaped = raw
+            while (true) {
+                val next = unescaped
+                    .replace("&amp;", "&")
+                    .replace("&#38;", "&")
+                    .replace("&#x26;", "&")
+                    // Literal JSON escape as separator (v0.7.7):
+                    // 7 live links join query params with the
+                    // six characters \u0026 instead of &.
+                    .replace("\\u0026", "&")
+                if (next == unescaped) break
+                unescaped = next
+            }
+            return unescaped
         }
-        val decoded = maybeBase64Decode(unescaped)
+        // Unescape AGAIN after base64 decode (v0.7.8): a
+        // subscription body that is base64 OF an HTML-escaped
+        // link list decoded to &amp; separators the first pass
+        // never saw (the blob itself has no &), so every
+        // query param after the first was lost.
+        val decoded = unescapeAll(
+            maybeBase64Decode(unescapeAll(text)),
+        )
         return linkRegex.findAll(decoded)
             .mapNotNull { parse(it.value.trim().trimEnd(',', ';'), source) }
             .toList()
@@ -597,12 +602,17 @@ object V2RayConfigParser {
     }
 
     private fun normalizeNetwork(network: String): String =
-        when (network.trim().lowercase()) {
+        // type=tcp%23<name> (v0.7.8): the fragment marker
+        // was percent-encoded into the value, so the link
+        // has no real fragment and the transport arrived
+        // as "tcp#<name>" — unknown transport, dropped.
+        // The transport is the part before '#'.
+        when (network.substringBefore('#').trim().lowercase()) {
             "websocket" -> "ws"
             "splithttp" -> "xhttp"
             "raw" -> "tcp"
             "" -> "tcp"
-            else -> network.trim().lowercase()
+            else -> network.substringBefore('#').trim().lowercase()
         }
 
     private fun normalizeSecurity(security: String, fallback: String): String =
@@ -847,12 +857,31 @@ object V2RayConfigParser {
         // (security=/pbk=/flow=) is a VLESS link with the
         // wrong scheme — base64-decoding the UUID gave a
         // garbage ss cipher and the config was dropped.
-        // A real ss userinfo is method:password (colon)
-        // or base64 of it, never a bare UUID + VLESS query.
+        // Widened (v0.7.8): the id need not be a UUID —
+        // any userinfo WITHOUT a ':' plus VLESS vocab is
+        // a mislabeled VLESS id (non-UUID ids were still
+        // dropped as garbage ciphers). A real ss userinfo
+        // is method:password (colon, plain or percent-
+        // encoded) or base64 of it; the base64 form is
+        // protected by decoding it and checking for a
+        // known ss cipher before the colon, so a real ss
+        // link is never rerouted even if its query
+        // coincidentally carries VLESS words.
         val rawUserInfo = raw.authority.substringBeforeLast('@', "")
+        val decodedUserInfo = percentDecode(rawUserInfo).trim()
         val ssQuery = queryParams(raw.query)
+        val base64SsCipher = if (decodedUserInfo.contains(":")) {
+            null
+        } else {
+            decodeBase64Text(decodedUserInfo)
+                ?.substringBefore(':', "")
+                ?.trim()?.lowercase()
+                ?.takeIf { it in V2RayConfig.KNOWN_SS_CIPHERS }
+        }
         if (raw.authority.contains('@') &&
-            UUID_REGEX.matches(percentDecode(rawUserInfo).trim()) &&
+            decodedUserInfo.isNotEmpty() &&
+            !decodedUserInfo.contains(":") &&
+            base64SsCipher == null &&
             listOf("security", "pbk", "flow").any {
                 !ssQuery[it].isNullOrBlank()
             }
