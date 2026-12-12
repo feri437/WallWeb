@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the Aether core (v2.4.0, default features only -- NO tor feature)
+# Build the Aether core (v2.5.0, default features only -- NO tor feature)
 # for Android and stage it as jniLibs/<abi>/libaether.so.
 #
 # Toolchain (all under ~/workspace/tools, see BUILD-AETHER.md):

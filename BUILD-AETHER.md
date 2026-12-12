@@ -1,7 +1,7 @@
 # Building the Aether core for Android
 
-Aether v2.4.0 (CluvexStudio, AGPL-3.0), pinned commit
-`d58f9d568083129ce2c767c85054021eb3ee6a38`, default features only
+Aether v2.5.0 (CluvexStudio, AGPL-3.0), pinned tag `v2.5.0` commit
+`88393a60b4976f334446ce59f125fa7426fa4ec7`, default features only
 (no `tor` feature). Source checkout: `third_party/aether/` (gitignored).
 
 ## Toolchain (all under ~/workspace/tools/)

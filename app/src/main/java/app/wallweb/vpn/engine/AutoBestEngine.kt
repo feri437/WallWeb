@@ -115,12 +115,20 @@ object Candidates {
         "masque_h3", CandidateKind.MASQUE_H3, R.string.method_masque_h3,
         // No --ech auto: fail-closed when its UDP ECH lookup is
         // filtered (core refuses to start). GREASE + fragment instead.
-        listOf("--masque", "--h3", "--fragment", "--enable-ech-grease"),
+        // Aether 2.5.0: --opener auto = STUN request + QUIC v2 packet
+        // ahead of the h3 handshake (Iran cuts unrecognised UDP flows
+        // after a dozen packets, lets call-like ones through);
+        // --masque-sni auto rotates Cloudflare SNI names on scan.
+        listOf(
+            "--masque", "--h3", "--fragment", "--enable-ech-grease",
+            "--opener", "auto", "--masque-sni", "auto",
+        ),
         budgetMs = 75_000,
     )
     val masqueH2 = Candidate(
         "masque_h2", CandidateKind.MASQUE_H2, R.string.method_masque_h2,
-        listOf("--masque", "--h2", "--fragment"), budgetMs = 75_000,
+        listOf("--masque", "--h2", "--fragment", "--masque-sni", "auto"),
+        budgetMs = 75_000,
     )
     val wireGuard = Candidate(
         "wg", CandidateKind.WIREGUARD, R.string.method_wg,
@@ -149,12 +157,21 @@ object Candidates {
     // fragmentation, the exact carrier proven on his network.
     val mimForeign = Candidate(
         "mim", CandidateKind.MIM_FOREIGN, R.string.method_mim,
-        listOf("--mim", "--h2", "--fragment"), exitLoc = "!IR",
+        listOf("--mim", "--h2", "--fragment", "--masque-sni", "auto"),
+        exitLoc = "!IR",
         budgetMs = 90_000, foreignExit = true, scanMode = "verified",
     )
     val goolForeign = Candidate(
         "gool", CandidateKind.GOOL_FOREIGN, R.string.method_gool,
-        listOf("--gool", "--h2", "--fragment"), exitLoc = "!IR",
+        // Aether 2.5.0: gool's WireGuard hop is dialled through a
+        // public NAT64 (NL/GB/FI/US), so the exit lands in the
+        // NAT64's country. --nat64 auto (explicit) keeps the
+        // answer-probe + direct-dial fallback; naming countries
+        // would drop that fallback, so do not pin a list here.
+        listOf(
+            "--gool", "--h2", "--fragment", "--masque-sni", "auto",
+            "--nat64", "auto",
+        ), exitLoc = "!IR",
         budgetMs = 90_000, foreignExit = true, scanMode = "verified",
     )
     /**
@@ -166,7 +183,7 @@ object Candidates {
      */
     val masqueForeign = Candidate(
         "masque_foreign", CandidateKind.MASQUE_H2, R.string.method_masque_foreign,
-        listOf("--masque", "--h2", "--fragment"),
+        listOf("--masque", "--h2", "--fragment", "--masque-sni", "auto"),
         exitLoc = "DE,NL,GB,FR,SE,FI,PL,CZ,AT,CH,BE,DK,NO,IE,ES,IT,PT,GR,HU,RO,BG,HR,SK,SI,EE,LV,LT,LU,IS,CA,US,JP,KR,SG,AU",
         budgetMs = 120_000, foreignExit = true, scanMode = "verified",
     )

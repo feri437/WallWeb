@@ -1,4 +1,4 @@
-Third-party notices for aether 2.4.0
+Third-party notices for aether 2.5.0
 Target: aarch64-linux-android, features: default
 
 aether links the Rust standard library and the 189 Rust crates below.

@@ -314,10 +314,13 @@ object Diagnostics {
                         listOf(
                             listOf(
                                 "--masque", "--h2", "--fragment",
+                                "--masque-sni", "auto",
                             ),
                             listOf(
                                 "--masque", "--h3", "--fragment",
                                 "--enable-ech-grease",
+                                "--opener", "auto",
+                                "--masque-sni", "auto",
                             ),
                         )
                     }
@@ -942,12 +945,16 @@ object Diagnostics {
             // same SOCKS port + proof).
             val methodArgs: List<Pair<String, List<String>?>> = listOf(
                 app.getString(R.string.method_masque_h2) to
-                    listOf("--masque", "--h2", "--fragment"),
+                    listOf(
+                        "--masque", "--h2", "--fragment",
+                        "--masque-sni", "auto",
+                    ),
                 app.getString(R.string.method_wg) to
                     listOf("--wg", "--fragment"),
                 app.getString(R.string.method_amneziawg) to null,
                 app.getString(R.string.method_masque_h3) to listOf(
                     "--masque", "--h3", "--fragment", "--enable-ech-grease",
+                    "--opener", "auto", "--masque-sni", "auto",
                 ),
             )
             val lines = mutableListOf<String>()

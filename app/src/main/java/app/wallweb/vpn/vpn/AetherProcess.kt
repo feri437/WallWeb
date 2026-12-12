@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * Identity files live in filesDir/aether/ and are NEVER wiped (Cloudflare
  * rate-limits re-registration). Readiness = a real HTTPS request through the
- * SOCKS5 listener succeeds (v2.4.0 binds the port before the tunnel is up,
+ * SOCKS5 listener succeeds (v2.5.0 binds the port before the tunnel is up,
  * so port-open proves nothing).
  */
 class AetherProcess(private val context: Context) {
