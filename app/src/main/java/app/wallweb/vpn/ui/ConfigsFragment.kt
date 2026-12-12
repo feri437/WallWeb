@@ -190,7 +190,11 @@ class ConfigsFragment : Fragment() {
             ConfigCatalog.loading || ConfigCatalog.pinging ->
                 render(view)
             ConfigCatalog.loaded -> render(view)
-            else -> load(forceFetch = false, fromUser = false)
+            retainedAutoLoadAttempted -> render(view)
+            else -> {
+                retainedAutoLoadAttempted = true
+                load(forceFetch = false, fromUser = false)
+            }
         }
     }
 
@@ -346,7 +350,8 @@ class ConfigsFragment : Fragment() {
         view.findViewById<Button>(R.id.configs_refresh).isEnabled =
             !loading && !pinging
         view.findViewById<Button>(R.id.configs_real_ping).isEnabled =
-            !loading && !pinging
+            !loading && !pinging &&
+                checked.any { it.alive }
         // IR rows/chips/counts stay visible (v0.7.2) so
         // the visible count is honest; only Connect is
         // excluded for them (detail dialog + connect()).
@@ -380,7 +385,9 @@ class ConfigsFragment : Fragment() {
                 getString(R.string.configs_loading)
             // Busy with a list on screen: keep the progress text the
             // job callback is writing instead of overwriting it.
-            loading || pinging -> status.text
+            loading || pinging -> status.text.ifBlank {
+                getString(R.string.configs_loading)
+            }
             checked.isEmpty() -> getString(R.string.configs_empty)
             else -> getString(
                 R.string.configs_counter_line,
@@ -411,7 +418,8 @@ class ConfigsFragment : Fragment() {
                     grouped[code]?.minOfOrNull {
                         it.tcpPingMs ?: Long.MAX_VALUE
                     } ?: Long.MAX_VALUE
-                },
+                }
+                .thenBy { it ?: "ZZ" },
         )
         for (code in orderedCountries) {
             val items = grouped[code].orEmpty().sortedWith(
@@ -423,7 +431,7 @@ class ConfigsFragment : Fragment() {
                     }
                 }.thenBy {
                     it.realDelayMs ?: it.tcpPingMs ?: Long.MAX_VALUE
-                },
+                }.thenBy { it.config.dedupeKey },
             )
             val flag = code?.let { VpnGateCountry.flagEmoji(it) } ?: "🌐"
             // Header name (v0.7.0): first non-null name in
@@ -458,11 +466,36 @@ class ConfigsFragment : Fragment() {
         container.removeAllViews()
         val countries = checked.filter { it.alive }
             .groupingBy { it.countryCode }.eachCount()
-            .entries.sortedByDescending { it.value }
+            .entries.sortedWith(
+                compareByDescending<Map.Entry<String?, Int>> {
+                    it.value
+                }.thenBy { it.key ?: "ZZ" },
+            )
         fun chip(label: String, code: String?) {
             val button = Button(ctx).apply {
                 text = label
                 isAllCaps = false
+                // Programmatic Button inherits the filled
+                // primary style (v0.7.11 audit): orange text
+                // on orange was invisible. Clear tint, use
+                // container surface; selected gets primary
+                // container + bold.
+                backgroundTintList =
+                    android.content.res.ColorStateList.valueOf(
+                        ContextCompat.getColor(
+                            ctx,
+                            if (selectedCountry == code) {
+                                R.color.ww_primary_container
+                            } else {
+                                R.color.ww_surface_variant
+                            },
+                        ),
+                    )
+                if (selectedCountry == code) {
+                    setTypeface(
+                        typeface, android.graphics.Typeface.BOLD,
+                    )
+                }
                 minHeight = (48 * resources.displayMetrics.density).toInt()
                 setTextColor(
                     ContextCompat.getColor(
@@ -840,6 +873,10 @@ class ConfigsFragment : Fragment() {
         // Filter/pending state retained across tab switches;
         // the config list itself lives in ConfigCatalog.
         private var retainedSelectedCountry: String? = null
+        // First auto-load attempted (v0.7.11 audit): an
+        // empty first result must not re-auto-load on
+        // every tab entry — manual refresh only after.
+        private var retainedAutoLoadAttempted = false
         private var retainedShowDead = false
         private var retainedPendingConfig: CheckedConfig? = null
     }

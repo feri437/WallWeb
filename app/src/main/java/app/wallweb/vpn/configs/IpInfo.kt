@@ -386,6 +386,10 @@ object IpInfoLookup {
         server: String,
         deadlineMs: Long =
             System.currentTimeMillis() + 20_000,
+        // Background country retry (v0.7.11) bypasses a
+        // negative host-cache entry: the first failure may
+        // have been a transient filtered-resolver moment.
+        force: Boolean = false,
     ): String? {
         val host = server.trim().trim('[', ']')
         if (host.matches(Regex("""\d{1,3}(\.\d{1,3}){3}"""))) {
@@ -397,7 +401,10 @@ object IpInfoLookup {
         if (host.contains(":")) {
             return if (isPrivateIpLiteral(host)) null else host
         }
-        context?.let { hostCacheRead(it, host) }?.let { return it.second }
+        if (!force) {
+            context?.let { hostCacheRead(it, host) }
+                ?.let { return it.second }
+        }
         fun remaining(): Long =
             deadlineMs - System.currentTimeMillis()
         val startBudget = remaining()
@@ -454,6 +461,19 @@ object IpInfoLookup {
                 null
             }
         }
+        if (resolved == null && remaining() >= 1_500) {
+            // AAAA last (v0.7.11): an IPv6-only host still
+            // gets a country (providers answer for v6);
+            // without this it was unknown forever.
+            resolved = try {
+                ResolverRacer.resolveAAAA(
+                    host,
+                    timeoutMs = minOf(6_000L, remaining()),
+                ).firstOrNull()
+            } catch (_: Throwable) {
+                null
+            }
+        }
         // Negative host-cache only on a full-budget
         // failure where the SYSTEM phase actually ran
         // (v0.7.4, v0.7.5): when the racer/SOCKS
@@ -493,7 +513,10 @@ object IpInfoLookup {
             val atMs = parts[1].toLongOrNull() ?: return null
             val age = System.currentTimeMillis() - atMs
             val ip = parts[0].ifEmpty { null }
-                ?.takeIf { ResolverRacer.isPublicIpv4(it) }
+                ?.takeIf {
+                    ResolverRacer.isPublicIpv4(it) ||
+                        ResolverRacer.isPublicIpv6(it)
+                }
             val ttl = if (ip != null) 24L * 3600 * 1000 else 600_000L
             if (age > ttl) null else true to ip
         } catch (_: Throwable) {
@@ -776,13 +799,28 @@ object IpInfoLookup {
                 // Field log: system DNS cannot resolve ip-api.com in
                 // Iran (UnknownHost), so every batch lookup failed and
                 // risk badges/country grouping were empty.
-                val text = fetchText(
-                    "http://ip-api.com/batch?fields=status,country," +
-                        "countryCode,regionName,city,isp,org,as,mobile," +
-                        "proxy,hosting,query",
-                    postBody = body,
-                    deadlineMs = deadlineMs,
-                ) ?: continue
+                // Retry with backoff (v0.7.11): one 429/timeout
+                // used to leave the whole 100-IP chunk country-
+                // unknown until manual refresh.
+                var text: String? = null
+                for (attempt in 0..2) {
+                    text = fetchText(
+                        "http://ip-api.com/batch?fields=status,country," +
+                            "countryCode,regionName,city,isp,org,as,mobile," +
+                            "proxy,hosting,query",
+                        postBody = body,
+                        deadlineMs = deadlineMs,
+                    )
+                    if (text != null) break
+                    val backoffMs = 1_500L * (attempt + 1)
+                    if (System.currentTimeMillis() + backoffMs >=
+                        deadlineMs
+                    ) {
+                        break
+                    }
+                    Thread.sleep(backoffMs)
+                }
+                if (text == null) continue
                 val array = org.json.JSONArray(text)
                 for (i in 0 until array.length()) {
                     val item = array.optJSONObject(i) ?: continue
@@ -921,12 +959,12 @@ object IpInfoLookup {
             // chunk lands instead of all-or-nothing (v0.6.4).
             onProgress(result.toMap())
         }
-        // Provider fallbacks for IPs ip-api missed (v0.6.4):
-        // ip2location keyless per-IP, then RIPEstat geoloc.
-        // Country-only partials keep risk honestly unknown.
-        // v0.6.5: capped + deadline-bound; [ips] arrives
-        // alive-first from the catalog, so the cap spends the
-        // fallback budget on configs that can actually connect.
+        // Provider fallbacks for IPs ip-api missed (v0.6.4,
+        // widened v0.7.11): ip2location keyless per-IP,
+        // RIPEstat geoloc, ipwho.is, freeipapi — all keyless
+        // HTTPS. Country-only partials keep risk honestly
+        // unknown. Each provider only sees IPs still missing
+        // a country, alive-first via [ips] order.
         fun missingAll(): List<String> = ips.distinct()
             .filter { result[it]?.countryCode == null }
         fun missingCapped(): List<String> =
@@ -936,112 +974,140 @@ object IpInfoLookup {
         // are still country-less at the end that is
         // truncation, not a provider failure.
         var fallbackCapExceeded = false
-        var stillMissing = missingCapped()
-        if (stillMissing.isNotEmpty() &&
-            System.currentTimeMillis() >= deadlineMs
-        ) {
-            truncated = true
-        }
-        if (stillMissing.isNotEmpty() &&
-            System.currentTimeMillis() < deadlineMs
-        ) {
-            if (missingAll().size > MAX_FALLBACK_IPS) {
-                fallbackCapExceeded = true
-            }
-            val found = parallelCountryLookup(
-                stillMissing, deadlineMs,
-            ) { ip ->
-                val json = getJson(
-                    "https://api.ip2location.io/?ip=$ip",
-                    deadlineMs = deadlineMs,
-                )
-                val code = cleanCountryCode(
-                    json?.optStringOrEmpty("country_code"),
-                )
-                code?.let {
-                    CountryHit(
-                        code = it,
-                        countryName = cleanField(
-                            json?.optStringOrEmpty("country_name"),
-                        ),
-                        // City from the hit (v0.6.9):
-                        // ip2location city_name was dropped.
-                        city = cleanField(
-                            json?.optStringOrEmpty("city_name"),
-                        ),
+        val providerHits = mutableMapOf<String, Int>()
+        val providers: List<Pair<String, (String) -> CountryHit?>> =
+            listOf(
+                "ip2location" to { ip ->
+                    val json = getJson(
+                        "https://api.ip2location.io/?ip=$ip",
+                        deadlineMs = deadlineMs,
                     )
-                }
-            }
-            mergeCountryFallback(context, result, found)
-            onProgress(result.toMap())
-            stillMissing = missingCapped()
-        }
-        if (stillMissing.isNotEmpty() &&
-            System.currentTimeMillis() >= deadlineMs
-        ) {
-            truncated = true
-        }
-        if (stillMissing.isNotEmpty() &&
-            System.currentTimeMillis() < deadlineMs
-        ) {
-            if (missingAll().size > MAX_FALLBACK_IPS) {
-                fallbackCapExceeded = true
-            }
-            val found = parallelCountryLookup(
-                stillMissing, deadlineMs,
-            ) { ip ->
-                val json = getJson(
-                    "https://stat.ripe.net/data/geoloc/data.json" +
-                        "?resource=$ip&sourceapp=wallweb",
-                    deadlineMs = deadlineMs,
-                )
-                // Real RIPEstat shape (v0.6.9):
-                // data.located_resources[0].locations[0]
-                // .country — the old data.locations path
-                // never existed, so this fallback never hit.
-                val resources = json?.optJSONObject("data")
-                    ?.optJSONArray("located_resources")
-                var hit: CountryHit? = null
-                if (resources != null) {
-                    outer@ for (r in 0 until resources.length()) {
-                        val locations = resources
-                            .optJSONObject(r)
-                            ?.optJSONArray("locations")
-                            ?: continue
-                        for (i in 0 until locations.length()) {
-                            val loc = locations.optJSONObject(i)
+                    cleanCountryCode(
+                        json?.optStringOrEmpty("country_code"),
+                    )?.let { code ->
+                        CountryHit(
+                            code = code,
+                            countryName = cleanField(
+                                json?.optStringOrEmpty(
+                                    "country_name",
+                                ),
+                            ),
+                            city = cleanField(
+                                json?.optStringOrEmpty("city_name"),
+                            ),
+                        )
+                    }
+                },
+                "ripe-geoloc" to { ip ->
+                    val json = getJson(
+                        "https://stat.ripe.net/data/geoloc/data.json" +
+                            "?resource=$ip&sourceapp=wallweb",
+                        deadlineMs = deadlineMs,
+                    )
+                    // Real RIPEstat shape (v0.6.9):
+                    // data.located_resources[0].locations[0]
+                    // .country — the old data.locations path
+                    // never existed, so this fallback never hit.
+                    val resources = json?.optJSONObject("data")
+                        ?.optJSONArray("located_resources")
+                    var hit: CountryHit? = null
+                    if (resources != null) {
+                        outer@ for (r in 0 until resources.length()) {
+                            val locations = resources
+                                .optJSONObject(r)
+                                ?.optJSONArray("locations")
                                 ?: continue
-                            val code = cleanCountryCode(
-                                loc.optStringOrEmpty("country"),
-                            )
-                            if (code != null) {
-                                // RIPE geoloc gives a CITY,
-                                // not a country name: storing
-                                // it as countryName showed
-                                // "Frankfurt" as the country.
-                                hit = CountryHit(
-                                    code = code,
-                                    countryName = null,
-                                    city = cleanField(
-                                        loc.optStringOrEmpty("city"),
-                                    ),
+                            for (i in 0 until locations.length()) {
+                                val loc =
+                                    locations.optJSONObject(i)
+                                        ?: continue
+                                val code = cleanCountryCode(
+                                    loc.optStringOrEmpty("country"),
                                 )
-                                break@outer
+                                if (code != null) {
+                                    // RIPE geoloc gives a CITY,
+                                    // not a country name.
+                                    hit = CountryHit(
+                                        code = code,
+                                        countryName = null,
+                                        city = cleanField(
+                                            loc.optStringOrEmpty(
+                                                "city",
+                                            ),
+                                        ),
+                                    )
+                                    break@outer
+                                }
                             }
                         }
                     }
-                }
-                hit
+                    hit
+                },
+                "ipwho" to { ip ->
+                    val json = getJson(
+                        "https://ipwho.is/$ip",
+                        deadlineMs = deadlineMs,
+                    )?.takeIf { it.optBoolean("success", true) }
+                    cleanCountryCode(
+                        json?.optStringOrEmpty("country_code"),
+                    )?.let { code ->
+                        CountryHit(
+                            code = code,
+                            countryName = cleanField(
+                                json?.optStringOrEmpty("country"),
+                            ),
+                            city = cleanField(
+                                json?.optStringOrEmpty("city"),
+                            ),
+                        )
+                    }
+                },
+                "freeipapi" to { ip ->
+                    val json = getJson(
+                        "https://freeipapi.com/api/json/$ip",
+                        deadlineMs = deadlineMs,
+                    )
+                    cleanCountryCode(
+                        json?.optStringOrEmpty("countryCode"),
+                    )?.let { code ->
+                        CountryHit(
+                            code = code,
+                            countryName = cleanField(
+                                json?.optStringOrEmpty("countryName"),
+                            ),
+                            city = cleanField(
+                                json?.optStringOrEmpty("cityName"),
+                            ),
+                        )
+                    }
+                },
+            )
+        for ((providerName, provider) in providers) {
+            val stillMissing = missingCapped()
+            if (stillMissing.isEmpty()) break
+            if (System.currentTimeMillis() >= deadlineMs) {
+                truncated = true
+                break
             }
+            if (missingAll().size > MAX_FALLBACK_IPS) {
+                fallbackCapExceeded = true
+            }
+            val found = parallelCountryLookup(
+                stillMissing, deadlineMs, provider,
+            )
+            providerHits[providerName] = found.size
             mergeCountryFallback(context, result, found)
             onProgress(result.toMap())
-            stillMissing = missingCapped()
-            if (stillMissing.isNotEmpty() &&
-                System.currentTimeMillis() >= deadlineMs
-            ) {
-                truncated = true
-            }
         }
+        if (missingAll().isNotEmpty() &&
+            System.currentTimeMillis() >= deadlineMs
+        ) {
+            truncated = true
+        }
+        DiagLog.log(
+            "ip country providers",
+            "hits=$providerHits missing=${missingAll().size}",
+        )
         if (fallbackCapExceeded && missingAll().isNotEmpty()) {
             truncated = true
         }
@@ -1063,7 +1129,10 @@ object IpInfoLookup {
         val city: String?,
     )
 
-    private const val MAX_FALLBACK_IPS = 120
+    // Raised 120 -> 400 (v0.7.11): the catalog caps at 400
+    // configs, so every missing IP can be offered to the
+    // fallback providers; the deadline still bounds time.
+    private const val MAX_FALLBACK_IPS = 400
 
     /** Parallel per-IP country lookup, bounded (16 workers). */
     private fun parallelCountryLookup(

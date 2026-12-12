@@ -201,6 +201,15 @@ class WallWebVpnService : VpnService() {
     private var lastSwitchAtMs = 0L
     private var networkCheckJob: Job? = null
     private var reconnectJob: Job? = null
+    /**
+     * True while a reconnect loop owns recovery (v0.7.11
+     * audit P1): a failed attempt's stopTunnel must not
+     * stopSelf — Android destroyed the service and
+     * onDestroy cancelled the loop during backoff, so
+     * attempts 2+ never ran.
+     */
+    @Volatile
+    private var reconnectLoopActive = false
     /** True only when the USER tapped Disconnect (stops auto-reconnect). */
     private val userStopped = java.util.concurrent.atomic.AtomicBoolean(false)
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -326,6 +335,7 @@ class WallWebVpnService : VpnService() {
      */
     private fun scheduleReconnect(noticeRes: Int, reconnectedNoticeRes: Int) {
         if (reconnectJob?.isActive == true) return
+        reconnectLoopActive = true
         val epoch = ++reconnectEpoch
         VpnState.updateInfo { it.copy(noticeRes = noticeRes) }
         reconnectJob = scope.launch {
@@ -376,6 +386,7 @@ class WallWebVpnService : VpnService() {
                     connectJob?.join()
                     if (userStopped.get() || epoch != reconnectEpoch) return@launch
                     if (VpnState.state.value == ConnectionState.CONNECTED) {
+                        reconnectLoopActive = false
                         VpnState.updateInfo { it.copy(reconnecting = false) }
                         val methodRes = VpnState.info.value.methodNameRes
                         if (methodRes != null) {
@@ -396,12 +407,14 @@ class WallWebVpnService : VpnService() {
                         it.copy(errorRes = null, noticeRes = noticeRes)
                     }
                 }
+                reconnectLoopActive = false
                 DiagLog.log("auto-reconnect exhausted", "attempts=${backoffsMs.size}")
                 VpnState.updateInfo { it.copy(errorRes = R.string.error_connect_failed) }
                 stopTunnel(userInitiated = false)
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
+                reconnectLoopActive = false
                 Log.e(TAG, "reconnect failed", t)
                 CrashLog.record("scheduleReconnect", t)
                 VpnState.updateInfo { it.copy(errorRes = R.string.error_connect_failed) }
@@ -1171,7 +1184,21 @@ class WallWebVpnService : VpnService() {
             val rankedIds = Prefs.rankCandidates(
                 activeNetworkKey, locationId, ladder.map { it.id }
             )
-            val ordered = rankedIds.mapNotNull { id -> ladder.firstOrNull { it.id == id } }
+            val ranked = rankedIds.mapNotNull { id -> ladder.firstOrNull { it.id == id } }
+            // Auto mode partition (v0.7.11 audit P1): learned
+            // ranking must not put slow Tor/OpenVPN/SSTP
+            // before remaining Aether routes — Aether first
+            // (ranked), then non-Aether (ranked), unless the
+            // learned best itself is non-Aether.
+            val ordered = if (askMode ||
+                ranked.firstOrNull()?.id == learnedBestId &&
+                ranked.firstOrNull()?.kind?.isAether == false
+            ) {
+                ranked
+            } else {
+                ranked.filter { it.kind.isAether } +
+                    ranked.filter { !it.kind.isAether }
+            }
             DiagLog.log(
                 "learned route order",
                 "network=$activeNetworkKey askMode=$askMode " +
@@ -3100,9 +3127,11 @@ class WallWebVpnService : VpnService() {
                         attemptTotal = rotated.size,
                     )
                 }
+                // Per-candidate cap (v0.7.11 audit): one
+                // 120 s candidate ate the whole rotation.
                 val result = tryCandidate(
                     candidate,
-                    minOf(candidate.budgetMs, remainingMs),
+                    minOf(candidate.budgetMs, remainingMs, 45_000L),
                     generation,
                 )
                 if (generation != connectGeneration) break
@@ -3408,9 +3437,13 @@ class WallWebVpnService : VpnService() {
                     // v2rayNG-style persistent notification with live
                     // speed (Farham's request). Loop cadence is 1 s
                     // (3 s battery-constrained) — no extra wakeups.
+                    // Not while reconnecting (v0.7.11 audit):
+                    // the speed notification overwrote the
+                    // reconnecting one during failover.
                     if (generation == connectGeneration &&
                         VpnState.state.value ==
-                        ConnectionState.CONNECTED
+                        ConnectionState.CONNECTED &&
+                        !VpnState.info.value.reconnecting
                     ) {
                         updateSpeedNotification(
                             upBps = VpnState.info.value.upBps,
@@ -3440,13 +3473,19 @@ class WallWebVpnService : VpnService() {
             DiagLog.log(if (userInitiated) "disconnect tapped" else "connection stopped")
         }
         if (userInitiated) {
+            reconnectLoopActive = false
             reconnectEpoch++
             try { networkCheckJob?.cancel() } catch (_: Throwable) {}
             try { reconnectJob?.cancel() } catch (_: Throwable) {}
             try { switchJob?.cancel() } catch (_: Throwable) {}
             switchJob = null
         }
-        teardownConnection(stopService = true)
+        // Inside a reconnect loop, a failed attempt only
+        // tears the tunnel down; the loop (and foreground
+        // service) survives for the next attempt.
+        teardownConnection(
+            stopService = userInitiated || !reconnectLoopActive,
+        )
     }
 
     /**
@@ -3597,7 +3636,7 @@ class WallWebVpnService : VpnService() {
                 "chain stage first-hop failed",
                 "hop=${hopCandidate.id} reason=${hop.failureReasonRes}",
             )
-            aether.stop()
+            if (!stale(generation)) aether.stop()
         }
         return null
     }
@@ -3717,7 +3756,7 @@ class WallWebVpnService : VpnService() {
                 "name=${config.name} chain=$chain " +
                     "tail=${xrayProcess.logTail().takeLast(3)}",
             )
-            xrayProcess.stop()
+            if (!stale(generation)) xrayProcess.stop()
             return ConfigTryResult(
                 null, R.string.probe_fail_timeout, hopUp,
             )
@@ -3727,7 +3766,7 @@ class WallWebVpnService : VpnService() {
                 "config stage proof rejected",
                 "xrayRunning=${xrayProcess.isRunning} chain=$chain",
             )
-            xrayProcess.stop()
+            if (!stale(generation)) xrayProcess.stop()
             return ConfigTryResult(
                 null, R.string.probe_fail_core, hopUp,
             )
@@ -3748,7 +3787,7 @@ class WallWebVpnService : VpnService() {
                 "name=${config.name} expected=$expected " +
                     "exit=$exit exitIp=${result.exitIp} chain=$chain",
             )
-            xrayProcess.stop()
+            if (!stale(generation)) xrayProcess.stop()
             return ConfigTryResult(
                 null,
                 if (exit == "IR") {
@@ -3892,8 +3931,8 @@ class WallWebVpnService : VpnService() {
             // Hop died with the config: next try rebuilds it.
             if (chain && !aether.isRunning) hopUp = false
         }
-        xrayProcess.stop()
-        if (chain) aether.stop()
+        if (!stale(generation)) xrayProcess.stop()
+        if (chain && !stale(generation)) aether.stop()
         DiagLog.log(
             "config method failed",
             "method=${candidate.id} country=${country ?: "best"} " +
@@ -4184,7 +4223,9 @@ class WallWebVpnService : VpnService() {
                     "server=${server.hostName} protocol=$protocol",
                 )
             }
-            openVpnRoute.stop(waitMs = 1_500)
+            if (!stale(generation)) {
+                openVpnRoute.stop(waitMs = 1_500)
+            }
             if (authFailedNow && !stale(generation)) {
                 authFails++
                 // Password may have rotated (or the cached page
@@ -4398,6 +4439,7 @@ class WallWebVpnService : VpnService() {
     private fun scheduleConfigReconnect() {
         val config = activeConfig ?: return
         if (reconnectJob?.isActive == true) return
+        reconnectLoopActive = true
         val epoch = ++reconnectEpoch
         reconnectJob = scope.launch {
             val backoffsMs = longArrayOf(400, 5_000, 15_000, 30_000, 60_000)
@@ -4433,6 +4475,7 @@ class WallWebVpnService : VpnService() {
                     connectJob?.join()
                     if (userStopped.get() || epoch != reconnectEpoch) return@launch
                     if (VpnState.state.value == ConnectionState.CONNECTED) {
+                        reconnectLoopActive = false
                         VpnState.updateInfo { it.copy(reconnecting = false) }
                         return@launch
                     }
@@ -4440,6 +4483,7 @@ class WallWebVpnService : VpnService() {
                     VpnState.set(ConnectionState.CONNECTING)
                     VpnState.updateInfo { it.copy(errorRes = null) }
                 }
+                reconnectLoopActive = false
                 DiagLog.log("config auto-reconnect exhausted")
                 VpnState.updateInfo {
                     it.copy(errorRes = R.string.error_config_failed)
@@ -4449,6 +4493,7 @@ class WallWebVpnService : VpnService() {
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
+                reconnectLoopActive = false
                 CrashLog.record("scheduleConfigReconnect", t)
                 activeConfig = null
                 stopTunnel(userInitiated = false)
@@ -4550,6 +4595,12 @@ class WallWebVpnService : VpnService() {
             .addAddress(TUN_ADDRESS, 32)
             .addRoute(service.primary, 32)
             .addRoute(service.secondary, 32)
+            // IPv6 into the TUN and dropped (v0.7.11 audit):
+            // without it, dual-stack networks leaked DNS to
+            // the ISP's v6 resolver while DNS-only claimed
+            // CONNECTED. Apps fall back to IPv4.
+            .addAddress("fd00::2", 128)
+            .addRoute("::", 0)
             .addDnsServer(service.primary)
             .addDnsServer(service.secondary)
             .setBlocking(true)

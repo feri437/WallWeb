@@ -159,6 +159,7 @@ object ConfigCatalog {
 
     private var loadJob: Job? = null
     private var pingJob: Job? = null
+    private var countryRetryJob: Job? = null
     private val listeners =
         mutableSetOf<() -> Unit>()
     private var progressListener: ((Int, Int, Boolean) -> Unit)? = null
@@ -558,6 +559,14 @@ object ConfigCatalog {
                     if (complete) loadComplete = true
                 }
             }
+            // Unknown-country background retry (v0.7.11):
+            // configs must end up grouped by country without
+            // a manual refresh — transient DNS/provider
+            // failures keep retrying with backoff and rows
+            // move into their country group as they resolve.
+            if (current.any { it.countryCode == null }) {
+                scheduleCountryRetry(context, generation)
+            }
             return current
         } finally {
             // Owner-guarded (v0.7.6): only this
@@ -565,6 +574,139 @@ object ConfigCatalog {
             clearLoading(loadingToken)
             publish()
         }
+    }
+
+    /**
+     * Background country retry (v0.7.11): after a load, any
+     * config still without a country is retried with backoff
+     * (15 s / 45 s / 2 min / 5 min) — re-resolve unresolved
+     * hosts bypassing the negative cache, then batch country
+     * lookup for every still-unknown IP. Publishes merge into
+     * the same generation; a newer load or a running ping
+     * stops the round. Never refetches the config list
+     * (manual-refresh rule untouched).
+     */
+    private fun scheduleCountryRetry(
+        context: Context,
+        generation: Int,
+    ) {
+        val app = context.applicationContext
+        synchronized(lock) {
+            countryRetryJob?.cancel()
+            countryRetryJob = scope.launch {
+                for (delayMs in listOf(
+                    15_000L, 45_000L, 120_000L, 300_000L,
+                )) {
+                    kotlinx.coroutines.delay(delayMs)
+                    if (generation != currentGeneration()) {
+                        return@launch
+                    }
+                    val unknown = checked.filter {
+                        it.countryCode == null
+                    }
+                    if (unknown.isEmpty()) return@launch
+                    if (loadJob?.isActive == true ||
+                        pingJob?.isActive == true
+                    ) {
+                        continue
+                    }
+                    try {
+                        withContext(Dispatchers.IO) {
+                            countryRetryRound(
+                                app, generation, unknown,
+                            )
+                        }
+                    } catch (t: Throwable) {
+                        DiagLog.log(
+                            "country retry failed", t.toString(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /** One retry round. Blocking — IO dispatcher. */
+    private fun countryRetryRound(
+        context: Context,
+        generation: Int,
+        unknown: List<CheckedConfig>,
+    ) {
+        val deadlineMs = System.currentTimeMillis() + 120_000
+        // Re-resolve hosts that never resolved (force past
+        // the negative cache), bounded parallel.
+        val unresolvedHosts = unknown
+            .filter { it.serverIp == null }
+            .map { it.config.server }.distinct()
+        val resolvedNow = mutableMapOf<String, String>()
+        if (unresolvedHosts.isNotEmpty()) {
+            val pool = java.util.concurrent.Executors
+                .newFixedThreadPool(16)
+            try {
+                val futures = unresolvedHosts.map { host ->
+                    host to pool.submit(
+                        java.util.concurrent.Callable {
+                            IpInfoLookup.resolveServerIp(
+                                context, host,
+                                deadlineMs = minOf(
+                                    deadlineMs,
+                                    System.currentTimeMillis() +
+                                        30_000,
+                                ),
+                                force = true,
+                            )
+                        },
+                    )
+                }
+                for ((host, future) in futures) {
+                    val ip = try {
+                        future.get(
+                            35,
+                            java.util.concurrent.TimeUnit.SECONDS,
+                        )
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (ip != null) resolvedNow[host] = ip
+                }
+            } finally {
+                pool.shutdownNow()
+            }
+        }
+        val ips = unknown.mapNotNull {
+            it.serverIp ?: resolvedNow[it.config.server]
+        }.distinct()
+        val infos = if (ips.isEmpty()) {
+            emptyMap()
+        } else {
+            IpInfoLookup.batchLookup(
+                context, ips, deadlineMs = deadlineMs,
+            ).infos
+        }
+        var moved = 0
+        mutateChecked(generation) { current ->
+            current.map { item ->
+                if (item.countryCode != null) {
+                    item
+                } else {
+                    val ip = item.serverIp
+                        ?: resolvedNow[item.config.server]
+                    val info = ip?.let { infos[it] }
+                    if (info?.countryCode != null) moved++
+                    item.copy(
+                        serverIp = ip ?: item.serverIp,
+                        ipInfo = info ?: item.ipInfo,
+                    )
+                }
+            }
+        }
+        DiagLog.log(
+            "country retry round",
+            "unknown=${unknown.size} resolvedHosts=" +
+                "${resolvedNow.size} moved=$moved " +
+                "stillUnknown=" +
+                checked.count { it.countryCode == null },
+        )
     }
 
     /**

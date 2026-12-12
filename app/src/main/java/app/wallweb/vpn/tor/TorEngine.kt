@@ -293,7 +293,12 @@ class TorEngine(private val context: Context) {
             ptToken = 0L
         }
         // 2) torrc (bridge lines only from Moat cache/fetch).
-        writeTorrc(option, ptPort, exitCountryCode)
+        // A failed torrc write must abort (v0.7.11 audit):
+        // proceeding ran tor with the PREVIOUS session's
+        // bridges/ExitNodes.
+        if (!writeTorrc(option, ptPort, exitCountryCode)) {
+            return TunnelProbe(success = false)
+        }
         // 3) Bind TorService; it starts tor with DisableNetwork 1.
         progress.onProgress(R.string.stage_tor_starting, 0)
         val service = bindTorService(deadlineMs) ?: run {
@@ -616,7 +621,7 @@ class TorEngine(private val context: Context) {
         option: BridgeOption,
         ptPort: Int,
         exitCountryCode: String?,
-    ) {
+    ): Boolean {
         val geoip = File(context.filesDir, "tor/geoip")
         val logFile = File(context.filesDir, "tor/tor.log")
         val lines = mutableListOf(
@@ -654,11 +659,13 @@ class TorEngine(private val context: Context) {
             lines += "ExitNodes {${exitCountryCode.lowercase()}}"
             lines += "StrictNodes 1"
         }
-        try {
+        return try {
             TorService.getTorrc(context).writeText(lines.joinToString("\n") + "\n")
+            true
         } catch (t: Throwable) {
             Log.e(TAG, "torrc write failed", t)
             DiagLog.log("torrc write failed", t.toString())
+            false
         }
     }
 

@@ -149,10 +149,17 @@ object MoatFetcher {
      */
     fun fetch(context: Context, budgetMs: Long): List<BridgeOption>? {
         val deadline = System.currentTimeMillis() + budgetMs
-        for (tunnel in Tunnel.entries) {
+        val tunnels = Tunnel.entries
+        for ((index, tunnel) in tunnels.withIndex()) {
             if (System.currentTimeMillis() >= deadline) break
+            // Budget slicing (v0.7.11 audit): each tunnel
+            // gets its fair share of what remains, so a
+            // hanging first tunnel cannot starve the rest.
+            val remaining = deadline - System.currentTimeMillis()
+            val tunnelDeadline = System.currentTimeMillis() +
+                remaining / (tunnels.size - index)
             val options = try {
-                fetchViaTunnel(context, tunnel, deadline)
+                fetchViaTunnel(context, tunnel, tunnelDeadline)
             } catch (t: Throwable) {
                 DiagLog.log("moat fetch failed", "tunnel=$tunnel error=${t.javaClass.simpleName}")
                 Log.w(TAG, "Moat fetch via $tunnel failed", t)
@@ -240,7 +247,9 @@ object MoatFetcher {
             val collected = mutableListOf<BridgeOption>()
             // 1) Circumvention settings for Iran (primary, no captcha).
             requestJson(
-                tunnel.baseUrl + "settings", proxy, deadlineMs,
+                tunnel.baseUrl + "settings", proxy,
+                System.currentTimeMillis() +
+                    (deadlineMs - System.currentTimeMillis()) / 2,
                 body = JSONObject()
                     .put("country", "ir")
                     .put("transports", JSONArray(TRANSPORT_PREFERENCE))
@@ -249,7 +258,9 @@ object MoatFetcher {
             // 2) Defaults (no country) — different bridge set.
             if (System.currentTimeMillis() < deadlineMs) {
                 requestJson(
-                    tunnel.baseUrl + "defaults", proxy, deadlineMs,
+                    tunnel.baseUrl + "defaults", proxy,
+                    System.currentTimeMillis() +
+                        (deadlineMs - System.currentTimeMillis()) / 2,
                     body = JSONObject()
                         .put("transports", JSONArray(TRANSPORT_PREFERENCE))
                         .toString(),

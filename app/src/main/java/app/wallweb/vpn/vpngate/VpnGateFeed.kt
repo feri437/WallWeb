@@ -379,17 +379,11 @@ object VpnGateFeed {
         attempts += Triple("https-bare", false) {
             fetchPlain("https://vpngate.net$FEED_PATH", it)
         }
-        for (ip in ips.take(1)) {
-            attempts += Triple("http-ip", true) {
-                fetchByIp(ip, https = false, deadlineMs = it)
-            }
-        }
-        attempts += Triple("http", true) {
-            fetchPlain("http://$FEED_HOST$FEED_PATH", it)
-        }
-        attempts += Triple("http-bare", true) {
-            fetchPlain("http://vpngate.net$FEED_PATH", it)
-        }
+        // Plain-HTTP rungs removed (v0.7.11 audit P1): a
+        // MITM could inject rows carrying its own CA+server,
+        // the OpenVPN handshake would verify against the
+        // attacker's CA, and the body was cached as fresh.
+        // HTTPS failure falls back to cache/seed instead.
         val failedAttempts = mutableListOf<String>()
         // Best partial salvage so far (v0.7.4): a feed
         // cut off mid-body still carries complete rows.
@@ -663,6 +657,16 @@ object VpnGateFeed {
             if (parts.size < 15) continue
             val config = parts.last()
             if (config.length < 100) continue // not a real config payload
+            // Row validation (v0.7.11): public IP + ISO
+            // country code only — sinkhole/private rows and
+            // comma-shifted rows never enter the pool.
+            if (!app.wallweb.vpn.dns.ResolverRacer
+                    .isPublicIpv4(parts[1].trim())
+            ) {
+                continue
+            }
+            val cc = parts[6].trim().uppercase()
+            if (cc.length != 2 || !cc.all { it.isLetter() }) continue
             fun longAt(index: Int): Long = parts.getOrNull(index)?.toLongOrNull() ?: 0L
             servers.add(
                 VpnGateServer(
@@ -672,7 +676,7 @@ object VpnGateFeed {
                     pingMs = longAt(3).takeIf { it > 0 } ?: Long.MAX_VALUE,
                     speedBps = longAt(4),
                     countryLong = parts[5],
-                    countryShort = parts[6],
+                    countryShort = cc,
                     sessions = longAt(7),
                     uptimeMs = longAt(8),
                     operator = parts.getOrNull(12) ?: "",

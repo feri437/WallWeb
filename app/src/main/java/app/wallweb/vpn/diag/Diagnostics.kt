@@ -227,6 +227,9 @@ object Diagnostics {
         // 4) Aether process + SOCKS5 + HTTPS through tunnel + exit + ping.
         //    If the VPN is already connected, probe the running core and
         //    never stop it; otherwise start a throwaway core and stop it.
+        // Live tunnel proof for later connected-PASS gates
+        // (v0.7.11 audit): state alone never PASSes.
+        var liveTunnelProof = false
         onStep(DiagStep(R.string.diag_tunnel, DiagStep.Status.RUNNING))
         currentCoroutineContext().ensureActive()
         // Re-read state here, not from an earlier step. Never start a
@@ -433,6 +436,8 @@ object Diagnostics {
                 try { aether.stop() } catch (_: Throwable) {}
             }
         }
+        liveTunnelProof = alreadyConnected &&
+            tunnelStep.status == DiagStep.Status.PASS
         onStep(tunnelStep)
 
         // 5) ByeDPI binary + quick strategy probe (cached + first presets).
@@ -631,7 +636,7 @@ object Diagnostics {
         val sstpConnected = connectedNow() &&
             VpnState.info.value.methodNameRes == R.string.method_sstp
         onStep(
-            if (sstpConnected) {
+            if (sstpConnected && liveTunnelProof) {
                 DiagStep(
                     R.string.diag_sstp, DiagStep.Status.PASS,
                     detail = app.getString(R.string.diag_sstp_connected),
@@ -679,12 +684,17 @@ object Diagnostics {
                     DiagStep(
                         R.string.diag_tor,
                         if (probe.success) DiagStep.Status.PASS else DiagStep.Status.FAIL,
-                        detail = app.getString(
-                            R.string.diag_tor_connected,
-                            "Tor", 100, probe.exitCountry ?: "?",
-                        ),
+                        detail = if (probe.success) {
+                            app.getString(
+                                R.string.diag_tor_connected,
+                                "Tor", 100, probe.exitCountry ?: "?",
+                            )
+                        } else {
+                            app.getString(R.string.diag_tor_fail)
+                        },
                         techDetail = "exit=${probe.exitCountry ?: "?"} " +
-                            "ping=${probe.latencyMs}ms exitChoice=${Prefs.torExitCountry ?: "auto"}",
+                            "ping=${if (probe.success) probe.latencyMs else -1}ms " +
+                            "exitChoice=${Prefs.torExitCountry ?: "auto"}",
                     )
                 )
             }
@@ -928,8 +938,8 @@ object Diagnostics {
                         else -> DiagStep.Status.FAIL
                     },
                     detail = lines.joinToString("\n") +
-                        if (okCount == 0 && skipCount > 0 &&
-                            skipCount < methodArgs.size
+                        if (okCount < methodArgs.size &&
+                            (okCount > 0 || skipCount > 0)
                         ) {
                             "\n" + app.getString(
                                 R.string.diag_partial_label,
@@ -1041,7 +1051,7 @@ object Diagnostics {
                         )
                     } else {
                         ""
-                    } + "\n" + counters.logLine(),
+                    },
                     techDetail = counters.logLine() +
                         " loadComplete=" +
                         snapshot.loadComplete,
@@ -1123,17 +1133,22 @@ object Diagnostics {
                 continue
             }
             val stages = endpointStages(host)
-            val allOk = stages.all { it.second != null }
+            val allOk = stages.all { (_, ms) ->
+                ms != null && ms >= 0
+            }
             if (allOk) endpointsOk++
             endpointLines += stages.joinToString(" • ") {
                 (stage, ms) ->
-                if (ms != null) {
-                    app.getString(
+                when {
+                    ms != null && ms >= 0 -> app.getString(
                         R.string.diag_stage_ok,
                         "$host $stage", ms.toInt(),
                     )
-                } else {
-                    app.getString(
+                    ms != null -> app.getString(
+                        R.string.diag_stage_skip,
+                        "$host $stage", "not attempted",
+                    )
+                    else -> app.getString(
                         R.string.diag_stage_fail, "$host $stage",
                     )
                 }
@@ -1158,8 +1173,8 @@ object Diagnostics {
                     else -> DiagStep.Status.FAIL
                 },
                 detail = endpointLines.joinToString("\n") +
-                    if (endpointsBudgetSkipped > 0 ||
-                        endpointsOk in 1..endpointHosts.size / 2
+                    if (endpointsOk < endpointHosts.size &&
+                        endpointsOk > 0
                     ) {
                         "\n" + app.getString(R.string.diag_partial_label)
                     } else {
@@ -1196,11 +1211,19 @@ object Diagnostics {
             val candidates = ConfigCatalog.candidatesFor(
                 country, snapshot.checked,
             )
+            // Direct config connect reports method_xray
+            // when started from the Configs tab and
+            // method_config_direct from the methods list
+            // (v0.7.11 P3): accepting only the latter made
+            // a live tab connection read SKIP, not PASS.
             val connectedHere = connectedNow() &&
-                VpnState.info.value.methodNameRes == if (chain) {
-                    R.string.method_config_chain
+                VpnState.info.value.methodNameRes in if (chain) {
+                    setOf(R.string.method_config_chain)
                 } else {
-                    R.string.method_config_direct
+                    setOf(
+                        R.string.method_config_direct,
+                        R.string.method_xray,
+                    )
                 }
             val loadIncomplete = counters.truncated ||
                 counters.unchecked > 0 ||
@@ -1233,7 +1256,8 @@ object Diagnostics {
                         // tested: connected via this method now
                         // (v0.6.5). Candidates + core present is
                         // readiness, not proof — SKIP/partial.
-                        connectedHere -> DiagStep.Status.PASS
+                        connectedHere && liveTunnelProof ->
+                            DiagStep.Status.PASS
                         candidates.isNotEmpty() &&
                             xray.binaryPresent() ->
                             DiagStep.Status.SKIP
@@ -1296,6 +1320,8 @@ object Diagnostics {
                         app, server, "tcp443",
                         deadlineMs = vpnBookDeadlineMs,
                     )
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Throwable) {
                     null
                 }
@@ -1367,13 +1393,14 @@ object Diagnostics {
                 DiagStep(
                     R.string.diag_foreign_routes,
                     when {
-                        foreignConnected && exit != null &&
+                        foreignConnected && liveTunnelProof &&
+                            exit != null &&
                             !exit.equals("IR", ignoreCase = true) ->
                             DiagStep.Status.PASS
                         else -> DiagStep.Status.SKIP
                     },
                     detail = if (foreignConnected &&
-                        exit != null &&
+                        liveTunnelProof && exit != null &&
                         !exit.equals("IR", ignoreCase = true)
                     ) {
                         app.getString(
@@ -1512,7 +1539,9 @@ object Diagnostics {
             null
         }
         if (ip == null) {
-            return listOf("DNS" to null, "TCP" to null, "TLS" to null)
+            // -1 = not attempted (v0.7.11 audit): rendered
+            // SKIP, never "failed".
+            return listOf("DNS" to null, "TCP" to -1L, "TLS" to -1L)
         }
         // ip-api.com free tier is HTTP/80 only (v0.6.5): its
         // stage must test the path the app actually uses,
@@ -1531,7 +1560,7 @@ object Diagnostics {
         if (tcpMs == null) {
             return listOf(
                 "DNS" to dnsMs, "TCP" to null,
-                (if (httpOnly) "HTTP" else "TLS") to null,
+                (if (httpOnly) "HTTP" else "TLS") to -1L,
             )
         }
         if (httpOnly) {

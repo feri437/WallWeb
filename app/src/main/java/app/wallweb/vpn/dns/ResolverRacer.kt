@@ -298,9 +298,69 @@ object ResolverRacer {
      * the JSON phase's slice of resolveA's one total
      * deadline (v0.7.4). Blocking — IO.
      */
+    /**
+     * Resolve AAAA via DoH JSON only (v0.7.11 country
+     * completeness): hosts with no A record used to stay
+     * country-unknown forever. Public IPv6 only.
+     * Blocking — IO.
+     */
+    fun resolveAAAA(
+        hostname: String,
+        timeoutMs: Long = 6_000,
+    ): List<String> = dohJsonResolve(
+        hostname,
+        System.currentTimeMillis() + timeoutMs.coerceAtLeast(0),
+        type = "AAAA",
+    )
+
+    /** Public IPv6 literal check (no DNS for literals). */
+    fun isPublicIpv6(ip: String): Boolean {
+        if (!ip.contains(":")) return false
+        val addr = try {
+            java.net.InetAddress.getByName(
+                ip.trim().trim('[', ']'),
+            )
+        } catch (_: Throwable) {
+            return false
+        }
+        if (addr !is java.net.Inet6Address) return false
+        if (addr.isLoopbackAddress || addr.isSiteLocalAddress ||
+            addr.isLinkLocalAddress || addr.isMulticastAddress ||
+            addr.isAnyLocalAddress
+        ) {
+            return false
+        }
+        val b = addr.address
+        // ULA fc00::/7 (isSiteLocalAddress only covers the
+        // deprecated fec0::/10 for IPv6), discard 100::/64.
+        if ((b[0].toInt() and 0xfe) == 0xfc) return false
+        if (b[0] == 0x01.toByte() &&
+            b.take(8).drop(1).all { it == 0.toByte() }
+        ) {
+            return false
+        }
+        // Documentation 2001:db8::/32.
+        if (b[0] == 0x20.toByte() && b[1] == 0x01.toByte() &&
+            b[2] == 0x0d.toByte() && b[3] == 0xb8.toByte()
+        ) {
+            return false
+        }
+        // IPv4-mapped ::ffff:a.b.c.d judged by embedded v4.
+        if (b.take(10).all { it == 0.toByte() } &&
+            b[10] == 0xff.toByte() && b[11] == 0xff.toByte()
+        ) {
+            return isPublicIpv4(
+                "${b[12].toInt() and 0xff}.${b[13].toInt() and 0xff}." +
+                    "${b[14].toInt() and 0xff}.${b[15].toInt() and 0xff}",
+            )
+        }
+        return true
+    }
+
     private fun dohJsonResolve(
         hostname: String,
         deadlineMs: Long,
+        type: String = "A",
     ): List<String> {
         if (deadlineMs - System.currentTimeMillis() < 300) {
             return emptyList()
@@ -321,7 +381,7 @@ object ResolverRacer {
                         "https://$ip$path?name=" +
                             java.net.URLEncoder.encode(
                                 hostname, "UTF-8",
-                            ) + "&type=A",
+                            ) + "&type=" + type,
                     )
                     val conn = url.openConnection()
                         as HttpsURLConnection
@@ -368,10 +428,17 @@ object ResolverRacer {
                             for (i in 0 until answers.length()) {
                                 val item = answers
                                     .optJSONObject(i) ?: continue
-                                if (item.optInt("type") == 1) {
+                                val wantType =
+                                    if (type == "AAAA") 28 else 1
+                                if (item.optInt("type") == wantType) {
                                     val data =
                                         item.optString("data")
-                                    if (isPublicIpv4(data)) {
+                                    val ok = if (type == "AAAA") {
+                                        isPublicIpv6(data)
+                                    } else {
+                                        isPublicIpv4(data)
+                                    }
+                                    if (ok) {
                                         ips += data
                                     }
                                 }

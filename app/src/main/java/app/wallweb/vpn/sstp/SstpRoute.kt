@@ -119,6 +119,15 @@ class SstpRoute(
                 "sstp connecting",
                 "host=${server.hostName} ip=${server.ip} country=${server.countryShort} port=$port",
             )
+            // Dial only a public IP literal (v0.7.11 audit):
+            // a feed row with a sinkhole/private IP or a
+            // hostname (filtered system DNS) never dials.
+            if (!app.wallweb.vpn.dns.ResolverRacer
+                    .isPublicIpv4(server.ip)
+            ) {
+                lastEvent = "BAD_SERVER_IP"
+                return false
+            }
             // --- TCP + TLS (protected before connect so it never loops) ---
             val raw = Socket()
             socket = raw
@@ -160,7 +169,6 @@ class SstpRoute(
                 stopIfCurrent(gen)
                 return false
             }
-            if (pinned == null) Prefs.pinSstpCert(server.hostName, fingerprint)
             DiagLog.log(
                 "sstp tls ok",
                 "host=${server.hostName} cert=${fingerprint.take(16)}… subject=${cert.subjectX500Principal.name.take(60)}",
@@ -195,10 +203,25 @@ class SstpRoute(
                 stopIfCurrent(gen)
                 return false
             }
-            if (gen != generation) { stopIfCurrent(gen); return false }
+            if (gen != generation) {
+                // Stop-during-connect (v0.7.11 audit): close
+                // OUR socket; stopIfCurrent no-ops on a stale
+                // generation and leaked the live PPP session.
+                try { tls.close() } catch (_: Throwable) {}
+                try { raw.close() } catch (_: Throwable) {}
+                return false
+            }
+            // Pin on first SUCCESSFUL auth+IPCP (v0.7.11):
+            // pinning at TLS time let one hijacked first
+            // connect permanently pin the attacker's cert.
+            if (pinned == null) {
+                Prefs.pinSstpCert(server.hostName, fingerprint)
+            }
 
             // --- TUN ---
-            val dns = session.dnsServers.ifEmpty {
+            val dns = session.dnsServers.filter {
+                app.wallweb.vpn.dns.ResolverRacer.isPublicIpv4(it)
+            }.ifEmpty {
                 try { fallbackDns() } catch (_: Throwable) { listOf("1.1.1.1", "8.8.8.8") }
             }
             val builder = service.Builder()
@@ -479,7 +502,14 @@ class SstpRoute(
             var acked = false
             val ackDeadline = minOf(deadline, System.currentTimeMillis() + 10_000)
             while (!acked && System.currentTimeMillis() < ackDeadline) {
-                val packet = readSstpPacket() ?: run { failure = "EOF"; return false }
+                val packet = try {
+                    readSstpPacket()
+                } catch (e: java.net.SocketTimeoutException) {
+                    if (partialPacket) {
+                        failure = "FRAMING_LOST"; return false
+                    }
+                    continue
+                } ?: run { failure = "EOF"; return false }
                 if (!packet.control) continue
                 when (packet.messageType) {
                     MSG_CALL_CONNECT_ACK -> {
@@ -539,6 +569,9 @@ class SstpRoute(
                 val packet = try {
                     readSstpPacket()
                 } catch (e: java.net.SocketTimeoutException) {
+                    if (partialPacket) {
+                        failure = "FRAMING_LOST"; return false
+                    }
                     continue
                 } ?: run { failure = "EOF"; return false }
                 when {
@@ -786,14 +819,21 @@ class SstpRoute(
 
         // ---- framing ----
 
+        /** True when a timeout hit mid-packet: framing lost. */
+        var partialPacket = false
+            private set
+
         fun readSstpPacket(): SstpPacket? {
+            partialPacket = false
             val header = ByteArray(4)
             if (!readFully(header)) return null
             val type = u16(header, 0)
             val length = u16(header, 2)
             if (length < 4 || length > 65_535) throw IllegalStateException("bad sstp length $length")
             val body = ByteArray(length - 4)
+            partialPacket = body.isNotEmpty()
             if (body.isNotEmpty() && !readFully(body)) return null
+            partialPacket = false
             return if (type == 0x1001) {
                 // Control: message type(2) + num attributes(2) + attrs.
                 val messageType = if (body.size >= 2) u16(body, 0) else 0
@@ -821,7 +861,16 @@ class SstpRoute(
         private fun readFully(buffer: ByteArray): Boolean {
             var read = 0
             while (read < buffer.size) {
-                val n = input.read(buffer, read, buffer.size - read)
+                val n = try {
+                    input.read(buffer, read, buffer.size - read)
+                } catch (e: java.net.SocketTimeoutException) {
+                    // Mid-packet timeout desyncs framing
+                    // permanently (v0.7.11 audit); between
+                    // packets (read==0 at header start) is
+                    // the only safe retry.
+                    if (read > 0) partialPacket = true
+                    throw e
+                }
                 if (n < 0) return false
                 read += n
             }

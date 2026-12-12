@@ -286,7 +286,17 @@ class OpenVpnEngine(private val host: Host) {
             // SHA256) — keep them; only strip what fights the
             // Android TUN builder. SoftEther (VPN Gate) keeps
             // the cipher-rewriting behaviour below.
-            val strip = if (genericProfile) {
+            // Route/DNS/script directives from a feed profile
+            // must never bypass the TUN (v0.7.11 audit P1):
+            // route ... net_gateway, dhcp-option DNS <sink>,
+            // route-nopull etc. were passing the denylist.
+            val stripDanger = listOf(
+                "route ", "route-nopull", "dhcp-option",
+                "block-outside-dns", "script-security",
+                "up ", "down ", "plugin", "management",
+                "iproute", "route-gateway", "redirect-private",
+            )
+            val strip = stripDanger + if (genericProfile) {
                 listOf(
                     "auth-user-pass", "persist-tun", "persist-key",
                     "resolv-retry", "redirect-gateway", "ping ",
@@ -602,7 +612,13 @@ class VpnServiceOpenVpnHost(
             } catch (_: Exception) {
             }
         }
-        val dns = dnsServers.ifEmpty { fallbackDns }
+        // Pushed DNS validated (v0.7.11): sinkhole/private
+        // entries dropped; none surviving = fallback, never
+        // a TUN with no DNS (system resolver leak).
+        val dns = dnsServers.filter {
+            app.wallweb.vpn.dns.ResolverRacer.isPublicIpv4(it) ||
+                app.wallweb.vpn.dns.ResolverRacer.isPublicIpv6(it)
+        }.ifEmpty { fallbackDns }
         app.wallweb.vpn.DiagLog.log(
             "openvpn tun",
             routeLog.joinToString(" ") + " dns=$dns",

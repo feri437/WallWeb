@@ -85,7 +85,7 @@ object VpnBookFeed {
         context: Context,
         deadlineMs: Long = System.currentTimeMillis() + 60_000,
     ): VpnBookData? {
-        val html = fetchText(PAGE_URL, deadlineMs)
+        val html = fetchText(PAGE_URL, deadlineMs) { parsePage(it) != null }
         val parsed = html?.let { parsePage(it) }
         if (parsed != null) {
             saveCache(context, parsed)
@@ -354,7 +354,7 @@ object VpnBookFeed {
         }
         val body = fetchText(
             "https://$PAGE_HOST/api/openvpn?$query", deadlineMs,
-        )
+        ) { it.contains("remote ") && it.contains("<ca>") }
         val profile = body?.takeIf {
             it.contains("remote ") && it.contains("<ca>")
         }
@@ -435,7 +435,14 @@ object VpnBookFeed {
      * starts with <1.5 s left, so a probe budget is a real cap
      * instead of 9 attempts x 8 s past it.
      */
-    private fun fetchText(url: String, deadlineMs: Long): String? {
+    private fun fetchText(
+        url: String,
+        deadlineMs: Long,
+        // Content validator (v0.7.11 audit): a filtering
+        // block page / captive portal answering 200 used to
+        // win the ladder and skip SOCKS/DoH-IP paths.
+        valid: (String) -> Boolean = { true },
+    ): String? {
         // Per-attempt deadline (v0.6.6): capped by TIMEOUT
         // and the caller's remaining budget; readBody splits
         // it between connect and read.
@@ -457,13 +464,14 @@ object VpnBookFeed {
             }
         }
         attemptDeadline()?.let { fetchPlain(url, it) }
-            ?.let { return it }
+            ?.takeIf(valid)?.let { return it }
         for (port in listOf(
             Config.AETHER_SOCKS_PORT, Config.TOR_SOCKS_PORT,
             Config.BYEDPI_SOCKS_PORT, Config.XRAY_SOCKS_PORT,
         )) {
             val attempt = attemptDeadline() ?: return null
-            fetchViaSocks(url, port, attempt)?.let { return it }
+            fetchViaSocks(url, port, attempt)?.takeIf(valid)
+                ?.let { return it }
         }
         val parsed = URL(url)
         val host = parsed.host
@@ -479,7 +487,7 @@ object VpnBookFeed {
         for (ip in ips.take(3)) {
             val attempt = attemptDeadline() ?: return null
             fetchByIp(ip, host, parsed.file.ifEmpty { "/" }, attempt)
-                ?.let { return it }
+                ?.takeIf(valid)?.let { return it }
         }
         return null
     }
