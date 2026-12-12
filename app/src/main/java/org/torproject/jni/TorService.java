@@ -430,7 +430,9 @@ public class TorService extends Service implements TorControlCommands {
 
     private int getPortFromGetInfo(String key) {
         var value = getInfo(key);
-        if (value.trim().isEmpty()) return 0; // port is disabled
+        // WallWeb guard: getInfo returns null on error; the
+        // upstream NPE killed the control thread (PART C).
+        if (value == null || value.trim().isEmpty()) return 0;
         return Integer.parseInt(value.substring(value.lastIndexOf(':') + 1, value.length() - 1));
     }
 

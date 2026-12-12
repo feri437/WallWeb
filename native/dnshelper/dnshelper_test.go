@@ -419,6 +419,54 @@ func TestValidResponseSinkAndEcho(t *testing.T) {
 	if validResponse(query, other) {
 		t.Fatal("question-mismatch response accepted")
 	}
+	// PART B parity with Kotlin DnsResponseCheck:
+	// private/CGNAT A answers must not win the race
+	// here only to fail app-side validation.
+	for _, ip := range [][4]byte{
+		{192, 168, 1, 1}, {100, 64, 1, 1},
+		{127, 0, 0, 1}, {169, 254, 1, 1},
+	} {
+		priv := aResponse(query)
+		copy(priv[len(priv)-4:], ip[:])
+		if validResponse(query, priv) {
+			t.Fatalf("private A %v accepted", ip)
+		}
+	}
+	block := aResponse(query)
+	copy(block[len(block)-4:], []byte{0, 0, 0, 0})
+	if !validResponse(query, block) {
+		t.Fatal("0.0.0.0 block answer rejected")
+	}
+	// AAAA: link-local and v4-mapped private rejected,
+	// public accepted.
+	aaaa := func(addr []byte) []byte {
+		q := dnsQuery(0x1234, "example.com", 28)
+		resp := append([]byte{}, q...)
+		resp[2] = 0x81
+		resp[3] = 0x80
+		binary.BigEndian.PutUint16(resp[6:8], 1)
+		resp = append(resp, 0xc0, 0x0c, 0, 28, 0, 1,
+			0, 0, 0, 60, 0, 16)
+		return append(resp, addr...)
+	}
+	q28 := dnsQuery(0x1234, "example.com", 28)
+	linkLocal := make([]byte, 16)
+	linkLocal[0], linkLocal[1], linkLocal[15] = 0xfe, 0x80, 1
+	if validResponse(q28, aaaa(linkLocal)) {
+		t.Fatal("link-local AAAA accepted")
+	}
+	mapped := make([]byte, 16)
+	mapped[10], mapped[11] = 0xff, 0xff
+	copy(mapped[12:], []byte{10, 0, 0, 5})
+	if validResponse(q28, aaaa(mapped)) {
+		t.Fatal("v4-mapped private AAAA accepted")
+	}
+	public := make([]byte, 16)
+	copy(public, []byte{0x26, 0x06, 0x47, 0x00})
+	public[15] = 0x11
+	if !validResponse(q28, aaaa(public)) {
+		t.Fatal("public AAAA rejected")
+	}
 }
 
 // ---- local DoQ server ----

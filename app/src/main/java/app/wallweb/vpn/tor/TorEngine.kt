@@ -109,6 +109,16 @@ class TorEngine(private val context: Context) {
         progress: Progress,
     ): TunnelProbe {
         connectThread = Thread.currentThread()
+        // Reconnect hygiene (PART C audit): a second connect
+        // over a live Tor/PT overwrote connection/ptToken,
+        // leaking the old binding and PT (nobody could stop
+        // them). Stop any previous session first.
+        if (boundService != null || control != null ||
+            ptTransport != null
+        ) {
+            DiagLog.log("tor connect over live session, stopping first")
+            stop()
+        }
         val deadline = System.currentTimeMillis() + budgetMs
         exitCountry = exitCountryCode
         try {
@@ -351,6 +361,14 @@ class TorEngine(private val context: Context) {
         } catch (t: Throwable) {
             Log.w(TAG, "tor exit-country SETCONF failed", t)
             DiagLog.log("tor exit SETCONF failed", t.toString())
+            // Pinned country + failed SETCONF (PART C audit):
+            // continuing could exit anywhere and only the
+            // proof lookup would catch it — fail the attempt
+            // honestly instead. (torrc also carries ExitNodes,
+            // so this is belt-and-braces, not the only gate.)
+            if (exitCountryCode != null && geoIpReady) {
+                return TunnelProbe(success = false)
+            }
         }
         try {
             conn.setConf("DisableNetwork", "0")
@@ -555,6 +573,14 @@ class TorEngine(private val context: Context) {
         return null
     }
 
+    /** Current real exit country for the monitor's drift
+     *  check (PART C audit): the generic Cloudflare trace
+     *  reports loc=T1 for Tor exits, so the monitor's
+     *  torDrift comparison could never fire. Bounded by
+     *  [budgetMs]; null = unverified, never fabricated. */
+    fun currentExitCountry(budgetMs: Long): String? =
+        lookupExitCountry(System.currentTimeMillis() + budgetMs)
+
     fun stopIfCurrent(token: Int) {
         synchronized(stateLock) {
             if (token != sessionGeneration.get()) return
@@ -693,15 +719,31 @@ class TorEngine(private val context: Context) {
         } else {
             lines += "UseBridges 1"
             lines += "ClientTransportPlugin ${option.transport} socks5 127.0.0.1:$ptPort"
-            option.lines.forEach { raw ->
+            option.lines.take(6).forEach { raw ->
                 // Bridge lines come from Moat/cache: single line, no
-                // torrc directive injection.
+                // torrc directive injection. The line must also
+                // START with its transport name (PART C audit):
+                // a bare "ip:port fingerprint" line is a plain
+                // (non-PT) bridge — Tor would connect to it
+                // directly, exposing Tor use, under a PT label.
                 val clean = raw.trim().replace(Regex("[\r\n]+"), " ")
-                if (clean.isNotEmpty() && clean.length < 1024 &&
-                    clean.first().isLetterOrDigit()
+                if (clean.length < 1024 &&
+                    clean.startsWith(option.transport + " ")
                 ) {
                     lines += "Bridge $clean"
+                } else {
+                    DiagLog.log(
+                        "tor bridge line rejected",
+                        "transport=${option.transport}",
+                    )
                 }
+            }
+            if (lines.none { it.startsWith("Bridge ") }) {
+                DiagLog.log(
+                    "tor no usable bridge lines",
+                    "transport=${option.transport}",
+                )
+                return false
             }
         }
         if (exitCountryCode != null && geoIpReady) {

@@ -69,6 +69,10 @@ class SoftEtherRoute(
     private val service: VpnService,
     /** DNS used when DHCP offers none (selected DNS service). */
     private val fallbackDns: () -> List<String>,
+    /** Kill-switch hook (PART C audit): winner-session TUN
+     *  died on its own; service arms blocking placeholder
+     *  immediately. Probe sessions never fire it. */
+    private val onTunDown: () -> Unit = {},
 ) {
     @Volatile var isConnected: Boolean = false
         private set
@@ -92,6 +96,7 @@ class SoftEtherRoute(
     @Volatile private var generation = 0
     private val stateLock = Any()
     val sessionToken: Int get() = generation
+    @Volatile private var sessionProbeOnly: Boolean = true
     @Volatile var oversizeDropped: Long = 0
         private set
 
@@ -112,6 +117,7 @@ class SoftEtherRoute(
     ): Boolean {
         stop()
         val gen = synchronized(stateLock) { ++generation }
+        sessionProbeOnly = probeOnly
         this.server = server
         authFailed = false
         isConnected = false
@@ -150,7 +156,12 @@ class SoftEtherRoute(
             // --- TCP + TLS (protected before connect) ---
             val raw = Socket()
             socket = raw
-            service.protect(raw)
+            // protect() result checked (PART C audit).
+            if (!service.protect(raw)) {
+                lastEvent = "PROTECT_FAILED"
+                stopIfCurrent(gen)
+                return false
+            }
             raw.tcpNoDelay = true
             raw.connect(
                 InetSocketAddress(server.ip, port),
@@ -283,8 +294,15 @@ class SoftEtherRoute(
                 .addAddress("fd00::2", 128)
                 .addRoute("::", 0)
                 .setBlocking(true)
+            var dnsAdded = 0
             dns.take(2).forEach {
                 runCatching { builder.addDnsServer(it) }
+                    .onSuccess { dnsAdded++ }
+            }
+            if (dnsAdded == 0) {
+                lastEvent = "TUN_FAILED"
+                stopIfCurrent(gen)
+                return false
             }
             if (probeOnly) {
                 // Only our package rides the unproven volunteer
@@ -422,7 +440,8 @@ class SoftEtherRoute(
         sock: Socket,
         gen: Int,
     ) {
-        if (gen == generation) {
+        val wasCurrent = gen == generation
+        if (wasCurrent) {
             isConnected = false
             running.set(false)
             disconnectedSinceMs = System.currentTimeMillis()
@@ -433,6 +452,9 @@ class SoftEtherRoute(
         if (tunFd === fd) tunFd = null
         tunWriteBarrier()
         try { fd.close() } catch (_: Throwable) {}
+        if (wasCurrent && !sessionProbeOnly) {
+            try { onTunDown() } catch (_: Throwable) {}
+        }
     }
 
     // ------------------------------------------------------------ pumps
@@ -611,13 +633,25 @@ class SoftEtherRoute(
                 out[41] = dstPort.toByte()
                 out[42] = (srcPort ushr 8).toByte()
                 out[43] = srcPort.toByte()
-                val ack = seq + 1
-                out[48] = (ack ushr 24).toByte()
-                out[49] = (ack ushr 16).toByte()
-                out[50] = (ack ushr 8).toByte()
-                out[51] = ack.toByte()
+                // RST sequence rules (PART C audit, as SSTP).
+                val flags = packet[53].toInt() and 0xFF
+                val dataLen = maxOf(
+                    0, packet.size - 40 -
+                        ((packet[52].toInt() ushr 4) * 4),
+                )
+                if (flags and 0x10 != 0) {
+                    packet.copyInto(out, 44, 48, 52)
+                    out[53] = 0x04 // RST
+                } else {
+                    val ack = seq + dataLen +
+                        (if (flags and 0x03 != 0) 1 else 0)
+                    out[48] = (ack ushr 24).toByte()
+                    out[49] = (ack ushr 16).toByte()
+                    out[50] = (ack ushr 8).toByte()
+                    out[51] = ack.toByte()
+                    out[53] = 0x14 // RST+ACK
+                }
                 out[52] = (5 shl 4).toByte()
-                out[53] = 0x14 // RST+ACK
                 val c = csum(out, 6, 40, 20)
                 out[56] = (c ushr 8).toByte()
                 out[57] = c.toByte()
@@ -671,6 +705,7 @@ class SoftEtherRoute(
         private var dhcpServerIp = ByteArray(4)
         private var leaseSeconds = 0L
         private var renewAtMs = Long.MAX_VALUE
+        private var leaseExpiryMs = Long.MAX_VALUE
         private val xid = SecureRandom().nextInt()
         private var messageBytes = 0
 
@@ -692,7 +727,9 @@ class SoftEtherRoute(
             }
             lastSendMs = System.currentTimeMillis()
             val httpResponse = readHttpHeader()
-            if (!httpResponse.contains(" 200")) {
+            val statusLine = httpResponse.lineSequence()
+                .firstOrNull().orEmpty()
+            if (!Regex("^HTTP/1\\.[01] 200( |$)").containsMatchIn(statusLine)) {
                 DiagLog.log(
                     "softether http rejected",
                     httpResponse.lineSequence().firstOrNull() ?: "",
@@ -878,7 +915,9 @@ class SoftEtherRoute(
             }
             val gateway = ack.gateway ?: offer.gateway
                 ?: ack.serverId ?: offer.serverId
-            if (gateway == null || !isUsableLeaseIp(gateway)) {
+            if (gateway == null || !isUsableLeaseIp(gateway) ||
+                gateway.contentEquals(ack.ip)
+            ) {
                 failure = "DHCP_NO_GATEWAY"
                 return false
             }
@@ -891,9 +930,14 @@ class SoftEtherRoute(
             )
             dnsServers = (ack.dns + offer.dns).distinct()
             leaseSeconds = ack.leaseSeconds
-            renewAtMs = if (leaseSeconds > 120) {
+            renewAtMs = if (leaseSeconds > 0) {
                 System.currentTimeMillis() +
                     leaseSeconds * 500 // half-life, ms
+            } else {
+                Long.MAX_VALUE
+            }
+            leaseExpiryMs = if (leaseSeconds > 0) {
+                System.currentTimeMillis() + leaseSeconds * 1000
             } else {
                 Long.MAX_VALUE
             }
@@ -954,8 +998,24 @@ class SoftEtherRoute(
         /** Renew the lease at half-life (reader thread).
          *  False = session must die (NAK / address changed). */
         fun maybeRenewDhcp(now: Long): Boolean {
+            // Lease expiry enforced (PART C audit): renew
+            // silence used to keep the session alive past
+            // expiry, when the address may be reassigned
+            // to another hub client. Die for failover.
+            if (now >= leaseExpiryMs) {
+                DiagLog.log(
+                    "softether dhcp lease expired",
+                    "host=${server.hostName}",
+                )
+                return false
+            }
             if (now < renewAtMs) return true
-            renewAtMs = now + 60_000 // retry cadence on silence
+            // Retry well inside the remaining lease, not a
+            // flat 60 s that can overshoot a short lease.
+            val remainingMs = leaseExpiryMs - now
+            renewAtMs = now + minOf(
+                60_000L, maxOf(5_000L, remainingMs / 4),
+            )
             DiagLog.log(
                 "softether dhcp renew",
                 "host=${server.hostName} ip=${ipString(localIp)}",
@@ -1025,10 +1085,18 @@ class SoftEtherRoute(
                                         leaseSeconds =
                                             lease.leaseSeconds
                                         renewAtMs =
-                                            if (leaseSeconds > 120) {
+                                            if (leaseSeconds > 0) {
                                                 System
                                                     .currentTimeMillis() +
                                                     leaseSeconds * 500
+                                            } else {
+                                                Long.MAX_VALUE
+                                            }
+                                        leaseExpiryMs =
+                                            if (leaseSeconds > 0) {
+                                                System
+                                                    .currentTimeMillis() +
+                                                    leaseSeconds * 1000
                                             } else {
                                                 Long.MAX_VALUE
                                             }
@@ -1129,13 +1197,15 @@ class SoftEtherRoute(
         /** TUN IPv4 packet -> Ethernet frame to the gateway. */
         fun sendIp(packet: ByteArray) {
             val dst = packet.copyOfRange(16, 20)
-            val dstMac = if (dst.contentEquals(BROADCAST_IP) ||
+            // Broadcast/multicast never leaves via the
+            // volunteer hub (PART C audit): mDNS/SSDP and
+            // LAN discovery would leak to every hub client.
+            if (dst.contentEquals(BROADCAST_IP) ||
                 (dst[0].toInt() and 0xF0) == 0xE0
             ) {
-                BROADCAST_MAC
-            } else {
-                gatewayMac ?: BROADCAST_MAC
+                return
             }
+            val dstMac = gatewayMac ?: BROADCAST_MAC
             sendFrames(
                 listOf(ethernet(dstMac, ETH_IPV4, packet)),
             )
@@ -1223,17 +1293,17 @@ class SoftEtherRoute(
                             "bad softether frame size $size",
                         )
                     }
-                    val frame = readFullyCounted(size)
-                        ?: throw IllegalStateException(
-                            "eof mid-frame",
-                        )
-                    // Oversize frames are consumed (framing
-                    // stays in sync) and dropped: a volunteer
-                    // must not make us buffer unbounded L2.
                     if (size <= MAX_FRAME_BYTES) {
-                        frames += frame
+                        frames += readFullyCounted(size)
+                            ?: throw IllegalStateException(
+                                "eof mid-frame",
+                            )
                     } else {
+                        // Oversize: consume in chunks without
+                        // allocating the frame (PART C audit:
+                        // 64 KB alloc per hostile block).
                         oversizeDropped++
+                        discardCounted(size)
                     }
                 }
             }
@@ -1268,6 +1338,33 @@ class SoftEtherRoute(
             }
             messageBytes += n
             return buffer
+        }
+
+        /** Consume [n] bytes in bounded chunks, keeping
+         *  partialMessage semantics of readFullyCounted. */
+        private fun discardCounted(n: Int) {
+            val chunk = ByteArray(4096)
+            var left = n
+            while (left > 0) {
+                val want = minOf(chunk.size, left)
+                var read = 0
+                while (read < want) {
+                    val got = try {
+                        input.read(chunk, read, want - read)
+                    } catch (e: java.net.SocketTimeoutException) {
+                        partialMessage = true
+                        throw e
+                    }
+                    if (got < 0) {
+                        throw IllegalStateException(
+                            "eof mid-frame",
+                        )
+                    }
+                    read += got
+                }
+                messageBytes += want
+                left -= want
+            }
         }
 
         // ---- PACK ----
@@ -1564,17 +1661,17 @@ class SoftEtherRoute(
             return (sum.inv() and 0xFFFF).toInt()
         }
 
-        /** Lease IPs are private by design (SecureNAT); reject
-         *  only unusable values (0.0.0.0, broadcast, multicast,
-         *  loopback, link-local sinkholes). */
+        /** Lease IPs are private by design (SecureNAT).
+         *  RFC1918 + CGNAT only (PART C audit): a public
+         *  lease address (e.g. the chosen DNS resolver)
+         *  as our TUN address hijacks that destination. */
         internal fun isUsableLeaseIp(ip: ByteArray): Boolean {
             if (ip.size != 4) return false
             val a = ip[0].toInt() and 0xFF
             val b = ip[1].toInt() and 0xFF
-            if (a == 0 || a == 127 || a >= 224) return false
-            if (a == 169 && b == 254) return false
-            if (ip.all { it == (-1).toByte() }) return false
-            return true
+            return a == 10 || (a == 172 && b in 16..31) ||
+                (a == 192 && b == 168) ||
+                (a == 100 && b in 64..127)
         }
 
         internal fun prefixFromMask(mask: ByteArray?): Int {

@@ -27,8 +27,15 @@ object CorePidFile {
     ) {
         try {
             val pid = pidOf(process) ?: return
+            // 5th field: /proc start-time ticks of THIS
+            // process incarnation, verified before any
+            // kill so a reused pid is never signalled
+            // (cores audit PART A; the wall-clock field
+            // alone could not prove identity).
+            val ticks = procStartTicks(pid) ?: 0L
             file(context, name).writeText(
-                "$pid ${System.currentTimeMillis()} $port $binaryName",
+                "$pid ${System.currentTimeMillis()} $port " +
+                    "$binaryName $ticks",
             )
         } catch (_: Throwable) {
         }
@@ -49,6 +56,18 @@ object CorePidFile {
         } catch (_: Throwable) {
             null
         }
+    }
+
+    /** /proc/<pid>/stat starttime (field 22), or null. */
+    private fun procStartTicks(pid: Long): Long? = try {
+        val stat = File("/proc/$pid/stat").readText()
+        // comm is parenthesised and may contain spaces;
+        // fields after the last ')' start at field 3
+        // (state), so starttime (field 22) is index 19.
+        stat.substringAfterLast(')').trim().split(" ")
+            .getOrNull(19)?.toLongOrNull()
+    } catch (_: Throwable) {
+        null
     }
 
     fun portBound(port: Int): Boolean = try {
@@ -117,6 +136,18 @@ object CorePidFile {
             DiagLog.log(
                 "core port held by unknown owner",
                 "core=$name port=$port pid=$pid cmdline-mismatch",
+            )
+            return false
+        }
+        val recordedTicks = recorded.getOrNull(4)?.toLongOrNull()
+        if (recordedTicks != null && recordedTicks != 0L &&
+            procStartTicks(pid) != recordedTicks
+        ) {
+            // Same pid number, different process
+            // incarnation: never signal it.
+            DiagLog.log(
+                "core port held by unknown owner",
+                "core=$name port=$port pid=$pid pid-reused",
             )
             return false
         }

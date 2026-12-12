@@ -166,11 +166,16 @@ class OpenVpnEngine(private val host: Host) {
     }
 
     data class Stats(
+        /** Bytes read FROM the TUN = upload (same convention
+         *  as SSTP/SoftEther Stats.tunBytesIn = bytesUp). */
         val tunBytesIn: Long,
+        /** Bytes written TO the TUN = download. */
         val tunBytesOut: Long,
+        /** Transport bytes received from the network. */
         val transportBytesIn: Long,
+        /** Transport bytes sent to the network. */
         val transportBytesOut: Long,
-        /** ms since last packet received (approx), -1 if undefined. */
+        /** ms since last packet received, -1 if undefined. */
         val lastPacketMsAgo: Long,
     )
 
@@ -179,7 +184,25 @@ class OpenVpnEngine(private val host: Host) {
         if (acquired == 0L) return Stats(0, 0, 0, 0, -1)
         try {
             val v = nativeStats(acquired)
-            return Stats(v[0], v[1], v[2], v[3], v[4])
+            // Counter direction (PART C audit): OpenVPN3
+            // InterfaceStats.bytesIn is TUN_BYTES_OUT (written
+            // to the TUN = download) and bytesOut is
+            // TUN_BYTES_IN (read from the TUN = upload) — see
+            // the inversion comment in ovpncli.cpp tun_stats().
+            // Mapping v[0]->tunBytesIn swapped up/down speed
+            // and totals for every OpenVPN session. Swap here
+            // so tunBytesIn=upload matches SSTP/SoftEther and
+            // the service's currentTrafficCounters().
+            // lastPacketReceived is BINARY ms (1/1024 s) in
+            // TransportStats, not ms — convert.
+            return Stats(
+                tunBytesIn = v[1],
+                tunBytesOut = v[0],
+                transportBytesIn = v[2],
+                transportBytesOut = v[3],
+                lastPacketMsAgo = if (v[4] < 0) -1
+                else v[4] * 1000 / 1024,
+            )
         } finally {
             release()
         }
@@ -300,6 +323,11 @@ class OpenVpnEngine(private val host: Host) {
                 "up", "down", "plugin", "management",
                 "iproute", "route-gateway", "redirect-private",
                 "route-ipv6", "redirect-gateway-ipv6",
+                // float (PART C audit): lets the peer change
+                // its source address mid-session — a feed
+                // profile must not authorise session hijack
+                // from a different address.
+                "float",
                 // Replaced by our own insertion below (core
                 // audit P1): a feed profile must not weaken
                 // server-cert verification. verify-x509-name
@@ -386,20 +414,78 @@ class OpenVpnEngine(private val host: Host) {
                 val parts = t.removePrefix("--")
                     .split(Regex("[ \t]+"))
                 val name = parts.firstOrNull()?.lowercase() ?: ""
-                // Value validation (v0.7.25): a feed profile
-                // must not downgrade to plaintext/weak TLS
-                // or flood the log.
+                // Value validation (v0.7.25, PART C audit):
+                // a feed profile must not downgrade to
+                // plaintext/weak TLS, flood the log, or set
+                // resource/MTU values that break the TUN.
+                // The old check covered only cipher/auth/
+                // tls-version-min/verb/reneg-sec=0: dev tap,
+                // tls-version-max 1.0, weak tls-cipher lists,
+                // fragment/link-mtu extremes and inactive=0
+                // all passed the allowlist by name.
                 val value = parts.getOrNull(1)?.lowercase() ?: ""
+                val num = value.toIntOrNull()
                 val weakValue = when (name) {
-                    "cipher", "auth", "data-ciphers",
+                    "cipher", "data-ciphers",
                     "data-ciphers-fallback", "ncp-ciphers" ->
-                        value.contains("none") ||
-                            value.contains("bf-") ||
-                            value.contains("des")
-                    "tls-version-min" ->
-                        value in setOf("1.0", "1.1", "sslv3")
-                    "verb" -> (value.toIntOrNull() ?: 0) > 3
-                    "reneg-sec" -> value == "0"
+                        value.split(":").any { c ->
+                            c.contains("none") ||
+                                c.contains("bf-") ||
+                                c.contains("des") ||
+                                c.contains("rc2") ||
+                                c.contains("seed")
+                        }
+                    // auth SHA1 stays (classic SoftEther
+                    // profile); none/MD5 never.
+                    "auth" -> value in setOf("none", "md5")
+                    "tls-version-min", "tls-version-max" ->
+                        value in setOf(
+                            "1.0", "1.1", "sslv3", "tlsv1",
+                            "tlsv1.0", "tlsv1.1",
+                        )
+                    "tls-cipher", "tls-ciphersuites" ->
+                        listOf(
+                            "null", "rc4", "des", "export",
+                            "anon", "md5", "low",
+                        ).any { it in value }
+                    "ecdh-curve" -> value in setOf(
+                        "secp192r1", "prime192v1", "secp224r1",
+                    )
+                    // L2 tap cannot ride our L3 TUN builder.
+                    "dev" -> !value.startsWith("tun")
+                    "proto" -> value !in setOf(
+                        "udp", "tcp", "udp4", "tcp4", "udp6",
+                        "tcp6", "tcp-client", "tcp4-client",
+                        "tcp6-client",
+                    )
+                    "remote" -> {
+                        val port = parts.getOrNull(2)
+                            ?.toIntOrNull()
+                        parts.size >= 3 &&
+                            (port == null || port !in 1..65535)
+                    }
+                    "verb" -> num == null || num !in 0..3
+                    "mute" -> num == null || num !in 0..1000
+                    // reneg-sec 0 = never renegotiate.
+                    "reneg-sec" -> num == null || num < 60
+                    "inactive" -> num == null || num < 60
+                    "connect-retry" ->
+                        num == null || num !in 1..60
+                    "connect-retry-max" ->
+                        num == null || num !in 1..10
+                    "server-poll-timeout" ->
+                        num == null || num !in 1..60
+                    "fragment" -> num == null ||
+                        num !in 512..1500
+                    "link-mtu" -> num == null ||
+                        num !in 576..1500
+                    "sndbuf", "rcvbuf" -> num == null ||
+                        num !in 0..4_194_304
+                    "txqueuelen" -> num == null ||
+                        num !in 0..10_000
+                    "key-direction" -> value !in setOf("0", "1")
+                    "explicit-exit-notify" ->
+                        num == null || num !in 0..3
                     else -> false
                 }
                 weakValue || name in strip ||
@@ -513,6 +599,14 @@ class VpnServiceOpenVpnHost(
     private val probeOnly: Boolean = false,
     private val onEvent: (name: String, info: String, error: Boolean, fatal: Boolean) -> Unit,
     private val onLog: (String) -> Unit = { Log.i(TAG, it.trim()) },
+    /** Kill-switch hooks (PART C audit): core TUN teardown
+     *  (internal reconnect or final death) leaves NO VPN
+     *  interface — traffic goes direct until the monitor
+     *  notices (10-90 s). The service arms its blocking
+     *  placeholder on teardown and drops it when the core
+     *  re-establishes. Winner sessions only (route gates). */
+    private val onTunDown: () -> Unit = {},
+    private val onTunUp: () -> Unit = {},
 ) : OpenVpnEngine.Host {
 
     private var builder: VpnService.Builder? = null
@@ -709,14 +803,21 @@ class VpnServiceOpenVpnHost(
 
     override fun tunSetMtu(mtu: Int): Boolean = try {
         // Clamp server-pushed MTU (core audit P3).
-        if (mtu > 0) builder?.setMtu(mtu.coerceIn(1280, 1500))
+        // Builder-null is a failure, not a silent no-op
+        // success (PART C audit, same class as F-4).
+        val b = builder ?: return false
+        if (mtu > 0) b.setMtu(mtu.coerceIn(1280, 1500))
         true
     } catch (e: Exception) {
         false
     }
 
     override fun tunSetSessionName(name: String): Boolean {
-        builder?.setSession(name)
+        // Never let the volunteer name the system VPN
+        // session (PART C audit): a pushed session name
+        // is shown by Android as the VPN's identity and
+        // could impersonate another app/service. The
+        // builder already carries "WallWeb" from tunNew.
         return true
     }
 
@@ -848,11 +949,14 @@ class VpnServiceOpenVpnHost(
             return -1
         }
         builder = null
-        return pfd.detachFd() // native core owns and closes it
+        val fd = pfd.detachFd() // native core owns and closes it
+        try { onTunUp() } catch (_: Throwable) {}
+        return fd
     }
 
     override fun tunTeardown(disconnect: Boolean) {
         builder = null
+        try { onTunDown() } catch (_: Throwable) {}
     }
 
     override fun socketProtect(fd: Int): Boolean = service.protect(fd)

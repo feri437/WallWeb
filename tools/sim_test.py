@@ -901,8 +901,8 @@ check("26 dead strings gone",
 # version bump
 _gradle63 = _read("app/build.gradle.kts")
 check("version 0.7.22 code 42",
-      'versionName = "0.7.26"' in _gradle63
-      and "versionCode = 55" in _gradle63)
+      'versionName = "0.7.27"' in _gradle63
+      and "versionCode = 56" in _gradle63)
 
 
 # --- v0.6.4 chain/config first-class + country P0 + VPNBook
@@ -1630,7 +1630,7 @@ check("67 P3 private-ip literal dead reason",
 # Parity: no new strings this round; EN=FA keys+placeholders
 # already asserted above, version asserted at 0.7.22/37.
 check("67 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.26") == 1)
+      _read("app/build.gradle.kts").count("0.7.27") == 1)
 
 
 # --- v0.6.8 night pass5 fix round
@@ -1756,8 +1756,8 @@ check("68 doc prefix exact db8/0db8 only",
 # Parity: no new strings this round; EN=FA keys+placeholders
 # already asserted above, version asserted at 0.7.22/37.
 check("68 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.26") == 1
-      and "versionCode = 55" in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.7.27") == 1
+      and "versionCode = 56" in _read("app/build.gradle.kts"))
 
 
 # --- v0.6.9 night pass6 fix round
@@ -1951,8 +1951,8 @@ check("69 P3 proof probes deadline-capped",
 # Parity: no new strings this round; EN=FA keys+placeholders
 # already asserted above, version asserted at 0.7.22/37.
 check("69 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.26") == 1
-      and "versionCode = 55" in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.7.27") == 1
+      and "versionCode = 56" in _read("app/build.gradle.kts"))
 
 
 # --- v0.7.22 night pass7 fix round
@@ -2057,9 +2057,9 @@ check("70 P3 ipinfo sanitize + header first-non-null/Locale",
 # Parity: no new strings this round (diag_partial_label
 # reused); EN=FA keys+placeholders asserted above.
 check("70 parity no new string keys, version 0.7.22/44",
-      _read("app/build.gradle.kts").count("0.7.26") == 1
-      and "versionCode = 55" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.26"' in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.7.27") == 1
+      and "versionCode = 56" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.27"' in _read("app/build.gradle.kts"))
 
 # --- v0.7.22 night pass8 fix round
 _cat71 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigCatalog.kt")
@@ -2192,9 +2192,9 @@ check("71 diag atomic snapshot, no torn catalog reads",
 # Parity: no new strings this round (diag_partial_label
 # reused); EN=FA keys+placeholders asserted above.
 check("71 parity no new string keys, version 0.7.22/44",
-      _read("app/build.gradle.kts").count("0.7.26") == 1
-      and "versionCode = 55" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.26"' in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.7.27") == 1
+      and "versionCode = 56" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.27"' in _read("app/build.gradle.kts"))
 
 # --- v0.7.22 night pass9 fix round
 _loc72 = _read("app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt")
@@ -2308,9 +2308,9 @@ check("72 P3 diag methods all-skipped SKIP, mixed partial",
 check("72 parity new IR string + version 0.7.22/44",
       _en72.count('name="config_ir_no_connect"') == 1
       and _fa72.count('name="config_ir_no_connect"') == 1
-      and _read("app/build.gradle.kts").count("0.7.26") == 1
-      and "versionCode = 55" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.26"' in _read("app/build.gradle.kts"))
+      and _read("app/build.gradle.kts").count("0.7.27") == 1
+      and "versionCode = 56" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.27"' in _read("app/build.gradle.kts"))
 
 # --- v0.7.22 night pass11+12 fix round
 _home73 = _read("app/src/main/java/app/wallweb/vpn/ui/HomeFragment.kt")
@@ -2582,9 +2582,9 @@ check("73 parity new strings + version 0.7.22/44",
       and _fa73.count('name="diag_skip_connecting"') == 1
       and _en73.count('name="country_picker_incomplete"') == 1
       and _fa73.count('name="country_picker_incomplete"') == 1
-      and _read("app/build.gradle.kts").count("0.7.26") == 1
-      and "versionCode = 55" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.26"'
+      and _read("app/build.gradle.kts").count("0.7.27") == 1
+      and "versionCode = 56" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.27"'
           in _read("app/build.gradle.kts"))
 
 
@@ -2790,9 +2790,9 @@ check("74 P3 traffic gen recheck + warp/bye snapshot",
 # Parity: no new string keys this round (EN=FA keys
 # + placeholders asserted above); version 0.7.22/44.
 check("74 parity no new strings, version 0.7.22/44",
-      _read("app/build.gradle.kts").count("0.7.26") == 1
-      and "versionCode = 55" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.26"'
+      _read("app/build.gradle.kts").count("0.7.27") == 1
+      and "versionCode = 56" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.27"'
           in _read("app/build.gradle.kts"))
 
 
@@ -3033,9 +3033,9 @@ check("75 parity new strings + version 0.7.22/44",
       and _fa75.count('name="diag_vpngate_partial"') == 1
       and _en75.count('name="vpngate_partial_list"') == 1
       and _fa75.count('name="vpngate_partial_list"') == 1
-      and _read("app/build.gradle.kts").count("0.7.26") == 1
-      and "versionCode = 55" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.26"'
+      and _read("app/build.gradle.kts").count("0.7.27") == 1
+      and "versionCode = 56" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.27"'
           in _read("app/build.gradle.kts"))
 
 
@@ -3211,9 +3211,9 @@ check("76 parity new strings + version 0.7.22/44",
           'name="vpngate_cached_list"')[1].split("</string>")[0]
       and "%1$d" in _fa76.split(
           'name="vpngate_cached_list"')[1].split("</string>")[0]
-      and _read("app/build.gradle.kts").count("0.7.26") == 1
-      and "versionCode = 55" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.26"'
+      and _read("app/build.gradle.kts").count("0.7.27") == 1
+      and "versionCode = 56" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.27"'
           in _read("app/build.gradle.kts"))
 
 
@@ -3556,9 +3556,9 @@ check("77 P3 aether recentLog cleared start",
 # version 0.7.22/44.
 check("77 parity no new strings, version 0.7.22/44",
       en == fa and en_ph == fa_ph
-      and _read("app/build.gradle.kts").count("0.7.26") == 1
-      and "versionCode = 55" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.26"' in _read("app/build.gradle.kts"))
+      and _read("app/build.gradle.kts").count("0.7.27") == 1
+      and "versionCode = 56" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.27"' in _read("app/build.gradle.kts"))
 
 
 
@@ -3919,9 +3919,9 @@ check("78 21P3-15 byedpi probe budget deadline split",
 check("78 parity new string + version 0.7.22/44",
       en == fa and en_ph == fa_ph
       and "log_truncated_note" in en
-      and _read("app/build.gradle.kts").count("0.7.26") == 1
-      and "versionCode = 55" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.26"' in _read("app/build.gradle.kts"))
+      and _read("app/build.gradle.kts").count("0.7.27") == 1
+      and "versionCode = 56" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.27"' in _read("app/build.gradle.kts"))
 
 
 # --- v0.7.22 audit pass23+24 fix round
@@ -4118,9 +4118,9 @@ _new79 = ["diag_tor_builtin", "diag_foreign_routes",
 check("79 parity new strings + version 0.7.22/44",
       en == fa and en_ph == fa_ph
       and all(k in en for k in _new79)
-      and _read("app/build.gradle.kts").count("0.7.26") == 1
-      and "versionCode = 55" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.26"' in _read("app/build.gradle.kts"))
+      and _read("app/build.gradle.kts").count("0.7.27") == 1
+      and "versionCode = 56" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.27"' in _read("app/build.gradle.kts"))
 
 
 # --- v0.7.22 audit fix round (P2-1..P3-6)
@@ -4389,8 +4389,8 @@ check("711 diag P3 direct config tab PASS",
       and "methodNameRes in if (chain)" in _diag711)
 check("711 version 0.7.22/44 + string parity",
       en == fa and en_ph == fa_ph
-      and "versionCode = 55" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.26"' in _read("app/build.gradle.kts"))
+      and "versionCode = 56" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.27"' in _read("app/build.gradle.kts"))
 
 
 # --- v0.7.22 audit fixes (Tor/VPNBook/OpenVPN/SSTP/DNS slice)
@@ -4469,8 +4469,8 @@ _bye712 = _read("app/src/main/java/app/wallweb/vpn/byedpi/ByeDpiProcess.kt")
 _gradle712 = _read("app/build.gradle.kts")
 
 check("712 version 0.7.22 code 42",
-      'versionName = "0.7.26"' in _gradle712
-      and "versionCode = 55" in _gradle712)
+      'versionName = "0.7.27"' in _gradle712
+      and "versionCode = 56" in _gradle712)
 
 # 1. Direct Xray hostname must not fall back to system resolver.
 check("712 direct config resolve-fail is fatal, chain unchanged",
@@ -4804,8 +4804,8 @@ check("713 fa/en parity + unused removed + timeout used",
       set(_re713.findall(r'name="([^"]+)"',_en713))==set(_re713.findall(r'name="([^"]+)"',_fa713))
       and "error_core_failed" not in _en713
       and "error_connect_timeout" in _svc713)
-check("713 version", _r713("app/build.gradle.kts").count("0.7.26")==1
-      and "versionCode = 55" in _r713("app/build.gradle.kts"))
+check("713 version", _r713("app/build.gradle.kts").count("0.7.27")==1
+      and "versionCode = 56" in _r713("app/build.gradle.kts"))
 # python mirrors
 def _qname(b):
     out=[];i=12
@@ -4859,8 +4859,8 @@ _en714=_r714("app/src/main/res/values/strings.xml"); _fa714=_r714("app/src/main/
 import re as _re714
 check("714 fa/en parity + version",
       set(_re714.findall(r'name="([^"]+)"',_en714))==set(_re714.findall(r'name="([^"]+)"',_fa714))
-      and _r714("app/build.gradle.kts").count("0.7.26")==1
-      and "versionCode = 55" in _r714("app/build.gradle.kts"))
+      and _r714("app/build.gradle.kts").count("0.7.27")==1
+      and "versionCode = 56" in _r714("app/build.gradle.kts"))
 # python mirror: group rebuild after async country completion
 _rows=[("a",None),("b",None),("c","DE")]
 def _groups(rows):
@@ -5601,8 +5601,8 @@ check("77 home compact + footer padding",
       and '@+id/home_globe' in _home77)
 check("77 fa/en string parity",
       _en77.count("<string ") == _fa77.count("<string "))
-check("77 version", 'versionName = "0.7.26"' in _read("app/build.gradle.kts")
-      and "versionCode = 55" in _read("app/build.gradle.kts"))
+check("77 version", 'versionName = "0.7.27"' in _read("app/build.gradle.kts")
+      and "versionCode = 56" in _read("app/build.gradle.kts"))
 
 
 # --- v0.7.22 phone-log fixes
@@ -5642,8 +5642,8 @@ check("78 all 12 protocol cards listed",
            "vpngate","vpnbook","tor","psiphon"])
       and "Row.ByeDpi" in _loc78 and "Row.DnsOnly" in _loc78)
 check("78 fa/en parity", _en78.count("<string ") == _fa78.count("<string "))
-check("78 version", 'versionName = "0.7.26"' in _read("app/build.gradle.kts")
-      and "versionCode = 55" in _read("app/build.gradle.kts"))
+check("78 version", 'versionName = "0.7.27"' in _read("app/build.gradle.kts")
+      and "versionCode = 56" in _read("app/build.gradle.kts"))
 
 
 
@@ -5684,8 +5684,8 @@ check("79 audit docs present",
           "cores-battery-2026-12-12.md",
           "configs-locations-2026-12-12.md",
           "audit-zero-to-hundred-2026-12-12.md"]))
-check("79 version", 'versionName = "0.7.26"' in _read("app/build.gradle.kts")
-      and "versionCode = 55" in _read("app/build.gradle.kts"))
+check("79 version", 'versionName = "0.7.27"' in _read("app/build.gradle.kts")
+      and "versionCode = 56" in _read("app/build.gradle.kts"))
 
 # --- v0.7.22 full audit round 2 fixes
 _en80 = _read("app/src/main/res/values/strings.xml")
@@ -5700,7 +5700,7 @@ check("80 ssid hmac salted", "HmacSHA256" in _read("app/src/main/java/app/wallwe
 check("80 dns helper stop", "DnsHelperProcess.stop()" in _read("app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt"))
 check("80 chip drawables", "bg_chip_selected" in _read("app/src/main/java/app/wallweb/vpn/ui/ConfigsFragment.kt"))
 check("80 fa/en parity", _en80.count("<string ") == _fa80.count("<string "))
-check("80 version", 'versionName = "0.7.26"' in _read("app/build.gradle.kts") and "versionCode = 55" in _read("app/build.gradle.kts"))
+check("80 version", 'versionName = "0.7.27"' in _read("app/build.gradle.kts") and "versionCode = 56" in _read("app/build.gradle.kts"))
 
 
 
@@ -5740,8 +5740,8 @@ check("81 configs search",
       and "configs_search_hint" in _read("app/src/main/res/values-fa/strings.xml"))
 check("81 candidate quality ordering",
       "verified-country + real-ping-known first" in _cat81)
-check("81 version", 'versionName = "0.7.26"' in _read("app/build.gradle.kts")
-      and "versionCode = 55" in _read("app/build.gradle.kts"))
+check("81 version", 'versionName = "0.7.27"' in _read("app/build.gradle.kts")
+      and "versionCode = 56" in _read("app/build.gradle.kts"))
 
 # --- v0.7.22 endpoint dedupe, proof-failed memory, diag no-fetch
 _prefs82 = _read("app/src/main/java/app/wallweb/vpn/Prefs.kt")
@@ -5856,8 +5856,8 @@ check("83 doq keepalive 60s source",
       "60 * time.Second" in _read("native/dnshelper/doq.go"))
 check("83 fa/en parity + version",
       _en83.count("<string ") == _fa83.count("<string ") == 425
-      and 'versionName = "0.7.26"' in _read("app/build.gradle.kts")
-      and "versionCode = 55" in _read("app/build.gradle.kts"))
+      and 'versionName = "0.7.27"' in _read("app/build.gradle.kts")
+      and "versionCode = 56" in _read("app/build.gradle.kts"))
 # Redaction mirror (python): secrets masked, country kept
 import re as _re83
 def _redact83(t):
@@ -5896,8 +5896,8 @@ check("84 orbit modes wired + ping inside button",
 check("84 animation pauses idle/detached/hidden",
       "MODE_IDLE" in _views84 and "onDetachedFromWindow" in _views84
       and "onVisibilityChanged" in _views84 and "animator?.cancel()" in _views84)
-check("84 version", 'versionName = "0.7.26"' in _read("app/build.gradle.kts")
-      and "versionCode = 55" in _read("app/build.gradle.kts"))
+check("84 version", 'versionName = "0.7.27"' in _read("app/build.gradle.kts")
+      and "versionCode = 56" in _read("app/build.gradle.kts"))
 
 # --- v0.7.25 full autonomous + smart + notifications + links
 _prefs85=_read("app/src/main/java/app/wallweb/vpn/Prefs.kt")
@@ -5926,8 +5926,8 @@ check("85 no real-delay inheritance",
       "do NOT inherit" in _read("app/src/main/java/app/wallweb/vpn/configs/ConfigChecker.kt"))
 check("85 picker verified count",
       "verifiedCount" in _cat85 and "group.verifiedCount" in _read("app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt"))
-check("85 version", 'versionName = "0.7.26"' in _read("app/build.gradle.kts")
-      and "versionCode = 55" in _read("app/build.gradle.kts"))
+check("85 version", 'versionName = "0.7.27"' in _read("app/build.gradle.kts")
+      and "versionCode = 56" in _read("app/build.gradle.kts"))
 # --- v0.7.26 protocol diagnostics round
 _svc86=_read("app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt")
 _diag86=_read("app/src/main/java/app/wallweb/vpn/diag/Diagnostics.kt")
@@ -5961,8 +5961,265 @@ check("86 gate ir filter + manual country + builder catch",
       and "Per-candidate builder failure" in _svc86)
 check("86 softether dhcp busy renew",
       "Renew check on busy path too" in _read("app/src/main/java/app/wallweb/vpn/softether/SoftEtherRoute.kt"))
-check("86 version", 'versionName = "0.7.26"' in _read("app/build.gradle.kts")
-      and "versionCode = 55" in _read("app/build.gradle.kts"))
+check("86 version", 'versionName = "0.7.27"' in _read("app/build.gradle.kts")
+      and "versionCode = 56" in _read("app/build.gradle.kts"))
+
+
+# --- cores audit PART A (Aether/AmneziaWG/Tun2Socks) ---
+# AmneziaWG idempotent registration mirror: POST retries
+# only on pre-send failure; ambiguous/refused stop;
+# PATCH-only resume once id/token persisted.
+def _post_attempts(outcomes):
+    """outcomes per route/host try; returns (posts, state)."""
+    posts = 0
+    for outcome in outcomes:
+        posts += 1
+        if outcome == "ok":
+            return posts, "patch-only"
+        if outcome in ("ambiguous", "refused"):
+            return posts, "stop"
+        # pre-send: fall through to next route/host
+    return posts, "failed"
+check("partA warp post idempotency mirror",
+      _post_attempts(["presend", "presend", "ok"]) == (3, "patch-only")
+      and _post_attempts(["ambiguous", "ok"]) == (1, "stop")
+      and _post_attempts(["refused", "ok"]) == (1, "stop")
+      and _post_attempts(["presend"] * 6) == (6, "failed"))
+_regA = _read("app/src/main/java/app/wallweb/vpn/amneziawg/WarpRegistration.kt")
+_procA = _read("app/src/main/java/app/wallweb/vpn/amneziawg/AmneziaWgProcess.kt")
+check("partA warp pending persisted before post + patch resume",
+      "device-pending.json" in _procA
+      and "savePending(pendingFile, fresh)" in _regA
+      and "Persist before PATCH" in _regA
+      and "CallResult.Ambiguous" in _regA
+      and "CallResult.PreSendFailure" in _regA
+      and "DEVICE_LOCK" in _procA
+      and "isKeyB64" in _regA and "isIpv4" in _regA)
+# Foreign failover budgets mirror: foreign rotation gets
+# full candidate budgets inside 240 s; nearest 45/120.
+def _failover_budgets(budgets, foreign):
+    total = 240_000 if foreign else 120_000
+    spent, tried = 0, []
+    for b in budgets:
+        remaining = total - spent
+        if remaining < 3_000:
+            break
+        give = min(b, remaining) if foreign else min(b, remaining, 45_000)
+        tried.append(give); spent += give
+    return tried
+check("partA foreign failover budgets mirror",
+      _failover_budgets([120_000, 90_000, 90_000, 90_000], True)
+          == [120_000, 90_000, 30_000]
+      and _failover_budgets([75_000, 90_000, 90_000], False)
+          == [45_000, 45_000, 30_000])
+_svcA = _read("app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt")
+check("partA foreign failover cap in service",
+      "FAILOVER_FOREIGN_TOTAL_MS = 240_000L" in _svcA
+      and "foreignRotation" in _svcA)
+check("partA kill-switch first connect + stale re-arm",
+      'establishBlockingTun("first connect")' in _svcA
+      and 'establishBlockingTun("first config connect")' in _svcA
+      and "kill-switch placeholder stale, re-arming" in _svcA
+      and "isReaderAlive" in _svcA
+      and _svcA.count("force = true") >= 7
+      and "after vpnbook probe failed" in _svcA
+      and "Final teardown drops the kill-switch" in _svcA)
+_enA = _read("app/src/main/res/values/strings.xml")
+_faA = _read("app/src/main/res/values-fa/strings.xml")
+check("partA kill-switch texts fa/en parity",
+      "block traffic until connected" in _enA
+      and "From the first connect" in _enA
+      and "تا وصل شدن تونل" in _faA
+      and "از اتصال اول" in _faA
+      and "first connect and server tests can still go direct"
+          not in _enA)
+_aethA = _read("app/src/main/java/app/wallweb/vpn/vpn/AetherProcess.kt")
+check("partA core lifecycle thread-safety + bounded logs",
+      "ConcurrentHashMap.newKeySet" in _aethA
+      and "ConcurrentHashMap.newKeySet" in _procA
+      and "boundedLines(proc.inputStream)" in _aethA
+      and "boundedLines(proc.inputStream)" in _procA
+      and "maxChars: Int = 4_096" in _read(
+          "app/src/main/java/app/wallweb/vpn/CoreLogLines.kt"))
+_tunA = _read("app/src/main/java/app/wallweb/vpn/vpn/Tun2Socks.kt")
+check("partA tun2socks guards",
+      "payloadStart > totalLength" in _tunA
+      and "stoppedOnce" in _tunA
+      and "isReaderAlive" in _tunA
+      and "fragmentable = payload.size > 1400 - 20 - 8" in _tunA
+      and "Length-prefixed" in _tunA)
+_socksA = _read("app/src/main/java/app/wallweb/vpn/vpn/Socks5.kt")
+check("partA socks5 relay loopback + ipv6 literal",
+      "SOCKS5 relay not loopback" in _socksA
+      and "request.add(0x04)" in _socksA
+      and "never resolve" in _socksA)
+_pidA = _read("app/src/main/java/app/wallweb/vpn/CorePidFile.kt")
+check("partA orphan reap pid-reuse guard",
+      "procStartTicks" in _pidA and "pid-reused" in _pidA)
+_goA = _read("native/amneziawg/socks.go")
+_gocfgA = _read("native/amneziawg/config.go")
+check("partA awg native caps + validation",
+      "maxSocksClients = 512" in _goA
+      and "maxUdpSessions = 256" in _goA
+      and "0xFF" in _goA
+      and "not an IP:port literal" in _gocfgA
+      and "endpoint budgets too large" in _gocfgA)
+
+
+# --- 87 PART C cores audit: OpenVPN/SoftEther/SSTP/Tor
+_ovpn87 = _read("app/src/main/java/app/wallweb/vpn/openvpn/OpenVpnEngine.kt")
+_ovpnr87 = _read("app/src/main/java/app/wallweb/vpn/openvpn/OpenVpnRoute.kt")
+_sstp87 = _read("app/src/main/java/app/wallweb/vpn/sstp/SstpRoute.kt")
+_se87 = _read("app/src/main/java/app/wallweb/vpn/softether/SoftEtherRoute.kt")
+_tor87 = _read("app/src/main/java/app/wallweb/vpn/tor/TorEngine.kt")
+_moat87 = _read("app/src/main/java/app/wallweb/vpn/tor/MoatFetcher.kt")
+_pt87 = _read("app/src/main/java/app/wallweb/vpn/tor/PtController.kt")
+_svc87 = _read("app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt")
+check("87 openvpn counters unswapped + binary-ms",
+      "tunBytesIn = v[1]" in _ovpn87
+      and "tunBytesOut = v[0]" in _ovpn87
+      and "v[4] * 1000 / 1024" in _ovpn87)
+check("87 openvpn profile value validation",
+      '"float",' in _ovpn87
+      and '"tls-version-min", "tls-version-max"' in _ovpn87
+      and '"dev" -> !value.startsWith("tun")' in _ovpn87
+      and '"fragment" ->' in _ovpn87
+      and "Never let the volunteer name" in _ovpn87)
+check("87 kill-switch sudden death hooks",
+      "route tun sudden death" in _svc87
+      and "onTunDown = onRouteTunDown" in _svc87
+      and "sessionProbeOnly" in _sstp87
+      and "sessionProbeOnly" in _se87
+      and "onTunDown = {" in _ovpnr87)
+check("87 sstp protect/http-status/lease/mru/chap",
+      "PROTECT_FAILED" in _sstp87
+      and "Status LINE only" in _sstp87
+      and "isPrivateLeaseIp(session.localIp)" in _sstp87
+      and "minOf(TUN_MTU, session.peerMru)" in _sstp87
+      and "chapChallenges > 3" in _sstp87
+      and "length > 4_096" in _sstp87)
+check("87 softether protect/lease/dhcp-expiry/discard",
+      "PROTECT_FAILED" in _se87
+      and "leaseExpiryMs" in _se87
+      and "dhcp lease expired" in _se87
+      and "discardCounted(size)" in _se87
+      and "Broadcast/multicast never leaves" in _se87)
+check("87 ipv6 rst sequence rules both routes",
+      _sstp87.count("RST sequence rules") == 1
+      and _se87.count("RST sequence rules") == 1
+      and "packet.copyInto(out, 44, 48, 52)" in _sstp87
+      and "packet.copyInto(out, 44, 48, 52)" in _se87)
+check("87 tor moat direct never with bridges",
+      "allowDirect = false" in _moat87
+      and "DIRECT never rides along" in _moat87
+      and "Atomic replace" in _moat87)
+check("87 tor bridge prefix + setconf hard fail + drift lookup",
+      "clean.startsWith(option.transport" in _tor87
+      and "Pinned country + failed SETCONF" in _tor87
+      and "fun currentExitCountry" in _tor87
+      and "currentExitCountry(10_000)" in _svc87)
+check("87 snowflake defaults not blanked",
+      'params["url"]?.let' in _pt87
+      and "Only override what the line actually carries" in _pt87)
+# RST mirror: SYN seq=100 -> RST+ACK ack=101; ACK packet ack=5000 -> RST seq=5000
+def _rst87(flags, seq, ack, payload=0):
+    if flags & 0x10:
+        return (0x04, ack, 0)
+    return (0x14, 0, seq + payload + (1 if flags & 0x03 else 0))
+check("87 rst mirror",
+      _rst87(0x02, 100, 0) == (0x14, 0, 101)
+      and _rst87(0x18, 100, 5000, 10) == (0x04, 5000, 0))
+# lease mirror: private/CGNAT only
+def _lease87(a, b):
+    return a == 10 or (a == 172 and 16 <= b <= 31) or \
+        (a == 192 and b == 168) or (a == 100 and 64 <= b <= 127)
+check("87 lease mirror",
+      _lease87(192, 168) and _lease87(100, 64)
+      and not _lease87(1, 1) and not _lease87(8, 8)
+      and not _lease87(172, 32))
+
+
+# --- cores audit PART B: Xray / ByeDPI / DNS helper ---
+_byeb = _read("app/src/main/java/app/wallweb/vpn/byedpi/ByeDpiStrategies.kt")
+_byepb = _read("app/src/main/java/app/wallweb/vpn/byedpi/ByeDpiProcess.kt")
+_xbld_b = _read("app/src/main/java/app/wallweb/vpn/configs/XrayConfigBuilder.kt")
+_xcfg_b = _read("app/src/main/java/app/wallweb/vpn/configs/V2RayConfig.kt")
+_xproc_b = _read("app/src/main/java/app/wallweb/vpn/configs/XrayProcess.kt")
+_dhp_b = _read("app/src/main/java/app/wallweb/vpn/dns/DnsHelperProcess.kt")
+_svcb = _read("app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt")
+_main_go_b = _read("native/dnshelper/main.go")
+_doq_b = _read("native/dnshelper/doq.go")
+_dc_b = _read("native/dnshelper/dnscrypt.go")
+check("partB byedpi validator grammar vs ciadpi 17.3",
+      '"tcp-timeout"' in _byeb and '"tls-timeout"' in _byeb
+      and '"timeout",' not in _byeb
+      and "'W'" in _byeb
+      and 'letters("thui", emptySet())' in _byeb
+      and '"fake-sni", "n"' in _byeb
+      and '"cache-ttl", "u" -> intIn(1..86_400)' in _byeb
+      and '"def-ttl", "g" -> intIn(1..255)' in _byeb)
+check("partB byedpi 60s reprobe failure cache",
+      "FAILURE_CACHE_MS" in _byepb
+      and "skippedRecentFailure" in _byepb
+      and "networkKey = activeNetworkKey" in _svcb
+      and "if (!byeOutcome.skippedRecentFailure)" in _svcb
+      and "tried.size == ordered.size" in _byepb)
+check("partB byedpi log tail + readiness settle",
+      "fun logTail()" in _byepb
+      and "Settle re-check (PART B)" in _byepb
+      and "ByeDPI strategy start failed" in _byepb)
+check("partB kill-switch byedpi predecessor",
+      "wasByeDpi" not in _svcb
+      and "ByeDPI predecessor included (PART B)" in _svcb)
+check("partB xray ws host field + no packetEncoding emit",
+      'put("host", config.host)' in _xbld_b
+      and 'JSONObject().put("Host", config.host)' not in _xbld_b
+      and 'stream.put("packetEncoding"' not in _xbld_b)
+check("partB xray batch dns doh-only",
+      _xbld_b.count("DoH-only when DoH exists") >= 1
+      and "batch DNS" in _xbld_b)
+check("partB ss2022 chacha multikey + host normalize + ss transport",
+      "ss-2022 chacha multi-key unsupported" in _xcfg_b
+      and "cleanHost" in _xcfg_b
+      and '"invalid host"' in _xcfg_b
+      and "ssWithTransport" in _xcfg_b)
+check("partB xray death log + credential file perms",
+      '"xray exited"' in _xproc_b
+      and "setReadable(true, true)" in _xproc_b)
+check("partB dnshelper token stdin + idle/parent exit + caps",
+      '"-token",' not in _dhp_b
+      and "started.outputStream.apply" in _dhp_b
+      and "stdin closed (parent gone)" in _main_go_b
+      and "idle 10m, exiting" in _main_go_b
+      and "make(chan struct{}, 64)" in _main_go_b
+      and "accept failing repeatedly" in _main_go_b)
+check("partB dnshelper validation parity + stop reap + snapshot",
+      "isPublicAnswerV4" in _main_go_b
+      and "isPublicAnswerV6" in _main_go_b
+      and "keeping reference + pidfile for reap" in _dhp_b
+      and "Port+token as one snapshot" in _dhp_b)
+check("partB doq dial unlocked + drop failed only + cert singleflight",
+      "Dial WITHOUT the lock" in _doq_b
+      and "dropConn(conn)" in _doq_b
+      and "KeepAlivePeriod: 25 * time.Second" in _doq_b
+      and "MaxIdleTimeout:  60 * time.Second" in _doq_b
+      and "fetchMu" in _dc_b)
+check("partB build script pins",
+      "97bdf6b4735ae0d004bed76aee4af0372cd55ab7" in _read(
+          "tools-build-byedpi.sh")
+      and "awk" in _read("tools-build-dnshelper.sh"))
+check("partB fa/en parity",
+      _read("app/src/main/res/values/strings.xml").count("<string ")
+      == _read("app/src/main/res/values-fa/strings.xml").count(
+          "<string "))
+# ByeDPI value-grammar mirror (subset): pos_t + letter lists
+import re as _re_b
+_pos_b = _re_b.compile(r"-?\d{1,6}(:\d{1,4}(:\d{1,4})?)?(\+[shn][emrs]?)?$")
+check("partB byedpi pos grammar mirror",
+      all(_pos_b.match(v) for v in
+          ["1", "-1", "5+s", "1:2:3+se", "0", "21+s"])
+      and not any(_pos_b.match(v) for v in
+                  ["tls", "1+x", "a", "1:2:3:4", "+s"]))
 
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

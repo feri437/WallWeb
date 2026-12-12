@@ -32,7 +32,11 @@ go version
 
 # License texts ship in the APK.
 mkdir -p "$APP_DIR/app/src/main/assets/licenses/dnshelper"
-for mod in github.com/quic-go/quic-go@v0.66.0 golang.org/x/crypto@v0.61.0; do
+# Versions derived from go.mod (PART B): the hardcoded
+# pair silently went stale on the next dependency bump.
+for mod in \
+  "github.com/quic-go/quic-go@$(awk '$1=="github.com/quic-go/quic-go"{print $2}' "$SRC/go.mod")" \
+  "golang.org/x/crypto@$(awk '$1=="golang.org/x/crypto"{print $2}' "$SRC/go.mod")"; do
   name="$(echo "$mod" | tr '/@' '__')"
   cp "$GOPATH/pkg/mod/$mod/LICENSE" \
     "$APP_DIR/app/src/main/assets/licenses/dnshelper/$name.LICENSE"

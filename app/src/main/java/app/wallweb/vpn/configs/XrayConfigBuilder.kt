@@ -339,11 +339,14 @@ object XrayConfigBuilder {
                 JSONObject()
                     .put("path", config.path.ifEmpty { "/" })
                     .apply {
+                        // Independent host field (PART B):
+                        // headers.Host is deprecated in
+                        // v26.11.9 ("will be removed soon",
+                        // run -test warning on every ws
+                        // config) and would break the whole
+                        // ws transport on the next core bump.
                         if (config.host.isNotEmpty()) {
-                            put(
-                                "headers",
-                                JSONObject().put("Host", config.host),
-                            )
+                            put("host", config.host)
                         }
                     },
             )
@@ -543,16 +546,13 @@ object XrayConfigBuilder {
                     },
             )
         }
-        // packetEncoding is a share-link parameter with no Xray
-        // v26.11.9 JSON field (string absent from the binary;
-        // streamSettings/sockopt/user placements all load but are
-        // ignored — verified). Emitted in streamSettings so the
-        // value survives round-trips and future cores can use it.
-        if (config.packetEncoding.isNotEmpty() &&
-            config.packetEncoding != "none"
-        ) {
-            stream.put("packetEncoding", config.packetEncoding)
-        }
+        // packetEncoding is a share-link parameter with no
+        // Xray v26.11.9 JSON field (ignored wherever placed,
+        // verified). NOT emitted (PART B): the parsed field
+        // stays on the config for dedupe/round-trip, but a
+        // dead field in the core config only misleads the
+        // next audit into thinking UDP packet encoding is
+        // actually negotiated.
         // sockopt (v0.7.13 speed): tcpNoDelay +
         // keepAlive on TCP-family transports; kcp is UDP
         // (no tcpNoDelay) but keepAlive still applies.
@@ -702,8 +702,17 @@ object XrayConfigBuilder {
                 .put(
                     "servers",
                     JSONArray().apply {
-                        if (dnsDohUrl != null) put(dnsDohUrl)
-                        put(dnsPrimary)
+                        // DoH-only when DoH exists (PART B,
+                        // parity with build()): batch DNS
+                        // routes direct, so the plain
+                        // fallback leaked queries in clear
+                        // to the local network whenever DoH
+                        // hiccuped during a real-ping batch.
+                        if (dnsDohUrl != null) {
+                            put(dnsDohUrl)
+                        } else {
+                            put(dnsPrimary)
+                        }
                     },
                 )
                 .put("queryStrategy", "UseIPv4")

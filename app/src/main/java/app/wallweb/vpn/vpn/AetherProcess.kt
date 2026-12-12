@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import app.wallweb.vpn.Config
 import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.boundedLines
 import app.wallweb.vpn.HttpBody
 import app.wallweb.vpn.CrashLog
 import kotlinx.coroutines.Dispatchers
@@ -36,10 +37,12 @@ class AetherProcess(private val context: Context) {
     // stop() keeps the reference until exit is confirmed,
     // so every user disconnect logged "exited
     // unexpectedly" in the error log.
-    private val intentionalStops =
-        java.util.Collections.newSetFromMap(
-            java.util.WeakHashMap<Process, Boolean>(),
-        )
+    // Thread-safe (cores audit PART A): stopAsync's
+    // thread, stop() and the log-drain thread all touch
+    // this set; a plain WeakHashMap set can corrupt
+    // under that race.
+    private val intentionalStops: MutableSet<Process> =
+        java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     private val logLock = Any()
     private val recentLog = ArrayDeque<String>()
@@ -325,6 +328,10 @@ class AetherProcess(private val context: Context) {
         stopProcess(current)
     }
 
+    // Synchronized with start()/stop() (cores audit
+    // PART A): stopAsync's thread raced a fresh start's
+    // stop()/exec on the same process reference.
+    @Synchronized
     private fun stopProcess(current: Process) {
         intentionalStops += current
         try {
@@ -369,7 +376,10 @@ class AetherProcess(private val context: Context) {
 
     private fun drainLog(proc: Process) {
         try {
-            proc.inputStream.bufferedReader().forEachLine { line ->
+            // Bounded lines (cores audit PART A): a core
+            // printing one endless line must not OOM the
+            // app through readLine.
+            boundedLines(proc.inputStream) { line ->
                 // No logcat mirror (core audit): ring buffer
                 // + DiagLog only; core stdout can carry
                 // gateway/endpoint detail any adb reader sees.

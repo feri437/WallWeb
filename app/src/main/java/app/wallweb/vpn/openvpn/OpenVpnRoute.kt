@@ -25,6 +25,12 @@ class OpenVpnRoute(
     private val service: VpnService,
     /** DNS used when the server pushes none (selected DNS service). */
     private val fallbackDns: () -> List<String>,
+    /** Kill-switch hooks (PART C audit): winner-session TUN
+     *  down/up, so the service can arm/drop its blocking
+     *  placeholder immediately instead of at the next
+     *  monitor cycle. Probe sessions never fire these. */
+    private val onTunDown: () -> Unit = {},
+    private val onTunUp: () -> Unit = {},
 ) {
     @Volatile private var engine: OpenVpnEngine? = null
     @Volatile private var thread: Thread? = null
@@ -37,6 +43,8 @@ class OpenVpnRoute(
     private val stateLock = Any()
     val sessionToken: Int get() = generation.get()
     private val everConnected = AtomicBoolean(false)
+    /** Last core-log line forwarded (flood cap). */
+    @Volatile private var lastCoreLogMs = 0L
 
     /** True after the core reported CONNECTED and before final teardown. */
     @Volatile
@@ -306,19 +314,53 @@ class OpenVpnRoute(
                         // not release the new session's wait (audit).
                         latch.countDown()
                     }
-                    Log.i(TAG, line)
-                    // Core reason lines into the diagnostic report:
-                    // v0.3.6 RECONNECTING loop was undiagnosable
-                    // because core log never reached DiagLog.
+                    // Log flood cap (PART C audit): a hostile
+                    // or broken volunteer can make the core
+                    // log per-packet errors; unbounded Log.i
+                    // + DiagLog burned CPU/IO on the connect
+                    // thread. Cap length, rate-limit DiagLog
+                    // to 4/s (error/auth lines always pass).
                     val low = line.lowercase()
-                    if (listOf(
-                            "push", "route", "ping", "restart", "error",
-                            "auth", "tls", "tun", "mtu", "gateway", "dns",
-                            "reconnect", "timeout", "failed", "options",
-                        ).any { it in low }
+                    val important = listOf(
+                        "error", "auth", "failed", "decrypt",
+                    ).any { it in low }
+                    val nowMs = System.currentTimeMillis()
+                    if (important ||
+                        nowMs - lastCoreLogMs >= 250
                     ) {
-                        DiagLog.log("openvpn core", line.take(220))
+                        lastCoreLogMs = nowMs
+                        Log.i(TAG, line.take(220))
+                        // Core reason lines into the diagnostic
+                        // report: v0.3.6 RECONNECTING loop was
+                        // undiagnosable because core log never
+                        // reached DiagLog.
+                        if (listOf(
+                                "push", "route", "ping", "restart",
+                                "error", "auth", "tls", "tun",
+                                "mtu", "gateway", "dns",
+                                "reconnect", "timeout", "failed",
+                                "options",
+                            ).any { it in low }
+                        ) {
+                            DiagLog.log(
+                                "openvpn core", line.take(220),
+                            )
+                        }
                     }
+                }
+            },
+            // Winner sessions only, current generation only:
+            // a probe teardown must not arm the placeholder
+            // (service probe flow owns it) and a stale
+            // session must not touch the new session's state.
+            onTunDown = {
+                if (!probeOnly && gen == generation.get()) {
+                    onTunDown()
+                }
+            },
+            onTunUp = {
+                if (!probeOnly && gen == generation.get()) {
+                    onTunUp()
                 }
             },
         )

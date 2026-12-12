@@ -54,8 +54,9 @@ type dnscryptUpstream struct {
 	resolver  *dnscryptResolver
 	relayAddr string // empty = direct
 
-	mu   sync.Mutex
-	cert *dnscryptCert
+	mu      sync.Mutex
+	fetchMu sync.Mutex
+	cert    *dnscryptCert
 }
 
 type dnscryptCert struct {
@@ -174,6 +175,19 @@ func (u *dnscryptUpstream) getCert(
 	cached := u.cert
 	u.mu.Unlock()
 	now := time.Now().Unix()
+	if cached != nil && !forceRefresh && now < cached.tsEnd-300 {
+		return cached, nil
+	}
+	// Singleflight (PART B): cert expiry under DNS-only
+	// load made every concurrent query fetch its own
+	// certificate (plain TXT burst + radio). Serialize
+	// fetches and re-check the cache after acquiring.
+	u.fetchMu.Lock()
+	defer u.fetchMu.Unlock()
+	u.mu.Lock()
+	cached = u.cert
+	u.mu.Unlock()
+	now = time.Now().Unix()
 	if cached != nil && !forceRefresh && now < cached.tsEnd-300 {
 		return cached, nil
 	}

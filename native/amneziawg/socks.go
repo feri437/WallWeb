@@ -26,19 +26,41 @@ type tunnelNet interface {
 // through the WireGuard netstack, never the host network.
 type socksServer struct {
 	tnet tunnelNet
+	// Concurrent-client cap (cores audit PART A): the
+	// accept loop spawned an unbounded goroutine per
+	// connection, so any local app could exhaust the
+	// core's file descriptors and kill the tunnel.
+	// Aether's core caps clients the same way.
+	sem chan struct{}
 	// listenPacket creates the UDP relay socket; tests
 	// substitute an in-memory pipe (the build VM's sandbox
 	// blocks unconnected UDP sendto).
 	listenPacket func() (net.PacketConn, error)
 }
 
+const maxSocksClients = 512
+const maxUdpSessions = 256
+
 func (s *socksServer) serve(ln net.Listener) error {
+	if s.sem == nil {
+		s.sem = make(chan struct{}, maxSocksClients)
+	}
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
 			return err
 		}
-		go s.handle(conn)
+		select {
+		case s.sem <- struct{}{}:
+			go func() {
+				defer func() { <-s.sem }()
+				s.handle(conn)
+			}()
+		default:
+			// At cap: refuse fast instead of queueing
+			// unbounded goroutines/FDs.
+			conn.Close()
+		}
 	}
 }
 
@@ -56,7 +78,19 @@ func (s *socksServer) handle(conn net.Conn) {
 	if _, err := io.ReadFull(conn, buf[:nMethods]); err != nil {
 		return
 	}
-	// No-auth only; Tun2Socks/prober offer it.
+	// No-auth only, and only when actually offered
+	// (cores audit PART A): the old code selected
+	// no-auth even for a client that never offered it.
+	offered := false
+	for _, m := range buf[:nMethods] {
+		if m == 0x00 {
+			offered = true
+		}
+	}
+	if !offered {
+		conn.Write([]byte{0x05, 0xFF})
+		return
+	}
 	if _, err := conn.Write([]byte{0x05, 0x00}); err != nil {
 		return
 	}
@@ -87,7 +121,29 @@ func (s *socksServer) resolve(addr socksAddr) (netip.AddrPort, error) {
 	if addr.ip.IsValid() {
 		return netip.AddrPortFrom(addr.ip, addr.port), nil
 	}
-	addrs, err := s.tnet.LookupHost(addr.domain)
+	// Bounded resolve (cores audit PART A): netstack
+	// LookupHost has no context; a stuck tunnel DNS
+	// used to pin this goroutine (and its client slot)
+	// forever. The lookup itself may linger in the
+	// netstack, but the client is answered in 10 s.
+	type lookupResult struct {
+		addrs []string
+		err   error
+	}
+	ch := make(chan lookupResult, 1)
+	go func() {
+		a, e := s.tnet.LookupHost(addr.domain)
+		ch <- lookupResult{a, e}
+	}()
+	var addrs []string
+	var err error
+	select {
+	case r := <-ch:
+		addrs, err = r.addrs, r.err
+	case <-time.After(10 * time.Second):
+		return netip.AddrPort{}, fmt.Errorf(
+			"resolve %s: timeout", addr.domain)
+	}
 	if err != nil || len(addrs) == 0 {
 		return netip.AddrPort{}, fmt.Errorf("resolve %s: %v", addr.domain, err)
 	}
@@ -301,6 +357,13 @@ func (s *socksServer) udpAssociate(control net.Conn) {
 		}
 		mu.Lock()
 		sess, ok := sessions[target]
+		if !ok && len(sessions) >= maxUdpSessions {
+			// Session cap (cores audit PART A): each
+			// destination pins a netstack UDP socket;
+			// unbounded destinations exhaust the core.
+			mu.Unlock()
+			continue
+		}
 		if !ok {
 			// Unspecified local addr of the right family.
 			laddr := netip.AddrPortFrom(netip.IPv4Unspecified(), 0)

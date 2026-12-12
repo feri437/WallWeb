@@ -101,16 +101,23 @@ object ByeDpiStrategies {
     // flag reachable from a compromised/mirrored strategy list.
     // Only desync flags (and their plain values) may pass; listen,
     // daemon, file and connection flags are all rejected.
+    // Names verified against ciadpi 17.3's option table
+    // (cores audit PART B): there is NO --timeout (it made
+    // ciadpi exit "unrecognized option", wasting a probe
+    // slot); the real flags are --tcp-timeout/-T and
+    // --tls-timeout/-W, and -W was missing here entirely.
     private val allowedLong = setOf(
         "split", "disorder", "oob", "disoob", "fake", "ttl", "tlsrec",
-        "auto", "auto-mode", "cache-ttl", "timeout", "proto", "pf",
+        "auto", "auto-mode", "cache-ttl", "tcp-timeout",
+        "tls-timeout", "proto", "pf",
         "round", "md5sig", "fake-offset", "oob-data", "fake-sni",
         "fake-tls-mod", "mod-http", "tlsminor", "udp-fake",
         "drop-sack", "def-ttl",
     )
     private val allowedShort = setOf(
-        's', 'd', 'o', 'q', 'f', 't', 'r', 'A', 'L', 'u', 'T', 'K',
-        'V', 'R', 'S', 'O', 'e', 'n', 'Q', 'M', 'm', 'a', 'Y', 'g',
+        's', 'd', 'o', 'q', 'f', 't', 'r', 'A', 'L', 'u', 'T', 'W',
+        'K', 'V', 'R', 'S', 'O', 'e', 'n', 'Q', 'M', 'm', 'a', 'Y',
+        'g',
     )
     // Short flags that take no value; the next token must be a flag.
     private val noValueShort = setOf('S', 'Y')
@@ -166,11 +173,19 @@ object ByeDpiStrategies {
                         return false
                     }
                     if (token.length > 2) {
+                        // Attached value validated by the same
+                        // per-flag grammar as a separate token
+                        // (PART B: the old numeric-only regex
+                        // rejected -nexample.com, -Kth,
+                        // -s1:2:3+se and every other non-numeric
+                        // attached form ciadpi accepts).
                         val attached = token.substring(2)
-                        val okAttached = attached.matches(
-                            Regex("-?\\d+(\\+\\w)?|[rts]"),
-                        )
-                        if (!okAttached) return false
+                        if (!isAllowedValue(
+                                flag.toString(), attached,
+                            )
+                        ) {
+                            return false
+                        }
                     }
                     expectValue = token.length == 2 &&
                         flag !in noValueShort
@@ -184,8 +199,14 @@ object ByeDpiStrategies {
     }
 
     /**
-     * Per-flag value rules (v0.7.23). [flag] is the long
-     * name or single short-flag letter.
+     * Per-flag value rules (v0.7.23, grammar corrected in
+     * cores audit PART B against ciadpi 17.3 main.c).
+     * [flag] is the long name or single short-flag letter.
+     * Short and long spellings of one flag share one rule:
+     * before, e.g. -n/-K/-e/-Q/-M/-L fell into the numeric
+     * bucket (always rejected with a real value) while
+     * -u/-m/-g/-a were uncapped 6-digit numbers ciadpi
+     * then refused or abused.
      */
     private fun isAllowedValue(
         flag: String, value: String,
@@ -196,43 +217,81 @@ object ByeDpiStrategies {
         }
         fun intIn(range: IntRange): Boolean =
             value.toIntOrNull()?.let { it in range } == true
+        // ciadpi pos_t: offset[:repeats:skip][+flag[flag2]]
+        // flag letters s/h/n then e/m/r/s (parse_offset).
+        val pos = Regex(
+            "-?\\d{1,6}(:\\d{1,4}(:\\d{1,4})?)?" +
+                "(\\+[shn][emrs]?)?",
+        )
+        // Letter-list flags (-A/-L/-K/-M): comma-separated
+        // single letters, or the documented word forms
+        // (ciadpi reads the first letter of each item).
+        fun letters(allowed: String, words: Set<String>): Boolean =
+            value.split(",").all { item ->
+                (item.length == 1 && item[0] in allowed) ||
+                    item in words
+            }
         return when (flag) {
-            // --timeout is SECONDS in ciadpi; cap it so a
-            // remote list cannot stall every probe.
-            "timeout", "T" -> intIn(1..30)
-            "ttl", "def-ttl", "t" -> intIn(1..255)
-            "cache-ttl" -> intIn(0..86_400)
-            "tlsminor" -> intIn(0..4)
+            // -T s[:bytes], -W s[:count[:bytes]]; seconds
+            // capped so a remote list cannot stall probes.
+            "tcp-timeout", "T" -> value.matches(
+                Regex("\\d{1,2}(:\\d{1,7})?"),
+            ) && value.substringBefore(':').toInt() in 1..30
+            "tls-timeout", "W" -> value.matches(
+                Regex("\\d{1,2}(:\\d{1,4}(:\\d{1,7})?)?"),
+            ) && value.substringBefore(':').toInt() in 1..30
+            "ttl", "t", "def-ttl", "g" -> intIn(1..255)
+            "cache-ttl", "u" -> intIn(1..86_400)
+            // ciadpi accepts 1..255; real TLS minors are
+            // 0..4, anything else is a broken strategy.
+            "tlsminor", "m" -> intIn(0..4)
+            "udp-fake", "a" -> intIn(0..64)
             "split", "disorder", "oob", "disoob", "fake",
-            "round", "fake-offset", "udp-fake", "pf",
-            "s", "d", "o", "q", "f", "r", "u", "L", "K",
-            "V", "R", "O", "e", "n", "Q", "M", "m", "a",
-            "g",
-            -> value.matches(Regex("-?\\d{1,6}(\\+\\w)?"))
-            "tlsrec" -> value.matches(
-                Regex("-?\\d{1,6}(\\+\\w)?"),
+            "tlsrec", "fake-offset",
+            "s", "d", "o", "q", "f", "r", "O" ->
+                value.matches(pos)
+            // -V port[-port], -R round[-round].
+            "pf", "V" -> value.split("-").let { parts ->
+                parts.size in 1..2 && parts.all {
+                    it.toIntOrNull()?.let { p -> p in 1..65535 } ?: false
+                }
+            }
+            "round", "R" -> value.split("-").let { parts ->
+                parts.size in 1..2 && parts.all {
+                    it.toIntOrNull()?.let { p -> p in 1..10_000 } ?: false
+                }
+            }
+            "auto", "A" -> letters(
+                "trsnc",
+                setOf("torst", "redirect", "ssl_err", "none", "conn"),
             )
-            "auto", "auto-mode", "A" -> value.matches(
-                Regex("[a-z][a-z0-9_]{0,15}"),
+            "auto-mode", "L" -> letters(
+                "son", setOf("swop", "onreconn", "noreconn"),
             )
-            "proto" -> value.matches(
-                Regex("(tcp|udp|http|tls)(,(tcp|udp|http|tls))*"),
+            // -K takes letters t/h/u/i, NOT words: the old
+            // tcp|udp|http|tls rule silently meant "t" only
+            // (ciadpi reads the first letter per item).
+            "proto", "K" -> letters("thui", emptySet())
+            "mod-http", "M" -> letters(
+                "hdr", setOf("hcsmix", "dcsmix", "rmspace"),
             )
-            "fake-sni" -> value.matches(
+            // -Q rand/orig/msize=<int>, comma-separated.
+            "fake-tls-mod", "Q" -> value.split(",").all { item ->
+                item in setOf("rand", "orig", "r", "o") ||
+                    item.matches(Regex("msize=\\d{1,6}"))
+            }
+            // -e is ONE OOB character.
+            "oob-data", "e" -> value.length == 1 &&
+                value[0].code in 33..126
+            "fake-sni", "n" -> value.matches(
                 Regex(
-                    "[A-Za-z0-9]([A-Za-z0-9-]{0,61}" +
-                        "[A-Za-z0-9])?" +
-                        "(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}" +
-                        "[A-Za-z0-9])?)*",
+                    "[A-Za-z0-9*?#]([A-Za-z0-9*?#-]{0,61}" +
+                        "[A-Za-z0-9*?#])?" +
+                        "(\\.[A-Za-z0-9*?#]([A-Za-z0-9*?#-]{0,61}" +
+                        "[A-Za-z0-9*?#])?)*",
                 ),
             )
-            // oob-data / fake-tls-mod / mod-http: plain
-            // printable token, no shell/path characters.
-            "oob-data", "fake-tls-mod", "mod-http" ->
-                value.matches(Regex("[A-Za-z0-9._:+-]{1,64}"))
-            else -> value.matches(
-                Regex("-?\\d{1,6}(\\+\\w)?|[a-z][a-z0-9_]{0,15}"),
-            )
+            else -> false
         }
     }
 

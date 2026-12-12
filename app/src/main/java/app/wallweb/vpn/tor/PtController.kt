@@ -116,11 +116,17 @@ object PtController {
             try {
             if (transport == IPtProxy.Snowflake && snowflakeLine != null) {
                 val params = parseBridgeParams(snowflakeLine)
-                ctrl.snowflakeIceServers = params["ice"] ?: ""
-                ctrl.snowflakeBrokerUrl = params["url"] ?: ""
+                // Only override what the line actually carries
+                // (PART C audit): blanking url/front/ice when a
+                // builtin line omits them destroyed IPtProxy's
+                // working defaults and broke Snowflake.
+                params["ice"]?.let { ctrl.snowflakeIceServers = it }
+                params["url"]?.let { ctrl.snowflakeBrokerUrl = it }
                 val fronts = listOfNotNull(params["front"], params["fronts"])
                     .joinToString(",")
-                ctrl.snowflakeFrontDomains = fronts
+                if (fronts.isNotEmpty()) {
+                    ctrl.snowflakeFrontDomains = fronts
+                }
                 ctrl.snowflakeAmpCacheUrl = ""
                 ctrl.snowflakeSqsUrl = ""
                 ctrl.snowflakeSqsCreds = ""

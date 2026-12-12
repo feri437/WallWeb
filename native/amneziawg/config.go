@@ -110,16 +110,41 @@ func (c *coreConfig) validate() error {
 	if _, err := keyHex(c.peerPublicB64); err != nil {
 		return fmt.Errorf("peer_public_key: %w", err)
 	}
-	if _, err := netip.ParseAddr(c.addressV4); err != nil {
-		return fmt.Errorf("address_v4: %w", err)
+	// Family-checked addresses (cores audit PART A):
+	// ParseAddr alone accepted a v6 address_v4 (and
+	// vice versa), which netstack then mis-routed.
+	if a, err := netip.ParseAddr(c.addressV4); err != nil ||
+		!a.Is4() {
+		return fmt.Errorf("address_v4: not an IPv4 literal")
 	}
 	if c.addressV6 != "" {
-		if _, err := netip.ParseAddr(c.addressV6); err != nil {
-			return fmt.Errorf("address_v6: %w", err)
+		if a, err := netip.ParseAddr(c.addressV6); err != nil ||
+			!a.Is6() {
+			return fmt.Errorf("address_v6: not an IPv6 literal")
 		}
 	}
 	if len(c.endpoints) == 0 {
 		return fmt.Errorf("no endpoints")
+	}
+	// Endpoints must be IP literals (cores audit
+	// PART A): a hostname endpoint would be resolved
+	// by the system resolver at device-up — a DNS leak
+	// and a filter dependency the Kotlin side never
+	// intends (it only writes literals).
+	for _, ep := range c.endpoints {
+		ap, err := netip.ParseAddrPort(ep)
+		if err != nil || ap.Port() == 0 {
+			return fmt.Errorf(
+				"endpoint %q: not an IP:port literal", ep)
+		}
+	}
+	// DNS servers must be IP literals too; invalid ones
+	// were silently dropped in run(), silently swapping
+	// the user's chosen resolver for 1.1.1.1.
+	for _, d := range c.dnsServers {
+		if _, err := netip.ParseAddr(d); err != nil {
+			return fmt.Errorf("dns %q: not an IP literal", d)
+		}
 	}
 	// Junk bounds: amneziawg-go rejects junk over 1280 bytes;
 	// keep the proven WARP range (Jc 3..6, sizes 40..128).
@@ -137,6 +162,9 @@ func (c *coreConfig) validate() error {
 	}
 	if c.firstBudgetMs < 1000 || c.budgetMs < 1000 {
 		return fmt.Errorf("endpoint budgets too small")
+	}
+	if c.firstBudgetMs > 120000 || c.budgetMs > 120000 {
+		return fmt.Errorf("endpoint budgets too large")
 	}
 	return nil
 }

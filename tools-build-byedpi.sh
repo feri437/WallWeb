@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
-# Build ByeDPI ciadpi (v17.3, MIT, third_party/byedpi) for Android ABIs and
+# Build ByeDPI ciadpi (MIT, third_party/byedpi) for Android ABIs and
 # stage as jniLibs/<abi>/libbyedpi.so (exec from nativeLibraryDir).
+# Pinned source (PART B): upstream main commit below, whose
+# VERSION string is "17.3" (latest release tag v0.17.3,
+# 2025-09-22; this commit is newer main, 2026-12-04). The
+# script verifies HEAD like tools-build-xray.sh instead of
+# building whatever checkout happens to be present.
 set -euo pipefail
 
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -8,6 +13,20 @@ TOOLS="${TOOLS:-$HOME/workspace/tools}"
 SRC="$APP_DIR/third_party/byedpi"
 NDK_BIN="$TOOLS/android-ndk-r28c/toolchains/llvm/prebuilt/linux-x86_64/bin"
 API=29
+BYEDPI_COMMIT="97bdf6b4735ae0d004bed76aee4af0372cd55ab7"
+
+if [ ! -d "$SRC/.git" ]; then
+  git clone https://github.com/hufrea/byedpi.git "$SRC"
+  git -C "$SRC" checkout "$BYEDPI_COMMIT"
+fi
+actual="$(git -C "$SRC" rev-parse HEAD)"
+if [ "$actual" != "$BYEDPI_COMMIT" ]; then
+  echo "byedpi checkout is $actual, expected $BYEDPI_COMMIT" >&2
+  echo "remove $SRC and re-run to fetch the pinned commit" >&2
+  exit 1
+fi
+mkdir -p "$APP_DIR/app/src/main/assets/licenses/byedpi"
+cp "$SRC/LICENSE" "$APP_DIR/app/src/main/assets/licenses/byedpi/LICENSE"
 
 build_one() {
   local abi="$1" clang_prefix="$2"

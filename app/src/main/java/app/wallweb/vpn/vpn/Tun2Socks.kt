@@ -154,8 +154,27 @@ class Tun2Socks(
 
     @Volatile private var readerThread: Thread? = null
     @Volatile private var sweepThread: Thread? = null
+    @Volatile private var stoppedOnce = false
+
+    /** True while the TUN reader is actually alive. The
+     *  kill-switch placeholder uses this to detect that a
+     *  probe TUN replaced its interface (reader dies on
+     *  the stale fd) so it can re-arm a fresh placeholder
+     *  instead of believing a dead one (cores audit
+     *  PART A). */
+    fun isReaderAlive(): Boolean =
+        running.get() && readerThread?.isAlive == true
 
     fun start() {
+        // Single-use instance (cores audit PART A): stop()
+        // shuts the pools and closes the TUN streams, so a
+        // restart would run with dead pools/streams and
+        // blackhole traffic while looking alive. Callers
+        // create a fresh instance per TUN.
+        if (stoppedOnce) {
+            Log.w(TAG, "Tun2Socks restart after stop ignored")
+            return
+        }
         if (!running.compareAndSet(false, true)) return
         readerThread = Thread({
             try { tunReaderLoop() } catch (t: Throwable) { Log.w(TAG, "TUN reader died", t) }
@@ -166,6 +185,7 @@ class Tun2Socks(
     }
 
     fun stop() {
+        stoppedOnce = true
         if (!running.compareAndSet(true, false)) return
         // Write barrier (v0.7.7): wait (bounded) for a
         // writeTun already past its running check, so the
@@ -485,7 +505,11 @@ class Tun2Socks(
         if (dataOffset < 20) return
         val flags = packet[ihl + 13].toInt() and 0xFF
         val payloadStart = ihl + dataOffset
-        val payloadLength = (totalLength - payloadStart).coerceAtLeast(0)
+        // Header must fit inside the packet (cores audit
+        // PART A): a dataOffset past totalLength made the
+        // SYN option walk read stale reader-buffer bytes.
+        if (payloadStart > totalLength) return
+        val payloadLength = totalLength - payloadStart
         val key = FlowKey(srcIp, srcPort, dstIp, dstPort)
 
         if (flags and FLAG_RST != 0) {
@@ -1270,9 +1294,19 @@ class Tun2Socks(
             }
             if (length < headerLen) continue
             val payload = data.copyOfRange(headerLen, length)
-            if (payload.size > 1400 - 20 - 8) continue // cannot fragment; drop
             bytesDown.addAndGet(payload.size.toLong())
-            writeTun(buildUdpPacket(flow.key, payload))
+            // Oversize datagram (cores audit PART A): the
+            // old code dropped >1372-byte UDP payloads
+            // outright. Write with DF clear so the kernel
+            // may fragment into the TUN; if it refuses,
+            // the write fails and only this datagram is
+            // lost (phone-verifiable, never a leak).
+            writeTun(
+                buildUdpPacket(
+                    flow.key, payload,
+                    fragmentable = payload.size > 1400 - 20 - 8,
+                ),
+            )
         }
         flow.close()
     }
@@ -1307,7 +1341,12 @@ class Tun2Socks(
             val len = query[i].toInt() and 0xFF
             if (len == 0) { i++; break }
             if (i + 1 + len > query.size) return null
-            labels += String(query, i + 1, len, Charsets.US_ASCII).lowercase()
+            // Length-prefixed (cores audit PART A): a
+            // label containing '.' must not collide with
+            // the same name split into two labels.
+            labels += len.toString() + ":" +
+                String(query, i + 1, len, Charsets.US_ASCII)
+                    .lowercase()
             i += 1 + len
         }
         if (i + 4 > query.size) return null
@@ -1832,10 +1871,19 @@ class Tun2Socks(
         writeTun(buildUdpPacket(key, payload))
     }
 
-    private fun buildUdpPacket(key: FlowKey, payload: ByteArray): ByteArray {
+    private fun buildUdpPacket(
+        key: FlowKey, payload: ByteArray,
+        fragmentable: Boolean = false,
+    ): ByteArray {
         val total = 20 + 8 + payload.size
         val packet = ByteArray(total)
         writeIpHeader(packet, total, PROTO_UDP, key.dstIp, key.clientIp)
+        if (fragmentable) {
+            // Clear DF, recompute the header checksum.
+            put16(packet, 6, 0)
+            put16(packet, 10, 0)
+            put16(packet, 10, checksum(packet, 0, 20))
+        }
         put16(packet, 20, key.dstPort)
         put16(packet, 22, key.clientPort)
         put16(packet, 24, 8 + payload.size)

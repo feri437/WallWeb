@@ -75,6 +75,19 @@ object DnsHelperProcess {
     @Synchronized
     fun ensureStarted(): Boolean {
         if (isRunning) return true
+        // Reap a dead predecessor (idle self-exit /
+        // crash) instead of dropping its reference
+        // unwaited (PART B zombie hygiene).
+        process?.let { dead ->
+            if (!dead.isAlive) {
+                try { dead.waitFor() } catch (_: Throwable) {}
+                if (process === dead) {
+                    process = null
+                    port = -1
+                    token = null
+                }
+            }
+        }
         val ctx = appContext ?: return false
         val binary = File(
             ctx.applicationInfo.nativeLibraryDir, BINARY,
@@ -99,11 +112,10 @@ object DnsHelperProcess {
         val newToken = ByteArray(16).also {
             SecureRandom().nextBytes(it)
         }
-        val args = mutableListOf(
-            binary.absolutePath,
-            "-token",
-            newToken.joinToString("") { "%02x".format(it) },
-        )
+        // Token goes over stdin, never argv (PART B:
+        // /proc cmdline is same-UID readable; stdin EOF
+        // also tells the helper the app died).
+        val args = mutableListOf(binary.absolutePath)
         for ((groupId, specs) in EncryptedDns.groups) {
             args += "-group"
             args += "$groupId=" + specs.joinToString(";")
@@ -115,6 +127,25 @@ object DnsHelperProcess {
         } catch (t: Throwable) {
             Log.w(TAG, "dns helper start failed", t)
             DiagLog.log("dns helper start failed", "${t.message}")
+            return false
+        }
+        try {
+            started.outputStream.apply {
+                write(
+                    (newToken.joinToString("") {
+                        "%02x".format(it)
+                    } + "\n").toByteArray(Charsets.US_ASCII),
+                )
+                flush()
+            }
+        } catch (t: Throwable) {
+            DiagLog.log("dns helper token write failed", "${t.message}")
+            try { started.destroyForcibly() } catch (_: Throwable) {}
+            try {
+                started.waitFor(
+                    1, java.util.concurrent.TimeUnit.SECONDS,
+                )
+            } catch (_: Throwable) {}
             return false
         }
         // Drain stderr so a chatty helper never blocks on a
@@ -156,6 +187,17 @@ object DnsHelperProcess {
             val readThread = Thread {
                 try {
                     line = reader.readLine()
+                    // Drain stdout for the helper's whole
+                    // life (PART B): nobody read past
+                    // READY, so any later stdout output
+                    // would eventually fill the pipe and
+                    // wedge the helper.
+                    reader.forEachLine { extra ->
+                        DiagLog.log(
+                            "dnshelper-stdout",
+                            extra.take(200),
+                        )
+                    }
                 } catch (_: Throwable) {
                 }
             }.apply { isDaemon = true; start() }
@@ -169,7 +211,13 @@ object DnsHelperProcess {
         }
         if (readyPort == null || !started.isAlive) {
             DiagLog.log("dns helper no READY")
+            try { started.outputStream.close() } catch (_: Throwable) {}
             try { started.destroyForcibly() } catch (_: Throwable) {}
+            try {
+                started.waitFor(
+                    1, java.util.concurrent.TimeUnit.SECONDS,
+                )
+            } catch (_: Throwable) {}
             return false
         }
         process = started
@@ -183,11 +231,41 @@ object DnsHelperProcess {
     @Synchronized
     fun stop() {
         val ctx = appContext
-        try { process?.destroy() } catch (_: Throwable) {}
-        process = null
-        port = -1
-        token = null
-        if (ctx != null) CorePidFile.clear(ctx, "dnshelper")
+        val current = process
+        // Close stdin first: the helper exits on EOF;
+        // destroy is the fallback. Wait and reap
+        // (PART B): the old fire-and-forget destroy
+        // dropped the reference + pidfile while the
+        // helper might still live, so helpers could
+        // accumulate and the orphan record was gone.
+        try { current?.outputStream?.close() } catch (_: Throwable) {}
+        try { current?.destroy() } catch (_: Throwable) {}
+        val exited = try {
+            current?.waitFor(
+                1, java.util.concurrent.TimeUnit.SECONDS,
+            ) ?: true
+        } catch (_: Throwable) {
+            false
+        }
+        if (!exited) {
+            try { current?.destroyForcibly() } catch (_: Throwable) {}
+            try {
+                current?.waitFor(
+                    1, java.util.concurrent.TimeUnit.SECONDS,
+                )
+            } catch (_: Throwable) {}
+        }
+        if (current == null || !current.isAlive) {
+            if (process === current) process = null
+            port = -1
+            token = null
+            if (ctx != null) CorePidFile.clear(ctx, "dnshelper")
+        } else {
+            DiagLog.log(
+                "dns helper stop: still alive",
+                "keeping reference + pidfile for reap",
+            )
+        }
     }
 
     /**
@@ -201,8 +279,14 @@ object DnsHelperProcess {
         group: Int, msg: ByteArray, timeoutMs: Int,
     ): Pair<ByteArray, Int>? {
         if (!ensureStarted()) return null
-        val currentPort = port
-        val currentToken = token ?: return null
+        // Port+token as one snapshot (PART B): reading
+        // them separately could pair a restarted
+        // helper's port with the old token (auth fail)
+        // or a stopped helper's -1 port.
+        val (currentPort, currentToken) = synchronized(this) {
+            port to token
+        }
+        if (currentPort <= 0 || currentToken == null) return null
         if (msg.size > 4096) return null
         return try {
             Socket().use { socket ->

@@ -66,6 +66,10 @@ class SstpRoute(
     private val service: VpnService,
     /** DNS used when IPCP offers none (selected DNS service). */
     private val fallbackDns: () -> List<String>,
+    /** Kill-switch hook (PART C audit): winner-session TUN
+     *  died on its own; service arms blocking placeholder
+     *  immediately. Probe sessions never fire it. */
+    private val onTunDown: () -> Unit = {},
 ) {
     @Volatile var isConnected: Boolean = false
         private set
@@ -92,6 +96,7 @@ class SstpRoute(
     @Volatile private var generation = 0
     private val stateLock = Any()
     val sessionToken: Int get() = generation
+    @Volatile private var sessionProbeOnly: Boolean = true
     @Volatile var oversizeDropped: Long = 0
         private set
 
@@ -111,6 +116,7 @@ class SstpRoute(
     ): Boolean {
         stop()
         val gen = synchronized(stateLock) { ++generation }
+        sessionProbeOnly = probeOnly
         this.server = server
         authFailed = false
         isConnected = false
@@ -150,7 +156,14 @@ class SstpRoute(
             // --- TCP + TLS (protected before connect so it never loops) ---
             val raw = Socket()
             socket = raw
-            service.protect(raw)
+            // protect() result checked (PART C audit): an
+            // unprotected transport socket routes into our
+            // own TUN/placeholder and loops or leaks.
+            if (!service.protect(raw)) {
+                lastEvent = "PROTECT_FAILED"
+                stopIfCurrent(gen)
+                return false
+            }
             raw.tcpNoDelay = true
             raw.connect(
                 InetSocketAddress(server.ip, port),
@@ -219,7 +232,12 @@ class SstpRoute(
                 ).toByteArray(Charsets.US_ASCII)
             synchronized(writeLock) { output.write(httpRequest); output.flush() }
             val httpResponse = readHttpHeader(input, deadline)
-            if (!httpResponse.contains(" 200")) {
+            // Status LINE only (PART C audit): contains(" 200")
+            // matched a 200 anywhere in the headers of an
+            // error response.
+            val statusLine = httpResponse.lineSequence()
+                .firstOrNull().orEmpty()
+            if (!Regex("^HTTP/1\\.[01] 200( |$)").containsMatchIn(statusLine)) {
                 DiagLog.log("sstp http rejected", httpResponse.lineSequence().firstOrNull() ?: "")
                 lastEvent = "HTTP_REJECTED"
                 stopIfCurrent(gen)
@@ -250,6 +268,15 @@ class SstpRoute(
                 Prefs.pinSstpCert(server.hostName, fingerprint)
             }
 
+            // IPCP lease must be a private/CGNAT address
+            // (PART C audit): a volunteer assigning a public
+            // IP (e.g. the chosen DNS resolver) as our TUN
+            // address hijacks/breaks that destination.
+            if (!isPrivateLeaseIp(session.localIp)) {
+                lastEvent = "BAD_LEASE_IP"
+                stopIfCurrent(gen)
+                return false
+            }
             // --- TUN ---
             // Chosen DNS first; volunteer IPCP DNS is a
             // labelled fallback only (v0.7.13).
@@ -273,7 +300,10 @@ class SstpRoute(
             }
             val builder = service.Builder()
                 .setSession("WallWeb")
-                .setMtu(TUN_MTU)
+                // Honour peer MRU in the TUN MTU itself so
+                // TCP MSS follows it; pump-dropping oversize
+                // alone is a PMTU blackhole (PART C audit).
+                .setMtu(minOf(TUN_MTU, session.peerMru))
                 .addAddress(InetAddress.getByAddress(session.localIp), 32)
                 .addRoute("0.0.0.0", 0)
                 // IPv6 into the TUN and dropped (no v6 in PPP here):
@@ -281,7 +311,18 @@ class SstpRoute(
                 .addAddress("fd00::2", 128)
                 .addRoute("::", 0)
                 .setBlocking(true)
-            dns.take(2).forEach { runCatching { builder.addDnsServer(it) } }
+            var dnsAdded = 0
+            dns.take(2).forEach {
+                runCatching { builder.addDnsServer(it) }
+                    .onSuccess { dnsAdded++ }
+            }
+            if (dnsAdded == 0) {
+                // No DNS on the TUN = undefined resolver
+                // path (leak), never "connected".
+                lastEvent = "TUN_FAILED"
+                stopIfCurrent(gen)
+                return false
+            }
             if (probeOnly) {
                 // Only our package rides the unproven
                 // volunteer during probe (v0.7.13).
@@ -452,7 +493,8 @@ class SstpRoute(
         // Flags only for the current session, but ALWAYS close our
         // own fd/socket (identity-checked field cleanup): a stale
         // pump returning early leaked its TUN/socket (audit).
-        if (gen == generation) {
+        val wasCurrent = gen == generation
+        if (wasCurrent) {
             isConnected = false
             running.set(false)
             disconnectedSinceMs = System.currentTimeMillis()
@@ -468,6 +510,13 @@ class SstpRoute(
         }
         tunWriteBarrier()
         try { fd.close() } catch (_: Throwable) {}
+        // Sudden death of a winner session: arm the
+        // kill-switch placeholder now, not at the next
+        // monitor cycle (PART C audit). Both pumps call
+        // here; service placeholder arm is idempotent.
+        if (wasCurrent && !sessionProbeOnly) {
+            try { onTunDown() } catch (_: Throwable) {}
+        }
     }
 
     // ------------------------------------------------------------ pumps
@@ -520,8 +569,29 @@ class SstpRoute(
                         }
                     }
                     packet.pppProtocol == PPP_IP -> {
-                        val ip = packet.payload
-                        if (ip.isNotEmpty() && (ip[0].toInt() ushr 4) == 4) {
+                        val rawIp = packet.payload
+                        // Inbound validation (PART C audit):
+                        // total-length trim, dst must be our
+                        // lease/broadcast, src must not be
+                        // our own address (spoof) — mirrors
+                        // SoftEther handleFrame.
+                        val ip = if (rawIp.size >= 20 &&
+                            (rawIp[0].toInt() ushr 4) == 4
+                        ) {
+                            val total = u16(rawIp, 2)
+                            if (total in 20..rawIp.size) {
+                                rawIp.copyOf(total)
+                            } else null
+                        } else null
+                        if (ip != null &&
+                            !ip.copyOfRange(12, 16)
+                                .contentEquals(session.localIp) &&
+                            (ip.copyOfRange(16, 20)
+                                .contentEquals(session.localIp) ||
+                                ip.copyOfRange(16, 20).all {
+                                    it == (-1).toByte()
+                                })
+                        ) {
                             // Re-check inside the write lock
                             // (v0.7.7): stop()/onPumpDeath flip
                             // running/generation, then barrier
@@ -669,13 +739,29 @@ class SstpRoute(
                 out[41] = dstPort.toByte()
                 out[42] = (srcPort ushr 8).toByte()
                 out[43] = srcPort.toByte()
-                val ack = seq + 1
-                out[48] = (ack ushr 24).toByte()
-                out[49] = (ack ushr 16).toByte()
-                out[50] = (ack ushr 8).toByte()
-                out[51] = ack.toByte()
+                // RST sequence rules (PART C audit): seq=0
+                // RSTs are out-of-window and ignored, so
+                // apps hung instead of falling back. If the
+                // packet ACKs, RST seq = its ack; else
+                // RST+ACK with ack = seq + payload + SYN/FIN.
+                val flags = packet[53].toInt() and 0xFF
+                val dataLen = maxOf(
+                    0, packet.size - 40 -
+                        ((packet[52].toInt() ushr 4) * 4),
+                )
+                if (flags and 0x10 != 0) {
+                    packet.copyInto(out, 44, 48, 52)
+                    out[53] = 0x04 // RST
+                } else {
+                    val ack = seq + dataLen +
+                        (if (flags and 0x03 != 0) 1 else 0)
+                    out[48] = (ack ushr 24).toByte()
+                    out[49] = (ack ushr 16).toByte()
+                    out[50] = (ack ushr 8).toByte()
+                    out[51] = ack.toByte()
+                    out[53] = 0x14 // RST+ACK
+                }
                 out[52] = (5 shl 4).toByte()
-                out[53] = 0x14 // RST+ACK
                 val c = csum(out, 6, 40, 20)
                 out[56] = (c ushr 8).toByte()
                 out[57] = c.toByte()
@@ -736,6 +822,7 @@ class SstpRoute(
         private var frameId = 0
         private val magic = SecureRandom().nextInt()
         private var chap: MsChapV2? = null
+        private var chapChallenges = 0
         private var lastLcpRequestAt = 0L
         private var lastIpcpRequestAt = 0L
         private var lcpId = 0
@@ -880,6 +967,16 @@ class SstpRoute(
                             return
                         }
                     }
+                    // Server MRU = max frame it can receive:
+                    // record it (PART C audit; only Nak was
+                    // honoured before, so a small-MRU server
+                    // silently dropped our 1400-byte frames).
+                    parsed.firstOrNull { it.first == 1 }
+                        ?.second?.takeIf { it.size >= 4 }
+                        ?.let {
+                            peerMru = u16(it, 2)
+                                .coerceIn(576, TUN_MTU)
+                        }
                     sendPpp(PPP_LCP, configFrame(2, id, options))
                     lcpServerAcked = true
                 }
@@ -919,6 +1016,14 @@ class SstpRoute(
             when (code) {
                 1 -> { // Challenge
                     val valueSize = payload[4].toInt() and 0xFF
+                    // MS-CHAPv2 challenge is exactly 16 bytes;
+                    // repeated challenges must not loop auth
+                    // until the deadline (PART C audit).
+                    if (valueSize != 16 || ++chapChallenges > 3) {
+                        authFailed = true
+                        failure = "AUTH_FAILED"
+                        return
+                    }
                     if (payload.size < 5 + valueSize) return
                     val challenge = payload.copyOfRange(5, 5 + valueSize)
                     val ms = MsChapV2("vpn", "vpn")
@@ -1099,7 +1204,10 @@ class SstpRoute(
             if (!readFully(header)) return null
             val type = u16(header, 0)
             val length = u16(header, 2)
-            if (length < 4 || length > 65_535) throw IllegalStateException("bad sstp length $length")
+            // Cap at 4096 (PART C audit): PPP payload is
+            // bounded by our 1400 MRU + control attrs; a
+            // 64 KB length field only serves allocation DoS.
+            if (length < 4 || length > 4_096) throw IllegalStateException("bad sstp length $length")
             val body = ByteArray(length - 4)
             partialPacket = body.isNotEmpty()
             if (body.isNotEmpty() && !readFully(body)) return null
@@ -1198,6 +1306,16 @@ class SstpRoute(
         // Everything else (incl. VJ IP-Compression, 2) is
         // Configure-Rejected.
         private val KNOWN_IPCP_OPTIONS = setOf(3, 129, 131)
+
+        /** RFC1918 + CGNAT lease addresses only. */
+        internal fun isPrivateLeaseIp(ip: ByteArray): Boolean {
+            if (ip.size != 4) return false
+            val a = ip[0].toInt() and 0xFF
+            val b = ip[1].toInt() and 0xFF
+            return a == 10 || (a == 172 && b in 16..31) ||
+                (a == 192 && b == 168) ||
+                (a == 100 && b in 64..127)
+        }
 
         internal fun u16(bytes: ByteArray, offset: Int): Int =
             ((bytes[offset].toInt() and 0xFF) shl 8) or (bytes[offset + 1].toInt() and 0xFF)

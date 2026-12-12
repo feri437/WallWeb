@@ -26,6 +26,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/subtle"
 	"encoding/binary"
@@ -38,6 +39,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -61,15 +63,36 @@ type group struct {
 
 var groups = map[byte]*group{}
 var authToken []byte
+var lastActivity atomic.Int64
 
 func main() {
 	log.SetOutput(os.Stderr)
 	log.SetPrefix("dnshelper: ")
-	tokenHex := flag.String("token", "", "hex auth token (32 hex chars)")
+	tokenHex := flag.String("token", "", "hex auth token (32 hex chars); empty = read from stdin")
 	var groupFlags multiFlag
 	flag.Var(&groupFlags, "group", "id=spec;spec;... (repeatable)")
 	flag.Parse()
 
+	// Token via stdin (PART B): argv is world-readable in
+	// /proc/<pid>/cmdline to same-UID processes and was
+	// the one secret in every core's command line. The
+	// app writes the hex token as the first stdin line
+	// and keeps the pipe open; EOF then means the app
+	// process died, so the helper exits instead of
+	// lingering as an orphan DNS oracle. -token remains
+	// for manual/test launches.
+	if *tokenHex == "" {
+		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		if err != nil && line == "" {
+			log.Fatal("no token on stdin")
+		}
+		*tokenHex = strings.TrimSpace(line)
+		go func() {
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			log.Print("stdin closed (parent gone), exiting")
+			os.Exit(0)
+		}()
+	}
 	token, err := parseHex(*tokenHex)
 	if err != nil || len(token) != 16 {
 		log.Fatal("bad -token")
@@ -107,13 +130,48 @@ func main() {
 	}
 	// The app reads this line to learn the port.
 	fmt.Printf("READY %d\n", ln.Addr().(*net.TCPAddr).Port)
+	// Idle self-exit (PART B): bootstrap use from config
+	// refresh started the helper and nothing stopped it,
+	// so a Go process + DoQ keepalives ran forever. The
+	// app respawns transparently on the next query
+	// (ensureStarted), and DNS-only queries keep it warm.
+	lastActivity.Store(time.Now().Unix())
+	go func() {
+		for range time.Tick(30 * time.Second) {
+			if time.Now().Unix()-lastActivity.Load() > 600 {
+				log.Print("idle 10m, exiting")
+				os.Exit(0)
+			}
+		}
+	}()
+	// Connection cap (PART B): unauthenticated local apps
+	// could open unbounded conns (goroutine + 30 s
+	// deadline each) and exhaust FDs; excess is refused.
+	sem := make(chan struct{}, 64)
+	acceptErrs := 0
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
+			// Backoff, never a busy log-flood loop on
+			// EMFILE/listener death (PART B).
+			acceptErrs++
+			if acceptErrs > 100 {
+				log.Fatalf("accept failing repeatedly: %v", err)
+			}
 			log.Printf("accept: %v", err)
+			time.Sleep(100 * time.Millisecond)
 			continue
 		}
-		go handleConn(conn)
+		acceptErrs = 0
+		select {
+		case sem <- struct{}{}:
+			go func() {
+				defer func() { <-sem }()
+				handleConn(conn)
+			}()
+		default:
+			_ = conn.Close()
+		}
 	}
 }
 
@@ -199,6 +257,7 @@ func handleConn(conn net.Conn) {
 	if subtle.ConstantTimeCompare(frame[:16], authToken) != 1 {
 		return
 	}
+	lastActivity.Store(time.Now().Unix())
 	groupID := frame[16]
 	timeoutMs := int(binary.BigEndian.Uint16(frame[17:19]))
 	if timeoutMs < 100 {
@@ -226,6 +285,9 @@ func handleConn(conn net.Conn) {
 }
 
 func writeResponse(conn net.Conn, status, transport byte, resp []byte) {
+	if len(resp) > 65533 {
+		status, transport, resp = 1, 0, nil
+	}
 	frame := make([]byte, 2+2+len(resp))
 	binary.BigEndian.PutUint16(frame, uint16(2+len(resp)))
 	frame[2] = status
@@ -298,9 +360,10 @@ func raceGroup(
 
 // validResponse mirrors DnsResponseCheck.isValid in Kotlin:
 // txid + QR + question echo (case-insensitive labels) and no
-// A answer inside the Iran filter sink 10.10.34.0/24 in any
-// section. TC answers are accepted here (the forwarder owns
-// TC handling); probe paths require completeness app-side.
+// non-public A/AAAA answer in any section (0.0.0.0/:: stay
+// allowed as explicit block answers). TC answers are
+// accepted here (the forwarder owns TC handling); probe
+// paths require completeness app-side.
 func validResponse(query, resp []byte) bool {
 	if len(resp) < 12 || len(query) < 12 {
 		return false
@@ -380,10 +443,18 @@ func validResponse(query, resp []byte) bool {
 		if rdata+rdLen > len(resp) {
 			return truncated
 		}
+		// Non-public A/AAAA rejects the whole answer
+		// (PART B parity with Kotlin DnsResponseCheck):
+		// sink-only validation let a private-answer
+		// response win the race here, then fail app-side
+		// validation while a good upstream was cancelled.
 		if rrType == 1 && rdLen == 4 &&
-			resp[rdata] == 10 && resp[rdata+1] == 10 &&
-			resp[rdata+2] == 34 {
-			return false // Iran filter sink 10.10.34.0/24
+			!isPublicAnswerV4(resp[rdata:rdata+4]) {
+			return false
+		}
+		if rrType == 28 && rdLen == 16 &&
+			!isPublicAnswerV6(resp[rdata:rdata+16]) {
+			return false
 		}
 		pos = rdata + rdLen
 	}
@@ -423,4 +494,80 @@ func skipName(msg []byte, start int) (int, bool) {
 			pos += 1 + length
 		}
 	}
+}
+
+// isPublicAnswerV4 mirrors the Kotlin rule (incl. the
+// Iran filter sink 10.10.34.0/24 inside 10/8).
+func isPublicAnswerV4(b []byte) bool {
+	a, c, d := int(b[0]), int(b[1]), int(b[2])
+	if a == 0 && c == 0 && d == 0 && b[3] == 0 {
+		return true // explicit block answer
+	}
+	switch {
+	case a == 0 || a == 10 || a == 127:
+		return false
+	case a == 100 && c >= 64 && c <= 127:
+		return false // CGNAT
+	case a == 169 && c == 254:
+		return false // link-local
+	case a == 172 && c >= 16 && c <= 31:
+		return false
+	case a == 192 && c == 168:
+		return false
+	case a == 192 && c == 0 && d == 0:
+		return false
+	case a == 192 && c == 0 && d == 2:
+		return false // TEST-NET-1
+	case a == 198 && c == 51 && d == 100:
+		return false
+	case a == 203 && c == 0 && d == 113:
+		return false
+	case a == 198 && (c == 18 || c == 19):
+		return false // benchmarking
+	case a >= 224:
+		return false // multicast/reserved
+	}
+	return true
+}
+
+func isPublicAnswerV6(b []byte) bool {
+	allZero := true
+	for _, x := range b {
+		if x != 0 {
+			allZero = false
+		}
+	}
+	if allZero {
+		return true // explicit block answer
+	}
+	loopback := b[15] == 1
+	for _, x := range b[:15] {
+		if x != 0 {
+			loopback = false
+		}
+	}
+	if loopback {
+		return false
+	}
+	switch {
+	case b[0] == 0xFF:
+		return false // multicast
+	case b[0] == 0xFE && b[1]&0xC0 == 0x80:
+		return false // link-local fe80::/10
+	case b[0]&0xFE == 0xFC:
+		return false // ULA fc00::/7
+	case b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0D && b[3] == 0xB8:
+		return false // documentation
+	}
+	// IPv4-mapped ::ffff:a.b.c.d judged by the v4 rule.
+	mapped := b[10] == 0xFF && b[11] == 0xFF
+	for _, x := range b[:10] {
+		if x != 0 {
+			mapped = false
+		}
+	}
+	if mapped {
+		return isPublicAnswerV4(b[12:16])
+	}
+	return true
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import app.wallweb.vpn.Config
 import app.wallweb.vpn.CrashLog
+import app.wallweb.vpn.DiagLog
 import app.wallweb.vpn.HttpBody
 import java.io.File
 import java.net.HttpURLConnection
@@ -26,6 +27,15 @@ class ByeDpiProcess(private val context: Context) {
     /** Identity of the current core, for proof re-checks (audit). */
     val processToken: Any? get() = process
 
+    // Bounded stderr/stdout tail (PART B): output was
+    // drained and discarded, so a strategy ciadpi itself
+    // refused (bad flag value, bind failure) looked
+    // exactly like a network failure in every log.
+    private val logLines = ArrayDeque<String>()
+
+    fun logTail(): List<String> =
+        synchronized(logLines) { logLines.toList() }
+
     fun start(strategy: String, port: Int = Config.BYEDPI_SOCKS_PORT): Boolean {
         val started = synchronized(this) {
             startLocked(strategy, port)
@@ -39,7 +49,15 @@ class ByeDpiProcess(private val context: Context) {
                 return false
             }
             if (app.wallweb.vpn.CorePidFile.portBound(port)) {
-                return process === started && isRunning
+                // Settle re-check (PART B): a foreign owner
+                // that grabbed the port between reapOrphan
+                // and exec makes OUR ciadpi bind-fail and
+                // exit, but portBound alone answered true
+                // while it was still dying — the probe was
+                // then answered by the foreign SOCKS.
+                Thread.sleep(120)
+                return process === started && started.isAlive &&
+                    app.wallweb.vpn.CorePidFile.portBound(port)
             }
             Thread.sleep(50)
         }
@@ -85,12 +103,21 @@ class ByeDpiProcess(private val context: Context) {
                     context, "byedpi", it, port, "libbyedpi.so",
                 )
             }
-            // Drain output so the pipe never blocks the core.
+            // Drain output so the pipe never blocks the core;
+            // keep a bounded tail for diagnostics (PART B).
+            synchronized(logLines) { logLines.clear() }
             val started = process
             Thread {
                 try {
-                    // Drain only, no logcat mirror (core audit).
-                    started?.inputStream?.bufferedReader()?.forEachLine { }
+                    started?.inputStream?.bufferedReader()
+                        ?.forEachLine { line ->
+                            synchronized(logLines) {
+                                logLines.addLast(line.take(200))
+                                while (logLines.size > 20) {
+                                    logLines.removeFirst()
+                                }
+                            }
+                        }
                 } catch (_: Throwable) {
                 }
             }.apply { isDaemon = true }.start()
@@ -144,7 +171,25 @@ class ByeDpiProcess(private val context: Context) {
             val strategy: String?,
             val triedStrategies: List<String>,
             val budgetExpired: Boolean,
+            // True when the probe was skipped because the
+            // same network+strategies fully failed minutes
+            // ago (PART B): not a fresh failure, callers
+            // must not record it as one again.
+            val skippedRecentFailure: Boolean = false,
         )
+
+        // Full-probe failure cache (PART B residual):
+        // every Auto connect re-probed all strategies for
+        // up to 60 s before the Aether ladder, even on the
+        // same network minutes after a complete failure.
+        // A complete (not budget-cut, not cancelled)
+        // failure is remembered per network+strategy-set
+        // for 15 min; diagnostics passes no networkKey
+        // and always probes for real. In-memory only:
+        // process death or a network change re-probes.
+        @Volatile private var lastFailureKey: String? = null
+        @Volatile private var lastFailureAtMs: Long = 0L
+        private const val FAILURE_CACHE_MS = 15L * 60_000
 
         /**
          * Probe strategies in order (cached winner first when given).
@@ -176,7 +221,28 @@ class ByeDpiProcess(private val context: Context) {
             onProgress: (Int, Int) -> Unit = { _, _ -> },
             budgetMs: Long = 60_000,
             cancelled: java.util.concurrent.atomic.AtomicBoolean? = null,
+            networkKey: String? = null,
         ): ProbeOutcome {
+            val failureKey = networkKey?.let { key ->
+                key + "|" + strategies.hashCode() + "|" +
+                    (cachedWinner?.hashCode() ?: 0)
+            }
+            if (failureKey != null &&
+                failureKey == lastFailureKey &&
+                System.currentTimeMillis() - lastFailureAtMs <
+                FAILURE_CACHE_MS
+            ) {
+                DiagLog.log(
+                    "ByeDPI probe skipped",
+                    "same network fully failed " +
+                        "${(System.currentTimeMillis() - lastFailureAtMs) / 1000}s ago",
+                )
+                return ProbeOutcome(
+                    null, null, emptyList(),
+                    budgetExpired = false,
+                    skippedRecentFailure = true,
+                )
+            }
             val deadline = System.currentTimeMillis() + budgetMs
             val ordered = if (cachedWinner != null && cachedWinner in strategies) {
                 listOf(cachedWinner) + (strategies - cachedWinner)
@@ -203,6 +269,11 @@ class ByeDpiProcess(private val context: Context) {
                 onProgress(index + 1, ordered.size)
                 tried += strategy
                 if (!runner.start(strategy)) {
+                    DiagLog.log(
+                        "ByeDPI strategy start failed",
+                        "index=${index + 1} " +
+                            "tail=${runner.logTail().takeLast(2)}",
+                    )
                     if (System.currentTimeMillis() >= deadline) {
                         budgetExpired = true
                     }
@@ -219,6 +290,8 @@ class ByeDpiProcess(private val context: Context) {
                     runner.processToken === token
                 ) {
                     Log.i(TAG, "strategy ${index + 1}/${ordered.size} passed")
+                    lastFailureKey = null
+                    lastFailureAtMs = 0L
                     return ProbeOutcome(
                         runner, strategy, tried.toList(),
                         budgetExpired = false,
@@ -235,6 +308,17 @@ class ByeDpiProcess(private val context: Context) {
                     budgetExpired = true
                 }
                 runner.stop()
+            }
+            // Remember only a COMPLETE failure (every
+            // strategy tried, budget intact, not
+            // cancelled): a partial run proves nothing
+            // about the untried strategies.
+            if (failureKey != null && !budgetExpired &&
+                cancelled?.get() != true &&
+                tried.size == ordered.size
+            ) {
+                lastFailureKey = failureKey
+                lastFailureAtMs = System.currentTimeMillis()
             }
             return ProbeOutcome(
                 null, null, tried.toList(), budgetExpired,

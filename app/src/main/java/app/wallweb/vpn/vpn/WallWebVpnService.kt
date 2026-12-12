@@ -302,15 +302,56 @@ class WallWebVpnService : VpnService() {
         aether = AetherProcess(this)
         amneziaWg = AmneziaWgProcess(this)
         torEngine = TorEngine(applicationContext)
-        openVpnRoute = OpenVpnRoute(this) {
-            listOf(dnsService().primary, dnsService().secondary)
+        // Sudden-death kill-switch (PART C audit): a winner
+        // OpenVPN/SSTP/SoftEther TUN that dies or tears down
+        // for internal reconnect left NO VPN interface until
+        // the next monitor cycle (10-90 s direct leak).
+        // Routes now notify immediately; arm the blocking
+        // placeholder in that moment. Gated to a CONNECTED
+        // session the user did not stop — connect/probe/
+        // teardown flows own the placeholder otherwise.
+        val onRouteTunDown: () -> Unit = {
+            if (!userStopped.get() && !cancelled.get() &&
+                VpnState.state.value == ConnectionState.CONNECTED
+            ) {
+                establishBlockingTun("route tun sudden death")
+            }
         }
-        sstpRoute = SstpRoute(this) {
-            listOf(dnsService().primary, dnsService().secondary)
-        }
-        softEtherRoute = SoftEtherRoute(this) {
-            listOf(dnsService().primary, dnsService().secondary)
-        }
+        openVpnRoute = OpenVpnRoute(
+            this,
+            fallbackDns = {
+                listOf(dnsService().primary, dnsService().secondary)
+            },
+            onTunDown = onRouteTunDown,
+            onTunUp = {
+                // Core re-established after internal reconnect:
+                // placeholder (if armed) is superseded.
+                if (blockingActive) {
+                    stopBlockingTun()
+                    VpnState.updateInfo {
+                        if (it.noticeRes ==
+                            R.string.notice_kill_switch_blocking
+                        ) {
+                            it.copy(noticeRes = null)
+                        } else it
+                    }
+                }
+            },
+        )
+        sstpRoute = SstpRoute(
+            this,
+            fallbackDns = {
+                listOf(dnsService().primary, dnsService().secondary)
+            },
+            onTunDown = onRouteTunDown,
+        )
+        softEtherRoute = SoftEtherRoute(
+            this,
+            fallbackDns = {
+                listOf(dnsService().primary, dnsService().secondary)
+            },
+            onTunDown = onRouteTunDown,
+        )
         xrayProcess = XrayProcess(this)
         registerNetworkWatcher()
     }
@@ -454,9 +495,15 @@ class WallWebVpnService : VpnService() {
             try {
                 for ((attempt, backoff) in backoffsMs.withIndex()) {
                     val wasDnsOnly = VpnState.info.value.dnsOnly
-                    val wasByeDpi = activeByeDpi
                     teardownConnection(stopService = false)
-                    if (!wasDnsOnly && !wasByeDpi) {
+                    // ByeDPI predecessor included (PART B):
+                    // its traffic was desync-protected, so
+                    // the reconnect gap must not go direct
+                    // for the whole reprobe+ladder. Own
+                    // package is excluded from the
+                    // placeholder TUN, so ciadpi probes
+                    // still reach the network.
+                    if (!wasDnsOnly) {
                         establishBlockingTun(
                             "reconnect attempt ${attempt + 1}",
                         )
@@ -844,13 +891,13 @@ class WallWebVpnService : VpnService() {
         try { networkCheckJob?.cancel() } catch (_: Throwable) {}
         userStopped.set(false)
         val wasDnsOnly = VpnState.info.value.dnsOnly
-        val wasByeDpi = activeByeDpi
         activeConfig = null // config starter re-sets it from its capture
         val oldConnect = connectJob
         teardownConnection(stopService = false)
         // Kill-switch placeholder for the switch gap
-        // (never ByeDPI/DNS-only predecessors).
-        if (!wasDnsOnly && !wasByeDpi) {
+        // (never DNS-only predecessors; ByeDPI included
+        // since PART B — see scheduleReconnect).
+        if (!wasDnsOnly) {
             establishBlockingTun("switch")
         }
         VpnState.set(ConnectionState.CONNECTING)
@@ -982,6 +1029,17 @@ class WallWebVpnService : VpnService() {
         }
         activeNetworkKey = snapshot.key
         activeNetworkLabel = snapshot.label
+        // Kill-switch first connect (cores audit PART A):
+        // the placeholder used to arm only on reconnect/
+        // switch, so the whole first ladder (minutes on
+        // Foreign) ran with app traffic direct while the
+        // user believed the kill switch covered them.
+        // Own package is disallowed, so cores/probes still
+        // work; winner TUN replaces the placeholder, and
+        // a failed ladder drops it in teardown. No-op
+        // when already armed (switch/reconnect) or when
+        // the kill switch is off.
+        establishBlockingTun("first connect")
         val autoBest = mode == app.wallweb.vpn.WarpMode.AUTO
         VpnState.updateInfo {
             it.copy(
@@ -1013,13 +1071,20 @@ class WallWebVpnService : VpnService() {
             if (byeDpiApplies) {
                 DiagLog.log("ByeDPI probing strategies")
                 VpnState.updateInfo { it.copy(stage = ConnectStage.BYEDPI_PROBING) }
-                val probed = withContext(Dispatchers.IO) {
+                val byeOutcome = withContext(Dispatchers.IO) {
                     val strategies = ByeDpiStrategies.refresh(this@WallWebVpnService)
-                    ByeDpiProcess.probe(
+                    ByeDpiProcess.probeDetailed(
                         this@WallWebVpnService, strategies,
                         Prefs.byeDpiBest(activeNetworkKey),
                         budgetMs = 60_000, cancelled = cancelled,
+                        // PART B: same-network complete
+                        // failure minutes ago skips the
+                        // 60 s reprobe on every connect.
+                        networkKey = activeNetworkKey,
                     )
+                }
+                val probed = byeOutcome.process?.let { proc ->
+                    byeOutcome.strategy?.let { proc to it }
                 }
                 if (cancelled.get() || generation != connectGeneration) {
                     probed?.first?.stop()
@@ -1116,7 +1181,12 @@ class WallWebVpnService : VpnService() {
                         success = false,
                         failureReasonRes = R.string.probe_fail_timeout,
                     )
-                    Prefs.recordFailure(activeNetworkKey, "byedpi", location.id)
+                    // A skipped reprobe is not a fresh
+                    // failure (PART B): recording it every
+                    // connect would bury the learner.
+                    if (!byeOutcome.skippedRecentFailure) {
+                        Prefs.recordFailure(activeNetworkKey, "byedpi", location.id)
+                    }
                 }
                 DiagLog.log("ByeDPI: no strategy passed, trying Aether")
                 Log.i(TAG, "ByeDPI: no strategy passed, falling through to Aether")
@@ -2588,7 +2658,7 @@ class WallWebVpnService : VpnService() {
                         // Probe TUN replaced the placeholder;
                         // re-arm it for the rest of the ladder.
                         if (blockingWasActive) {
-                            establishBlockingTun("after openvpn probe")
+                            establishBlockingTun("after openvpn probe", force = true)
                         }
                     }
                     return ProbeResult(
@@ -2660,7 +2730,7 @@ class WallWebVpnService : VpnService() {
         // Re-arm placeholder after a failed probe that
         // replaced it (v0.7.23).
         if (blockingWasActive) {
-            establishBlockingTun("after openvpn probe failed")
+            establishBlockingTun("after openvpn probe failed", force = true)
         }
         return ProbeResult(
             candidate, success = false,
@@ -2853,7 +2923,7 @@ class WallWebVpnService : VpnService() {
                     if (!keepConnected) {
                         sstpRoute.stop()
                         if (blockingWasActive) {
-                            establishBlockingTun("after sstp probe")
+                            establishBlockingTun("after sstp probe", force = true)
                         }
                     }
                     return ProbeResult(
@@ -2896,7 +2966,7 @@ class WallWebVpnService : VpnService() {
             sstpRoute.stop()
         }
         if (blockingWasActive) {
-            establishBlockingTun("after sstp probe failed")
+            establishBlockingTun("after sstp probe failed", force = true)
         }
         return ProbeResult(
             candidate, success = false,
@@ -3120,6 +3190,7 @@ class WallWebVpnService : VpnService() {
                         if (blockingWasActive) {
                             establishBlockingTun(
                                 "after softether probe",
+                                force = true,
                             )
                         }
                     }
@@ -3172,6 +3243,7 @@ class WallWebVpnService : VpnService() {
         if (blockingWasActive) {
             establishBlockingTun(
                 "after softether probe failed",
+                force = true,
             )
         }
         return ProbeResult(
@@ -3345,14 +3417,40 @@ class WallWebVpnService : VpnService() {
      * DNS SERVFAIL, UDP ICMP unreachable) instead of
      * leaking direct. Own package disallowed so cores/
      * probes still work; session DNS snapshot; no Iran
-     * bypass. Never for ByeDPI/DNS-only sessions.
+     * bypass. Never for DNS-only sessions; ByeDPI
+     * predecessors included since PART B.
      * Returns true when blocking is up.
      */
-    private fun establishBlockingTun(reason: String): Boolean {
-        if (!Prefs.killSwitch || blockingActive) {
-            return blockingActive
+    private fun establishBlockingTun(
+        reason: String, force: Boolean = false,
+    ): Boolean {
+        if (!Prefs.killSwitch) {
+            // Toggled off mid-gap: drop the placeholder
+            // instead of blocking until the winner lands.
+            if (blockingActive) stopBlockingTun()
+            return false
         }
-        if (VpnState.info.value.dnsOnly || activeByeDpi) {
+        if (blockingActive && !force &&
+            blockingForwarder?.isReaderAlive() == true
+        ) {
+            return true
+        }
+        if (blockingActive) {
+            // Stale placeholder (cores audit PART A): a
+            // probe route (OpenVPN/SSTP/SoftEther/VPNBook)
+            // established its own TUN, replacing the
+            // placeholder interface; blockingActive stayed
+            // true, so every re-arm was a no-op and traffic
+            // went direct for the rest of the ladder while
+            // the UI claimed kill-switch blocking. Drop the
+            // dead placeholder and establish a fresh one.
+            DiagLog.log(
+                "kill-switch placeholder stale, re-arming",
+                reason,
+            )
+            stopBlockingTun()
+        }
+        if (VpnState.info.value.dnsOnly) {
             return false
         }
         return try {
@@ -3759,10 +3857,30 @@ class WallWebVpnService : VpnService() {
                                 VpnState.info.value.exitCountry,
                         )
                     } else when (activeKind) {
-                        CandidateKind.TOR -> TunnelProber.probeOnce(
-                            timeoutMs = 15_000, port = Config.TOR_SOCKS_PORT,
-                            latencyAttempts = 4,
-                        )
+                        CandidateKind.TOR -> {
+                            val torProbe = TunnelProber.probeOnce(
+                                timeoutMs = 15_000,
+                                port = Config.TOR_SOCKS_PORT,
+                                latencyAttempts = 4,
+                            )
+                            // Tor country drift (PART C audit):
+                            // trace loc=T1 for Tor exits made
+                            // torDrift below dead code. On trace
+                            // cycles with a pinned exit, look up
+                            // the REAL exit through Tor SOCKS
+                            // (bounded); null stays unverified.
+                            if (torProbe.success &&
+                                sessionTorExitCountry != null
+                            ) {
+                                val realExit = torEngine
+                                    .currentExitCountry(10_000)
+                                if (realExit != null) {
+                                    torProbe.copy(
+                                        exitCountry = realExit,
+                                    )
+                                } else torProbe
+                            } else torProbe
+                        }
                         CandidateKind.XRAY_CONFIG,
                         CandidateKind.XRAY_CHAIN -> TunnelProber.probeOnce(
                             timeoutMs = if (constrained) 6_000 else 10_000,
@@ -4350,8 +4468,24 @@ class WallWebVpnService : VpnService() {
         // min(full budget, remaining), and on expiry the
         // full reconnect ladder takes over with the state
         // honestly CONNECTING.
+        // Foreign failover cap (cores audit PART A): the
+        // flat 120 s total / 45 s per-candidate caps were
+        // below the foreign routes' own budgets (90-120 s,
+        // verified scan core deadline 60 s), so a foreign
+        // failover rotation was structurally unable to
+        // succeed unless quick-reconnect hit — it burned
+        // 120 s of blackhole TUN and handed over to the
+        // full ladder anyway. Foreign rotations get the
+        // sum of two full candidate budgets; nearest
+        // rotations keep the tight caps.
+        val foreignRotation = current?.foreignExit == true
+        val failoverTotalMs = if (foreignRotation) {
+            FAILOVER_FOREIGN_TOTAL_MS
+        } else {
+            FAILOVER_TOTAL_MS
+        }
         val failoverDeadlineMs =
-            System.currentTimeMillis() + FAILOVER_TOTAL_MS
+            System.currentTimeMillis() + failoverTotalMs
         var deadlineExceeded = false
         val winner = withContext(Dispatchers.IO) {
             if (generation != connectGeneration || userStopped.get()) {
@@ -4380,10 +4514,18 @@ class WallWebVpnService : VpnService() {
                 }
                 // Per-candidate cap (v0.7.11 audit): one
                 // 120 s candidate ate the whole rotation.
+                // Foreign candidates keep their full budget
+                // (cores audit PART A, see deadline above);
+                // nearest candidates stay capped at 45 s.
+                val candidateBudgetMs = if (foreignRotation) {
+                    minOf(candidate.budgetMs, remainingMs)
+                } else {
+                    minOf(
+                        candidate.budgetMs, remainingMs, 45_000L,
+                    )
+                }
                 val result = tryCandidate(
-                    candidate,
-                    minOf(candidate.budgetMs, remainingMs, 45_000L),
-                    generation,
+                    candidate, candidateBudgetMs, generation,
                 )
                 if (generation != connectGeneration) break
                 if (result.success) {
@@ -4887,6 +5029,16 @@ class WallWebVpnService : VpnService() {
             }
         }, "wallweb-teardown").apply { isDaemon = true }.start()
         activeCandidate = null
+        if (stopService && !reconnectLoopActive) {
+            // Final teardown drops the kill-switch
+            // placeholder (cores audit PART A): a failed
+            // first connect / final failure used to leave
+            // it armed while state said DISCONNECTED and
+            // the service stopped. Reconnect exhaustion
+            // keeps it on purpose (no teardown there);
+            // user Disconnect already dropped it above.
+            stopBlockingTun()
+        }
         if (stopService) {
             // DNS helper stop in teardown (v0.7.23):
             // final teardown only — reconnect gaps keep
@@ -5784,6 +5936,7 @@ class WallWebVpnService : VpnService() {
                         if (blockingWasActive) {
                             establishBlockingTun(
                                 "after vpnbook probe",
+                                force = true,
                             )
                         }
                     }
@@ -5869,6 +6022,14 @@ class WallWebVpnService : VpnService() {
                 queue.removeAll { it.first.hostName == server.hostName }
             }
         }
+        // Failed probe replaced the placeholder with its
+        // own TUN attempts: re-arm it (cores audit PART A;
+        // this return was the one route that never did).
+        if (blockingWasActive) {
+            establishBlockingTun(
+                "after vpnbook probe failed", force = true,
+            )
+        }
         return fail(lastFailure ?: R.string.probe_fail_timeout)
     }
 
@@ -5929,6 +6090,12 @@ class WallWebVpnService : VpnService() {
             stopTunnel(userInitiated = false)
             return
         }
+        // Kill-switch first connect, config/chain too
+        // (cores audit PART A): proof-before-TUN used to
+        // leave app traffic direct for the whole config
+        // search/proof. Winner TUN replaces it; failure
+        // teardown drops it.
+        establishBlockingTun("first config connect")
         DiagLog.log(
             "config connect tapped",
             "name=${config.name} protocol=${config.protocol} " +
@@ -6787,5 +6954,9 @@ class WallWebVpnService : VpnService() {
         private const val SWITCH_WAIT_MS = 6_000L
         /** Total in-place Aether failover cap (v0.7.7). */
         private const val FAILOVER_TOTAL_MS = 120_000L
+
+        /** Foreign-exit failover cap (cores audit
+         *  PART A): two full foreign budgets. */
+        private const val FAILOVER_FOREIGN_TOTAL_MS = 240_000L
     }
 }

@@ -107,6 +107,14 @@ class XrayProcess(private val context: Context) {
                 "config-$safeTag-$gen-${System.nanoTime()}.json",
             )
             file.writeText(configJson)
+            // Credentials: owner-only even though filesDir
+            // is app-private (PART B defense in depth).
+            runCatching {
+                file.setReadable(false, false)
+                file.setReadable(true, true)
+                file.setWritable(false, false)
+                file.setWritable(true, true)
+            }
             configFile = file
             val builder = ProcessBuilder(
                 binary.absolutePath, "run", "-c", file.absolutePath,
@@ -144,6 +152,15 @@ class XrayProcess(private val context: Context) {
                 // a newer one started in the meantime.
                 if (generation.get() == gen) {
                     running.set(false)
+                    // Core death was silent in DiagLog
+                    // (PART B): callers logged only their
+                    // own probe failure. Tail carries the
+                    // load error / panic reason.
+                    DiagLog.log(
+                        "xray exited",
+                        "tag=$tag gen=$gen " +
+                            "tail=${logTail().takeLast(3)}",
+                    )
                 }
             }, "wallweb-xray-log-$gen").apply { isDaemon = true }.start()
             DiagLog.log(

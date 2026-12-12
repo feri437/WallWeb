@@ -55,12 +55,27 @@ object Socks5 {
             val relay = handshake(
                 socket, CMD_UDP_ASSOCIATE, "0.0.0.0", 0,
                 deadlineMs,
+            ) ?: throw IllegalStateException(
+                "SOCKS5 relay bound is not an IP literal",
             )
             socket.soTimeout = 0
-            // Aether binds the relay on loopback; if it reports 0.0.0.0, use proxy host.
-            val addr = if (relay.address.isAnyLocalAddress) {
-                InetSocketAddress(proxyHost, relay.port)
-            } else relay
+            // Relay must be loopback (cores audit PART A):
+            // a non-loopback bound address (stale/malicious
+            // process holding the SOCKS port, buggy core)
+            // would receive raw UDP payloads direct,
+            // outside the tunnel. 0.0.0.0 means proxy host.
+            val relayAddress = relay.address
+                ?: throw IllegalStateException(
+                    "SOCKS5 relay unresolved",
+                )
+            val addr = when {
+                relayAddress.isAnyLocalAddress ->
+                    InetSocketAddress(proxyHost, relay.port)
+                relayAddress.isLoopbackAddress -> relay
+                else -> throw IllegalStateException(
+                    "SOCKS5 relay not loopback: $relayAddress",
+                )
+            }
             return UdpAssociation(socket, addr)
         } catch (e: Exception) {
             try { socket.close() } catch (_: Exception) {}
@@ -71,12 +86,16 @@ object Socks5 {
     private const val CMD_CONNECT = 0x01
     private const val CMD_UDP_ASSOCIATE = 0x03
 
-    /** Returns the bound address from the reply. */
+    /** Bound address from the reply, or null when the
+     *  core answered with a domain bound-address (legal
+     *  for CONNECT, where it is ignored; never usable as
+     *  a UDP relay). IP literals are built from bytes —
+     *  no system-resolver lookup ever happens here. */
     private fun handshake(
         socket: Socket,
         cmd: Int, host: String, port: Int,
         deadlineMs: Long,
-    ): InetSocketAddress {
+    ): InetSocketAddress? {
         val input = socket.getInputStream()
         val output = socket.getOutputStream()
         fun read(count: Int): ByteArray =
@@ -91,9 +110,26 @@ object Socks5 {
 
         val request = mutableListOf<Byte>(0x05, cmd.toByte(), 0x00)
         val ipv4 = parseIpv4(host)
+        // IPv6 literal (cores audit PART A): was sent as a
+        // domain name, so the core resolved "::1"-style
+        // strings through tunnel DNS instead of dialing
+        // the literal. ':' only appears in literals here.
+        val ipv6 = if (ipv4 == null && ':' in host) {
+            try {
+                java.net.InetAddress.getByName(host).address
+                    .takeIf { it.size == 16 }
+            } catch (_: Throwable) {
+                null
+            }
+        } else {
+            null
+        }
         if (ipv4 != null) {
             request.add(0x01)
             ipv4.forEach { request.add(it) }
+        } else if (ipv6 != null) {
+            request.add(0x04)
+            ipv6.forEach { request.add(it) }
         } else {
             val name = host.toByteArray(Charsets.UTF_8)
             require(name.size <= 255) { "hostname too long" }
@@ -111,21 +147,24 @@ object Socks5 {
         if (head[1] != 0x00.toByte()) {
             throw IllegalStateException("SOCKS5 request failed, code ${head[1].toInt() and 0xFF}")
         }
-        val boundHost: String = when (head[3].toInt() and 0xFF) {
-            0x01 -> read(4).joinToString(".") { (it.toInt() and 0xFF).toString() }
-            0x03 -> {
-                val len = read(1)[0].toInt() and 0xFF
-                String(read(len), Charsets.UTF_8)
+        val boundAddress: java.net.InetAddress? =
+            when (head[3].toInt() and 0xFF) {
+                0x01 -> java.net.InetAddress.getByAddress(read(4))
+                0x03 -> {
+                    val len = read(1)[0].toInt() and 0xFF
+                    read(len) // domain bound: discard, never resolve
+                    null
+                }
+                0x04 -> java.net.InetAddress.getByAddress(read(16))
+                else -> throw IllegalStateException(
+                    "bad SOCKS5 address type",
+                )
             }
-            0x04 -> {
-                val bytes = read(16)
-                java.net.InetAddress.getByAddress(bytes).hostAddress ?: "::"
-            }
-            else -> throw IllegalStateException("bad SOCKS5 address type")
-        }
         val portBytes = read(2)
         val boundPort = ((portBytes[0].toInt() and 0xFF) shl 8) or (portBytes[1].toInt() and 0xFF)
-        return InetSocketAddress(boundHost, boundPort)
+        return boundAddress?.let {
+            InetSocketAddress(it, boundPort)
+        }
     }
 
     fun parseIpv4(host: String): ByteArray? {

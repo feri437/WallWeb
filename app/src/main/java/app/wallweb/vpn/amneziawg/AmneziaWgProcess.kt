@@ -6,6 +6,7 @@ import app.wallweb.vpn.Config
 import app.wallweb.vpn.CorePidFile
 import app.wallweb.vpn.CrashLog
 import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.boundedLines
 import java.io.File
 import java.security.SecureRandom
 
@@ -32,10 +33,11 @@ class AmneziaWgProcess(private val context: Context) {
     // stop() keeps the reference until exit is confirmed,
     // so every user disconnect logged "exited
     // unexpectedly" in the error log.
-    private val intentionalStops =
-        java.util.Collections.newSetFromMap(
-            java.util.WeakHashMap<Process, Boolean>(),
-        )
+    // Thread-safe (cores audit PART A): stopAsync's thread,
+    // stop() and the log-drain thread all touch this set;
+    // a plain WeakHashMap set can corrupt under that race.
+    private val intentionalStops: MutableSet<Process> =
+        java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     private val logLock = Any()
     private val recentLog = ArrayDeque<String>()
@@ -64,31 +66,92 @@ class AmneziaWgProcess(private val context: Context) {
      * use within [budgetMs]. Blocking — IO thread. Returns
      * the device or null (registration unreachable/refused).
      */
-    fun ensureDevice(budgetMs: Long): WarpDevice? {
-        val file = File(identityDir(), "device.json")
+    fun ensureDevice(budgetMs: Long): WarpDevice? =
+        // Global lock (cores audit PART A): the service and
+        // diagnostics each own an AmneziaWgProcess instance;
+        // per-instance locking let both register at once
+        // and mint two devices.
+        synchronized(DEVICE_LOCK) { ensureDeviceLocked(budgetMs) }
+
+    private fun ensureDeviceLocked(budgetMs: Long): WarpDevice? {
+        val dir = identityDir()
+        val file = File(dir, "device.json")
+        val pendingFile = File(dir, "device-pending.json")
         if (file.exists()) {
             WarpDevice.fromJson(
                 runCatching { file.readText() }.getOrDefault(""),
-            )?.let { return it }
-            // Corrupt identity: keep it for forensics, do not
-            // silently burn a fresh registration over it more
-            // than once — rename, then register below.
+            )?.let {
+                // Device wins; a stale pending file must not
+                // resurrect a second identity later.
+                runCatching { pendingFile.delete() }
+                return it
+            }
+        }
+        // Completed pending device (device.json persist
+        // failed last time, or process died between PATCH
+        // and persist): promote with no network call and
+        // no new registration.
+        if (pendingFile.exists()) {
+            WarpDevice.fromJson(
+                runCatching { pendingFile.readText() }
+                    .getOrDefault(""),
+            )?.let { device ->
+                if (persistDevice(file, device)) {
+                    runCatching { pendingFile.delete() }
+                }
+                return device
+            }
+        }
+        if (file.exists()) {
+            // Corrupt identity: keep it for forensics under
+            // a unique name (a fixed .corrupt name made
+            // renameTo fail when one already existed, and
+            // the corrupt file then blocked every persist).
             DiagLog.log("amneziawg device file corrupt, re-registering")
-            runCatching {
-                file.renameTo(File(identityDir(), "device.json.corrupt"))
+            val corrupt = File(
+                dir,
+                "device.json.corrupt-" +
+                    System.currentTimeMillis(),
+            )
+            if (!runCatching { file.renameTo(corrupt) }
+                    .getOrDefault(false)
+            ) {
+                runCatching { file.delete() }
             }
         }
         val deadline = System.currentTimeMillis() + budgetMs
-        val device = WarpRegistration.register(deadline) ?: return null
-        try {
-            val tmp = File(identityDir(), "device.json.tmp")
-            tmp.writeText(device.toJson())
-            tmp.renameTo(file)
-        } catch (t: Throwable) {
-            Log.w(TAG, "device persist failed", t)
-            // Still usable this session; next start re-registers.
+        val device = WarpRegistration.register(
+            deadline, pendingFile,
+        ) ?: return null
+        if (persistDevice(file, device)) {
+            runCatching { pendingFile.delete() }
         }
+        // Persist failure is no longer fatal to identity:
+        // the completed pending file promotes next time
+        // instead of re-registering.
         return device
+    }
+
+    /** Atomic device.json write; true only when the
+     *  rename actually landed (the old code ignored
+     *  renameTo's result and re-registered next start). */
+    private fun persistDevice(
+        file: File, device: WarpDevice,
+    ): Boolean = try {
+        val tmp = File(file.parentFile, "device.json.tmp")
+        tmp.writeText(device.toJson())
+        if (tmp.renameTo(file)) {
+            true
+        } else {
+            // Destination may exist (corrupt leftover):
+            // direct write, then verify by reading back.
+            file.writeText(device.toJson())
+            tmp.delete()
+            WarpDevice.fromJson(file.readText()) != null
+        }
+    } catch (t: Throwable) {
+        Log.w(TAG, "device persist failed", t)
+        false
     }
 
     /**
@@ -146,10 +209,35 @@ class AmneziaWgProcess(private val context: Context) {
     }
 
     private fun lastGoodEndpoint(): String? = try {
+        // Shape-checked (cores audit PART A): a corrupt
+        // last-endpoint file used to poison every core
+        // config (Go parse rejects the whole file), so
+        // AmneziaWG failed forever with no self-heal.
         File(identityDir(), "last-endpoint.txt").readText()
-            .trim().takeIf { it.isNotBlank() }
+            .trim().takeIf { isEndpointShape(it) }
     } catch (_: Throwable) {
         null
+    }
+
+    private fun isEndpointShape(value: String): Boolean {
+        val hostPort = if (value.startsWith("[")) {
+            val close = value.indexOf(']')
+            if (close < 0 || close + 1 >= value.length ||
+                value[close + 1] != ':'
+            ) {
+                return false
+            }
+            value.substring(1, close) to
+                value.substring(close + 2)
+        } else {
+            val idx = value.lastIndexOf(':')
+            if (idx <= 0) return false
+            value.substring(0, idx) to value.substring(idx + 1)
+        }
+        val port = hostPort.second.toIntOrNull() ?: return false
+        if (port !in 1..65535) return false
+        return WarpDevice.isIpv4(hostPort.first) ||
+            ":" in hostPort.first
     }
 
     /** Remember the endpoint the core proved (parsed from its
@@ -306,14 +394,23 @@ class AmneziaWgProcess(private val context: Context) {
         stopProcess(current)
     }
 
+    // Synchronized with start()/stop() (cores audit
+    // PART A): stopAsync's thread raced a fresh start —
+    // it could delete the new core's core.conf between
+    // write and exec, or destroy/wait concurrently.
+    @Synchronized
     private fun stopProcess(current: Process) {
         intentionalStops += current
         // core.conf carries the device private key:
         // delete it when the core stops (v0.7.23), it
-        // is rewritten on every start.
-        try {
-            java.io.File(identityDir(), "core.conf").delete()
-        } catch (_: Throwable) {
+        // is rewritten on every start. Only when this
+        // process still owns it — a newer core's config
+        // is not ours to delete.
+        if (process === current) {
+            try {
+                java.io.File(identityDir(), "core.conf").delete()
+            } catch (_: Throwable) {
+            }
         }
         try {
             current.destroy()
@@ -338,7 +435,10 @@ class AmneziaWgProcess(private val context: Context) {
 
     private fun drainLog(proc: Process) {
         try {
-            proc.inputStream.bufferedReader().forEachLine { line ->
+            // Bounded lines (cores audit PART A): a core
+            // printing one endless line must not OOM the
+            // app through readLine.
+            boundedLines(proc.inputStream) { line ->
                 synchronized(logLock) {
                     recentLog.addLast(line)
                     while (recentLog.size > MAX_LOG_LINES) {
@@ -362,6 +462,7 @@ class AmneziaWgProcess(private val context: Context) {
     }
 
     companion object {
+        private val DEVICE_LOCK = Any()
         private const val TAG = "AmneziaWgProcess"
         private const val MAX_LOG_LINES = 200
         private const val MAX_ENDPOINTS = 12

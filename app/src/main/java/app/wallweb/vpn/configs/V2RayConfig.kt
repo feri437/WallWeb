@@ -223,6 +223,15 @@ data class V2RayConfig(
                 // REALITY-handshake; drop instead of mystery-dead.
                 return "invalid sni"
             }
+            // Host header / SNI fallback must be a plain
+            // hostname too (PART B): comma host lists and
+            // host:port loaded fine in Xray, then failed
+            // the handshake mysteriously. Parsers now
+            // normalize to the first host without a port;
+            // anything still junk is rejected here.
+            if (host.isNotBlank() && !isValidSni(host)) {
+                return "invalid host"
+            }
             if (pinnedPeerCertSha256.isNotBlank()) {
                 val hex = pinnedPeerCertSha256.replace(":", "")
                 if (hex.length != 64 ||
@@ -277,6 +286,17 @@ data class V2RayConfig(
                             }
                         ) {
                             return "ss-2022 key malformed"
+                        }
+                        // PART B (host run -test): Xray
+                        // refuses multi-key for the chacha20
+                        // 2022 cipher at load ("multi-key is
+                        // not supported for chacha20-poly1305",
+                        // exit 23) — one such config killed
+                        // its whole real-ping batch chunk.
+                        if (cipher == "2022-blake3-chacha20-poly1305" &&
+                            parts.size > 1
+                        ) {
+                            return "ss-2022 chacha multi-key unsupported"
                         }
                     }
                     if (password.isEmpty()) return "ss without password"
@@ -930,6 +950,13 @@ object V2RayConfigParser {
         }
     }
 
+    /** Host-field normalization (PART B): public lists
+     *  spell host=a.com,b.com (pick one) and
+     *  host=a.com:443; both became a bogus Host header
+     *  and SNI fallback verbatim. */
+    private fun cleanHost(raw: String): String =
+        cleanSni(raw.substringBefore(',').trim())
+
     /**
      * Implied xhttp (v0.7.7): mode=packet-up|stream-up|
      * stream-one is xhttp-only vocabulary; with a path
@@ -979,7 +1006,7 @@ object V2RayConfigParser {
             network = network,
             security = security,
             sni = cleanSni(q["sni"] ?: q["peer"] ?: ""),
-            host = q["host"] ?: "",
+            host = cleanHost(q["host"] ?: ""),
             path = q["path"] ?: "",
             serviceName = q["servicename"] ?: q["service_name"] ?: "",
             flow = q["flow"] ?: "",
@@ -1080,7 +1107,7 @@ object V2RayConfigParser {
             network = network,
             security = security,
             sni = cleanSni(json.optStringOrEmpty("sni")),
-            host = json.optStringOrEmpty("host"),
+            host = cleanHost(json.optStringOrEmpty("host")),
             path = json.optStringOrEmpty("path"),
             serviceName = json.optStringOrEmpty("serviceName").ifEmpty {
                 if (network == "grpc") json.optStringOrEmpty("path") else ""
@@ -1194,7 +1221,7 @@ object V2RayConfigParser {
             val port = authority.port ?: 8388
             if (port !in 1..65535) return null
             val q = queryParams(raw.query)
-            return V2RayConfig(
+            return ssWithTransport(V2RayConfig(
                 link = link,
                 protocol = "ss",
                 name = name,
@@ -1203,12 +1230,10 @@ object V2RayConfigParser {
                 source = source,
                 method = decoded.substring(0, idx).trim().lowercase(),
                 password = decoded.substring(idx + 1),
-                network = "tcp",
-                security = "none",
                 // plugin= obfs/v2ray-plugin: plain ss outbound cannot
                 // run it; kept so unsupportedReason can mark it.
                 plugin = q["plugin"] ?: "",
-            )
+            ), q)
         }
         val body = link.substringAfter("://").substringBefore("#")
             .substringBefore("?")
@@ -1249,7 +1274,7 @@ object V2RayConfigParser {
             return null
         }
         val q = queryParams(raw.query)
-        return V2RayConfig(
+        return ssWithTransport(V2RayConfig(
             link = link,
             protocol = "ss",
             name = name,
@@ -1262,6 +1287,71 @@ object V2RayConfigParser {
             method = cred.substring(0, colon).trim().lowercase(),
             password = cred.substring(colon + 1),
             plugin = q["plugin"] ?: "",
+        ), q)
+    }
+
+    /**
+     * SS transport fields (PART B): ss links carrying
+     * type=/security=/host=/path= (SS-over-ws/TLS without
+     * a plugin, which Xray loads fine — host run -test)
+     * were silently downgraded to tcp/none and dialed
+     * plain at a ws endpoint, marking working configs
+     * dead. Parse the same vocabulary as vless-like;
+     * absent params keep the tcp/none defaults.
+     */
+    private fun ssWithTransport(
+        base: V2RayConfig,
+        q: Map<String, String>,
+    ): V2RayConfig {
+        if (q["type"].isNullOrBlank() &&
+            q["security"].isNullOrBlank()
+        ) {
+            return base
+        }
+        val network = normalizeNetwork(q["type"] ?: "tcp")
+        return base.copy(
+            network = network,
+            security = normalizeSecurity(q["security"] ?: "", "none"),
+            sni = cleanSni(q["sni"] ?: q["peer"] ?: ""),
+            host = cleanHost(q["host"] ?: ""),
+            path = q["path"] ?: "",
+            serviceName = q["servicename"] ?: q["service_name"] ?: "",
+            fingerprint = V2RayConfig.sanitizeFingerprint(
+                q["fp"] ?: "",
+            ),
+            publicKey = q["pbk"] ?: "",
+            shortId = q["sid"] ?: "",
+            spiderX = q["spx"] ?: "",
+            headerType = q["headertype"] ?: "",
+            alpn = q["alpn"] ?: "",
+            allowInsecure = truthy(q["allowinsecure"]) ||
+                truthy(q["allow_insecure"]) ||
+                truthy(q["insecure"]),
+            pinnedPeerCertSha256 = q["pcs"] ?: "",
+            verifyPeerCertByName = q["vcn"] ?: "",
+            xhttpMode = if (network == "xhttp") {
+                (q["mode"] ?: "").lowercase().takeIf {
+                    it in setOf(
+                        "auto", "packet-up", "stream-up",
+                        "stream-one",
+                    )
+                } ?: ""
+            } else {
+                ""
+            },
+            grpcAuthority = if (network == "grpc") {
+                q["authority"] ?: ""
+            } else {
+                ""
+            },
+            grpcMultiMode = network == "grpc" &&
+                ((q["mode"] ?: "").equals("multi", true) ||
+                    truthy(q["multimode"])),
+            packetEncoding = (q["packetencoding"] ?: "")
+                .lowercase()
+                .takeIf { it in setOf("none", "xudp", "packet") }
+                ?: "",
+            seed = q["seed"] ?: "",
         )
     }
 

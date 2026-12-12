@@ -61,9 +61,9 @@
     <string name="current_method">Method: %1$s</string>
     <string name="route_path">Route: Phone → %1$s → %2$s</string>
 
-    <string name="settings_kill_switch">Kill switch (block traffic while reconnecting)</string>
-    <string name="settings_kill_switch_desc">While reconnecting or switching, traffic is blocked instead of going direct. The first connect and server tests can still go direct; Android Always-on below is the full lockdown. Turn off only if an app must stay online during reconnects.</string>
-    <string name="notice_kill_switch_blocking">Reconnecting — traffic is blocked until the tunnel is back. Tap Disconnect to go direct.</string>
+    <string name="settings_kill_switch">Kill switch (block traffic until connected)</string>
+    <string name="settings_kill_switch_desc">From the first connect until the tunnel is up — and while reconnecting or switching — traffic is blocked instead of going direct. Server tests in Diagnostics can still go direct; Android Always-on below is the full lockdown. Turn off only if an app must stay online while connecting.</string>
+    <string name="notice_kill_switch_blocking">Traffic is blocked until the tunnel is up. Tap Disconnect to go direct.</string>
     <string name="notice_reconnect_unprotected">Reconnecting — traffic may go direct until the tunnel is back.</string>
     <string name="notice_private_dns">Android Private DNS is on: it can bypass the chosen DNS in DNS-only mode. Turn it off in Android network settings for the chosen service to apply everywhere.</string>
     <string name="error_connect_failed">Could not connect. Check your internet and try again.</string>

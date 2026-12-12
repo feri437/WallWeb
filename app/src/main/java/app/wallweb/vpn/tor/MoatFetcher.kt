@@ -102,8 +102,22 @@ object MoatFetcher {
                     linesArray.optString(j).takeIf { it.isNotBlank() }?.let { lines += it }
                 }
                 val transport = o.optString("transport")
-                if (transport.isNotBlank() && (lines.isNotEmpty() || transport == BridgeOption.DIRECT)) {
-                    options += BridgeOption(transport, lines, o.optString("source", "bridgedb"))
+                // Cache validation (PART C audit): only known
+                // transports, bounded line count/length — a
+                // corrupt/legacy cache must not feed arbitrary
+                // transport names into PtController/torrc.
+                val known = transport == BridgeOption.DIRECT ||
+                    transport in TRANSPORT_PREFERENCE
+                val bounded = lines.filter {
+                    it.length < 1024 && '\n' !in it && '\r' !in it
+                }.take(6)
+                if (known && (bounded.isNotEmpty() ||
+                        transport == BridgeOption.DIRECT)
+                ) {
+                    options += BridgeOption(
+                        transport, bounded,
+                        o.optString("source", "bridgedb"),
+                    )
                 }
             }
             if (options.isEmpty()) null
@@ -135,7 +149,15 @@ object MoatFetcher {
             val root = JSONObject()
                 .put("fetchedAtMs", System.currentTimeMillis())
                 .put("options", array)
-            File(context.filesDir, CACHE_FILE).writeText(root.toString())
+            // Atomic replace (PART C audit): crash mid-write
+            // corrupted the only cached bridge set.
+            val dest = File(context.filesDir, CACHE_FILE)
+            val tmp = File(context.filesDir, "$CACHE_FILE.tmp")
+            tmp.writeText(root.toString())
+            if (!tmp.renameTo(dest)) {
+                dest.writeText(root.toString())
+                tmp.delete()
+            }
         } catch (t: Throwable) {
             Log.w(TAG, "bridge cache write failed", t)
         }
@@ -192,12 +214,24 @@ object MoatFetcher {
                 sourceByTransport[option.transport] = option.source
             }
         }
-        return byTransport.map { (transport, lines) ->
+        val merged = byTransport.map { (transport, lines) ->
             BridgeOption(
                 transport, lines.take(6),
                 sourceByTransport[transport] ?: "bridgedb",
             )
         }.filter { it.lines.isNotEmpty() || it.transport == BridgeOption.DIRECT }
+        // DIRECT never rides along with real bridges (PART C
+        // audit): the no-country defaults endpoint can answer
+        // empty-settings (=DIRECT) while settings(ir) gave
+        // bridges; after PT failures Tor then connected
+        // DIRECT, exposing Tor use to the ISP. Direct is
+        // only for an explicit settings answer with no
+        // bridges at all.
+        return if (merged.any { it.transport != BridgeOption.DIRECT }) {
+            merged.filter { it.transport != BridgeOption.DIRECT }
+        } else {
+            merged
+        }
     }
 
     private fun orderOptions(options: List<BridgeOption>): List<BridgeOption> =
@@ -264,7 +298,11 @@ object MoatFetcher {
                     body = JSONObject()
                         .put("transports", JSONArray(TRANSPORT_PREFERENCE))
                         .toString(),
-                )?.let { collected += parseSettings(it) }
+                )?.let {
+                    // Defaults (no country) must never yield
+                    // DIRECT for a censored-country user.
+                    collected += parseSettings(it, allowDirect = false)
+                }
             }
             // 3) Builtin public set (obfs4/snowflake).
             if (System.currentTimeMillis() < deadlineMs) {
@@ -355,7 +393,10 @@ object MoatFetcher {
      * Empty settings with no errors means "no transport needed here" —
      * represented as a DIRECT option.
      */
-    private fun parseSettings(root: JSONObject): List<BridgeOption> {
+    private fun parseSettings(
+        root: JSONObject,
+        allowDirect: Boolean = true,
+    ): List<BridgeOption> {
         val settings = root.optJSONArray("settings")
         if (settings == null) {
             // No settings array at all = error/empty-shape
@@ -366,7 +407,9 @@ object MoatFetcher {
         }
         if (settings.length() == 0) {
             val errors = root.optJSONArray("errors")
-            return if (errors == null || errors.length() == 0) {
+            return if (allowDirect &&
+                (errors == null || errors.length() == 0)
+            ) {
                 listOf(BridgeOption(BridgeOption.DIRECT, emptyList(), "direct"))
             } else {
                 emptyList()
