@@ -50,10 +50,25 @@ func TestParseConfigValid(t *testing.T) {
 		"s1=0\n", "s2=0\n", "h1=1\n", "h2=2\n", "h3=3\n", "h4=4\n",
 		"allowed_ip=0.0.0.0/0\n", "allowed_ip=::/0\n",
 		"endpoint=162.159.192.1:2408\n",
-		"persistent_keepalive_interval=25\n",
+		// AmneziaWG 3.1 client-side params.
+		"content_padding_addition=8-32\n",
+		"rekey_after_time=105-135\n",
+		"keepalive_timeout=8-12\n",
+		"persistent_keepalive_interval=22-28\n",
 	} {
 		if !strings.Contains(uapi, want) {
 			t.Errorf("uapi missing %q:\n%s", want, uapi)
+		}
+	}
+	// Server-side 3.1 params must NEVER reach a stock
+	// WARP/VPNBook peer (handshake would break).
+	for _, banned := range []string{
+		"s3=", "s4=", "header_protection_key=",
+		"random_trailers=", "disable_cookies=",
+	} {
+		if strings.Contains(uapi, banned) {
+			t.Errorf("uapi carries server-side %q:\n%s",
+				banned, uapi)
 		}
 	}
 	if strings.Contains(uapi, testKey(1)) {
@@ -409,5 +424,48 @@ func TestParseConfigRound2Modes(t *testing.T) {
 	if _, err := parseConfig(base +
 		"\ninner_endpoint=188.114.97.1:4500"); err == nil {
 		t.Fatal("orphan inner_endpoint accepted")
+	}
+}
+
+// The 3.1 client-side UAPI lines must be accepted by the
+// vendored amneziawg-go device itself (not just look
+// right as strings) and round-trip through IpcGet.
+func TestUapiAcceptedByDevice(t *testing.T) {
+	cfg, err := parseConfig(validConfigText())
+	if err != nil {
+		t.Fatal(err)
+	}
+	uapi, err := cfg.uapiConfig(cfg.endpoints[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, _, err := newTunnelDevice(
+		cfg, cfg.addressV4, cfg.addressV6,
+		&simpleBind{}, uapi)
+	if err != nil {
+		t.Fatalf("device rejected uapi: %v", err)
+	}
+	defer dev.Close()
+	got, err := dev.IpcGet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"content_padding_addition=8-32",
+		"rekey_after_time=105-135",
+		"keepalive_timeout=8-12",
+		"persistent_keepalive_interval=22-28",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("IpcGet missing %q:\n%s", want, got)
+		}
+	}
+	// Endpoint reset (peer remove+re-add) also accepted.
+	reset, err := cfg.endpointUapi(cfg.endpoints[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dev.IpcSet(reset); err != nil {
+		t.Fatalf("device rejected endpoint reset: %v", err)
 	}
 }

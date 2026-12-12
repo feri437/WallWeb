@@ -42,6 +42,7 @@ import app.wallweb.vpn.configs.CheckedConfig
 import app.wallweb.vpn.configs.ConfigChecker
 import app.wallweb.vpn.Prefs
 import app.wallweb.vpn.configs.ConfigCatalog
+import app.wallweb.vpn.configs.ConfigRanking
 import app.wallweb.vpn.configs.IpInfo
 import app.wallweb.vpn.configs.IpInfoLookup
 import app.wallweb.vpn.vpn.WallWebVpnService
@@ -954,32 +955,35 @@ class ConfigsFragment : Fragment() {
                         normalizeSearch(it).contains(query)
                     } == true))
         }
-        // Group by country: best ping first inside, countries by
-        // their best ping; unknown country last.
+        // Group by country: throughput-first ranking
+        // inside, countries by their best ranked config;
+        // unknown country last.
         val grouped = visible.groupBy { it.groupCountryCode }
         val rows = mutableListOf<ConfigRow>()
         val orderedCountries = grouped.keys.sortedWith(
             compareBy<String?> { if (it == null) 1 else 0 }
-                .thenBy { code ->
-                    grouped[code]?.minOfOrNull {
-                        it.freshRealDelayMs() ?: it.freshTcpPingMs()
-                            ?: Long.MAX_VALUE
-                    } ?: Long.MAX_VALUE
-                }
+                .thenBy(
+                    Comparator { a: String?, b: String? ->
+                        val bestA = grouped[a]?.minWithOrNull(
+                            ConfigRanking.comparator(),
+                        )
+                        val bestB = grouped[b]?.minWithOrNull(
+                            ConfigRanking.comparator(),
+                        )
+                        when {
+                            bestA == null && bestB == null -> 0
+                            bestA == null -> 1
+                            bestB == null -> -1
+                            else -> ConfigRanking.comparator()
+                                .compare(bestA, bestB)
+                        }
+                    },
+                )
                 .thenBy { it ?: "ZZ" },
         )
         for (code in orderedCountries) {
             val items = grouped[code].orEmpty().sortedWith(
-                compareBy<CheckedConfig> {
-                    when {
-                        it.freshRealDelayMs() != null -> 0
-                        it.realDelayFailed -> 2
-                        else -> 1
-                    }
-                }.thenBy {
-                    it.freshRealDelayMs() ?: it.freshTcpPingMs()
-                        ?: Long.MAX_VALUE
-                }.thenBy { it.config.dedupeKey },
+                ConfigRanking.comparator(),
             )
             val flag = code?.let { VpnGateCountry.flagEmoji(it) } ?: "🌐"
             // Header name (v0.7.0): first non-null name in
@@ -1475,6 +1479,10 @@ class ConfigsFragment : Fragment() {
                         ConfigCatalog.recordRealDelay(
                             item, result.delayMs,
                             result.measuredAtMs,
+                            throughputKbps =
+                                result.throughputKbps,
+                            throughputAtMs =
+                                result.throughputAtMs,
                         )
                         renderInfo()
                         if (result.delayMs == null) {
@@ -1940,7 +1948,13 @@ class ConfigsFragment : Fragment() {
                 item.realDelayMs != null -> {
                     pingView.text = ctx.getString(
                         R.string.ping_real_ms, item.realDelayMs.toInt(),
-                    ) + pingAgeSuffix(ctx, item.realDelayAtMs)
+                    ) + (item.freshThroughputKbps()?.let { kbps ->
+                        " · " + ctx.getString(
+                            R.string.config_throughput_kbps,
+                            kbps.toInt(),
+                        )
+                    } ?: "") +
+                        pingAgeSuffix(ctx, item.realDelayAtMs)
                     pingView.setTextColor(
                         ContextCompat.getColor(
                             ctx,

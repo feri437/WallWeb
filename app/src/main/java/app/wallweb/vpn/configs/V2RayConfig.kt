@@ -143,6 +143,38 @@ data class V2RayConfig(
             server.contains(":")
 
     /**
+     * IP/SNI/domain reputation keys (ACTIONABLE rank 2):
+     * a burnt IP or SNI poisons every config behind it,
+     * whatever the credential — CDN fronting hides the IP
+     * but the SNI is still visible and gets blocked.
+     * [serverIp] is the resolved IP when known; the server
+     * domain itself is a key when it is not an IP literal.
+     */
+    fun reputationKeys(serverIp: String?): List<String> {
+        val keys = mutableListOf<String>()
+        val ip = serverIp?.trim()?.lowercase()
+            ?.takeIf { it.isNotEmpty() }
+            ?: server.trim().lowercase()
+                .takeIf { isIpServer }
+        if (ip != null) keys += "ip|$ip"
+        val sniKey = sni.trim().lowercase()
+            .takeIf { it.isNotEmpty() }
+        if (sniKey != null) keys += "sni|$sniKey"
+        val hostKey = host.trim().lowercase()
+            .takeIf { it.isNotEmpty() && it != sniKey }
+        if (hostKey != null) keys += "host|$hostKey"
+        if (!isIpServer) {
+            val domain = server.trim().lowercase()
+            if (domain.isNotEmpty() && domain != sniKey &&
+                domain != hostKey
+            ) {
+                keys += "host|$domain"
+            }
+        }
+        return keys.distinct()
+    }
+
+    /**
      * Why Xray v26 cannot use this config, or null if usable.
      * Verified against the Xray v26.11.9 binary (run -test):
      * vless/trojan without TLS/other encryption is prohibited,

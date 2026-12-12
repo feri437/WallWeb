@@ -45,6 +45,7 @@ import app.wallweb.vpn.amneziawg.AmneziaWgProcess
 import app.wallweb.vpn.engine.isOpenVpn
 import app.wallweb.vpn.engine.isRouteTun
 import app.wallweb.vpn.engine.isXrayConfig
+import app.wallweb.vpn.engine.carrierTier
 import app.wallweb.vpn.dns.DnsServices
 import app.wallweb.vpn.openvpn.OpenVpnRoute
 import app.wallweb.vpn.softether.SoftEtherRoute
@@ -134,11 +135,172 @@ class WallWebVpnService : VpnService() {
         return value
     }
 
-    private fun screenOff(): Boolean = try {
-        getSystemService(
-            android.os.PowerManager::class.java,
-        )?.isInteractive == false
-    } catch (_: Throwable) { false }
+    private fun screenOff(): Boolean =
+        NetworkIdentity.screenOff(this)
+
+    // Shutdown/whitelist verdict cache (rank 3): one
+    // probe per network per 5 min; a network change
+    // re-probes (the new network may be fine).
+    @Volatile private var shutdownCacheVerdict:
+        app.wallweb.vpn.ShutdownDetector.Verdict? = null
+    @Volatile private var shutdownCacheAtMs = 0L
+    @Volatile private var shutdownCacheNetwork: String? = null
+
+    private suspend fun shutdownVerdict(
+        force: Boolean = false,
+    ): app.wallweb.vpn.ShutdownDetector.Verdict {
+        val now = System.currentTimeMillis()
+        val cached = shutdownCacheVerdict
+        if (!force && cached != null &&
+            shutdownCacheNetwork == activeNetworkKey &&
+            now - shutdownCacheAtMs < 300_000
+        ) {
+            return cached
+        }
+        val verdict = withContext(Dispatchers.IO) {
+            app.wallweb.vpn.ShutdownDetector.probe().first
+        }
+        shutdownCacheVerdict = verdict
+        shutdownCacheAtMs = System.currentTimeMillis()
+        shutdownCacheNetwork = activeNetworkKey
+        return verdict
+    }
+
+    private fun clearShutdownCache() {
+        shutdownCacheVerdict = null
+        shutdownCacheAtMs = 0L
+        shutdownCacheNetwork = null
+    }
+
+    private fun shutdownErrorRes(
+        verdict: app.wallweb.vpn.ShutdownDetector.Verdict,
+    ): Int = if (
+        verdict ==
+        app.wallweb.vpn.ShutdownDetector.Verdict.WHITELIST
+    ) {
+        R.string.error_whitelist_mode
+    } else {
+        R.string.error_shutdown_mode
+    }
+
+    /**
+     * Shutdown/whitelist gate for AUTO-retry (rank 3):
+     * when the full signal pattern matches, no method
+     * can connect — stop burning ladder attempts and
+     * battery, say so honestly, keep the kill-switch
+     * placeholder, and re-probe every 15 min (max ~2 h)
+     * so recovery is automatic when it lifts. Returns
+     * NONE when lifted (caller proceeds), the verdict
+     * when rechecks gave up, null when superseded.
+     * Manual connects never pass through here.
+     */
+    private suspend fun awaitShutdownLift(
+        epoch: Int,
+        initial: app.wallweb.vpn.ShutdownDetector.Verdict,
+    ): app.wallweb.vpn.ShutdownDetector.Verdict? {
+        var verdict = initial
+        var rechecks = 0
+        while (verdict !=
+            app.wallweb.vpn.ShutdownDetector.Verdict.NONE
+        ) {
+            if (userStopped.get() || epoch != reconnectEpoch) {
+                return null
+            }
+            val wasDnsOnly = VpnState.info.value.dnsOnly
+            teardownConnection(stopService = false)
+            if (!wasDnsOnly) {
+                establishBlockingTun("shutdown wait")
+            }
+            VpnState.set(ConnectionState.CONNECTING)
+            VpnState.updateInfo {
+                it.copy(
+                    errorRes = shutdownErrorRes(verdict),
+                    noticeRes = R.string.notice_shutdown_recheck,
+                    reconnecting = true,
+                    reconnectAttempt = 0,
+                    reconnectTotal = 0,
+                )
+            }
+            updateShutdownNotification(verdict)
+            DiagLog.log(
+                "auto-retry paused: shutdown/whitelist",
+                "verdict=$verdict recheck=${rechecks + 1}",
+            )
+            if (rechecks >= SHUTDOWN_MAX_RECHECKS) {
+                return verdict
+            }
+            rechecks++
+            delay(SHUTDOWN_RECHECK_MS)
+            if (userStopped.get() || epoch != reconnectEpoch) {
+                return null
+            }
+            verdict = shutdownVerdict(force = true)
+        }
+        DiagLog.log("shutdown/whitelist lifted, resuming")
+        VpnState.updateInfo {
+            it.copy(errorRes = null, noticeRes = null)
+        }
+        return verdict
+    }
+
+    private fun updateShutdownNotification(
+        verdict: app.wallweb.vpn.ShutdownDetector.Verdict,
+    ) {
+        try {
+            lastNotifText = null
+            val manager =
+                getSystemService(NotificationManager::class.java)
+            manager?.notify(
+                NOTIF_ID,
+                buildNotification(
+                    connected = false,
+                    textOverride =
+                        getString(shutdownErrorRes(verdict)),
+                    progress = false,
+                ),
+            )
+        } catch (_: Throwable) {
+        }
+    }
+    /**
+     * Rechecks exhausted (~2 h): stop auto-retry for
+     * good, honest message stays. Kill-switch
+     * placeholder keeps blocking (Disconnect in the
+     * notification) exactly like reconnect exhaustion;
+     * without it the service stops instead of spinning.
+     */
+    private fun finishShutdownStop(
+        verdict: app.wallweb.vpn.ShutdownDetector.Verdict,
+    ) {
+        reconnectLoopActive = false
+        DiagLog.log(
+            "auto-retry stopped: shutdown/whitelist",
+            "verdict=$verdict",
+        )
+        if (blockingActive) {
+            VpnState.set(ConnectionState.CONNECTING)
+            VpnState.updateInfo {
+                it.copy(
+                    errorRes = shutdownErrorRes(verdict),
+                    noticeRes =
+                        R.string.notice_kill_switch_blocking,
+                    reconnecting = false,
+                    reconnectAttempt = 0,
+                    reconnectTotal = 0,
+                )
+            }
+            updateShutdownNotification(verdict)
+        } else {
+            VpnState.updateInfo {
+                it.copy(
+                    errorRes = shutdownErrorRes(verdict),
+                    reconnecting = false,
+                )
+            }
+            stopTunnel(userInitiated = false)
+        }
+    }
+
     private var statsJob: Job? = null
     /** Pending gated switch (teardown-then-start), see gateSwitch. */
     private var switchJob: Job? = null
@@ -163,6 +325,17 @@ class WallWebVpnService : VpnService() {
     /** Method candidate id when config came from Methods list,
      *  null when the user tapped one config in the tab. */
     @Volatile private var activeConfigMethodId: String? = null
+    /** Chain WARP-hop death memory (ACTIONABLE rank 1):
+     *  when the hop dies on this network, chain connects
+     *  go DIRECT for a while instead of re-burning the
+     *  hop budgets before the direct fallback. */
+    @Volatile private var chainHopDeadAtMs: Long = 0
+    @Volatile private var chainHopDeadNetwork: String? = null
+    /** Last MASQUE h2 failure this generation: the h3->h2
+     *  fallback must not re-probe h2 minutes after it just
+     *  failed in the same ladder (chain hop order). */
+    @Volatile private var masqueH2FailedAtMs: Long = 0
+    @Volatile private var masqueH2FailedGeneration: Int = -1
     @Volatile private var lastVpnBookHost: String? = null
     private var tunFd: ParcelFileDescriptor? = null
     private var tun2Socks: Tun2Socks? = null
@@ -484,12 +657,7 @@ class WallWebVpnService : VpnService() {
             // (failed methods demoted, so the next protocol gets its
             // turn); state stays CONNECTING + notice visible between
             // attempts; user Disconnect cancels the loop.
-            val screenOff = try {
-                val pm = getSystemService(
-                    android.os.PowerManager::class.java,
-                )
-                pm?.isInteractive == false
-            } catch (_: Throwable) { false }
+            val screenOff = screenOff()
             // Fewer attempts when screen-off/battery-
             // constrained (v0.7.13); placeholder keeps
             // blocking after exhaustion either way.
@@ -501,6 +669,25 @@ class WallWebVpnService : VpnService() {
                 longArrayOf(400, 5_000, 15_000, 30_000, 60_000, 120_000)
             }
             try {
+                // Rank 3 gate: in shutdown/whitelist no
+                // ladder can work; probe first (~4 s)
+                // instead of burning every attempt.
+                val initialVerdict = shutdownVerdict()
+                if (initialVerdict !=
+                    app.wallweb.vpn.ShutdownDetector
+                        .Verdict.NONE
+                ) {
+                    val lifted = awaitShutdownLift(
+                        epoch, initialVerdict,
+                    ) ?: return@launch
+                    if (lifted !=
+                        app.wallweb.vpn.ShutdownDetector
+                            .Verdict.NONE
+                    ) {
+                        finishShutdownStop(lifted)
+                        return@launch
+                    }
+                }
                 for ((attempt, backoff) in backoffsMs.withIndex()) {
                     val wasDnsOnly = VpnState.info.value.dnsOnly
                     teardownConnection(stopService = false)
@@ -567,6 +754,29 @@ class WallWebVpnService : VpnService() {
                         return@launch
                     }
                     if (userStopped.get()) return@launch
+                    // Rank 3: a failed ladder on a
+                    // shutdown/whitelist network must not
+                    // spin the remaining attempts.
+                    if (attempt < backoffsMs.lastIndex) {
+                        val verdict = shutdownVerdict()
+                        if (verdict !=
+                            app.wallweb.vpn.ShutdownDetector
+                                .Verdict.NONE
+                        ) {
+                            val lifted = awaitShutdownLift(
+                                epoch, verdict,
+                            ) ?: return@launch
+                            if (lifted !=
+                                app.wallweb.vpn
+                                    .ShutdownDetector
+                                    .Verdict.NONE
+                            ) {
+                                finishShutdownStop(lifted)
+                                return@launch
+                            }
+                            continue
+                        }
+                    }
                     // Ladder failed: loop retries after backoff instead
                     // of leaving the user disconnected.
                     VpnState.set(ConnectionState.CONNECTING)
@@ -964,6 +1174,9 @@ class WallWebVpnService : VpnService() {
         reuseSessionSnapshot: Boolean = false,
     ) {
         if (!internal && gateSwitch { startTunnel(noticeRes, internal = true) }) return
+        // Manual connect is never shutdown-gated, and a
+        // stale verdict must not gate the next auto-retry.
+        if (!internal) clearShutdownCache()
         if (reconnectJob?.isActive != true) userStopped.set(false)
         activeConfig = null
         val generation = ++connectGeneration
@@ -1632,19 +1845,28 @@ class WallWebVpnService : VpnService() {
                 if (fellBack) null else pickedCountry,
             )
             val ranked = rankedIds.mapNotNull { id -> ladder.firstOrNull { it.id == id } }
-            // Auto mode partition (v0.7.11 audit P1): learned
-            // ranking must not put slow Tor/OpenVPN/SSTP
-            // before remaining Aether routes — Aether first
-            // (ranked), then non-Aether (ranked), unless the
-            // learned best itself is non-Aether.
-            val ordered = if (askMode ||
-                ranked.firstOrNull()?.id == learnedBestId &&
-                ranked.firstOrNull()?.kind?.isSocksWarp == false
-            ) {
-                ranked
+            // TCP/443-first partition (ACTIONABLE rank 1):
+            // in AUTO warp mode on Auto/Foreign/WARP ladders,
+            // learned ranking orders routes WITHIN a carrier
+            // tier only — every TCP-carrier route (h2,
+            // config, SSTP/SoftEther/OpenVPN-TCP443) runs
+            // before any UDP carrier (h3/WG/AmneziaWG/scan),
+            // Tor last. A learned UDP winner from yesterday
+            // must not jump the queue: UDP is the first
+            // thing filtering kills. Manual WG/MASQUE modes
+            // keep the user's chosen carrier first (ranked
+            // order), and explicit single-route locations
+            // are never reordered.
+            val tcpFirst = sessionWarpMode ==
+                app.wallweb.vpn.WarpMode.AUTO &&
+                locationKind in setOf(
+                    LocationKind.AUTO, LocationKind.FOREIGN,
+                    LocationKind.WARP,
+                )
+            val ordered = if (tcpFirst) {
+                ranked.sortedBy { it.carrierTier }
             } else {
-                ranked.filter { it.kind.isSocksWarp } +
-                    ranked.filter { !it.kind.isSocksWarp }
+                ranked
             }
             DiagLog.log(
                 "learned route order",
@@ -1813,7 +2035,11 @@ class WallWebVpnService : VpnService() {
                     // testing/picking); winner reconnects after the pick.
                     keepConnected = !askMode,
                 ).copy(fellBack = fellBack)
-                lastProbedId = candidate.id
+                // A probe can win as a different candidate
+                // than it started as (h3 -> h2 fallback,
+                // chain -> direct config fallback): every
+                // surface below names the ACTUAL winner.
+                lastProbedId = result.candidate.id
                 if (stale(generation)) {
                     // Do NOT stop routes here: a newer session may
                     // already own those cores; teardown/gate owns
@@ -1825,11 +2051,16 @@ class WallWebVpnService : VpnService() {
                     "route ${candidate.id} result",
                     "success=${result.success} ping=" +
                         "${result.latencyMs.takeIf { it in 0..600_000 } ?: -1}ms " +
-                        "connectMs=${result.connectDurationMs} exit=${result.exitCountry}",
+                        "connectMs=${result.connectDurationMs} exit=${result.exitCountry}" +
+                        if (result.candidate.id != candidate.id) {
+                            " wonAs=${result.candidate.id}"
+                        } else {
+                            ""
+                        },
                 )
                 results += RouteProbeUi(
-                    candidateId = candidate.id,
-                    methodNameRes = candidate.plainNameRes,
+                    candidateId = result.candidate.id,
+                    methodNameRes = result.candidate.plainNameRes,
                     success = result.success,
                     pingMs = result.latencyMs.takeIf {
                         result.success &&
@@ -1846,7 +2077,8 @@ class WallWebVpnService : VpnService() {
                     // winner is recorded once after TUN is up (below),
                     // not twice (v0.3.8 audit).
                     if (askMode) Prefs.recordProbeSuccess(
-                        activeNetworkKey, activeNetworkLabel, candidate.id,
+                        activeNetworkKey, activeNetworkLabel,
+                        result.candidate.id,
                         locationId, result.latencyMs, result.connectDurationMs,
                         result.exitCountry,
                     )
@@ -1855,7 +2087,7 @@ class WallWebVpnService : VpnService() {
                         // the rest, no restart — reliability first.
                         DiagLog.log(
                             "auto first success wins",
-                            "method=${candidate.id} ping=${result.latencyMs}ms",
+                            "method=${result.candidate.id} ping=${result.latencyMs}ms",
                         )
                         break
                     }
@@ -2030,11 +2262,20 @@ class WallWebVpnService : VpnService() {
 
     /** Start Aether with [candidate], wait for proof, measure. IO thread. */
     /**
-     * MASQUE h3 turbo scan is flaky in the field (connected in 25 s in
-     * auto, failed the full 75 s in ask mode minutes later, while h2/wg
-     * connected in seconds). Retry h3 once inside its own budget —
-     * fresh core start reuses the endpoint cache — before declaring
-     * the route failed. Other routes keep single-attempt semantics.
+     * MASQUE h3 (QUIC/UDP) failure handling (ACTIONABLE
+     * rank 1): UDP dies first under filtering, so in Auto
+     * an h3 failure falls back to MASQUE h2 (TCP) inside
+     * the same budget instead of retrying dead UDP — the
+     * winner is then honestly masque_h2. Two exceptions
+     * keep the old h3-retry: ask-after-test (each method's
+     * result must be its own), and h2 having just failed
+     * in this same generation (chain hop order h2 -> WG
+     * -> h3; re-probing h2 there only burns budget).
+     * h3 turbo scan is also flaky in the field (connected
+     * in 25 s in auto, failed the full 75 s in ask mode
+     * minutes later, while h2/wg connected in seconds),
+     * hence the fast-fail retry on those two paths.
+     * Other routes keep single-attempt semantics.
      */
     private suspend fun tryCandidate(candidate: Candidate, budgetMs: Long, generation: Int = connectGeneration): ProbeResult {
         if (candidate.kind == CandidateKind.AMNEZIAWG ||
@@ -2046,27 +2287,80 @@ class WallWebVpnService : VpnService() {
         if (candidate.kind == CandidateKind.WG_VPNBOOK) {
             return probeVpnBookWg(candidate, budgetMs, generation)
         }
-        if (candidate.kind != CandidateKind.MASQUE_H3 || budgetMs < 40_000) {
+        if (candidate.kind != CandidateKind.MASQUE_H3) {
+            val result = tryCandidateOnce(candidate, budgetMs, generation)
+            if (!result.success &&
+                candidate.id == Candidates.masqueH2.id &&
+                !stale(generation)
+            ) {
+                masqueH2FailedAtMs = System.currentTimeMillis()
+                masqueH2FailedGeneration = generation
+            }
+            return result
+        }
+        val h2JustFailed = masqueH2FailedGeneration == generation &&
+            System.currentTimeMillis() - masqueH2FailedAtMs < 120_000
+        if (sessionAskAfterTest || h2JustFailed) {
+            if (budgetMs < 40_000) {
+                return tryCandidateOnce(candidate, budgetMs, generation)
+            }
+            val startedAt = System.currentTimeMillis()
+            // First attempt gets 4/5 of the budget (>=60 s of 75 s): the
+            // turbo scan's own deadline is ~45 s, and killing the core
+            // right as the scan concludes wasted both attempts (audit M1).
+            // Retry only when the first attempt failed FAST (early core
+            // exit), with the failed gateway cache invalidated.
+            val first = tryCandidateOnce(candidate, budgetMs * 4 / 5, generation)
+            if (first.success || stale(generation)) return first
+            val elapsed = System.currentTimeMillis() - startedAt
+            val remaining = budgetMs - elapsed
+            if (remaining < 20_000 || elapsed > 30_000) return first
+            DiagLog.log(
+                "route ${candidate.id} retrying",
+                "remaining=${remaining}ms (turbo scan flake guard)",
+            )
+            aether.stop()
+            aether.invalidateLastConnCache()
+            val second = tryCandidateOnce(candidate, remaining, generation)
+            return second.copy(
+                connectDurationMs = System.currentTimeMillis() - startedAt,
+            )
+        }
+        // Auto h3 -> h2 fallback: h3 gets at most the turbo
+        // scan's own ~45 s deadline (3/5 of a smaller
+        // failover budget), h2 gets everything left.
+        if (budgetMs < 25_000) {
             return tryCandidateOnce(candidate, budgetMs, generation)
         }
         val startedAt = System.currentTimeMillis()
-        // First attempt gets 4/5 of the budget (>=60 s of 75 s): the
-        // turbo scan's own deadline is ~45 s, and killing the core
-        // right as the scan concludes wasted both attempts (audit M1).
-        // Retry only when the first attempt failed FAST (early core
-        // exit), with the failed gateway cache invalidated.
-        val first = tryCandidateOnce(candidate, budgetMs * 4 / 5, generation)
+        val first = tryCandidateOnce(
+            candidate,
+            minOf(budgetMs * 3 / 5, 45_000L),
+            generation,
+        )
         if (first.success || stale(generation)) return first
-        val elapsed = System.currentTimeMillis() - startedAt
-        val remaining = budgetMs - elapsed
-        if (remaining < 20_000 || elapsed > 30_000) return first
+        val remaining = budgetMs -
+            (System.currentTimeMillis() - startedAt)
+        if (remaining < 15_000) return first
         DiagLog.log(
-            "route ${candidate.id} retrying",
-            "remaining=${remaining}ms (turbo scan flake guard)",
+            "masque h3 dead, falling back to h2",
+            "remaining=${remaining}ms (UDP/QUIC filtered?)",
         )
         aether.stop()
         aether.invalidateLastConnCache()
-        val second = tryCandidateOnce(candidate, remaining, generation)
+        val second = tryCandidateOnce(
+            Candidates.masqueH2, remaining, generation,
+        )
+        if (!second.success && !stale(generation)) {
+            masqueH2FailedAtMs = System.currentTimeMillis()
+            masqueH2FailedGeneration = generation
+            // Both dead: the failed route is h3 (h2 was
+            // only its fallback), named honestly.
+            return first.copy(
+                connectDurationMs =
+                    System.currentTimeMillis() - startedAt,
+            )
+        }
         return second.copy(
             connectDurationMs = System.currentTimeMillis() - startedAt,
         )
@@ -2233,13 +2527,27 @@ class WallWebVpnService : VpnService() {
         }
         // Aether must not hold the shared SOCKS port.
         aether.stop()
+        // Rank 7: endpoint scans stop screen-off —
+        // proven/well-known endpoints only (the scan
+        // winner is cached per network for next time).
+        val scanAllowed = !screenOff()
+        if (!scanAllowed &&
+            (nested ||
+                candidate.kind == CandidateKind.WARP_SCAN)
+        ) {
+            DiagLog.log(
+                "endpoint scan skipped: screen off",
+                "route=${candidate.id}",
+            )
+        }
         val started = when {
             nested -> amneziaWg.startWarpInWarp(
                 device, innerDevice!!, activeNetworkKey,
+                scan = scanAllowed,
             )
             candidate.kind == CandidateKind.WARP_SCAN ->
                 amneziaWg.start(
-                    device, scan = true,
+                    device, scan = scanAllowed,
                     networkKey = activeNetworkKey,
                 )
             else -> amneziaWg.start(device)
@@ -2645,12 +2953,13 @@ class WallWebVpnService : VpnService() {
         }
         // Winner restart / in-place recovery: the server that just
         // proved itself goes first; then shared ranking (proven >
-        // feed ping, AUTH_FAILED 7 d sink, dead host//24 24 h sink,
-        // TCP preference after UDP failures) + /24 diversification.
-        val preferTcp = Prefs.vpnGateUdpFailures() >= 2
-        if (preferTcp) {
-            DiagLog.log("openvpn preferring TCP servers", "udpFailures>=2")
-        }
+        // feed ping, AUTH_FAILED 7 d sink, dead host//24 24 h sink)
+        // + /24 diversification. TCP/443 servers always rank
+        // ahead of UDP ones (ACTIONABLE rank 1: UDP dies first;
+        // waiting for 2 UDP failures first burned attempts on
+        // the carrier filtering kills earliest).
+        val preferTcp = true
+        DiagLog.log("openvpn preferring TCP servers", "tcp443-first")
         val ranked = rankedVpnGatePool(
             pool, excludeHost, lastOpenVpnHost, preferTcp,
         )
@@ -3978,13 +4287,38 @@ class WallWebVpnService : VpnService() {
                     lastTrafficBytes = trafficNow
                 }
                 val pingAgeMs = VpnState.info.value.ping.ageMs()
-                val probeSkipped = trafficFlowing &&
+                // Rank 7: screen off + stable tunnel =
+                // no ping probe at all. Nobody watches
+                // the number; it goes stale and surfaces
+                // show — honestly. Core-process death
+                // still probes (failover), and a network
+                // change still reconnects via the watcher.
+                val coreDead = when (activeKind) {
+                    CandidateKind.AMNEZIAWG,
+                    CandidateKind.WARP_SCAN,
+                    CandidateKind.WARP_IN_WARP,
+                    CandidateKind.WG_VPNBOOK ->
+                        !amneziaWg.isRunning
+                    CandidateKind.TOR,
+                    CandidateKind.OPENVPN_VPNGATE,
+                    CandidateKind.OPENVPN_VPNBOOK,
+                    CandidateKind.SSTP_VPNGATE,
+                    CandidateKind.SOFTETHER_VPNGATE,
+                    CandidateKind.XRAY_CONFIG,
+                    CandidateKind.XRAY_CHAIN,
+                    CandidateKind.OUTLINE_VPNBOOK -> false
+                    else -> !activeByeDpi && !aether.isRunning
+                }
+                val screenOffSkip = isScreenOff && stable &&
+                    failures == 0 && !coreDead
+                val probeSkipped = screenOffSkip ||
+                    (trafficFlowing &&
                     failures == 0 &&
                     pingAgeMs < if (constrained || isScreenOff) {
                         80_000
                     } else {
                         40_000
-                    }
+                    })
                 val probe = if (probeSkipped) {
                     // Skipped cycle: no measurement, no
                     // bytes; the ping state keeps its own
@@ -4720,6 +5054,19 @@ class WallWebVpnService : VpnService() {
                     }
                 }
                 if (active != null && active.kind.isXrayConfig) {
+                    // Chain hop died under a live config
+                    // (ACTIONABLE rank 1): remember it so the
+                    // reconnect connects the config DIRECT
+                    // instead of re-burning hop budgets first.
+                    if (activeConfigChain && !aether.isRunning) {
+                        chainHopDeadAtMs =
+                            System.currentTimeMillis()
+                        chainHopDeadNetwork = activeNetworkKey
+                        DiagLog.log(
+                            "chain hop died mid-session",
+                            "reconnect will fall back to direct config",
+                        )
+                    }
                     if (activeConfigMethodId != null) {
                         // Methods-list chain/config: reconnect
                         // through the method (next best config of
@@ -4749,6 +5096,12 @@ class WallWebVpnService : VpnService() {
                                     cfg.endpointKey,
                                     activeConfigCountry,
                                     cfg.protocol, false, 0,
+                                )
+                                // Degraded in use: strike the
+                                // IP/SNI toward burnt so
+                                // selection rotates off it.
+                                Prefs.recordBurntStrikes(
+                                    cfg.reputationKeys(null),
                                 )
                             } catch (_: Throwable) {}
                         }
@@ -4834,8 +5187,20 @@ class WallWebVpnService : VpnService() {
         val rankedIds = Prefs.rankCandidates(
             activeNetworkKey, effectiveBucket, others.map { it.id }
         )
-        val rotated = rankedIds.mapNotNull { id -> others.firstOrNull { it.id == id } } +
-            listOfNotNull(current)
+        val rankedOthers = rankedIds.mapNotNull { id ->
+            others.firstOrNull { it.id == id }
+        }
+        // TCP/443-first failover too (ACTIONABLE rank 1):
+        // a degraded UDP route rotates to h2 before another
+        // UDP carrier in AUTO mode; learned order holds
+        // within the tier. The degraded current stays last.
+        val rotated = (if (sessionWarpMode ==
+                app.wallweb.vpn.WarpMode.AUTO
+            ) {
+                rankedOthers.sortedBy { it.carrierTier }
+            } else {
+                rankedOthers
+            }) + listOfNotNull(current)
         VpnState.updateInfo { it.copy(stage = ConnectStage.FINDING_BEST) }
         // Total failover deadline (v0.7.7): full per-candidate
         // budgets summed to ~630 s of blackhole TUN while the
@@ -5470,9 +5835,11 @@ class WallWebVpnService : VpnService() {
         code?.uppercase()?.let { if (it == "UK") "GB" else it }
 
     /**
-     * Chain first hop: MASQUE h2 -> h3 -> WireGuard (v0.6.4;
-     * h2 proven on Iranian mobile, h3 sometimes, WG last).
-     * Leaves Aether running on success. IO dispatcher.
+     * Chain first hop: MASQUE h2 (TCP) -> WireGuard (UDP)
+     * -> MASQUE h3 (QUIC/UDP last) — ACTIONABLE rank 1:
+     * TCP/443 first, QUIC is the carrier Iranian filtering
+     * kills hardest (100% blocked), WG at least sometimes
+     * passes. Leaves Aether running on success. IO.
      */
     private suspend fun startChainFirstHop(
         generation: Int,
@@ -5481,8 +5848,8 @@ class WallWebVpnService : VpnService() {
     ): ProbeResult? {
         val hops = listOf(
             Candidates.masqueH2 to 60_000L,
-            Candidates.masqueH3 to 45_000L,
             Candidates.wireGuard to 60_000L,
+            Candidates.masqueH3 to 45_000L,
         )
         for ((hopCandidate, nominalBudget) in hops) {
             if (stale(generation)) return null
@@ -5778,6 +6145,44 @@ class WallWebVpnService : VpnService() {
     }
 
     /**
+     * Config transport shape rank for connect tries
+     * (ACTIONABLE rank 1): TCP/443 shapes first —
+     * Reality+Vision, then Reality/XHTTP-TLS, then
+     * WS/httpupgrade/gRPC-TLS, then plain TCP-TLS, then
+     * other TCP — and UDP transports (Hysteria2/KCP) last,
+     * whatever their ping: UDP/QUIC is what filtering
+     * kills first. Port 443 wins inside a shape. Stable
+     * sort over the catalog ranking, so speed/reputation
+     * order (rank 2) still decides inside a shape.
+     */
+    private fun configTransportRank(config: V2RayConfig): Int {
+        // Shape 5 (x2 below): after every TCP shape.
+        if (config.isUdpTransport) return 10
+        val network = config.network.lowercase()
+        val security = config.security.lowercase()
+        val shape = when {
+            security == "reality" &&
+                config.flow.lowercase()
+                    .contains("xtls-rprx-vision") -> 0
+            security == "reality" ||
+                (network in setOf("xhttp", "splithttp") &&
+                    security == "tls") -> 1
+            network in setOf(
+                "ws", "websocket", "httpupgrade", "grpc",
+            ) && security == "tls" -> 2
+            security == "tls" -> 3
+            else -> 4
+        }
+        return shape * 2 + if (config.port == 443) 0 else 1
+    }
+
+    /** Catalog pool re-ordered TCP/443-shape first. */
+    private fun tcpFirstPool(
+        pool: List<CheckedConfig>,
+    ): List<CheckedConfig> =
+        pool.sortedBy { configTransportRank(it.config) }
+
+    /**
      * «اتصال کانفیگ» / «پروکسی زنجیره‌ای» method probe
      * (v0.6.4): shared catalog -> picked country (or best
      * overall) -> real-ping the untested head -> connect best
@@ -5798,13 +6203,35 @@ class WallWebVpnService : VpnService() {
         } else {
             sessionConfigCountry
         }
+        // Chain -> direct fallback (ACTIONABLE rank 1):
+        // the WARP first hop is the fragile link (UDP/TCP
+        // to Cloudflare under filtering). If it died on
+        // this network recently, connect the config DIRECT
+        // from the start; if it dies during this connect,
+        // chainEffective flips below and the same pool
+        // continues direct. The winner is then reported
+        // as config_direct, never dressed as chain.
+        var chainEffective = chain
+        if (chain &&
+            chainHopDeadNetwork == activeNetworkKey &&
+            System.currentTimeMillis() - chainHopDeadAtMs <
+            600_000
+        ) {
+            chainEffective = false
+            DiagLog.log(
+                "chain hop recently dead, direct config",
+                "network=$activeNetworkKey " +
+                    "deadAgoMs=${System.currentTimeMillis() - chainHopDeadAtMs}",
+            )
+        }
         DiagLog.log(
             "config method start",
             "method=${candidate.id} chain=$chain " +
+                "chainEffective=$chainEffective " +
                 "country=${country ?: "best"} budget=${budgetMs}ms",
         )
         if (!xrayProcess.binaryPresent() ||
-            (chain && !aether.binaryFile().exists())
+            (chainEffective && !aether.binaryFile().exists())
         ) {
             // Non-arm64 (core audit P1): never burn the
             // catalog/real-ping budget for a core that
@@ -5819,7 +6246,7 @@ class WallWebVpnService : VpnService() {
         // Chain first hop CONCURRENT with catalog load
         // (v0.7.13 speed): sequential hop+catalog wasted
         // the hop's whole connect time.
-        val hopDeferred = if (chain) {
+        val hopDeferred = if (chainEffective) {
             scope.async(Dispatchers.IO) {
                 startChainFirstHop(generation, deadline)
             }
@@ -5834,7 +6261,7 @@ class WallWebVpnService : VpnService() {
         fun warmEnough(): Boolean {
             val pool = ConfigCatalog.candidatesFor(
                 country,
-                scope = if (chain) "chain" else "direct",
+                scope = if (chainEffective) "chain" else "direct",
             )
             // v0.7.16 (phone log SG): >=3 for a pinned
             // country never warmed when only 2 SG configs
@@ -5892,9 +6319,11 @@ class WallWebVpnService : VpnService() {
             "config method catalog",
             ConfigCatalog.counters.logLine(),
         )
-        var candidates = ConfigCatalog.candidatesFor(
-            country,
-            scope = if (chain) "chain" else "direct",
+        var candidates = tcpFirstPool(
+            ConfigCatalog.candidatesFor(
+                country,
+                scope = if (chainEffective) "chain" else "direct",
+            ),
         )
         if (candidates.isEmpty()) {
             hopDeferred?.cancel()
@@ -5912,6 +6341,33 @@ class WallWebVpnService : VpnService() {
                     System.currentTimeMillis() - startedAt,
             )
         }
+        // Hop verdict before pool/head selection: a dead
+        // WARP hop flips the whole method to direct config
+        // (ACTIONABLE rank 1) instead of failing it — the
+        // config pool, country pin and exit proof are the
+        // same, only the first hop is gone.
+        var hopUp = hopDeferred?.await() != null &&
+            aether.isRunning
+        if (chainEffective && !hopUp && !stale(generation)) {
+            chainEffective = false
+            chainHopDeadAtMs = System.currentTimeMillis()
+            chainHopDeadNetwork = activeNetworkKey
+            DiagLog.log(
+                "chain hop dead, falling back to direct config",
+                "country=${country ?: "best"}",
+            )
+            val directPool = tcpFirstPool(
+                ConfigCatalog.candidatesFor(
+                    country, scope = "direct",
+                ),
+            )
+            // Direct pool empty but chain pool has rows:
+            // try those direct anyway (proof decides; the
+            // TCP-dead classification may be stale).
+            if (directPool.isNotEmpty()) {
+                candidates = directPool
+            }
+        }
         // Best = best REAL ping: test the untested head (top 12)
         // when none of the head has a real result yet.
         val head = candidates.take(8)
@@ -5923,7 +6379,8 @@ class WallWebVpnService : VpnService() {
         // attempts proof-failed one-by-one on the phone;
         // race the head in one Xray batch first so a
         // proven candidate leads the try loop.
-        if (!chain &&
+        if (!chainEffective &&
+            head.none { it.freshThroughputKbps() != null } &&
             head.none { it.freshRealDelayMs() != null } &&
             System.currentTimeMillis() < deadline - 30_000 &&
             !stale(generation)
@@ -5936,15 +6393,19 @@ class WallWebVpnService : VpnService() {
                 this, head,
                 deadlineMs = minOf(
                     deadline - 25_000,
-                    System.currentTimeMillis() + 8_000,
+                    // Proof + download sample head race.
+                    System.currentTimeMillis() + 12_000,
                 ),
             )
-            candidates = ConfigCatalog.candidatesFor(
-                country, scope = "direct",
+            val refreshed = tcpFirstPool(
+                ConfigCatalog.candidatesFor(
+                    country, scope = "direct",
+                ),
             )
+            if (refreshed.isNotEmpty()) {
+                candidates = refreshed
+            }
         }
-        var hopUp = hopDeferred?.await() != null &&
-            aether.isRunning
         var lastFailure: Int? = null
         // v0.7.16: up to 10 tries, pool re-read between
         // attempts so candidates published by the still-
@@ -5959,26 +6420,51 @@ class WallWebVpnService : VpnService() {
         // startup is part of it).
         val triedEndpoints = mutableSetOf<String>()
         val triesStartedAt = System.currentTimeMillis()
-        val triesCapMs = if (chain) Long.MAX_VALUE else 45_000L
+        // Direct phase cap (45 s) runs from the phase
+        // start: a chain->direct flip mid-loop gets its
+        // own direct window instead of an already-expired
+        // cap. Chain phase keeps the method budget.
+        var phaseStartedAt = triesStartedAt
         var attemptCount = 0
         while (attemptCount < maxTries) {
             if (stale(generation)) break
             if (System.currentTimeMillis() >= deadline) break
-            if (System.currentTimeMillis() - triesStartedAt >=
-                triesCapMs
+            if (!chainEffective &&
+                System.currentTimeMillis() - phaseStartedAt >=
+                45_000L
             ) {
                 DiagLog.log(
                     "config method tries cap",
                     "method=${candidate.id} tries=$attemptCount " +
                         "elapsedMs=" +
-                        "${System.currentTimeMillis() - triesStartedAt}",
+                        "${System.currentTimeMillis() - phaseStartedAt}",
                 )
                 break
             }
-            val item = ConfigCatalog.candidatesFor(
-                country,
-                scope = if (chain) "chain" else "direct",
-            ).firstOrNull {
+            val poolNow = tcpFirstPool(
+                ConfigCatalog.candidatesFor(
+                    country,
+                    scope = if (chainEffective) {
+                        "chain"
+                    } else {
+                        "direct"
+                    },
+                ),
+            ).ifEmpty {
+                // Direct fallback with an empty direct
+                // pool: chain-scope rows tried direct as
+                // a last resort (proof decides).
+                if (chain && !chainEffective) {
+                    tcpFirstPool(
+                        ConfigCatalog.candidatesFor(
+                            country, scope = "chain",
+                        ),
+                    )
+                } else {
+                    emptyList()
+                }
+            }
+            val item = poolNow.firstOrNull {
                 it.endpointKey !in triedEndpoints
             } ?: break
             triedEndpoints += item.endpointKey
@@ -5988,7 +6474,7 @@ class WallWebVpnService : VpnService() {
             // blacklisted forever (v0.7.23).
             val wasProofFailed = Prefs.isProofFailed(
                 item.endpointKeys,
-                if (chain) "chain" else "direct",
+                if (chainEffective) "chain" else "direct",
             )
             val index = attemptCount
             attemptCount++
@@ -5996,12 +6482,13 @@ class WallWebVpnService : VpnService() {
                 "config method trying",
                 "method=${candidate.id} attempt=${index + 1}/$maxTries " +
                     "name=${item.config.name} country=${item.countryCode} " +
+                    "throughput=${item.throughputKbps}kbps " +
                     "realPing=${item.realDelayMs} tcpPing=${item.tcpPingMs}",
             )
             val outcome = tryConfigOnce(
                 item = item,
                 config = item.config,
-                chain = chain,
+                chain = chainEffective,
                 generation = generation,
                 expectedCountry = country,
                 hopAlreadyUp = hopUp,
@@ -6009,10 +6496,10 @@ class WallWebVpnService : VpnService() {
                 // (v0.7.23): it used to be checked only
                 // between attempts, so resolve+proof of
                 // the last try ran far past 45 s.
-                deadlineMs = if (chain) {
+                deadlineMs = if (chainEffective) {
                     deadline
                 } else {
-                    minOf(deadline, triesStartedAt + 45_000L)
+                    minOf(deadline, phaseStartedAt + 45_000L)
                 },
                 // First candidate gets a short proof
                 // (v0.7.14): a dead head config burned
@@ -6028,22 +6515,38 @@ class WallWebVpnService : VpnService() {
                 Prefs.clearProofFailedEndpoints(
                     item.endpointKeys,
                 )
+                Prefs.clearBurntKeys(item.reputationKeys)
+                Prefs.recordEndpointUse(item.reputationKeys)
                 Prefs.recordConfigOutcome(
                     item.endpointKey, probe.exitCountry
                         ?: item.countryCode,
                     item.config.protocol, true, probe.latencyMs,
                 )
+                // Chain that fell back to direct wins as
+                // config_direct everywhere (UI, learning,
+                // monitor): never dressed as chain.
+                val effectiveCandidate =
+                    if (chain && !chainEffective) {
+                        Candidates.configDirect
+                    } else {
+                        candidate
+                    }
                 activeConfig = item.config
-                activeConfigChain = chain
+                activeConfigChain = chainEffective
                 activeConfigCountry = country
-                activeConfigMethodId = candidate.id
+                activeConfigMethodId = effectiveCandidate.id
                 DiagLog.log(
                     "config method connected",
-                    "method=${candidate.id} name=${item.config.name} " +
-                        "ping=${probe.latencyMs}ms exit=${probe.exitCountry}",
+                    "method=${effectiveCandidate.id} name=${item.config.name} " +
+                        "ping=${probe.latencyMs}ms exit=${probe.exitCountry}" +
+                        if (effectiveCandidate.id != candidate.id) {
+                            " (chain hop dead, direct fallback)"
+                        } else {
+                            ""
+                        },
                 )
                 return ProbeResult(
-                    candidate = candidate,
+                    candidate = effectiveCandidate,
                     success = true,
                     latencyMs = probe.latencyMs,
                     pingMeasuredAtMs = probe.measuredAtMs,
@@ -6064,7 +6567,14 @@ class WallWebVpnService : VpnService() {
             // disconnect/switch) is not evidence either,
             // and a last-resort re-failure does not
             // refresh the timestamp.
+            // Hop death during the try is not endpoint
+            // evidence either: the proof timed out because
+            // the first hop died, not because the config
+            // is dead direct.
+            val hopDiedThisTry = chainEffective &&
+                !aether.isRunning
             if (!stale(generation) && !wasProofFailed &&
+                !hopDiedThisTry &&
                 (outcome.failureReasonRes ==
                     R.string.probe_fail_timeout ||
                     outcome.failureReasonRes ==
@@ -6072,15 +6582,36 @@ class WallWebVpnService : VpnService() {
             ) {
                 Prefs.recordProofFailedEndpoints(
                     item.endpointKeys,
-                    if (chain) "chain" else "direct",
+                    if (chainEffective) "chain" else "direct",
                 )
                 Prefs.recordConfigOutcome(
                     item.endpointKey, item.countryCode,
                     item.config.protocol, false, 0,
                 )
+                Prefs.recordBurntStrikes(
+                    if (chainEffective) {
+                        item.reputationKeys.filter {
+                            !it.startsWith("ip|")
+                        }
+                    } else {
+                        item.reputationKeys
+                    },
+                )
             }
-            // Hop died with the config: next try rebuilds it.
-            if (chain && !aether.isRunning) hopUp = false
+            // Hop died with the config: remaining tries go
+            // DIRECT (ACTIONABLE rank 1) instead of
+            // rebuilding the fragile hop per try.
+            if (hopDiedThisTry && !stale(generation)) {
+                chainEffective = false
+                hopUp = false
+                phaseStartedAt = System.currentTimeMillis()
+                chainHopDeadAtMs = phaseStartedAt
+                chainHopDeadNetwork = activeNetworkKey
+                DiagLog.log(
+                    "chain hop died mid-try, direct fallback",
+                    "attempt=${index + 1}/$maxTries",
+                )
+            }
         }
         if (!stale(generation)) xrayProcess.stop()
         if (chain && !stale(generation)) aether.stop()
@@ -6712,6 +7243,7 @@ class WallWebVpnService : VpnService() {
                 startConfigTunnel(config, chain, internal = true)
             }
         ) return
+        if (!internal) clearShutdownCache()
         if (reconnectJob?.isActive != true) userStopped.set(false)
         val generation = ++connectGeneration
         cancelled.set(false)
@@ -6772,41 +7304,92 @@ class WallWebVpnService : VpnService() {
         activeNetworkLabel = snapshot.label
         connectJob = scope.launch {
             try {
-                val outcome = withContext(Dispatchers.IO) {
+                val (outcome, chainEffective) =
+                    withContext(Dispatchers.IO) {
                     // Tab-picked config: expected country from the
                     // catalog entry when known (exit must match).
                     val item = ConfigCatalog.checked.firstOrNull {
                         it.config.dedupeKey == config.dedupeKey
                     }
-                    tryConfigOnce(
+                    // Chain -> direct fallback (ACTIONABLE
+                    // rank 1), tab-picked config too: hop
+                    // recently dead on this network = direct
+                    // from the start; hop dies now = same
+                    // config direct. Reported as direct.
+                    var effective = chain &&
+                        !(chainHopDeadNetwork ==
+                            activeNetworkKey &&
+                            System.currentTimeMillis() -
+                            chainHopDeadAtMs < 600_000)
+                    if (chain && !effective) {
+                        DiagLog.log(
+                            "chain hop recently dead, direct config",
+                            "name=${config.name}",
+                        )
+                    }
+                    var result = tryConfigOnce(
                         item = item,
                         config = config,
-                        chain = chain,
+                        chain = effective,
                         generation = generation,
                         // Verified catalog country must match
                         // exit (v0.7.26 manual tap honesty).
                         expectedCountry = item?.countryCode,
                         hopAlreadyUp = false,
                         deadlineMs = System.currentTimeMillis() +
-                            if (chain) 210_000 else 60_000,
+                            if (effective) 210_000 else 60_000,
                         // v0.7.16: direct proof capped ~10 s
                         // (phone log: 25 s per dead config).
-                        proofBudgetMs = if (chain) 12_000 else 10_000,
+                        proofBudgetMs = if (effective) {
+                            12_000
+                        } else {
+                            10_000
+                        },
                     )
+                    if (effective &&
+                        result.probe?.success != true &&
+                        !stale(generation) &&
+                        (result.failureReasonRes ==
+                            R.string.probe_fail_chain_hop ||
+                            !aether.isRunning)
+                    ) {
+                        effective = false
+                        chainHopDeadAtMs =
+                            System.currentTimeMillis()
+                        chainHopDeadNetwork = activeNetworkKey
+                        DiagLog.log(
+                            "chain hop dead, falling back to direct config",
+                            "name=${config.name}",
+                        )
+                        result = tryConfigOnce(
+                            item = item,
+                            config = config,
+                            chain = false,
+                            generation = generation,
+                            expectedCountry = item?.countryCode,
+                            hopAlreadyUp = false,
+                            deadlineMs =
+                                System.currentTimeMillis() +
+                                    60_000,
+                            proofBudgetMs = 10_000,
+                        )
+                    }
+                    result to effective
                 }
+                activeConfigChain = chainEffective
                 val probe = outcome.probe
                 if (cancelled.get() || generation != connectGeneration) {
                     return@launch
                 }
                 if (probe != null && probe.success &&
                     (!xrayProcess.isRunning ||
-                        (chain && !aether.isRunning))
+                        (chainEffective && !aether.isRunning))
                 ) {
                     // Answered by a leftover core on the same port,
                     // or the core died right after proof.
                     DiagLog.log(
                         "config proof rejected",
-                        "xrayRunning=${xrayProcess.isRunning} chain=$chain",
+                        "xrayRunning=${xrayProcess.isRunning} chain=$chainEffective",
                     )
                     withContext(Dispatchers.IO) { xrayProcess.stop() }
                     VpnState.updateInfo {
@@ -6834,7 +7417,15 @@ class WallWebVpnService : VpnService() {
                         Prefs.recordProofFailedEndpoints(
                             item?.endpointKeys
                                 ?: listOf(config.endpointKey),
-                            if (chain) "chain" else "direct",
+                            if (chainEffective) "chain" else "direct",
+                        )
+                        Prefs.recordBurntStrikes(
+                            (item?.reputationKeys
+                                ?: config.reputationKeys(null))
+                                .filter {
+                                    !chainEffective ||
+                                        !it.startsWith("ip|")
+                                },
                         )
                     }
                     DiagLog.log(
@@ -6849,12 +7440,22 @@ class WallWebVpnService : VpnService() {
                     stopTunnel(userInitiated = false)
                     return@launch
                 }
-                Prefs.clearProofFailedEndpoints(
-                    ConfigCatalog.checked.firstOrNull {
+                val manualItem = ConfigCatalog.checked
+                    .firstOrNull {
                         it.config.dedupeKey ==
                             config.dedupeKey
-                    }?.endpointKeys
+                    }
+                Prefs.clearProofFailedEndpoints(
+                    manualItem?.endpointKeys
                         ?: listOf(config.endpointKey),
+                )
+                Prefs.clearBurntKeys(
+                    manualItem?.reputationKeys
+                        ?: config.reputationKeys(null),
+                )
+                Prefs.recordEndpointUse(
+                    manualItem?.reputationKeys
+                        ?: config.reputationKeys(null),
                 )
                 if (!establishTun(Config.XRAY_SOCKS_PORT)) {
                     VpnState.updateInfo {
@@ -6864,7 +7465,7 @@ class WallWebVpnService : VpnService() {
                     stopTunnel(userInitiated = false)
                     return@launch
                 }
-                activeCandidate = if (chain) {
+                activeCandidate = if (chainEffective) {
                     Candidates.configChain
                 } else {
                     Candidates.xrayConfig
@@ -6872,12 +7473,12 @@ class WallWebVpnService : VpnService() {
                 activeFellBack = false
                 Prefs.recordSuccess(
                     activeNetworkKey, activeNetworkLabel,
-                    if (chain) "config_chain" else "xray_config",
+                    if (chainEffective) "config_chain" else "xray_config",
                     "configs", probe.latencyMs, 0, probe.exitCountry,
                 )
                 VpnState.updateInfo {
                     it.copy(
-                        methodNameRes = if (chain) {
+                        methodNameRes = if (chainEffective) {
                             R.string.method_config_chain
                         } else {
                             R.string.method_xray
@@ -6923,8 +7524,34 @@ class WallWebVpnService : VpnService() {
         reconnectLoopActive = true
         val epoch = ++reconnectEpoch
         reconnectJob = scope.launch {
-            val backoffsMs = longArrayOf(400, 5_000, 15_000, 30_000, 60_000)
+            // Fewer attempts screen-off (rank 7), same
+            // as the ladder reconnect.
+            val backoffsMs = if (screenOff() ||
+                batteryConstrainedCached()
+            ) {
+                longArrayOf(400, 15_000, 60_000)
+            } else {
+                longArrayOf(400, 5_000, 15_000, 30_000, 60_000)
+            }
             try {
+                // Rank 3 gate, same as scheduleReconnect.
+                val initialVerdict = shutdownVerdict()
+                if (initialVerdict !=
+                    app.wallweb.vpn.ShutdownDetector
+                        .Verdict.NONE
+                ) {
+                    val lifted = awaitShutdownLift(
+                        epoch, initialVerdict,
+                    ) ?: return@launch
+                    if (lifted !=
+                        app.wallweb.vpn.ShutdownDetector
+                            .Verdict.NONE
+                    ) {
+                        finishShutdownStop(lifted)
+                        return@launch
+                    }
+                    activeConfig = config
+                }
                 for ((attempt, backoff) in backoffsMs.withIndex()) {
                     teardownConnection(stopService = false)
                     // Kill-switch placeholder across the
@@ -6969,6 +7596,27 @@ class WallWebVpnService : VpnService() {
                         return@launch
                     }
                     if (userStopped.get()) return@launch
+                    if (attempt < backoffsMs.lastIndex) {
+                        val verdict = shutdownVerdict()
+                        if (verdict !=
+                            app.wallweb.vpn.ShutdownDetector
+                                .Verdict.NONE
+                        ) {
+                            val lifted = awaitShutdownLift(
+                                epoch, verdict,
+                            ) ?: return@launch
+                            if (lifted !=
+                                app.wallweb.vpn
+                                    .ShutdownDetector
+                                    .Verdict.NONE
+                            ) {
+                                finishShutdownStop(lifted)
+                                return@launch
+                            }
+                            activeConfig = config
+                            continue
+                        }
+                    }
                     VpnState.set(ConnectionState.CONNECTING)
                     VpnState.updateInfo { it.copy(errorRes = null) }
                 }
@@ -7650,6 +8298,11 @@ class WallWebVpnService : VpnService() {
         // SoftEther adds DHCP + ARP inside the tunnel.
         private const val SOFTETHER_PER_SERVER_MS = 20_000L
         private const val SWITCH_WAIT_MS = 6_000L
+        // Rank 3: shutdown/whitelist re-probe cadence —
+        // one ~4 s probe per 15 min, max ~2 h, instead
+        // of ladder attempts burning battery.
+        private const val SHUTDOWN_RECHECK_MS = 900_000L
+        private const val SHUTDOWN_MAX_RECHECKS = 8
         /** Total in-place Aether failover cap (v0.7.7). */
         private const val FAILOVER_TOTAL_MS = 120_000L
 

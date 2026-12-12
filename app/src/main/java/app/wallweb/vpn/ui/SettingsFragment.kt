@@ -183,7 +183,10 @@ class SettingsFragment : Fragment() {
             Prefs.warpMode = "auto"
         }
         if (Prefs.torTransport !in
-            setOf("auto", "obfs4", "webtunnel", "snowflake", "dnstt")
+            setOf(
+                "auto", "webtunnel", "obfs4", "snowflake",
+                "meek_lite", "dnstt",
+            )
         ) {
             Prefs.torTransport = "auto"
         }
@@ -324,11 +327,14 @@ class SettingsFragment : Fragment() {
         // Tor PT choice (v0.7.25): preferred transport first,
         // others stay as fallback; smart note is honest. The
         // row's value line always names the current choice.
+        // Rank-4 order: WebTunnel -> obfs4 -> Snowflake
+        // (calm) -> meek -> dnstt.
         val torOptions = listOf(
             "auto" to getString(R.string.tor_transport_auto),
-            "obfs4" to "obfs4",
             "webtunnel" to "WebTunnel",
+            "obfs4" to "obfs4",
             "snowflake" to "Snowflake",
+            "meek_lite" to "meek",
             "dnstt" to "dnstt",
         )
         val torValue = view.findViewById<TextView>(R.id.tor_transport_value)

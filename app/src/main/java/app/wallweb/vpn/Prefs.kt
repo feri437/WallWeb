@@ -846,12 +846,283 @@ object Prefs {
         }
     }
 
+    // Burnt IP/SNI/domain memory (ACTIONABLE rank 2):
+    // IP/SNI reputation matters more than the config —
+    // a reconstructed SNI behind a CDN was blocked in
+    // <24 h. One failure is not proof (local network,
+    // dead credential), so a key burns only at
+    // [BURNT_STRIKES] strikes; success clears it. Burnt
+    // keys rank last and fill a country slot only when
+    // no clean alternative exists (rotation/drop).
+    @Volatile private var cachedBurntRaw: String? = null
+    @Volatile private var cachedBurnt: JSONObject? = null
+
+    private fun burntObj(): JSONObject {
+        val raw = prefs.getString(KEY_BURNT, null) ?: "{}"
+        val cached = cachedBurnt
+        if (cached != null && raw == cachedBurntRaw) {
+            return cached
+        }
+        val obj = try {
+            JSONObject(raw)
+        } catch (_: Throwable) {
+            JSONObject()
+        }
+        cachedBurntRaw = raw
+        cachedBurnt = obj
+        return obj
+    }
+
+    private fun burntTtlMs(key: String): Long =
+        if (key.startsWith("ip|")) {
+            7L * 24 * 3600 * 1000
+        } else {
+            3L * 24 * 3600 * 1000
+        }
+
+    /** Currently burnt reputation keys. */
+    fun burntKeys(): Set<String> = try {
+        val now = System.currentTimeMillis()
+        val obj = burntObj()
+        obj.keys().asSequence().filter { key ->
+            val e = obj.optJSONObject(key)
+            e != null && e.optInt("n") >= BURNT_STRIKES &&
+                now - e.optLong("at") in 0..burntTtlMs(key)
+        }.toSet()
+    } catch (_: Throwable) {
+        emptySet()
+    }
+
+    /** Add one strike per key (proof/download failure). */
+    fun recordBurntStrikes(keys: Collection<String>) {
+        if (keys.isEmpty()) return
+        synchronized(memoryLock) {
+            try {
+                val now = System.currentTimeMillis()
+                val obj = JSONObject(
+                    prefs.getString(KEY_BURNT, null) ?: "{}",
+                )
+                for (key in keys) {
+                    val e = obj.optJSONObject(key)
+                    // Strikes decay: a strike older than
+                    // 24 h no longer stacks toward burnt.
+                    val prior = if (e != null &&
+                        now - e.optLong("at") in
+                        0..24L * 3600 * 1000
+                    ) {
+                        e.optInt("n")
+                    } else {
+                        0
+                    }
+                    obj.put(
+                        key,
+                        JSONObject()
+                            .put("n", prior + 1)
+                            .put("at", now),
+                    )
+                }
+                val stale = obj.keys().asSequence().filter {
+                    val e = obj.optJSONObject(it)
+                    e == null ||
+                        now - e.optLong("at") !in
+                        0..burntTtlMs(it)
+                }.toList()
+                stale.forEach { obj.remove(it) }
+                if (obj.length() > 500) {
+                    obj.keys().asSequence().toList()
+                        .sortedBy {
+                            obj.optJSONObject(it)
+                                ?.optLong("at") ?: 0
+                        }
+                        .take(obj.length() - 500)
+                        .forEach { obj.remove(it) }
+                }
+                val raw = obj.toString()
+                cachedBurntRaw = raw
+                cachedBurnt = obj
+                prefs.edit().putString(KEY_BURNT, raw).apply()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    /** Success proves the IP/SNI alive: clear its strikes. */
+    fun clearBurntKeys(keys: Collection<String>) {
+        if (keys.isEmpty()) return
+        synchronized(memoryLock) {
+            try {
+                val raw = prefs.getString(KEY_BURNT, null)
+                    ?: return
+                val obj = JSONObject(raw)
+                var changed = false
+                for (key in keys) {
+                    if (obj.has(key)) {
+                        obj.remove(key)
+                        changed = true
+                    }
+                }
+                if (changed) {
+                    val next = obj.toString()
+                    cachedBurntRaw = next
+                    cachedBurnt = obj
+                    prefs.edit()
+                        .putString(KEY_BURNT, next).apply()
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    // Endpoint rotation memory (rank 2): when each
+    // IP/SNI/domain was first seen and last actually
+    // used. Ranking prefers fresh endpoints (newly seen,
+    // never/recently-not used) so selection rotates off
+    // a hot IP/SNI before it burns.
+    @Volatile private var cachedRotationRaw: String? = null
+    @Volatile private var cachedRotation: JSONObject? = null
+
+    private fun rotationObj(): JSONObject {
+        val raw = prefs.getString(KEY_ROTATION, null) ?: "{}"
+        val cached = cachedRotation
+        if (cached != null && raw == cachedRotationRaw) {
+            return cached
+        }
+        val obj = try {
+            JSONObject(raw)
+        } catch (_: Throwable) {
+            JSONObject()
+        }
+        cachedRotationRaw = raw
+        cachedRotation = obj
+        return obj
+    }
+
+    private fun saveRotation(obj: JSONObject) {
+        // Cap: drop least-recently-used/seen beyond 2000.
+        if (obj.length() > 2000) {
+            obj.keys().asSequence().toList()
+                .sortedBy {
+                    val e = obj.optJSONObject(it)
+                    maxOf(
+                        e?.optLong("first") ?: 0,
+                        e?.optLong("used") ?: 0,
+                    )
+                }
+                .take(obj.length() - 2000)
+                .forEach { obj.remove(it) }
+        }
+        val raw = obj.toString()
+        cachedRotationRaw = raw
+        cachedRotation = obj
+        prefs.edit().putString(KEY_ROTATION, raw).apply()
+    }
+
+    /** Note first-seen for catalog endpoints (idempotent). */
+    fun noteEndpointsSeen(keys: Collection<String>) {
+        if (keys.isEmpty()) return
+        synchronized(memoryLock) {
+            try {
+                val obj = JSONObject(
+                    prefs.getString(KEY_ROTATION, null) ?: "{}",
+                )
+                val now = System.currentTimeMillis()
+                var changed = false
+                for (key in keys) {
+                    if (!obj.has(key)) {
+                        obj.put(
+                            key,
+                            JSONObject()
+                                .put("first", now)
+                                .put("used", 0L)
+                                .put("uses", 0),
+                        )
+                        changed = true
+                    }
+                }
+                if (changed) saveRotation(obj)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    /** Record an actual connect use of these keys. */
+    fun recordEndpointUse(keys: Collection<String>) {
+        if (keys.isEmpty()) return
+        synchronized(memoryLock) {
+            try {
+                val obj = JSONObject(
+                    prefs.getString(KEY_ROTATION, null) ?: "{}",
+                )
+                val now = System.currentTimeMillis()
+                for (key in keys) {
+                    val e = obj.optJSONObject(key)
+                        ?: JSONObject().put("first", now)
+                    e.put("used", now)
+                    e.put("uses", e.optInt("uses") + 1)
+                    if (e.optLong("first") <= 0) {
+                        e.put("first", now)
+                    }
+                    obj.put(key, e)
+                }
+                saveRotation(obj)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    /**
+     * Rotation penalty per key-list (aligned with
+     * [keyLists]; lower = fresher): recently used keys
+     * penalized by recency + use count, newly-seen
+     * never-used keys bonused, unknown keys mildly
+     * bonused (genuinely fresh endpoint).
+     */
+    fun endpointRotationPenalties(
+        keyLists: List<List<String>>,
+    ): List<Long> = try {
+        val obj = rotationObj()
+        val now = System.currentTimeMillis()
+        keyLists.map { keys ->
+            var penalty = 0L
+            for (key in keys) {
+                val e = obj.optJSONObject(key)
+                if (e == null) {
+                    penalty -= 50
+                    continue
+                }
+                val used = e.optLong("used")
+                val first = e.optLong("first")
+                penalty += when {
+                    used <= 0 ->
+                        if (now - first in
+                            0..24L * 3600 * 1000
+                        ) {
+                            -100L
+                        } else {
+                            0L
+                        }
+                    now - used < 3600_000 -> 300L
+                    now - used < 6L * 3600_000 -> 200L
+                    now - used < 24L * 3600_000 -> 120L
+                    now - used < 3L * 24 * 3600_000 -> 60L
+                    else -> 0L
+                }
+                penalty += minOf(e.optInt("uses"), 10) * 5L
+            }
+            penalty.coerceIn(-300, 900)
+        }
+    } catch (_: Throwable) {
+        keyLists.map { 0L }
+    }
+
     /** Any on-device learning store non-empty? */
     fun hasLearningMemory(): Boolean =
         prefs.all.keys.any { k ->
             k == KEY_HISTORY || k == KEY_FAILURES ||
                 k == KEY_CONFIG_SMART ||
                 k == KEY_PROOF_FAILED ||
+                k == KEY_BURNT ||
+                k == KEY_ROTATION ||
                 k == "vpngate_servers" ||
                 k == "dns_auto_picked" ||
                 k.startsWith("best:") ||
@@ -865,6 +1136,10 @@ object Prefs {
         synchronized(memoryLock) {
         cachedHistoryRaw = null
         cachedFailuresRaw = null
+        cachedBurntRaw = null
+        cachedBurnt = null
+        cachedRotationRaw = null
+        cachedRotation = null
         val editor = prefs.edit()
         // ALL learning stores (v0.7.39): config smart
         // history, ByeDPI learner, WARP scan best and
@@ -873,6 +1148,8 @@ object Prefs {
         editor.remove(KEY_HISTORY).remove(KEY_FAILURES)
             .remove("vpngate_servers").remove("dns_auto_picked")
             .remove(KEY_PROOF_FAILED)
+            .remove(KEY_BURNT)
+            .remove(KEY_ROTATION)
             .remove(KEY_CONFIG_SMART)
             .remove("vpnbook_proven_host")
         prefs.all.keys
@@ -1437,6 +1714,9 @@ object Prefs {
 
     private const val KEY_CONFIG_SMART = "config_smart_history"
     private const val KEY_PROOF_FAILED = "proof_failed_endpoints"
+    private const val KEY_BURNT = "burnt_ip_sni_v1"
+    private const val KEY_ROTATION = "endpoint_rotation_v1"
+    private const val BURNT_STRIKES = 2
     private const val PROOF_FAILED_TTL_MS =
         24L * 60 * 60 * 1000
     private const val KEY_PERSISTED_SESSION = "persisted_session"

@@ -2,6 +2,7 @@ package app.wallweb.vpn.configs
 
 import android.content.Context
 import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.NetworkIdentity
 import app.wallweb.vpn.vpn.TunnelProber
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -24,6 +25,12 @@ data class CheckedConfig(
     val realDelayMs: Long? = null,
     val realDelayAtMs: Long = 0,
     val realDelayFailed: Boolean = false,
+    /** Short real-download sample through the config
+     *  (kbps; 0 = proof passed but ~zero bytes moved —
+     *  the throttled pattern). Null = unmeasured. This,
+     *  not ping, is the primary ranking measure. */
+    val throughputKbps: Long? = null,
+    val throughputAtMs: Long = 0,
     val ipInfo: IpInfo? = null,
     /** False = the check deadline cut this config off untested. */
     val checked: Boolean = true,
@@ -69,6 +76,18 @@ data class CheckedConfig(
         tcpPingAtMs > 0 &&
             nowMs - tcpPingAtMs in -60_000..FRESH_MS
     }
+
+    /** Throughput only while fresh enough to rank by. */
+    fun freshThroughputKbps(
+        nowMs: Long = System.currentTimeMillis(),
+    ): Long? = throughputKbps?.takeIf {
+        throughputAtMs > 0 &&
+            nowMs - throughputAtMs in -60_000..FRESH_MS
+    }
+
+    /** IP/SNI/domain reputation keys (burnt + rotation). */
+    val reputationKeys: List<String>
+        get() = config.reputationKeys(serverIp)
 
     companion object {
         /** Ranking freshness for config measures. */
@@ -118,6 +137,12 @@ data class CheckedConfig(
     /** Honest dead/alive reason for diagnostics (v0.6.4). */
     val deadReason: String
         get() = when {
+            alive &&
+                (throughputKbps ?: Long.MAX_VALUE) <
+                ConfigRanking.USABLE_KBPS ->
+                "alive-throttled-${throughputKbps}kbps"
+            alive && throughputKbps != null ->
+                "alive-throughput-${throughputKbps}kbps"
             alive && realDelayMs != null -> "alive-real-ping"
             // UDP transport: never TCP-pinged, so "alive-tcp"
             // was a lie for it (v0.6.5) — label untested UDP.
@@ -151,6 +176,30 @@ object ConfigChecker {
     private const val BATCH_CHUNK = 20
 
     /**
+     * Screen-off stop (ACTIONABLE rank 7): catalog
+     * checks and real-ping batches are thousands of
+     * sockets nobody watches with the screen off.
+     * Cached 2 s — PowerManager is a binder IPC and
+     * checkAll workers ask per config. No context =
+     * never stop (caller cannot know).
+     */
+    private class ScreenOffGate(
+        private val context: Context?,
+    ) {
+        @Volatile private var cached = false
+        @Volatile private var cachedAtMs = 0L
+
+        fun stopped(): Boolean {
+            val ctx = context ?: return false
+            val now = System.currentTimeMillis()
+            if (now - cachedAtMs < 2_000) return cached
+            cached = NetworkIdentity.screenOff(ctx)
+            cachedAtMs = now
+            return cached
+        }
+    }
+
+    /**
      * Validate every link: resolve + TCP ping in parallel. Dead and
      * unsupported links stay in the list marked (UI filters by
      * default), counts honest. Unsupported links are resolved (so
@@ -164,6 +213,18 @@ object ConfigChecker {
         onPartial: (List<CheckedConfig>) -> Unit = {},
         deadlineMs: Long = System.currentTimeMillis() + 180_000,
     ): List<CheckedConfig> {
+        val screenGate = ScreenOffGate(context)
+        if (screenGate.stopped()) {
+            // Screen off: do not even resolve. Rows stay
+            // unchecked (honest), never dead/dns-failed.
+            DiagLog.log(
+                "config check skipped: screen off",
+                "total=${configs.size}",
+            )
+            return configs.map {
+                CheckedConfig(it, checked = false)
+            }
+        }
         // Resolve each distinct host once, IN PARALLEL (v0.6.1):
         // v0.6.0 resolved sequentially, so ~15 dead hosts at 6-9 s
         // per race took minutes before any card/country appeared.
@@ -243,7 +304,15 @@ object ConfigChecker {
                 .synchronizedList(mutableListOf<CheckedConfig>())
             val futures = configs.map { config ->
                 pool.submit(Callable {
-                    val checked = if (
+                    val checked = if (screenGate.stopped()) {
+                        // Screen went off mid-check: stop
+                        // pinging, row stays unchecked.
+                        CheckedConfig(
+                            config,
+                            serverIp = hostIps[config.server],
+                            checked = false,
+                        )
+                    } else if (
                         config.server in deadlineCutHosts &&
                         hostIps[config.server] == null
                     ) {
@@ -322,7 +391,7 @@ object ConfigChecker {
             return results.sortedWith(
                 compareBy<CheckedConfig> { if (it.alive) 0 else 1 }
                     .thenBy { if (it.config.isUsable) 0 else 1 }
-                    .thenBy { it.freshTcpPingMs() ?: Long.MAX_VALUE },
+                    .thenBy(ConfigRanking.comparator()),
             )
         } finally {
             pool.shutdownNow()
@@ -418,6 +487,9 @@ object ConfigChecker {
         data class Tested(
             val delayMs: Long?,
             val measuredAtMs: Long = System.currentTimeMillis(),
+            /** Download sample kbps (null = unmeasured). */
+            val throughputKbps: Long? = null,
+            val throughputAtMs: Long = 0,
         ) : RealDelayResult()
         data class Untested(val reason: String) :
             RealDelayResult()
@@ -512,19 +584,25 @@ object ConfigChecker {
             // traces, same definition as batch and as
             // the live tunnel ping. One sample (or a
             // retry's lucky sample) is not a ping.
+            // Proof + short download sample: ping alone
+            // ranks throttled tunnels first (rank 2).
             val delay = TunnelProber.measureRealDelayMs(
                 port = port, deadlineMs = deadlineMs,
+                sampleThroughput = true,
             )
             DiagLog.log(
                 "config real delay",
                 "name=${config.name} protocol=${config.protocol} " +
                     "ok=${delay != null} delay=${delay?.ms}ms " +
+                    "throughput=${delay?.throughputKbps}kbps " +
                     "samples=${delay?.samples ?: 0}",
             )
             return RealDelayResult.Tested(
                 delay?.ms,
                 delay?.measuredAtMs
                     ?: System.currentTimeMillis(),
+                throughputKbps = delay?.throughputKbps,
+                throughputAtMs = delay?.throughputAtMs ?: 0,
             )
         } finally {
             xray.stop()
@@ -811,22 +889,26 @@ object ConfigChecker {
             try {
                 val pool = Executors.newFixedThreadPool(chunk.size)
                 try {
+                    // 12 s: median traces + the short
+                    // download sample that ranks (rank 2).
                     val probeTimeout = minOf(
-                        8_000L,
+                        12_000L,
                         (deadlineMs -
                             System.currentTimeMillis())
                             .coerceAtLeast(500),
                     ).toInt()
                     val futures = chunk.mapIndexed { index, item ->
                         item to pool.submit(Callable {
-                            // Median of 3 HTTPS traces per
-                            // config, inside the same cap a
-                            // single sample used to get.
+                            // Median of 3 HTTPS traces
+                            // (proof+ping) then a capped
+                            // download sample (throughput),
+                            // one shared cap per config.
                             TunnelProber.measureRealDelayMs(
                                 port = basePort!! + index,
                                 deadlineMs =
                                     System.currentTimeMillis() +
                                         probeTimeout,
+                                sampleThroughput = true,
                             )
                         })
                     }
@@ -842,7 +924,7 @@ object ConfigChecker {
                                 null
                             }
                             if (delay == null &&
-                                probeTimeout < 8_000
+                                probeTimeout < 12_000
                             ) {
                                 continue
                             }
@@ -868,11 +950,11 @@ object ConfigChecker {
                         // A get() timeout bounded by the
                         // deadline (v0.6.7) is untested, not
                         // failed: omit from result like the
-                        // remaining<=0 cut above. A 12 s
+                        // remaining<=0 cut above. A 16 s
                         // timeout well before the deadline is
                         // a genuine real-ping failure (null).
-                        val waitMs = minOf(12_000L, remaining)
-                        val deadlineBound = remaining <= 12_000L
+                        val waitMs = minOf(16_000L, remaining)
+                        val deadlineBound = remaining <= 16_000L
                         var omit = false
                         val delay = try {
                             future.get(
@@ -893,11 +975,11 @@ object ConfigChecker {
                         // A null under a deadline-truncated
                         // probe timeout (v0.6.8) is untested,
                         // not failed: the probe got less than
-                        // its normal 8 s, so its silence proves
+                        // its normal 12 s, so its silence proves
                         // nothing. A success still counts, and
-                        // a null at the full 8 s is a genuine
+                        // a null at the full 12 s is a genuine
                         // real-ping failure.
-                        if (delay == null && probeTimeout < 8_000) {
+                        if (delay == null && probeTimeout < 12_000) {
                             omit = true
                         }
                         if (omit) continue
@@ -961,7 +1043,18 @@ object ConfigChecker {
             }
         }
 
+        val screenGate = ScreenOffGate(context)
         for (chunk in probeItems.chunked(BATCH_CHUNK)) {
+            if (screenGate.stopped()) {
+                // Screen off: remaining configs stay
+                // UNTESTED (absent from result), never
+                // recorded as real-ping failures.
+                DiagLog.log(
+                    "config real ping stopped: screen off",
+                    "tested=${result.size}/${items.size}",
+                )
+                break
+            }
             if (System.currentTimeMillis() >= deadlineMs) {
                 DiagLog.log(
                     "config real ping batch deadline",

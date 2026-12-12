@@ -54,10 +54,22 @@ object ResolverRacer {
     // LAST-RESORT only — raced after the primary DoH
     // wave fails, before plain DNS — and disclosed in
     // the licenses text.
+    // Less-known resolvers in the same wave (rank 6):
+    // the big DoH IPs/SNIs are the first filtered, a
+    // small anycast/community endpoint often passes.
+    // All verified answering wire-format DoH over
+    // HTTP/1.1 (2026-12-12): LibreDNS (community, GR),
+    // NextDNS, Control D unfiltered p0, AdGuard.
+    // Interleaved so no single operator leads.
     private val dohEndpoints = listOf(
         DohEndpoint("1.1.1.1", "cloudflare-dns.com"),
+        DohEndpoint("116.202.176.26", "doh.libredns.gr"),
         DohEndpoint("8.8.8.8", "dns.google"),
+        DohEndpoint("45.90.28.0", "dns.nextdns.io"),
         DohEndpoint("94.140.14.14", "dns.adguard-dns.com"),
+        DohEndpoint(
+            "76.76.2.0", "freedns.controld.com", "/p0",
+        ),
     )
     private val dohLastResort = listOf(
         DohEndpoint("223.5.5.5", "dns.alidns.com"),
@@ -160,6 +172,11 @@ object ResolverRacer {
             (timeoutMs / 2).coerceAtLeast(300)
         val lastResortDeadline = startedMs +
             (timeoutMs * 3 / 4).coerceAtLeast(450)
+        // First (no-SNI + helper) wave gets 3/5 of the
+        // DoH window; SNI fallback wave gets the rest.
+        val noSniDeadline = startedMs +
+            ((dohDeadline - startedMs) * 3 / 5)
+                .coerceAtLeast(250)
         val dohTasks = mutableListOf<Pair<String, Callable<Result?>>>()
         // Encrypted bootstrap via the DNS helper (DoQ +
         // DNSCrypt group races internally): runs alongside
@@ -172,7 +189,7 @@ object ResolverRacer {
             dohTasks.add(
                 "encrypted-bootstrap" to Callable {
                     val started = System.currentTimeMillis()
-                    val budget = (dohDeadline - started)
+                    val budget = (noSniDeadline - started)
                         .coerceIn(300, 8_000).toInt()
                     val result = DnsHelperProcess.query(
                         EncryptedDns.GROUP_BOOTSTRAP,
@@ -196,28 +213,39 @@ object ResolverRacer {
                 },
             )
         }
+        // No-SNI first (rank 6): SNI is what DPI
+        // filters, and every endpoint here is IP-anycast
+        // (no vhost routing needs the name), so the
+        // no-SNI wave is the one that passes. SNI
+        // variants race ONLY if that wave fails — half
+        // the sockets/data of racing both at once, and
+        // no resolver hostname exposed on the wire in
+        // the common case. The helper task above rides
+        // the first wave.
         for (endpoint in dohEndpoints) {
             dohTasks.add(
                 "doh-nosni:${endpoint.host}" to Callable {
                     dohQuery(
                         endpoint, query, sendSni = false,
-                        deadlineMs = dohDeadline,
+                        deadlineMs = noSniDeadline,
                     )
                 },
             )
         }
-        for (endpoint in dohEndpoints) {
-            dohTasks.add(
+        val noSniWinner = raceTasks(dohTasks, noSniDeadline)
+        if (noSniWinner != null) return noSniWinner
+        if (System.currentTimeMillis() < dohDeadline) {
+            val sniTasks = dohEndpoints.map { endpoint ->
                 "doh:${endpoint.host}" to Callable {
                     dohQuery(
                         endpoint, query, sendSni = true,
                         deadlineMs = dohDeadline,
                     )
-                },
-            )
+                }
+            }
+            val sniWinner = raceTasks(sniTasks, dohDeadline)
+            if (sniWinner != null) return sniWinner
         }
-        val dohWinner = raceTasks(dohTasks, dohDeadline)
-        if (dohWinner != null) return dohWinner
         // Last-resort encrypted wave (AliDNS/DNSPod):
         // only after primary DoH failed.
         if (System.currentTimeMillis() < lastResortDeadline) {

@@ -1407,6 +1407,8 @@ object Diagnostics {
                 appendLine(
                     "country=${country ?: "best"} " +
                         "candidates=${candidates.size} " +
+                        "bestThroughputKbps=" +
+                        "${candidates.firstOrNull()?.freshThroughputKbps() ?: "—"} " +
                         "bestRealPing=" +
                         "${candidates.firstOrNull()?.freshRealDelayMs() ?: "—"}",
                 )

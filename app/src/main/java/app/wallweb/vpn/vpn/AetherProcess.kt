@@ -133,7 +133,13 @@ class AetherProcess(private val context: Context) {
             "--bind", "127.0.0.1:${Config.AETHER_SOCKS_PORT}",
             "--config", File(dir, "aether.toml").absolutePath,
             "--scan", scanMode,
-            "--dual",
+            // IPv4 default (ACTIONABLE rank 1): announced
+            // Iranian IPv6 collapsed ~98.5% and stayed near
+            // zero; --dual wasted scan probes on dead v6
+            // gateways. -4 is scan/connect family only —
+            // gool's NAT64 hop still uses the tunnel's own
+            // assigned IPv6 inside MASQUE.
+            "-4",
             "--quick-reconnect",
             // Chosen DNS service (v0.7.13), not hardcoded
             // Cloudflare; Iranian services fall back to
@@ -463,7 +469,15 @@ object TunnelProber {
         val ms: Long,
         val measuredAtMs: Long,
         val samples: Int,
+        /** Short download sample kbps after proof
+         *  (null = unmeasured; 0 = ~zero bytes moved). */
+        val throughputKbps: Long? = null,
+        val throughputAtMs: Long = 0,
     )
+
+    /** Download-sample caps: small + short (data/battery). */
+    const val SAMPLE_BYTES: Int = 65_536
+    const val SAMPLE_MAX_MS: Long = 3_500
 
     private val TRACE_ENDPOINTS = listOf(
         "https://1.1.1.1/cdn-cgi/trace",
@@ -580,8 +594,104 @@ object TunnelProber {
         port: Int = Config.AETHER_SOCKS_PORT,
         deadlineMs: Long = System.currentTimeMillis() + 9_000,
         samples: Int = SAMPLES,
-    ): RealDelay? = measureMedian(samples, deadlineMs) { capMs ->
-        timedTraceMs(port, capMs)
+        sampleThroughput: Boolean = false,
+    ): RealDelay? {
+        // Reserve the download-sample window up front so
+        // slow traces cannot eat it: proof+ping first,
+        // then throughput inside the same total deadline.
+        val totalMs = deadlineMs - System.currentTimeMillis()
+        val traceDeadlineMs = if (
+            sampleThroughput && totalMs > 6_000
+        ) {
+            deadlineMs - SAMPLE_MAX_MS
+        } else {
+            deadlineMs
+        }
+        val delay = measureMedian(
+            samples, traceDeadlineMs,
+        ) { capMs -> timedTraceMs(port, capMs) }
+            ?: return null
+        if (!sampleThroughput ||
+            deadlineMs - System.currentTimeMillis() < 1_200
+        ) {
+            return delay
+        }
+        val kbps = measureDownloadKbps(port, deadlineMs)
+        return if (kbps == null) {
+            delay
+        } else {
+            delay.copy(
+                throughputKbps = kbps,
+                throughputAtMs = System.currentTimeMillis(),
+            )
+        }
+    }
+
+    /**
+     * Short real-download sample through SOCKS [port]:
+     * up to [SAMPLE_BYTES] from Cloudflare's speed
+     * endpoint, hard-capped at [SAMPLE_MAX_MS] and
+     * [deadlineMs]. Partial bytes count (a throttled
+     * tunnel that moves 8 KiB in the window measured
+     * ~19 kbps, honestly). Returns kbps including
+     * connect/TLS setup (user-felt short download), 0
+     * when HTTP 200 arrived but ~no bytes followed, and
+     * null when the sample endpoint itself was
+     * unreachable/non-200 — that says nothing about the
+     * config and must not punish it. Blocking — IO.
+     */
+    fun measureDownloadKbps(
+        port: Int = Config.AETHER_SOCKS_PORT,
+        deadlineMs: Long =
+            System.currentTimeMillis() + SAMPLE_MAX_MS,
+    ): Long? {
+        val started = System.currentTimeMillis()
+        val capMs = minOf(
+            deadlineMs, started + SAMPLE_MAX_MS,
+        )
+        if (capMs - started < 300) return null
+        return try {
+            val conn = URL(
+                "https://speed.cloudflare.com/__down" +
+                    "?bytes=$SAMPLE_BYTES",
+            ).openConnection(socksProxy(port))
+                as HttpURLConnection
+            conn.connectTimeout = (capMs - started).toInt()
+            conn.readTimeout = (capMs - started).toInt()
+            conn.setRequestProperty(
+                "User-Agent", "WallWeb-Android",
+            )
+            HttpBody.withDeadline(conn, capMs) {
+                conn.connect()
+                if (conn.responseCode != 200) {
+                    return@withDeadline null
+                }
+                // Deadline watchdog cuts a trickle at
+                // capMs; partial bytes still measure it.
+                val total = minOf(
+                    HttpBody.read(
+                        conn, capMs, SAMPLE_BYTES,
+                    ).bytes.size.toLong(),
+                    SAMPLE_BYTES.toLong(),
+                )
+                val elapsedMs = (
+                    System.currentTimeMillis() - started
+                    ).coerceAtLeast(1)
+                if (total == 0L) {
+                    // Headers arrived, body never moved:
+                    // connected-but-zero, measured 0.
+                    0L
+                } else {
+                    // bits/ms == kbps; cap absurd rates
+                    // from a tiny elapsed on fast links.
+                    minOf(
+                        (total * 8) / elapsedMs, 200_000L,
+                    )
+                }
+            }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     /** Median real delay direct (app rides the TUN). IO. */

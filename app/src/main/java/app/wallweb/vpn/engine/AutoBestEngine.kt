@@ -27,6 +27,17 @@ import app.wallweb.vpn.WarpMode
  *   so plainly instead of hanging on "Finding the best connection…".
  * - Failover: tunnel drop or ping >800 ms for 3 samples -> next candidate.
  * - Manual Settings mode (Auto/WireGuard/MASQUE) always restricts the list.
+ * - TCP/443 first (ACTIONABLE rank 1, Iran evidence 2025-26:
+ *   QUIC blocking hit 100% and stayed, HTTP/3 share collapsed;
+ *   UDP dies first and returns last): Auto/Foreign/WARP ladders
+ *   run every TCP-carrier route (MASQUE h2, config
+ *   Reality/Vision/XHTTP/WS-TLS, SSTP/SoftEther/OpenVPN-TCP443)
+ *   before any UDP carrier (MASQUE h3, WireGuard, AmneziaWG,
+ *   WARP scan, gool-classic). Learned ranking orders routes
+ *   WITHIN a carrier tier, never across it. Tor stays last:
+ *   its TCP transports are slow by design and Snowflake is
+ *   UDP/WebRTC. IPv4 is the default scan/connect family
+ *   (Aether -4; TUN rejects IPv6 fast, Xray UseIPv4).
  */
 enum class CandidateKind { MASQUE_H3, MASQUE_H2, WIREGUARD, AMNEZIAWG, GOOL_FOREIGN, MIM_FOREIGN, OPENVPN_VPNGATE, SSTP_VPNGATE, SOFTETHER_VPNGATE, TOR, XRAY_CONFIG, XRAY_CHAIN, OPENVPN_VPNBOOK, WG_VPNBOOK, OUTLINE_VPNBOOK, WARP_SCAN, WARP_IN_WARP }
 
@@ -87,6 +98,35 @@ val CandidateKind.isRouteTun: Boolean
 val CandidateKind.isOpenVpn: Boolean
     get() = this == CandidateKind.OPENVPN_VPNGATE ||
         this == CandidateKind.OPENVPN_VPNBOOK
+
+/**
+ * Carrier tier for ladder ordering (ACTIONABLE rank 1):
+ * 0 = TCP/443-family carrier (MASQUE h2 incl. mim/gool outer
+ * hop, Xray config/chain, SSTP, SoftEther, OpenVPN with
+ * TCP/443 server preference, VPNBook Outline/OpenVPN),
+ * 1 = UDP carrier (MASQUE h3/QUIC, WireGuard, AmneziaWG,
+ * WARP scan, WARP-in-WARP, VPNBook WireGuard, gool-classic
+ * WG-in-WG — same kind as gool, hence the id check),
+ * 2 = Tor (slow by design; Snowflake inside it is UDP).
+ * Ladders and the learned-ranking partition sort by this
+ * tier first, learned score second.
+ */
+val Candidate.carrierTier: Int
+    get() = when {
+        kind == CandidateKind.TOR -> 2
+        kind == CandidateKind.MASQUE_H3 ||
+            kind == CandidateKind.WIREGUARD ||
+            kind == CandidateKind.AMNEZIAWG ||
+            kind == CandidateKind.WARP_SCAN ||
+            kind == CandidateKind.WARP_IN_WARP ||
+            kind == CandidateKind.WG_VPNBOOK -> 1
+        id == "gool_classic" -> 1
+        else -> 0
+    }
+
+/** True for UDP-carrier routes (tier 1, see [carrierTier]). */
+val Candidate.isUdpCarrier: Boolean
+    get() = carrierTier == 1
 
 
 data class Candidate(
@@ -269,6 +309,12 @@ object Candidates {
      * public config of the picked country (or best overall),
      * direct. Budget covers fetch/check/real-ping selection plus
      * bounded connect tries; cached catalog makes it fast.
+     * Also in the Auto/Foreign AUTO-mode ladders (ACTIONABLE
+     * rank 1): its TCP/443 shapes (Reality/Vision, XHTTP,
+     * WS-TLS — ranked first inside the config pool) run before
+     * every UDP carrier; the ladder copies carry a shorter
+     * budget so a cold catalog cannot stall Auto. The public-
+     * config trust notice still shows when it wins.
      */
     val configDirect = Candidate(
         "config_direct", CandidateKind.XRAY_CONFIG, R.string.method_config_direct,
@@ -277,9 +323,13 @@ object Candidates {
 
     /**
      * «پروکسی زنجیره‌ای» first-class method (v0.6.4): Aether
-     * MASQUE first hop (h2 -> h3 -> WireGuard fallback), then
-     * the picked country's best config through it via Xray
+     * MASQUE first hop (h2/TCP -> WireGuard -> h3/QUIC last,
+     * ACTIONABLE rank 1), then the picked country's best
+     * config (TCP/443 shapes first) through it via Xray
      * dialerProxy. Exit must prove the config's country.
+     * If the WARP hop dies, the same config pool connects
+     * DIRECT instead of failing the method (the winner is
+     * then honestly reported as config_direct).
      */
     val configChain = Candidate(
         "config_chain", CandidateKind.XRAY_CHAIN, R.string.method_config_chain,
@@ -354,13 +404,15 @@ object Candidates {
         emptyList(), budgetMs = 150_000,
     )
 
+    // TCP-carrier routes first, UDP carriers after, Tor last
+    // (carrierTier order; see the rank-1 note at the top).
     val all: List<Candidate> =
         listOf(
-            masqueH2, wireGuard, amneziaWg, warpScan, masqueH3,
-            masqueForeign, mimForeign,
-            goolForeign, goolClassicForeign, openVpnGate, sstpGate,
-            softEtherGate, vpnBookWg, vpnBookOutline, vpnBook,
-            warpInWarp, tor, configDirect, configChain,
+            masqueH2, masqueForeign, mimForeign, goolForeign,
+            configDirect, configChain, sstpGate, softEtherGate,
+            openVpnGate, vpnBookOutline, vpnBook,
+            wireGuard, amneziaWg, warpScan, masqueH3,
+            goolClassicForeign, vpnBookWg, warpInWarp, tor,
         )
 
     // xrayConfig is never in a ladder (not in [all]) but a
@@ -376,34 +428,46 @@ object Candidates {
      * only; OpenVPN/SSTP/Tor stay in Auto/Foreign ladders whatever
      * the mode. WARP location is nearest-only (never OpenVPN/SSTP/
      * Tor). Foreign order: foreign WARP hunt, nested exits, then
-     * volunteer servers, then Tor — with tighter Foreign budgets
-     * (OpenVPN/SSTP 60 s, Tor 180 s) than explicit locations
-     * (90 s / 300 s). Explicit VPN Gate/Tor copies carry
+     * volunteer servers, then Tor — with tighter ladder budgets
+     * (volunteers 60 s, config 120 s, Tor 180 s in Foreign) than
+     * explicit locations (90 s / 240 s / 300 s). AUTO-mode
+     * Auto/Foreign ladders are TCP/443-first (carrierTier):
+     * MASQUE h2 + config Reality/Vision/XHTTP/WS-TLS +
+     * SSTP/SoftEther/OpenVPN-TCP443 before MASQUE h3/WireGuard/
+     * AmneziaWG/scan/gool-classic, Tor last. Manual WG/MASQUE
+     * modes keep their chosen carrier first (the mode is the
+     * user's explicit transport choice); inside MASQUE mode h3
+     * still runs after every TCP route. Explicit VPN Gate/Tor
+     * copies carry
      * foreignExit=false: the user picked that route/country, so an
      * IR volunteer/exit there is their choice, while Auto/Foreign
      * copies must prove a foreign exit.
      */
     fun forSelection(location: LocationKind, mode: WarpMode): List<Candidate> {
-        val foreignOpenVpn = openVpnGate.copy(budgetMs = 60_000)
-        val foreignSstp = sstpGate.copy(budgetMs = 60_000)
-        val foreignSoftEther = softEtherGate.copy(budgetMs = 60_000)
+        val ladderOpenVpn = openVpnGate.copy(budgetMs = 60_000)
+        val ladderSstp = sstpGate.copy(budgetMs = 60_000)
+        val ladderSoftEther = softEtherGate.copy(budgetMs = 60_000)
+        val ladderConfig = configDirect.copy(budgetMs = 120_000)
         val foreignTor = tor.copy(budgetMs = 180_000)
         return when (location) {
             LocationKind.FOREIGN -> when (mode) {
                 // No VPNBook here (v0.6.5): explicit-only.
                 WarpMode.WIREGUARD -> listOf(
-                    goolClassicForeign, foreignOpenVpn, foreignSstp,
-                    foreignSoftEther, foreignTor,
+                    goolClassicForeign, ladderSstp,
+                    ladderSoftEther, ladderOpenVpn, foreignTor,
                 )
                 WarpMode.MASQUE -> listOf(
                     masqueForeign, mimForeign, goolForeign,
-                    foreignOpenVpn, foreignSstp, foreignSoftEther,
+                    ladderSstp, ladderSoftEther, ladderOpenVpn,
                     foreignTor,
                 )
+                // TCP/443 first: h2 nested exits + config +
+                // TLS volunteers before gool-classic (UDP
+                // WG-in-WG); Tor last.
                 WarpMode.AUTO -> listOf(
                     masqueForeign, mimForeign, goolForeign,
-                    goolClassicForeign, foreignOpenVpn, foreignSstp,
-                    foreignSoftEther, foreignTor,
+                    ladderConfig, ladderSstp, ladderSoftEther,
+                    ladderOpenVpn, goolClassicForeign, foreignTor,
                 )
             }
             // Explicit route locations ignore the WARP mode setting.
@@ -445,16 +509,28 @@ object Candidates {
                 // scan is needed, before slow OpenVPN/Tor.
                 WarpMode.WIREGUARD -> listOf(
                     wireGuard, amneziaWg, warpScan,
-                    openVpnGate, sstpGate, softEtherGate, tor,
+                    ladderSstp, ladderSoftEther, ladderOpenVpn,
+                    tor,
                 )
+                // MASQUE mode, TCP first inside it: h2 +
+                // foreign h2 hunt + TLS volunteers, h3/QUIC
+                // only after every TCP route failed.
                 WarpMode.MASQUE -> listOf(
-                    masqueH2, masqueH3, masqueForeign,
-                    openVpnGate, sstpGate, softEtherGate, tor,
+                    masqueH2, masqueForeign, ladderSstp,
+                    ladderSoftEther, ladderOpenVpn, masqueH3,
+                    tor,
                 )
+                // TCP/443 first (ACTIONABLE rank 1): h2,
+                // foreign h2 hunt, config
+                // Reality/Vision/XHTTP/WS-TLS, TLS volunteers
+                // — then UDP WireGuard/AmneziaWG/scan/h3,
+                // Tor last. Learned ranking reorders only
+                // within each carrier tier (probeLadder).
                 WarpMode.AUTO -> listOf(
-                    masqueH2, wireGuard, amneziaWg, warpScan,
-                    masqueH3, masqueForeign, openVpnGate,
-                    sstpGate, softEtherGate, tor,
+                    masqueH2, masqueForeign, ladderConfig,
+                    ladderSstp, ladderSoftEther, ladderOpenVpn,
+                    wireGuard, amneziaWg, warpScan, masqueH3,
+                    tor,
                 )
             }
             // Explicit config/chain/VPNBook methods: single route,

@@ -76,6 +76,14 @@ object ConfigCatalog {
             get() = bestRealPingItem?.freshRealDelayMs()
         val bestRealPingAtMs: Long
             get() = bestRealPingItem?.realDelayAtMs ?: 0
+        /** Best by throughput-first ranking (rank 2);
+         *  country order follows this, ping is display. */
+        val bestRankedItem: CheckedConfig?
+            get() = items.minWithOrNull(
+                ConfigRanking.comparator(),
+            )
+        val bestThroughputKbps: Long?
+            get() = bestRankedItem?.freshThroughputKbps()
         val aliveCount: Int get() = items.count { it.alive }
         /** Verified-country rows only (v0.7.25): picker
          *  counts must match what pinned connect can use;
@@ -238,6 +246,8 @@ object ConfigCatalog {
                 realDelayMs = prev.realDelayMs,
                 realDelayAtMs = prev.realDelayAtMs,
                 realDelayFailed = prev.realDelayFailed,
+                throughputKbps = prev.throughputKbps,
+                throughputAtMs = prev.throughputAtMs,
             ) else item
         }
     }
@@ -295,15 +305,15 @@ object ConfigCatalog {
      * unchecked, unsupported and real-ping-failed rows are
      * dropped entirely — never stored, never rendered.
      * Ranking is BEST-first, never first-come (Farham:
-     * «بهترین ۲۰ تا هر کشور»): the same order connect
-     * candidates use — 24 h proof-failed endpoints last;
-     * fresh (<=6 h) real ping first, then verified-country
-     * before name-hint-only; inside a tier by effective
-     * score = fresh measure (real delay, else TCP) plus
-     * the proof-success history bonus (proven endpoints
-     * rank ahead of unproven TCP-fast rows, proven-bad
-     * behind); stale measures never rank, only break
-     * ties. One row per endpoint per country so a single
+     * «بهترین ۲۰ تا هر کشور»): the same throughput-first
+     * order connect candidates use ([ConfigRanking]) —
+     * burnt IP/SNI and 24 h proof-failed endpoints last
+     * (dropped when clean alternatives fill the bucket);
+     * proof + fresh download sample first, throttled
+     * (proof, ~zero KB) below untested, Reality+Vision+
+     * fp=chrome preference, ping secondary, fresh
+     * endpoints rotate ahead of recently used ones.
+     * One row per endpoint per country so a single
      * server cannot fill the bucket.
      * Applied at every publish (see [applyCheckedLocked]),
      * so progressive partials are already capped for the
@@ -330,34 +340,31 @@ object ConfigCatalog {
     private var chainReserveItems: List<CheckedConfig> =
         emptyList()
 
-    /** Precomputed trim rank for one row (see [trimToCap]). */
-    private data class RankedRow(
-        val item: CheckedConfig,
-        val proofFailed: Boolean,
-        val freshRealMs: Long?,
-        val score: Long,
-    )
-
-    fun trimToCap(
+    /**
+     * On-device ranking signals for [items], read once
+     * per ranking (batch APIs, parsed once): burnt
+     * IP/SNI, proof-failed endpoints, smart-history
+     * bonus, endpoint rotation penalty. [scope] null =
+     * catalog-agnostic (either route's proof failure
+     * counts); candidatesFor passes its route scope.
+     */
+    private fun rankingSignals(
         items: List<CheckedConfig>,
-        cap: Int = MAX_PER_COUNTRY,
-    ): List<CheckedConfig> {
-        val keep = items.filter { it.alive && !it.realDelayFailed }
-        if (keep.isEmpty()) return keep
-        // Proof signals, read once for the whole ranking:
-        // 24 h proof-failed endpoints (either route scope —
-        // the catalog is scope-agnostic; candidatesFor still
-        // applies the per-scope rule at connect time) and
-        // the proof-success history bonus per row (batch:
-        // history parsed once, not per row).
+        scope: String? = null,
+    ): Map<String, ConfigRanking.Signals> {
         val proofFailed = try {
             app.wallweb.vpn.Prefs.proofFailedEndpoints()
         } catch (_: Throwable) {
             emptySet()
         }
+        val burnt = try {
+            app.wallweb.vpn.Prefs.burntKeys()
+        } catch (_: Throwable) {
+            emptySet()
+        }
         val bonuses = try {
             app.wallweb.vpn.Prefs.configSmartBonuses(
-                keep.map {
+                items.map {
                     Triple(
                         it.endpointKey, it.countryCode,
                         it.config.protocol,
@@ -365,44 +372,50 @@ object ConfigCatalog {
                 },
             )
         } catch (_: Throwable) {
-            keep.map { 0L }
+            items.map { 0L }
         }
-        val nowMs = System.currentTimeMillis()
-        // Rank fields precomputed once per row; the
-        // comparator never re-reads clocks or history.
-        val ranked = keep.mapIndexed { index, item ->
-            val freshReal = item.freshRealDelayMs(nowMs)
-            RankedRow(
-                item = item,
-                proofFailed = item.endpointKeys.any { key ->
-                    key in proofFailed ||
-                        "direct|$key" in proofFailed ||
-                        "chain|$key" in proofFailed
-                },
-                freshRealMs = freshReal,
-                // Untested UDP (hy2/KCP) has no TCP ping;
-                // 9999 ranked it out of the 20 forever.
-                // Median-ish score lets it enter and earn
-                // a real ping (v0.7.35).
-                score = (freshReal ?: item.freshTcpPingMs(nowMs)
-                    ?: if (item.config.isUdpTransport) 600L
-                    else 9_999L) +
-                    (bonuses.getOrNull(index) ?: 0L),
+        val rotations = try {
+            app.wallweb.vpn.Prefs.endpointRotationPenalties(
+                items.map { it.reputationKeys },
             )
-        }.sortedWith(
-            compareBy<RankedRow> { if (it.proofFailed) 1 else 0 }
-                .thenBy { if (it.freshRealMs != null) 0 else 1 }
-                .thenBy {
-                    // Verified exit country before a
-                    // name-flag hint in the same bucket.
-                    if (it.item.countryCode != null) 0 else 1
-                }
-                .thenBy { it.score }
-                // Stale real delay: tiebreak only, never
-                // a ranking measure (freshness doctrine).
-                .thenBy { it.item.realDelayMs ?: Long.MAX_VALUE }
-                .thenBy { it.item.config.dedupeKey },
-        ).map { it.item }
+        } catch (_: Throwable) {
+            items.map { 0L }
+        }
+        return items.mapIndexed { index, item ->
+            item.config.dedupeKey to ConfigRanking.Signals(
+                // Chain hides the server IP behind WARP:
+                // only SNI/domain burnt applies there.
+                burnt = item.reputationKeys.any { key ->
+                    key in burnt &&
+                        (scope != "chain" ||
+                            !key.startsWith("ip|"))
+                },
+                proofFailed = item.endpointKeys.any { key ->
+                    key in proofFailed || (
+                        if (scope == null) {
+                            "direct|$key" in proofFailed ||
+                                "chain|$key" in proofFailed
+                        } else {
+                            "$scope|$key" in proofFailed
+                        }
+                        )
+                },
+                smartBonusMs = bonuses.getOrNull(index) ?: 0L,
+                rotationPenalty =
+                    rotations.getOrNull(index) ?: 0L,
+            )
+        }.toMap()
+    }
+
+    fun trimToCap(
+        items: List<CheckedConfig>,
+        cap: Int = MAX_PER_COUNTRY,
+    ): List<CheckedConfig> {
+        val keep = items.filter { it.alive && !it.realDelayFailed }
+        if (keep.isEmpty()) return keep
+        val ranked = keep.sortedWith(
+            ConfigRanking.comparator(rankingSignals(keep)),
+        )
         val perCountry = mutableMapOf<String?, Int>()
         val seenEndpoints = mutableSetOf<String>()
         return ranked.filter { item ->
@@ -605,6 +618,8 @@ object ConfigCatalog {
                     .put("realDelayMs", item.realDelayMs ?: org.json.JSONObject.NULL)
                     .put("realDelayAtMs", item.realDelayAtMs)
                     .put("realDelayFailed", item.realDelayFailed)
+                    .put("throughputKbps", item.throughputKbps ?: org.json.JSONObject.NULL)
+                    .put("throughputAtMs", item.throughputAtMs)
                     .put("checked", item.checked)
                     .put("ipInfo", item.ipInfo?.toJson() ?: org.json.JSONObject.NULL)
                 sb.append(row.toString()).append("\n")
@@ -735,6 +750,19 @@ object ConfigCatalog {
                         realDelayAtMs = row.optLong("realDelayAtMs"),
                         realDelayFailed =
                             row.optBoolean("realDelayFailed"),
+                        // 0 kbps is a real throttled measure;
+                        // absent/null/no-timestamp = unmeasured.
+                        throughputKbps = if (
+                            row.isNull("throughputKbps") ||
+                            row.optLong("throughputAtMs") <= 0
+                        ) {
+                            null
+                        } else {
+                            row.optLong("throughputKbps")
+                                .takeIf { it in 0..200_000 }
+                        },
+                        throughputAtMs =
+                            row.optLong("throughputAtMs"),
                         ipInfo = if (row.isNull("ipInfo")) {
                             null
                         } else {
@@ -817,6 +845,12 @@ object ConfigCatalog {
             // shrink guard must not keep the 1500-row file).
             if (trimmedItems.size != items.size) {
                 saveToDisk(context, force = true)
+            }
+            try {
+                app.wallweb.vpn.Prefs.noteEndpointsSeen(
+                    trimmedItems.flatMap { it.reputationKeys },
+                )
+            } catch (_: Throwable) {
             }
             publish()
             // v0.7.28: restore is zero-network —
@@ -1280,6 +1314,14 @@ object ConfigCatalog {
             // published/stored one (the local pipeline list
             // still holds dead/excess rows at this point).
             val trimmed = trimToCap(current)
+            // First-seen memory: endpoints appearing in a
+            // later refresh are "fresh" for rotation.
+            try {
+                app.wallweb.vpn.Prefs.noteEndpointsSeen(
+                    trimmed.flatMap { it.reputationKeys },
+                )
+            } catch (_: Throwable) {
+            }
             DiagLog.log(
                 "config catalog capped",
                 "kept=${trimmed.size} from=${current.size} " +
@@ -1613,6 +1655,69 @@ object ConfigCatalog {
         return true
     }
 
+    /**
+     * Apply one real-delay batch (proof + throughput)
+     * and feed burnt IP/SNI memory. Strikes only when
+     * the batch proved the network itself works (some
+     * success): an all-fail batch is a local-network /
+     * filtering event, not evidence every IP/SNI burnt.
+     * Success clears strikes; proof-but-throttled
+     * (throughput < usable) also strikes.
+     */
+    private fun applyRealDelayResults(
+        generation: Int,
+        items: List<CheckedConfig>,
+        results: Map<
+            String,
+            app.wallweb.vpn.vpn.TunnelProber.RealDelay?>,
+    ) {
+        mutateChecked(generation) { current ->
+            current.map { item ->
+                if (item.config.dedupeKey in results) {
+                    val delay = results[item.config.dedupeKey]
+                    item.copy(
+                        realDelayMs = delay?.ms,
+                        realDelayAtMs = delay?.measuredAtMs
+                            ?: System.currentTimeMillis(),
+                        realDelayFailed = delay == null,
+                        throughputKbps = delay?.throughputKbps,
+                        throughputAtMs =
+                            delay?.throughputAtMs ?: 0,
+                    )
+                } else {
+                    item
+                }
+            }
+        }
+        try {
+            val byKey = items.associateBy {
+                it.config.dedupeKey
+            }
+            val anySuccess = results.values.any { it != null }
+            for ((key, delay) in results) {
+                val item = byKey[key] ?: continue
+                when {
+                    delay == null -> if (anySuccess) {
+                        app.wallweb.vpn.Prefs
+                            .recordBurntStrikes(
+                                item.reputationKeys,
+                            )
+                    }
+                    delay.throughputKbps != null &&
+                        delay.throughputKbps <
+                        ConfigRanking.USABLE_KBPS ->
+                        app.wallweb.vpn.Prefs
+                            .recordBurntStrikes(
+                                item.reputationKeys,
+                            )
+                    else -> app.wallweb.vpn.Prefs
+                        .clearBurntKeys(item.reputationKeys)
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     /** Blocking real-ping of alive configs. IO dispatcher. */
     fun realPingBlocking(
         context: Context,
@@ -1629,21 +1734,7 @@ object ConfigCatalog {
         ) { done, total ->
             progressListener?.invoke(done, total, true)
         }
-        mutateChecked(generation) { current ->
-            current.map { item ->
-                if (item.config.dedupeKey in results) {
-                    val delay = results[item.config.dedupeKey]
-                    item.copy(
-                        realDelayMs = delay?.ms,
-                        realDelayAtMs = delay?.measuredAtMs
-                            ?: System.currentTimeMillis(),
-                        realDelayFailed = delay == null,
-                    )
-                } else {
-                    item
-                }
-            }
-        }
+        applyRealDelayResults(generation, items, results)
         // Backfill (v0.7.31): countries that lost rows to
         // real-ping failures refill from the reserve, and
         // the refills get a real-ping pass themselves.
@@ -1679,23 +1770,9 @@ object ConfigCatalog {
                 ) { done, total ->
                     progressListener?.invoke(done, total, true)
                 }
-            mutateChecked(generation) { cur ->
-                cur.map { item ->
-                    if (item.config.dedupeKey in refillResults) {
-                        val delay = refillResults[
-                            item.config.dedupeKey]
-                        item.copy(
-                            realDelayMs = delay?.ms,
-                            realDelayAtMs =
-                                delay?.measuredAtMs
-                                    ?: System.currentTimeMillis(),
-                            realDelayFailed = delay == null,
-                        )
-                    } else {
-                        item
-                    }
-                }
-            }
+            applyRealDelayResults(
+                generation, refill, refillResults,
+            )
         }
         // Refill rows never went through the load-time
         // risk fill (only the kept 20 did), so their
@@ -1767,7 +1844,27 @@ object ConfigCatalog {
     fun recordRealDelay(
         item: CheckedConfig, delayMs: Long?,
         measuredAtMs: Long = System.currentTimeMillis(),
+        throughputKbps: Long? = null,
+        throughputAtMs: Long = 0,
     ) {
+        // Burnt memory: one strike per failed/throttled
+        // test (burns at 2), success clears.
+        try {
+            if (delayMs == null ||
+                (throughputKbps != null &&
+                    throughputKbps <
+                    ConfigRanking.USABLE_KBPS)
+            ) {
+                app.wallweb.vpn.Prefs.recordBurntStrikes(
+                    item.reputationKeys,
+                )
+            } else {
+                app.wallweb.vpn.Prefs.clearBurntKeys(
+                    item.reputationKeys,
+                )
+            }
+        } catch (_: Throwable) {
+        }
         // Generation captured and applied under the same
         // lock via mutateChecked's atomic read-modify-write.
         mutateCheckedCurrent { current ->
@@ -1779,6 +1876,8 @@ object ConfigCatalog {
                         realDelayMs = delayMs,
                         realDelayAtMs = measuredAtMs,
                         realDelayFailed = delayMs == null,
+                        throughputKbps = throughputKbps,
+                        throughputAtMs = throughputAtMs,
                     )
                 } else {
                     it
@@ -1873,9 +1972,10 @@ object ConfigCatalog {
     }
 
     /**
-     * Country groups for the picker/chips: alive configs only,
-     * best real ping first inside a country, countries ordered
-     * by best real ping then alive count; unknown last.
+     * Country groups for the picker/chips: alive configs
+     * only, throughput-first ranking inside a country,
+     * countries ordered by their best ranked config
+     * (proof+throughput, ping secondary); unknown last.
      */
     fun countryGroups(
         items: List<CheckedConfig> = checked,
@@ -1899,33 +1999,34 @@ object ConfigCatalog {
                             ?.takeIf { name -> name.isNotBlank() }
                     },
                     items = group.sortedWith(
-                        compareBy<CheckedConfig> {
-                            when {
-                                it.freshRealDelayMs() != null -> 0
-                                it.realDelayFailed -> 2
-                                else -> 1
-                            }
-                        }.thenBy {
-                            it.freshRealDelayMs()
-                                ?: it.freshTcpPingMs()
-                                ?: Long.MAX_VALUE
-                        },
+                        ConfigRanking.comparator(
+                            rankingSignals(group),
+                        ),
                     ),
                 )
             }
             .sortedWith(
                 compareBy<CountryGroup> {
                     if (it.code == null) 1 else 0
-                }.thenBy {
-                    it.bestRealPingMs ?: Long.MAX_VALUE
-                }.thenByDescending { it.aliveCount },
+                }.thenBy(
+                    // Best ranked config decides country
+                    // order; comparator is throughput-first.
+                    Comparator { a: CountryGroup,
+                        b: CountryGroup ->
+                        ConfigRanking.comparator().compare(
+                            a.bestRankedItem ?: a.items.first(),
+                            b.bestRankedItem ?: b.items.first(),
+                        )
+                    },
+                ).thenByDescending { it.aliveCount },
             )
     }
 
     /**
-     * Connect candidates for a country (null = best overall):
-     * alive, country-matched, best real ping first; configs
-     * never real-pinged rank by TCP ping after tested ones.
+     * Connect candidates for a country (null = best
+     * overall): alive, country-matched, throughput-first
+     * ranking ([ConfigRanking]: proof+download sample,
+     * Reality+Vision+chrome, ping secondary, rotation).
      * [items] lets a caller pass a [snapshot]'s list so
      * candidates and counters describe one publish.
      */
@@ -1963,80 +2064,51 @@ object ConfigCatalog {
                         countryCode, ignoreCase = true,
                     ))
         }
-        // Candidate quality (v0.7.21, phone log: 8 direct
-        // attempts all proof-failed on country=null rows):
-        // verified-country + real-ping-known first, then
-        // verified untested, then hint-only, failed last.
-        // v0.7.22: proof-failed endpoints (24 h memory,
-        // survives restart) are skipped outright unless
-        // every candidate is proof-failed (last resort for
-        // a thin pinned country), and the ranked pool is
-        // deduped by endpoint so the same IP:port is never
-        // tried twice under different credentials. Real
-        // in-tunnel delay outranks TCP ping within a tier:
-        // TCP-alive proof-dead rows (tcpPing 45 ms,
-        // realPing=null) must not lead.
-        val proofFailed = try {
-            app.wallweb.vpn.Prefs.proofFailedEndpoints()
-        } catch (_: Throwable) {
-            emptySet()
-        }
+        // Candidate quality: throughput-first ranking
+        // with on-device memory. Burnt IP/SNI and
+        // proof-failed (24 h, route-scoped) endpoints are
+        // skipped outright unless every candidate is one
+        // (last resort for a thin pinned country); the
+        // ranked pool is deduped by endpoint so the same
+        // IP:port is never tried twice under different
+        // credentials.
+        val signals = rankingSignals(pool, scope)
         val fresh = pool.filter { item ->
-            item.endpointKeys.none { key ->
-                key in proofFailed ||
-                    "$scope|$key" in proofFailed
-            }
+            val sig = signals[item.config.dedupeKey]
+            sig == null || (!sig.burnt && !sig.proofFailed)
         }
-        // Smart bonus precomputed once per candidate
-        // (v0.7.26): comparator calls re-parsed the whole
-        // history JSON on every comparison.
-        val smartBonus = (if (fresh.isNotEmpty()) fresh else pool)
-            .associate { item ->
-                item.endpointKey to try {
-                    app.wallweb.vpn.Prefs.configSmartBonus(
-                        item.endpointKey, item.countryCode,
-                        item.config.protocol,
-                    )
-                } catch (_: Throwable) { 0L }
-            }
         val ranked = (if (fresh.isNotEmpty()) fresh else pool)
-            .sortedWith(
-                compareBy<CheckedConfig> {
-                    when {
-                        it.freshRealDelayMs() != null -> 0
-                        it.countryCode != null &&
-                            !it.realDelayFailed -> 1
-                        it.countryCode == null &&
-                            !it.realDelayFailed -> 2
-                        else -> 3
-                    }
-                }.thenBy {
-                    // Smart ranking: on-device success
-                    // history adjusts effective ping. Only
-                    // FRESH measures rank; stale ones are
-                    // history, not current quality.
-                    (it.freshRealDelayMs()
-                        ?: it.freshTcpPingMs() ?: 9_999L) +
-                        (smartBonus[it.endpointKey] ?: 0L)
-                },
-            )
+            .sortedWith(ConfigRanking.comparator(signals))
         val seenEndpoints = mutableSetOf<String>()
         val deduped = ranked.filter {
             seenEndpoints.add(it.endpointKey)
         }
-        // Diversity (v0.7.25): max 2 per server IP in the
-        // first 10 tries so one blocked provider cannot
-        // burn the whole direct cap.
+        // Diversity + rotation (v0.7.25, rank 2): max 2
+        // per server IP and max 2 per SNI/domain in the
+        // first 10 tries, so one blocked provider or one
+        // burnt SNI cannot burn the whole direct cap and
+        // selection rotates across domains/IPs.
         val head = mutableListOf<CheckedConfig>()
         val tail = mutableListOf<CheckedConfig>()
         val perIp = mutableMapOf<String, Int>()
+        val perSni = mutableMapOf<String, Int>()
         for (item in deduped) {
             val ip = item.serverIp ?: item.config.server
-            val n = perIp[ip] ?: 0
-            if (head.size < 10 && n >= 2) {
+            val sni = item.config.sni.lowercase()
+                .ifEmpty {
+                    item.config.host.lowercase()
+                        .ifEmpty {
+                            item.config.server.lowercase()
+                        }
+                }
+            val ipN = perIp[ip] ?: 0
+            val sniN = perSni[sni] ?: 0
+            if (head.size < 10 && (ipN >= 2 || sniN >= 2)) {
                 tail += item
             } else {
-                head += item; perIp[ip] = n + 1
+                head += item
+                perIp[ip] = ipN + 1
+                perSni[sni] = sniN + 1
             }
         }
         return head + tail

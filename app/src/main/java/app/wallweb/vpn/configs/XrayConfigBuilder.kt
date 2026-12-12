@@ -473,14 +473,17 @@ object XrayConfigBuilder {
                     // (REALITY allowInsecure is ignored upstream —
                     // realitySettings never carried the field.)
                     .apply {
-                        // fp=chrome convention: empty fingerprint on WS
-                        // links gets chrome (Farham's standing rule).
-                        // Unknown fingerprints fail load — sanitize.
+                        // fp=chrome convention: empty fingerprint
+                        // on TLS links gets chrome (Farham's
+                        // standing rule, ACTIONABLE rank 1:
+                        // Reality/Vision + XHTTP/WS-TLS all carry
+                        // a chrome uTLS shape by default; this
+                        // branch is TCP-family only — hysteria
+                        // has its own builder). Unknown
+                        // fingerprints fail load — sanitize.
                         val fp = V2RayConfig.sanitizeFingerprint(
                             config.fingerprint,
-                        ).ifEmpty {
-                            if (network == "ws") "chrome" else ""
-                        }
+                        ).ifEmpty { "chrome" }
                         if (fp.isNotEmpty()) put("fingerprint", fp)
                         if (config.pinnedPeerCertSha256.isNotBlank()) {
                             put(

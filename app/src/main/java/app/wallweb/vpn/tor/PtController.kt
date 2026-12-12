@@ -37,9 +37,11 @@ object PtController {
     private val activeTokens = mutableMapOf<String, Long>()
     private var nextToken = 0L
 
-    /** Transports this build knows how to run for Tor bridges. */
+    /** Transports this build knows how to run for Tor bridges,
+     *  in ACTIONABLE rank-4 preference order. */
     val bridgeTransports = listOf(
-        IPtProxy.Webtunnel, IPtProxy.Obfs4, IPtProxy.Snowflake, IPtProxy.Dnstt,
+        IPtProxy.Webtunnel, IPtProxy.Obfs4, IPtProxy.Snowflake,
+        IPtProxy.MeekLite, IPtProxy.Dnstt,
     )
 
     private fun ensure(context: Context): Controller? {

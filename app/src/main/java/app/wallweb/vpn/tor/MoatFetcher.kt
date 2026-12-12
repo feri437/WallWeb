@@ -52,10 +52,17 @@ object MoatFetcher {
     private const val CACHE_MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
 
     /** Local preference when the server order is generic. */
-    // Field logs 2026-12-11: webtunnel stalled at bootstrap 50% and
-    // 73%; obfs4 reached 100% both times (~13 s). obfs4 first.
+    // ACTIONABLE rank 4 order: WebTunnel (HTTPS-shaped,
+    // hardest to fingerprint) -> fresh obfs4 -> Snowflake
+    // (UDP/WebRTC, calm networks only, capped share in
+    // TorEngine) -> meek_lite (domain-fronted, slow) ->
+    // dnstt (DNS tunnel, emergency). Field logs 2026-12-11
+    // had webtunnel stalling at 50-73% while obfs4 finished;
+    // stall-abort in TorEngine bounds a dead WebTunnel set
+    // so obfs4 still gets its turn inside the budget.
     private val TRANSPORT_PREFERENCE = listOf(
-        IPtProxy.Obfs4, IPtProxy.Webtunnel, IPtProxy.Snowflake, IPtProxy.Dnstt,
+        IPtProxy.Webtunnel, IPtProxy.Obfs4, IPtProxy.Snowflake,
+        IPtProxy.MeekLite, IPtProxy.Dnstt,
     )
 
     private enum class Tunnel(
@@ -121,7 +128,13 @@ object MoatFetcher {
                 }
             }
             if (options.isEmpty()) null
-            else CachedBridges(options, root.optLong("fetchedAtMs", 0))
+            // Re-order on read: a cache written under an
+            // older transport preference must not keep
+            // trying obfs4 before WebTunnel (rank 4).
+            else CachedBridges(
+                orderOptions(options),
+                root.optLong("fetchedAtMs", 0),
+            )
         } catch (t: Throwable) {
             Log.w(TAG, "bridge cache read failed", t)
             null
@@ -447,7 +460,15 @@ object MoatFetcher {
     private fun parseBuiltin(root: JSONObject): List<BridgeOption> {
         val options = mutableListOf<BridgeOption>()
         for (transport in TRANSPORT_PREFERENCE) {
-            val array = root.optJSONArray(transport) ?: continue
+            // Builtin keys meek lines "meek"; the PT/bridge
+            // name is meek_lite (rank 4: meek after
+            // Snowflake, before dnstt).
+            val array = root.optJSONArray(transport)
+                ?: if (transport == IPtProxy.MeekLite) {
+                    root.optJSONArray("meek")
+                } else {
+                    null
+                } ?: continue
             val lines = mutableListOf<String>()
             for (i in 0 until array.length()) {
                 array.optString(i).trim().takeIf {

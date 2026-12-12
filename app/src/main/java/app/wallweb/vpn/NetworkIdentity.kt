@@ -170,6 +170,20 @@ object NetworkIdentity {
         return ssid
     }
 
+    /**
+     * True when the screen is off (ACTIONABLE rank 7):
+     * scans and ping batches stop, monitor ping skips —
+     * nobody is watching the numbers, so do not burn
+     * battery measuring them. Unknown reads as screen-on
+     * (never suppress work on a guess).
+     */
+    fun screenOff(context: Context): Boolean = try {
+        context.getSystemService(PowerManager::class.java)
+            ?.isInteractive == false
+    } catch (_: Throwable) {
+        false
+    }
+
     /** True when probing/monitoring should lighten up to save battery. */
     fun batteryConstrained(context: Context): Boolean {
         return try {

@@ -174,7 +174,11 @@ class AmneziaWgProcess(private val context: Context) {
      * proven WARP range (ByeByeRKN LIGHT preset: Jc 3..6,
      * Jmin 40..64, Jmax = Jmin+20..60; S1/S2=0, H=1..4 are
      * pinned in the core). Per-install numbers mean no fixed
-     * junk pattern for DPI to learn.
+     * junk pattern for DPI to learn. The core (amneziawg-go
+     * v3.1) adds the 3.1 client-side params itself: content
+     * padding + randomized timers; server-side 3.1 params
+     * cannot run against stock WARP — see
+     * docs/amneziawg-3.1-2026-12-12.md.
      */
     fun obfuscationParams(): Triple<Int, Int, Int> {
         val file = File(identityDir(), "params.txt")
@@ -391,8 +395,15 @@ class AmneziaWgProcess(private val context: Context) {
         outer: WarpDevice,
         inner: WarpDevice,
         networkKey: String?,
+        scan: Boolean = true,
     ): Boolean {
-        val outerEndpoints = scanEndpointList(networkKey)
+        // Screen-off (rank 7): no 24-endpoint outer
+        // scan; proven/well-known endpoints only.
+        val outerEndpoints = if (scan) {
+            scanEndpointList(networkKey)
+        } else {
+            endpointList()
+        }
         val innerEndpoints = endpointList()
             .filter { it !in outerEndpoints }
             .take(8)
@@ -418,7 +429,7 @@ class AmneziaWgProcess(private val context: Context) {
                 appendLine("mtu=1280")
                 appendLine("socks_port=${Config.AETHER_SOCKS_PORT}")
                 appendLine("dns=$dns")
-                appendLine("scan=1")
+                if (scan) appendLine("scan=1")
                 appendLine("first_budget_ms=8000")
                 appendLine("budget_ms=6000")
                 appendLine(

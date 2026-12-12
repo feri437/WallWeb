@@ -209,7 +209,10 @@ class TorEngine(private val context: Context) {
         progress: Progress,
     ): TunnelProbe {
         // Explicit PT choice (v0.7.25): preferred first,
-        // others remain as honest fallback.
+        // others remain as honest fallback. Auto order is
+        // MoatFetcher's rank-4 preference (WebTunnel ->
+        // obfs4 -> Snowflake -> meek_lite -> dnstt), applied
+        // on fetch and on cache read.
         val pref = try {
             app.wallweb.vpn.Prefs.torTransport
         } catch (_: Throwable) { "auto" }
@@ -247,8 +250,22 @@ class TorEngine(private val context: Context) {
             } else {
                 0L
             }
-            val share = maxOf(rawShare, MIN_ATTEMPT_MS)
+            var share = maxOf(rawShare, MIN_ATTEMPT_MS)
                 .coerceAtMost(maxOf(MIN_ATTEMPT_MS, remaining - reserveForLater))
+            // Snowflake calm (ACTIONABLE rank 4): UDP/WebRTC
+            // is the first thing filtering kills, so in Auto
+            // it gets one bounded calm window and must not
+            // eat the meek/dnstt fallback budget. An explicit
+            // Snowflake pick, or Snowflake as the last
+            // transport standing, keeps the full share.
+            if (option.transport.equals(
+                    "snowflake", ignoreCase = true,
+                ) && !pref.equals("snowflake", ignoreCase = true) &&
+                transportsLeft > 1
+            ) {
+                share = minOf(share, SNOWFLAKE_CALM_MS)
+                    .coerceAtLeast(MIN_ATTEMPT_MS)
+            }
             val attemptDeadline = minOf(deadlineMs, System.currentTimeMillis() + share)
             DiagLog.log(
                 "tor trying transport",
@@ -840,8 +857,11 @@ class TorEngine(private val context: Context) {
     companion object {
         private const val TAG = "TorEngine"
         private const val MOAT_FETCH_BUDGET_MS = 45_000L
-        private const val MAX_TRANSPORT_ATTEMPTS = 4
+        // 5: WebTunnel, obfs4, Snowflake, meek_lite, dnstt.
+        private const val MAX_TRANSPORT_ATTEMPTS = 5
         private const val MIN_ATTEMPT_MS = 45_000L
+        /** Snowflake's bounded calm window in Auto order. */
+        private const val SNOWFLAKE_CALM_MS = 60_000L
         private const val BOOTSTRAP_STALL_MS = 45_000L
         // assets/geoip size (tor-android 0.4.9.18.1); update on Tor bump.
         private const val GEOIP_SIZE_BYTES = 9_955_331L

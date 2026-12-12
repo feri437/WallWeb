@@ -2,11 +2,25 @@
 // (amneziawg-go, MIT) to Cloudflare WARP, exposed as a local
 // SOCKS5 listener so it plugs into the same TUN -> Tun2Socks
 // -> SOCKS5 flow as the Aether core. The server side is stock
-// WARP, so only client-side junk packets (Jc/Jmin/Jmax) may
-// obfuscate: S1/S2 stay 0 and H1..H4 keep the standard
-// message types 1..4, otherwise Cloudflare would not
-// understand the handshake (the combination proven by
+// WARP (or a stock VPNBook WireGuard server), so only
+// CLIENT-side obfuscation may run: junk packets
+// (Jc/Jmin/Jmax) plus the AmneziaWG 3.1 client-side params
+// in peerUapi (content padding inside the encrypted
+// payload, randomized rekey/keepalive timers, keepalive
+// interval range). S1..S4 stay 0 and H1..H4 keep the
+// standard message types 1..4, otherwise Cloudflare would
+// not understand the handshake (the combination proven by
 // ByeByeRKN-style WARP clients).
+//
+// Binary source is already protocol 3.1: go.mod pins
+// amneziawg-go v3.1.20261116 and tools-build-amneziawg.sh
+// pins commit 1015ffbe (v3.1.20261116-2). The remaining
+// 3.1 features are SERVER-side per upstream README and
+// cannot run against a stock peer: S3/S4 padding, H1..H4
+// ranges, HeaderProtectionKey (also needs S1..S4 >= 12),
+// RandomTrailers (both sides must enable). Deferred
+// until a peer we control exists; see
+// docs/amneziawg-3.1-2026-12-12.md.
 package main
 
 import (
@@ -342,6 +356,22 @@ func (c *coreConfig) peerUapi(
 	fmt.Fprintf(&b, "private_key=%s\n", priv)
 	fmt.Fprintf(&b, "jc=%d\njmin=%d\njmax=%d\n", c.jc, c.jmin, c.jmax)
 	b.WriteString("s1=0\ns2=0\nh1=1\nh2=2\nh3=3\nh4=4\n")
+	// AmneziaWG 3.1 CLIENT-side params (upstream README
+	// labels these client-side; the stock peer needs no
+	// matching config):
+	//  - content_padding_addition: random 8..32 zero
+	//    bytes inside the ENCRYPTED transport payload.
+	//    WireGuard receivers read the IP total length
+	//    and ignore trailing padding (stock WG already
+	//    pads to 16), so packet sizes stop being an
+	//    exact fingerprint. Bounded by the core's UDP
+	//    window, never fragments.
+	//  - rekey_after_time / keepalive_timeout ranges:
+	//    handshake/keepalive timers stop ticking at the
+	//    stock 120 s / 10 s constants.
+	b.WriteString("content_padding_addition=8-32\n")
+	b.WriteString("rekey_after_time=105-135\n")
+	b.WriteString("keepalive_timeout=8-12\n")
 	fmt.Fprintf(&b, "public_key=%s\n", peer)
 	if presharedB64 != "" {
 		psk, err := keyHex(presharedB64)
@@ -352,7 +382,9 @@ func (c *coreConfig) peerUapi(
 	}
 	b.WriteString("allowed_ip=0.0.0.0/0\nallowed_ip=::/0\n")
 	fmt.Fprintf(&b, "endpoint=%s\n", endpoint)
-	b.WriteString("persistent_keepalive_interval=25\n")
+	// 22..28 s range (3.1): same ~25 s NAT/battery
+	// cadence, no fixed-interval fingerprint.
+	b.WriteString("persistent_keepalive_interval=22-28\n")
 	return b.String(), nil
 }
 
@@ -393,6 +425,8 @@ func peerResetUapi(
 	b.WriteString("replace_allowed_ips=true\n")
 	b.WriteString("allowed_ip=0.0.0.0/0\nallowed_ip=::/0\n")
 	fmt.Fprintf(&b, "endpoint=%s\n", endpoint)
-	b.WriteString("persistent_keepalive_interval=25\n")
+	// 22..28 s range (3.1): same ~25 s NAT/battery
+	// cadence, no fixed-interval fingerprint.
+	b.WriteString("persistent_keepalive_interval=22-28\n")
 	return b.String(), nil
 }
