@@ -51,6 +51,20 @@ data class CheckedConfig(
             !(config.isUdpTransport && realDelayFailed)
     val countryCode: String? get() = ipInfo?.countryCode
 
+    /** Flag-hint country from the config name (provisional). */
+    val hintCountryCode: String?
+        get() = ConfigSources.hintCountry(config.name)
+
+    /**
+     * Grouping key (v0.7.21): verified IP country first,
+     * else the name-flag hint as a provisional group so a
+     * config is never dumped in Unknown while lookup is
+     * pending; it moves to the verified group when the
+     * IP country lands. Exit proof never uses the hint.
+     */
+    val groupCountryCode: String?
+        get() = countryCode ?: hintCountryCode
+
     /** Honest dead/alive reason for diagnostics (v0.6.4). */
     val deadReason: String
         get() = when {
@@ -77,13 +91,13 @@ data class CheckedConfig(
 
 object ConfigChecker {
 
-    private const val TCP_TIMEOUT_MS = 4_000
+    private const val TCP_TIMEOUT_MS = 2_500
     // v0.7.19: catalog cap 1500 -> 3000; TCP checks are
     // endpoint-deduped below (~2650 distinct ip:port of
     // 3000 in live sim) and run 48-wide so the tail
     // finishes inside the load deadline. Sockets are
     // short-lived connects, ~100 B each on the wire.
-    private const val PARALLEL = 48
+    private const val PARALLEL = 96
     private const val BATCH_CHUNK = 20
 
     /**
@@ -104,7 +118,7 @@ object ConfigChecker {
         // v0.6.0 resolved sequentially, so ~15 dead hosts at 6-9 s
         // per race took minutes before any card/country appeared.
         val hosts = configs.map { it.server }.distinct()
-        val resolvePool = Executors.newFixedThreadPool(32)
+        val resolvePool = Executors.newFixedThreadPool(64)
         // Hosts the deadline cut off mid-resolve (v0.6.6):
         // their configs are unchecked/check-deadline, never
         // mislabelled dns-failed/dead.

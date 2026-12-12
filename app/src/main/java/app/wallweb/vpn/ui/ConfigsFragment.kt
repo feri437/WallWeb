@@ -65,6 +65,9 @@ class ConfigsFragment : Fragment() {
     private var selectedCountry: String?
         get() = retainedSelectedCountry
         set(value) { retainedSelectedCountry = value }
+    private var searchQuery: String
+        get() = retainedSearchQuery
+        set(value) { retainedSearchQuery = value }
     private var showDead: Boolean
         get() = retainedShowDead
         set(value) { retainedShowDead = value }
@@ -136,6 +139,26 @@ class ConfigsFragment : Fragment() {
             .setOnClickListener { load(forceFetch = true, fromUser = true) }
         view.findViewById<Button>(R.id.configs_real_ping)
             .setOnClickListener { realPingAll(view) }
+        val searchBox = view.findViewById<android.widget.EditText>(
+            R.id.configs_search,
+        )
+        searchBox.setText(searchQuery)
+        searchBox.addTextChangedListener(
+            object : android.text.TextWatcher {
+                override fun beforeTextChanged(
+                    s: CharSequence?, a: Int, b: Int, c: Int,
+                ) {}
+                override fun onTextChanged(
+                    s: CharSequence?, a: Int, b: Int, c: Int,
+                ) {
+                    searchQuery = s?.toString().orEmpty()
+                    render(view)
+                }
+                override fun afterTextChanged(
+                    s: android.text.Editable?,
+                ) {}
+            },
+        )
         val showDeadBox = view.findViewById<CheckBox>(R.id.configs_show_dead)
         showDeadBox.isChecked = showDead
         showDeadBox.setOnCheckedChangeListener { _, isChecked ->
@@ -383,7 +406,7 @@ class ConfigsFragment : Fragment() {
         val alive = checked.count { it.alive }
         val countries = checked
             .filter { it.alive }
-            .mapNotNull { it.countryCode }
+            .mapNotNull { it.groupCountryCode }
             .distinct().size
         // Vanished selection (v0.7.9): the selected country
         // rotated out of the (finished) catalog — reset to
@@ -397,9 +420,9 @@ class ConfigsFragment : Fragment() {
             checked.none {
                 (showDead || it.alive) &&
                     (if (selectedCountry == UNKNOWN_COUNTRY) {
-                        it.countryCode == null
+                        it.groupCountryCode == null
                     } else {
-                        it.countryCode == selectedCountry
+                        it.groupCountryCode == selectedCountry
                     })
             }
         ) {
@@ -413,14 +436,14 @@ class ConfigsFragment : Fragment() {
             // a bare progress line over an all-Unknown
             // list (phone screenshot).
             loading && checked.isNotEmpty() &&
-                checked.any { it.alive && it.countryCode == null } ->
+                checked.any { it.alive && it.groupCountryCode == null } ->
                 getString(
                     R.string.configs_locating,
                     checked.count {
-                        it.alive && it.countryCode != null
+                        it.alive && it.groupCountryCode != null
                     },
                     checked.count {
-                        it.alive && it.countryCode == null
+                        it.alive && it.groupCountryCode == null
                     },
                 )
             loading || pinging -> status.text.ifBlank {
@@ -436,20 +459,27 @@ class ConfigsFragment : Fragment() {
                 // Alive-only, like the country count beside
                 // it (v0.7.9): dead/unchecked unknowns made
                 // the counter line inconsistent with chips.
-                checked.count { it.alive && it.countryCode == null },
+                checked.count { it.alive && it.groupCountryCode == null },
             )
         }
         renderChips(view)
+        val query = searchQuery.trim().lowercase()
         val visible = checked.filter { item ->
+            (query.isEmpty() ||
+                item.config.name.lowercase().contains(query) ||
+                item.config.protocol.lowercase().contains(query) ||
+                (item.groupCountryCode?.lowercase()
+                    ?.contains(query) == true) ||
+                item.config.server.lowercase().contains(query)) &&
             (showDead || item.alive) &&
                 (selectedCountry == null ||
                     (selectedCountry == UNKNOWN_COUNTRY &&
-                        item.countryCode == null) ||
-                    item.countryCode == selectedCountry)
+                        item.groupCountryCode == null) ||
+                    item.groupCountryCode == selectedCountry)
         }
         // Group by country: best ping first inside, countries by
         // their best ping; unknown country last.
-        val grouped = visible.groupBy { it.countryCode }
+        val grouped = visible.groupBy { it.groupCountryCode }
         val rows = mutableListOf<ConfigRow>()
         val orderedCountries = grouped.keys.sortedWith(
             compareBy<String?> { if (it == null) 1 else 0 }
@@ -505,7 +535,7 @@ class ConfigsFragment : Fragment() {
         val ctx = container.context
         container.removeAllViews()
         val countries = checked.filter { it.alive }
-            .groupingBy { it.countryCode }.eachCount()
+            .groupingBy { it.groupCountryCode }.eachCount()
             .entries.sortedWith(
                 compareByDescending<Map.Entry<String?, Int>> {
                     it.value
@@ -925,6 +955,7 @@ class ConfigsFragment : Fragment() {
         // every tab entry — manual refresh only after.
         private var retainedAutoLoadAttempted = false
         private var retainedShowDead = false
+        private var retainedSearchQuery = ""
         private var retainedPendingConfig: CheckedConfig? = null
     }
 

@@ -46,7 +46,7 @@ object ConfigSources {
      * 400-config cache, so all-locations never arrived.
      * Normal manual-refresh rule is untouched.
      */
-    const val CATALOG_VERSION = "v3-cap3000-src12-tiermerge"
+    const val CATALOG_VERSION = "v4-cap1500-src12-offlinegeoip"
     /**
      * Merge cap 1500 -> 3000 (v0.7.19, Farham:
      * «لوکیشنا هم کانفیگاشون خیلی کمه»): live measure
@@ -63,14 +63,14 @@ object ConfigSources {
      * Fetch cost ~3.4 MB per manual refresh (was
      * ~2.0 MB); load-once/manual-refresh unchanged.
      */
-    const val MAX_CONFIGS = 3000
+    const val MAX_CONFIGS = 1500
     /** Max configs kept per server host, merge pass 1. */
     const val MAX_PER_HOST = 3
     /** Max configs kept per flag-hint country, pass 1. */
-    const val MAX_PER_HINT_COUNTRY = 60
+    const val MAX_PER_HINT_COUNTRY = 40
     /** Pass 2 caps (fill only): host / hint country. */
     const val MAX_PER_HOST_PASS2 = 4
-    const val MAX_PER_HINT_COUNTRY_PASS2 = 120
+    const val MAX_PER_HINT_COUNTRY_PASS2 = 80
     /**
      * A flag-hint country with at most this many
      * configs in the pool is "rare": tier 0 in merge

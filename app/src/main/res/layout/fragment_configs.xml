@@ -78,6 +78,17 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp" />
 
+    <EditText
+        android:id="@+id/configs_search"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:hint="@string/configs_search_hint"
+        android:importantForAutofill="no"
+        android:inputType="text"
+        android:maxLines="1"
+        android:minHeight="48dp" />
+
     <!-- Country filter chips (code-created; see Widget.WallWeb.Button.Chip).
          Vertical padding keeps the 48dp chip touch targets unclipped. -->
     <HorizontalScrollView

@@ -242,8 +242,8 @@ object ConfigCatalog {
         counters = counters.copy(
             total = items.size,
             resolved = items.count { it.serverIp != null },
-            country = items.count { it.countryCode != null },
-            unknown = items.count { it.countryCode == null },
+            country = items.count { it.groupCountryCode != null },
+            unknown = items.count { it.groupCountryCode == null },
             alive = items.count { it.alive },
             // Dead excludes deadline-unchecked and
             // unsupported: neither was proven dead.
@@ -262,6 +262,150 @@ object ConfigCatalog {
     private fun currentGeneration(): Int =
         synchronized(lock) { loadGeneration }
 
+    @Volatile
+    private var appContext: Context? = null
+
+    private const val DISK_FILE = "catalog-checked.jsonl"
+
+    /**
+     * Persist the checked catalog to disk (v0.7.21,
+     * Farham: closing/reopening the app refreshed the
+     * configs again). Restart restores this file with
+     * zero fetch/recheck/lookup; only the manual Refresh
+     * button or a catalog-version bump refetches.
+     */
+    fun saveToDisk(context: Context? = appContext) {
+        val ctx = context ?: return
+        try {
+            val items = checked
+            if (items.isEmpty()) return
+            val meta = org.json.JSONObject()
+                .put("version", ConfigSources.CATALOG_VERSION)
+                .put("savedAtMs", System.currentTimeMillis())
+                .put("fetchedLines", counters.fetchedLines)
+                .put("parsed", counters.parsed)
+                .put("fromCache", counters.fromCache)
+                .put("truncated", counters.truncated)
+            val sb = StringBuilder()
+            sb.append(meta.toString()).append("\n")
+            for (item in items) {
+                val row = org.json.JSONObject()
+                    .put("link", item.config.link)
+                    .put("source", item.config.source)
+                    .put("serverIp", item.serverIp ?: org.json.JSONObject.NULL)
+                    .put("tcpPingMs", item.tcpPingMs ?: org.json.JSONObject.NULL)
+                    .put("realDelayMs", item.realDelayMs ?: org.json.JSONObject.NULL)
+                    .put("realDelayFailed", item.realDelayFailed)
+                    .put("checked", item.checked)
+                    .put("ipInfo", item.ipInfo?.toJson() ?: org.json.JSONObject.NULL)
+                sb.append(row.toString()).append("\n")
+            }
+            val file = java.io.File(ctx.filesDir, DISK_FILE)
+            val tmp = java.io.File(ctx.filesDir, "$DISK_FILE.tmp")
+            tmp.writeText(sb.toString())
+            if (!tmp.renameTo(file)) {
+                file.writeText(sb.toString())
+                tmp.delete()
+            }
+            DiagLog.log(
+                "config catalog saved to disk",
+                "total=${items.size} alive=${items.count { it.alive }} " +
+                    "grouped=${items.count { it.groupCountryCode != null }}",
+            )
+        } catch (t: Throwable) {
+            DiagLog.log("config catalog disk save failed", t.toString())
+        }
+    }
+
+    /**
+     * Restore the disk catalog (restart path). Returns
+     * true when a version-matching list was restored;
+     * caller must then NOT fetch/check/lookup.
+     */
+    fun restoreFromDisk(context: Context): Boolean {
+        appContext = context.applicationContext
+        if (checked.isNotEmpty()) return true
+        return try {
+            val file = java.io.File(context.filesDir, DISK_FILE)
+            if (!file.exists()) return false
+            val lines = file.readLines().filter { it.isNotBlank() }
+            if (lines.size < 2) return false
+            val meta = org.json.JSONObject(lines.first())
+            if (meta.optString("version") !=
+                ConfigSources.CATALOG_VERSION
+            ) {
+                DiagLog.log(
+                    "config catalog disk version stale",
+                    "disk=${meta.optString("version")} " +
+                        "current=${ConfigSources.CATALOG_VERSION}",
+                )
+                return false
+            }
+            val items = lines.drop(1).mapNotNull { line ->
+                try {
+                    val row = org.json.JSONObject(line)
+                    val config = V2RayConfigParser.parse(
+                        row.optString("link"),
+                        row.optString("source").ifEmpty { "?" },
+                    ) ?: return@mapNotNull null
+                    CheckedConfig(
+                        config = config,
+                        serverIp = row.optString("serverIp")
+                            .ifEmpty { null },
+                        tcpPingMs = if (row.isNull("tcpPingMs")) {
+                            null
+                        } else {
+                            row.optLong("tcpPingMs")
+                        },
+                        realDelayMs = if (row.isNull("realDelayMs")) {
+                            null
+                        } else {
+                            row.optLong("realDelayMs")
+                        },
+                        realDelayFailed =
+                            row.optBoolean("realDelayFailed"),
+                        ipInfo = if (row.isNull("ipInfo")) {
+                            null
+                        } else {
+                            IpInfo.fromJson(
+                                row.getJSONObject("ipInfo"),
+                            )
+                        },
+                        checked = row.optBoolean("checked", true),
+                    )
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+            if (items.isEmpty()) return false
+            synchronized(lock) {
+                counters = counters.copy(
+                    fetchedLines = meta.optInt("fetchedLines"),
+                    parsed = meta.optInt("parsed"),
+                    fromCache = true,
+                    cacheVersion = ConfigSources.CATALOG_VERSION,
+                    truncated = meta.optBoolean("truncated"),
+                )
+                applyCheckedLocked(items)
+                loaded = true
+                loadComplete = items.none { !it.checked }
+            }
+            DiagLog.log(
+                "config catalog disk restore",
+                "total=${items.size} " +
+                    "alive=${items.count { it.alive }} " +
+                    "grouped=${items.count { it.groupCountryCode != null }} " +
+                    "unknown=${items.count { it.groupCountryCode == null }} " +
+                    "no fetch",
+            )
+            publish()
+            true
+        } catch (t: Throwable) {
+            DiagLog.log("config catalog disk restore failed", t.toString())
+            false
+        }
+    }
+
     /**
      * Start a load if none is running. First load may use the
      * cache (<3 h); [forceFetch] is the manual refresh. Returns
@@ -276,6 +420,13 @@ object ConfigCatalog {
         // auto-refresh): a non-force load with a list
         // already in memory reuses it — no refetch, no
         // alive recheck, no country re-lookup.
+        appContext = context.applicationContext
+        if (!forceFetch && checked.isEmpty() &&
+            restoreFromDisk(context)
+        ) {
+            onDone()
+            return false
+        }
         if (!forceFetch && loaded && checked.isNotEmpty()) {
             DiagLog.log(
                 "config catalog reuse",
@@ -378,6 +529,12 @@ object ConfigCatalog {
         }
         publish()
         try {
+            appContext = context.applicationContext
+            if (!forceFetch && checked.isEmpty() &&
+                restoreFromDisk(context)
+            ) {
+                return checked
+            }
             val cached = if (forceFetch) {
                 null
             } else {
@@ -599,6 +756,7 @@ object ConfigCatalog {
             // a manual refresh — transient DNS/provider
             // failures keep retrying with backoff and rows
             // move into their country group as they resolve.
+            saveToDisk(context)
             if (current.any { it.countryCode == null }) {
                 scheduleCountryRetry(context, generation)
             }
@@ -898,6 +1056,7 @@ object ConfigCatalog {
                 }
             }
         }
+        saveToDisk(context)
         return results
     }
 
@@ -957,9 +1116,9 @@ object ConfigCatalog {
         // (v0.6.6): excluded from picker rows entirely.
         val alive = items.filter {
             it.alive &&
-                !it.countryCode.equals("IR", ignoreCase = true)
+                !it.groupCountryCode.equals("IR", ignoreCase = true)
         }
-        return alive.groupBy { it.countryCode }
+        return alive.groupBy { it.groupCountryCode }
             .map { (code, group) ->
                 CountryGroup(
                     code = code,
@@ -1009,18 +1168,26 @@ object ConfigCatalog {
         // (v0.6.6): pinning IR can never connect.
         val pool = items.filter {
             it.alive &&
-                !it.countryCode.equals("IR", ignoreCase = true) &&
+                !it.groupCountryCode.equals("IR", ignoreCase = true) &&
                 (countryCode == null ||
-                    it.countryCode.equals(
+                    it.groupCountryCode.equals(
                         countryCode, ignoreCase = true,
                     ))
         }
+        // Candidate quality (v0.7.21, phone log: 8 direct
+        // attempts all proof-failed on country=null rows):
+        // verified-country + real-ping-known first, then
+        // verified untested, then hint-only, failed last.
         return pool.sortedWith(
             compareBy<CheckedConfig> {
                 when {
-                    it.realDelayMs != null -> 0
-                    it.realDelayFailed -> 2
-                    else -> 1
+                    it.countryCode != null &&
+                        it.realDelayMs != null -> 0
+                    it.countryCode != null &&
+                        !it.realDelayFailed -> 1
+                    it.countryCode == null &&
+                        !it.realDelayFailed -> 2
+                    else -> 3
                 }
             }.thenBy {
                 it.realDelayMs ?: it.tcpPingMs ?: Long.MAX_VALUE

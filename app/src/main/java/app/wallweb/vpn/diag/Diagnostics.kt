@@ -1070,8 +1070,11 @@ object Diagnostics {
         onStep(DiagStep(R.string.diag_configs, DiagStep.Status.RUNNING))
         currentCoroutineContext().ensureActive()
         val checkedLinks = try {
+            // v0.7.21: diagnostics must NOT refetch all
+            // sources (phone log: diag re-downloaded 12
+            // sources). Disk/memory catalog, light check.
             ConfigCatalog.loadBlocking(
-                app, forceFetch = true, clearCaches = false,
+                app, forceFetch = false, clearCaches = false,
             )
         } catch (e: CancellationException) {
             throw e

@@ -260,7 +260,7 @@
     <string name="method_xray">کانفیگ V2Ray</string>
     <string name="configs_title">کانفیگ‌های V2Ray</string>
     <string name="configs_warning">سرورهای عمومی اینترنت‌اند و صاحبشان معلوم نیست؛ می‌بینند به چه سایت‌هایی می‌روی. برای کار حساس مناسب نیست. همه لینک‌ها داخل برنامه چک می‌شوند: پینگ، تأخیر واقعی و تمیزی IP.</string>
-    <string name="configs_sources">منابع: 0xRadikal، Alirewa، morpheusadam، Mahdi0024، lagzian، mahdibland، free18، 4n0nymou3، V2RayRoot (گیت‌هاب) • داده IP: IP2Location.io، RIPE NCC، ip-api.com</string>
+    <string name="configs_sources">منابع: 0xRadikal، Alirewa، morpheusadam، Mahdi0024، lagzian، mahdibland، free18، 4n0nymou3، V2RayRoot (گیت‌هاب) • داده IP: DB-IP.com (CC BY 4.0)، IP2Location.io، RIPE NCC، ip-api.com</string>
     <string name="configs_refresh">به‌روزرسانی</string>
     <string name="configs_loading">در حال گرفتن کانفیگ‌ها…</string>
     <string name="configs_checking">در حال چک کردن لینک‌ها… %1$d/%2$d</string>
@@ -414,4 +414,5 @@
     <string name="diag_dns_only_connected">فقط DNS روشن است (%1$s)</string>
     <string name="diag_dns_only_skip">اینجا شروع نمی‌شود — رزولورها بالاتر تست شدند؛ برای اثبات، فقط DNS را در تنظیمات روشن کن</string>
     <string name="diag_psiphon">سایفون</string>
+    <string name="configs_search_hint">جستجو: نام، کشور، پروتکل…</string>
 </resources>

@@ -771,6 +771,24 @@ object IpInfoLookup {
         val result = mutableMapOf<String, IpInfo>()
         val missing = mutableListOf<String>()
         for (ip in ips.distinct()) {
+            // Offline DB-IP country first (v0.7.21): instant,
+            // no rate limit; online providers only fill the
+            // gaps (IPv6/ZZ) and risk/type on demand. This
+            // is what makes grouping work at catalog scale.
+            val offlineCode = OfflineGeoIp.countryCode(context, ip)
+            if (offlineCode != null) {
+                result[ip] = IpInfo(
+                    ip = ip, countryCode = offlineCode,
+                    countryName = null, region = null, city = null,
+                    asn = null, org = null, typeBadge = "Unknown",
+                    networkRange = null,
+                    nativeLabel = "Likely Non-native",
+                    riskScore = -1, isProxy = false,
+                    isHosting = false,
+                    fetchedAtMs = System.currentTimeMillis(),
+                )
+                continue
+            }
             val cachedInfo = cached(context, ip)
             if (cachedInfo != null) {
                 // No name/region/city without a code

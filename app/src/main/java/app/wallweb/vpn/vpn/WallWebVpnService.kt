@@ -4966,8 +4966,12 @@ class WallWebVpnService : VpnService() {
         // the pool (v0.7.14): phone log tested 12, all
         // dead, burned ~8 s, then proof attempts found a
         // winner anyway. Proof IS the real test.
-        if (head.none { it.realDelayMs != null } &&
-            head.any { it.tcpPingMs == null } &&
+        // Parallel candidate race (v0.7.21): direct
+        // attempts proof-failed one-by-one on the phone;
+        // race the head in one Xray batch first so a
+        // proven candidate leads the try loop.
+        if (!chain &&
+            head.none { it.realDelayMs != null } &&
             System.currentTimeMillis() < deadline - 30_000 &&
             !stale(generation)
         ) {
@@ -5021,7 +5025,7 @@ class WallWebVpnService : VpnService() {
                 // (v0.7.14): a dead head config burned
                 // 25 s on the phone before attempt 2
                 // connected in 2 s.
-                proofBudgetMs = if (index == 0) 8_000 else 10_000,
+                proofBudgetMs = if (index == 0) 6_000 else 8_000,
             )
             hopUp = outcome.hopUp
             val probe = outcome.probe
