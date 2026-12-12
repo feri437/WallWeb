@@ -11,17 +11,18 @@
         android:gravity="center_horizontal"
         android:orientation="vertical"
         android:paddingHorizontal="24dp"
-        android:paddingVertical="12dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="36dp"
         android:background="@drawable/bg_hero"
         android:layout_margin="12dp">
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
+            android:layout_marginTop="2dp"
             android:text="@string/app_name"
             android:textColor="@color/ww_orange"
-            android:textSize="34sp"
+            android:textSize="30sp"
             android:textStyle="bold" />
 
         <TextView
@@ -35,7 +36,7 @@
         <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
+            android:layout_marginTop="10dp"
             android:background="@drawable/bg_status_pill"
             android:elevation="2dp"
             android:gravity="center_vertical"
@@ -63,7 +64,8 @@
         <TextView
             android:id="@+id/method_text"
             android:minHeight="20dp"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
+            android:gravity="center"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
             android:textColor="@color/ww_text_dim"
@@ -73,7 +75,8 @@
         <TextView
             android:id="@+id/notice_text"
             android:minHeight="20dp"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
+            android:gravity="center"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
             android:gravity="center"
@@ -84,7 +87,8 @@
         <TextView
             android:id="@+id/quality_text"
             android:minHeight="20dp"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
+            android:gravity="center"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
             android:textColor="@color/ww_text_dim"
@@ -95,7 +99,8 @@
         <TextView
             android:id="@+id/last_used_text"
             android:minHeight="20dp"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
+            android:gravity="center"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
             android:gravity="center"
@@ -116,9 +121,9 @@
 
         <!-- One obvious connect action. Ring pulses while connecting. -->
         <FrameLayout
-            android:layout_width="196dp"
-            android:layout_height="196dp"
-            android:layout_marginTop="10dp">
+            android:layout_width="176dp"
+            android:layout_height="176dp"
+            android:layout_marginTop="8dp">
 
             <View
                 android:id="@+id/connect_ring"
@@ -129,27 +134,34 @@
 
             <com.google.android.material.progressindicator.CircularProgressIndicator
                 android:id="@+id/connect_progress"
-                android:layout_width="180dp"
-                android:layout_height="180dp"
+                android:layout_width="162dp"
+                android:layout_height="162dp"
                 android:layout_gravity="center"
                 android:indeterminate="true"
                 android:visibility="invisible"
                 app:indicatorColor="@color/ww_orange"
-                app:indicatorSize="180dp"
+                app:indicatorSize="162dp"
                 app:trackColor="@color/ww_outline"
                 app:trackThickness="4dp" />
 
             <Button
                 android:id="@+id/connect_button"
-                android:layout_width="164dp"
-                android:layout_height="164dp"
+                android:layout_width="148dp"
+                android:layout_height="148dp"
                 android:layout_gravity="center"
                 android:background="@drawable/bg_connect_button"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:paddingHorizontal="10dp"
                 android:text="@string/connect"
                 android:textAllCaps="false"
                 android:textColor="@color/ww_on_orange"
-                android:textSize="24sp"
-                android:textStyle="bold" />
+                android:textSize="22sp"
+                android:textStyle="bold"
+                app:autoSizeMaxTextSize="22sp"
+                app:autoSizeMinTextSize="13sp"
+                app:autoSizeStepGranularity="1sp"
+                app:autoSizeTextType="uniform" />
         </FrameLayout>
 
         <!-- Location: two taps max (row -> list). -->
@@ -157,7 +169,7 @@
             android:id="@+id/location_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
+            android:layout_marginTop="10dp"
             android:background="@drawable/bg_card_clickable"
             android:elevation="2dp"
             android:gravity="center_vertical"
@@ -187,11 +199,23 @@
 
                 <TextView
                     android:id="@+id/location_value"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
                     android:textColor="@color/ww_text"
-                    android:textSize="17sp"
+                    android:textSize="16sp"
                     android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/location_hint"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textColor="@color/ww_text_dim"
+                    android:textSize="12sp"
+                    android:visibility="gone" />
             </LinearLayout>
 
             <ImageView
@@ -205,7 +229,7 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
+            android:layout_marginTop="10dp"
             android:background="@drawable/bg_card"
             android:elevation="2dp"
             android:orientation="horizontal"
@@ -342,7 +366,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
+            android:layout_marginTop="14dp"
             android:gravity="center"
             android:text="@string/phase1_note"
             android:textColor="@color/ww_text_dim"

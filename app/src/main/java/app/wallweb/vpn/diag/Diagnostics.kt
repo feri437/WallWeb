@@ -391,6 +391,10 @@ object Diagnostics {
                             TunnelProber.probeOnce(
                                 timeoutMs = 12_000,
                                 port = probePort,
+                                // Xray local accept is not
+                                // tunnel latency (v0.7.17).
+                                httpsLatency = probePort ==
+                                    Config.XRAY_SOCKS_PORT,
                             )
                         }
                         var probe = probeTunnel()

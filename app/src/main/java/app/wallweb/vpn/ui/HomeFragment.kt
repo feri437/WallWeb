@@ -22,6 +22,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import app.wallweb.vpn.ConnectionState
+import app.wallweb.vpn.CountryNames
 import app.wallweb.vpn.CrashLog
 import app.wallweb.vpn.Locations
 import app.wallweb.vpn.MainActivity
@@ -79,12 +80,9 @@ class HomeFragment : Fragment() {
         } catch (_: Throwable) {
             java.util.Locale.getDefault()
         }
-        val name = try {
-            java.util.Locale("", cc).getDisplayCountry(locale)
-                .ifBlank { cc }
-        } catch (_: Throwable) {
-            cc
-        }
+        // Short common name (v0.7.17): long official
+        // forms wrapped the location/method rows.
+        val name = CountryNames.shortName(cc, locale)
         return "${VpnGateCountry.flagEmoji(cc)} $name"
     }
 
@@ -135,6 +133,8 @@ class HomeFragment : Fragment() {
             texts.addView(TextView(ctx).apply {
                 text = getString(result.methodNameRes) +
                     if (badges.isEmpty()) "" else "  •  " + badges.joinToString(" • ")
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
                 textSize = 15f
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
                 setTextColor(
@@ -149,16 +149,17 @@ class HomeFragment : Fragment() {
                 )
             })
             texts.addView(TextView(ctx).apply {
+                // Ping shows once, at the row end (v0.7.17);
+                // the subtitle carries only the exit.
                 text = if (result.success) {
-                    val ping = (result.pingMs ?: 0).toInt()
                     if (result.exitCountry != null) {
                         getString(
-                            R.string.probe_ping_exit, ping,
+                            R.string.probe_ping_exit,
                             exitLabel(result.exitCountry)
                                 ?: result.exitCountry,
                         )
                     } else {
-                        getString(R.string.probe_ping_only, ping)
+                        ""
                     }
                 } else {
                     getString(R.string.probe_failed) + " — " +
@@ -297,13 +298,38 @@ class HomeFragment : Fragment() {
                 "vpnbook" -> Prefs.vpnBookCountry
                 else -> null
             }
-            locationValue.text = getString(location.nameRes) + when {
-                location.id != "chain" && location.id != "config" ->
-                    exitLabel(country)?.let { " • $it" } ?: ""
-                country == null ->
-                    " • " + getString(R.string.home_country_auto_hint)
-                else -> " • " + (exitLabel(country) ?: country) +
-                    " • " + getString(R.string.home_country_pick_hint)
+            // Method + country on one line; the tap hint is
+            // its own smaller line (v0.7.17 — the joined
+            // string wrapped with a bullet at line start).
+            val hint = view.findViewById<TextView>(
+                R.id.location_hint,
+            )
+            when {
+                location.id != "chain" &&
+                    location.id != "config" -> {
+                    locationValue.text =
+                        getString(location.nameRes) +
+                            (exitLabel(country)
+                                ?.let { " • $it" } ?: "")
+                    hint.visibility = View.GONE
+                }
+                country == null -> {
+                    locationValue.text =
+                        getString(location.nameRes)
+                    hint.text = getString(
+                        R.string.home_country_auto_hint,
+                    )
+                    hint.visibility = View.VISIBLE
+                }
+                else -> {
+                    locationValue.text =
+                        getString(location.nameRes) + " • " +
+                            (exitLabel(country) ?: country)
+                    hint.text = getString(
+                        R.string.home_country_pick_hint,
+                    )
+                    hint.visibility = View.VISIBLE
+                }
             }
         }
         refreshLocationRow()
@@ -541,8 +567,8 @@ class HomeFragment : Fragment() {
                                     ctx,
                                     when {
                                         info.pingMs == null -> R.color.ww_text
-                                        info.pingMs < 150 -> R.color.ww_green
-                                        info.pingMs < 400 -> R.color.ww_orange
+                                        info.pingMs < 180 -> R.color.ww_green
+                                        info.pingMs < 450 -> R.color.ww_orange
                                         else -> R.color.ww_red
                                     }
                                 )

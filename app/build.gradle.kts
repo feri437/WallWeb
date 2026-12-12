@@ -12,8 +12,8 @@ android {
         applicationId = "app.wallweb.vpn"
         minSdk = 29 // Aether v2.4.0 Android builds require API 29+
         targetSdk = 35
-        versionCode = 45
-        versionName = "0.7.16"
+        versionCode = 46
+        versionName = "0.7.17"
     }
 
     buildTypes {

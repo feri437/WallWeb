@@ -417,6 +417,12 @@ object TunnelProber {
         // proof; latency RTT measure runs async in the
         // monitor instead of gating the winner.
         fastAccept: Boolean = false,
+        // Xray SOCKS accepts locally before the remote
+        // leg exists, so a SOCKS connect-RTT read ~10 ms
+        // on the phone while the real chain delay was
+        // 1016 ms (v0.7.17). For Xray ports the latency
+        // IS the timed HTTPS trace, never the local RTT.
+        httpsLatency: Boolean = false,
     ): TunnelProbe {
         val started = System.currentTimeMillis()
         // timeoutMs is the TOTAL deadline (v0.7.5),
@@ -456,7 +462,7 @@ object TunnelProber {
             // starved measure falls back to httpsMs.
             val latencyRemaining = deadlineMs -
                 System.currentTimeMillis()
-            val latency = if (!fastAccept &&
+            val latency = if (!fastAccept && !httpsLatency &&
                 latencyRemaining > 300
             ) {
                 measureLatencyMs(

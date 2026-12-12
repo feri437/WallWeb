@@ -190,7 +190,7 @@
     <string name="probe_choose_desc">این روش‌ها روی شبکه تو تست شدند. روی هر کدام خواستی بزن تا با همان وصل شوم.</string>
     <string name="probe_recommended">پیشنهادی</string>
     <string name="probe_winner">انتخاب‌شده</string>
-    <string name="probe_ping_exit">پینگ %1$d میلی‌ثانیه • خروجی %2$s</string>
+    <string name="probe_ping_exit">خروجی %1$s</string>
     <string name="probe_ping_only">پینگ %1$d میلی‌ثانیه</string>
     <string name="probe_failed">وصل نشد</string>
     <string name="probe_fail_timeout">در زمان مقرر جواب نداد</string>
@@ -359,7 +359,11 @@
     <string name="country_picker_best">بهترین (هر کشوری)</string>
     <string name="country_picker_loading">در حال گرفتن کانفیگ‌ها…</string>
     <string name="country_picker_empty">هنوز کانفیگی نیست. اینترنت را چک کن، یا اول یک بار با خودکار وصل شو و دوباره امتحان کن.</string>
-    <string name="country_picker_row">%1$s %2$s • %3$d کانفیگ • بهترین پینگ واقعی %4$s</string>
+    <string name="country_picker_row">%1$s %2$s • %3$d کانفیگ</string>
+    <string name="country_picker_row_one">%1$s %2$s • ۱ کانفیگ</string>
+    <string name="country_picker_row_ping">%1$s %2$s • %3$d کانفیگ • بهترین پینگ %4$s</string>
+    <string name="country_picker_row_one_ping">%1$s %2$s • ۱ کانفیگ • بهترین پینگ %3$s</string>
+    <string name="country_picker_refreshing">در حال بارگذاری کانفیگ‌ها…</string>
     <string name="country_picker_untested">—</string>
     <string name="country_picker_selected">%1$s انتخاب شد — در خانه «اتصال» را بزن</string>
     <string name="country_picker_refresh">به‌روزرسانی کانفیگ‌ها</string>

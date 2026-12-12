@@ -466,13 +466,14 @@ class ConfigsFragment : Fragment() {
             // Header name (v0.7.0): first non-null name in
             // the group (first row may carry only a code),
             // then the Locale display name, then the code.
-            val name = items.firstNotNullOfOrNull {
-                it.ipInfo?.countryName
-                    ?.takeIf { name -> name.isNotBlank() }
-            } ?: code?.let {
-                java.util.Locale("", it)
-                    .getDisplayCountry(java.util.Locale.getDefault())
-                    .ifBlank { it }
+            // Short common name (v0.7.17), same as picker.
+            val name = code?.let {
+                val locale = try {
+                    resources.configuration.locales[0]
+                } catch (_: Throwable) {
+                    java.util.Locale.getDefault()
+                }
+                app.wallweb.vpn.CountryNames.shortName(it, locale)
             } ?: getString(R.string.configs_unknown_country)
             rows += ConfigRow.Header("$flag $name (${items.size})")
             rows += items.map { ConfigRow.Item(it) }
@@ -991,9 +992,18 @@ class ConfigsFragment : Fragment() {
                     // "location" on the phone.
                     if (item.countryCode != null) {
                         append(item.countryCode)
-                        item.ipInfo?.countryName
-                            ?.takeIf { it.isNotBlank() }
-                            ?.let { append(" $it") }
+                        val locale = try {
+                            ctx.resources.configuration
+                                .locales[0]
+                        } catch (_: Throwable) {
+                            java.util.Locale.getDefault()
+                        }
+                        append(
+                            " " + app.wallweb.vpn.CountryNames
+                                .shortName(
+                                    item.countryCode, locale,
+                                ),
+                        )
                         append(" • ")
                     }
                     append(item.config.protocol.uppercase())

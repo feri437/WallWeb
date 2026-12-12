@@ -190,7 +190,7 @@
     <string name="probe_choose_desc">These methods were tested on your network. Tap one to connect with it.</string>
     <string name="probe_recommended">Recommended</string>
     <string name="probe_winner">Selected</string>
-    <string name="probe_ping_exit">Ping %1$dms • Exit %2$s</string>
+    <string name="probe_ping_exit">Exit %1$s</string>
     <string name="probe_ping_only">Ping %1$dms</string>
     <string name="probe_failed">Did not connect</string>
     <string name="probe_fail_timeout">No answer in time</string>
@@ -359,7 +359,11 @@
     <string name="country_picker_best">Best (any country)</string>
     <string name="country_picker_loading">Fetching configs…</string>
     <string name="country_picker_empty">No configs yet. Check your internet, or connect once with Auto first, then try again.</string>
-    <string name="country_picker_row">%1$s %2$s • %3$d configs • best real ping %4$s</string>
+    <string name="country_picker_row">%1$s %2$s • %3$d configs</string>
+    <string name="country_picker_row_one">%1$s %2$s • 1 config</string>
+    <string name="country_picker_row_ping">%1$s %2$s • %3$d configs • best ping %4$s</string>
+    <string name="country_picker_row_one_ping">%1$s %2$s • 1 config • best ping %3$s</string>
+    <string name="country_picker_refreshing">Loading configs…</string>
     <string name="country_picker_untested">—</string>
     <string name="country_picker_selected">%1$s selected — tap Connect on Home</string>
     <string name="country_picker_refresh">Refresh configs</string>

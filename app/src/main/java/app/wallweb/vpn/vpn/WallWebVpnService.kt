@@ -3501,6 +3501,7 @@ class WallWebVpnService : VpnService() {
                         CandidateKind.XRAY_CHAIN -> TunnelProber.probeOnce(
                             timeoutMs = if (constrained) 6_000 else 10_000,
                             port = Config.XRAY_SOCKS_PORT,
+                            httpsLatency = true,
                         )
                         CandidateKind.OPENVPN_VPNGATE,
                         CandidateKind.OPENVPN_VPNBOOK,
@@ -4659,6 +4660,7 @@ class WallWebVpnService : VpnService() {
                 port = Config.XRAY_SOCKS_PORT,
                 latencyAttempts = 2,
                 fastAccept = true,
+                httpsLatency = true,
             )
             if (attempt.success) {
                 result = attempt
@@ -5914,12 +5916,8 @@ class WallWebVpnService : VpnService() {
     private fun exitLabel(code: String?): String? {
         val cc = code?.uppercase()?.takeUnless { it == "T1" || it.length != 2 }
             ?: return null
-        val name = try {
-            java.util.Locale("", cc).getDisplayCountry(appLocale())
-                .ifBlank { cc }
-        } catch (_: Throwable) {
-            cc
-        }
+        val name = app.wallweb.vpn.CountryNames
+            .shortName(cc, appLocale())
         val flag = cc.map { c ->
             Character.toChars(0x1F1E6 + (c - 'A')).concatToString()
         }.joinToString("")

@@ -373,6 +373,14 @@ class LocationsFragment : Fragment() {
             // bounce off the catalog busy guard (v0.7.3).
             refresh.isEnabled = !ConfigCatalog.loading &&
                 !ConfigCatalog.pinging
+            // Greyed refresh explains itself (v0.7.17).
+            refresh.setText(
+                if (refresh.isEnabled) {
+                    R.string.country_picker_refresh
+                } else {
+                    R.string.country_picker_refreshing
+                },
+            )
             fun row(label: String, code: String?) {
                 val key = code ?: "__best__"
                 val isSelected = selected == code
@@ -445,23 +453,48 @@ class LocationsFragment : Fragment() {
             }
             for (group in groups) {
                 val code = group.code ?: continue
-                val name = group.name ?: Locale("", code)
-                    .getDisplayCountry(Locale.getDefault())
-                    .ifBlank { code }
-                // FA unit is میلی‌ثانیه, not "ms" (v0.6.5).
-                val ping = group.bestRealPingMs?.let {
-                    getString(R.string.ping_ms, it.toInt())
-                } ?: getString(R.string.country_picker_untested)
-                row(
-                    getString(
+                // Short common name in the UI language
+                // (v0.7.17): provider names are long
+                // official forms that wrapped every row.
+                val locale = try {
+                    resources.configuration.locales[0]
+                } catch (_: Throwable) {
+                    Locale.getDefault()
+                }
+                val name = app.wallweb.vpn.CountryNames
+                    .shortName(code, locale)
+                val flag = VpnGateCountry.flagEmoji(code)
+                // Best ping only when actually measured
+                // (v0.7.17): "best real ping —" on every
+                // row was noise. Singular grammar too.
+                val label = when {
+                    group.bestRealPingMs != null &&
+                        group.aliveCount == 1 -> getString(
+                        R.string.country_picker_row_one_ping,
+                        flag, name,
+                        getString(
+                            R.string.ping_ms,
+                            group.bestRealPingMs.toInt(),
+                        ),
+                    )
+                    group.bestRealPingMs != null -> getString(
+                        R.string.country_picker_row_ping,
+                        flag, name, group.aliveCount,
+                        getString(
+                            R.string.ping_ms,
+                            group.bestRealPingMs.toInt(),
+                        ),
+                    )
+                    group.aliveCount == 1 -> getString(
+                        R.string.country_picker_row_one,
+                        flag, name,
+                    )
+                    else -> getString(
                         R.string.country_picker_row,
-                        VpnGateCountry.flagEmoji(code),
-                        name,
-                        group.aliveCount,
-                        ping,
-                    ),
-                    code,
-                )
+                        flag, name, group.aliveCount,
+                    )
+                }
+                row(label, code)
             }
             // Stable during load, re-sorted once complete
             // (v0.6.6): progressive appends keep scroll, the
@@ -583,9 +616,8 @@ class LocationsFragment : Fragment() {
             }
             row(getString(R.string.vpnbook_best_any), null)
             for (code in countries) {
-                val name = Locale("", code)
-                    .getDisplayCountry(Locale.getDefault())
-                    .ifBlank { code }
+                val name = app.wallweb.vpn.CountryNames
+                    .shortName(code, Locale.getDefault())
                 row(
                     "${VpnGateCountry.flagEmoji(code)} $name",
                     code,
@@ -712,8 +744,8 @@ class LocationsFragment : Fragment() {
         container.removeAllViews()
         row(getString(R.string.tor_exit_auto), null)
         TorEngine.EXIT_COUNTRIES.forEach { code ->
-            val name = Locale("", code).getDisplayCountry(Locale.getDefault())
-                .ifBlank { code }
+            val name = app.wallweb.vpn.CountryNames
+                .shortName(code, Locale.getDefault())
             row("${VpnGateCountry.flagEmoji(code)} $name", code)
         }
     }
@@ -1014,10 +1046,11 @@ class LocationsFragment : Fragment() {
                         ctx.getString(R.string.home_country_auto_hint)
                     } else {
                         "${VpnGateCountry.flagEmoji(picked)} " +
-                            java.util.Locale("", picked)
-                                .getDisplayCountry(
+                            app.wallweb.vpn.CountryNames
+                                .shortName(
+                                    picked,
                                     java.util.Locale.getDefault(),
-                                ).ifBlank { picked } +
+                                ) +
                             " • " + ctx.getString(
                                 R.string.home_country_pick_hint,
                             )
