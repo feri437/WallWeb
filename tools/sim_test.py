@@ -607,7 +607,7 @@ check("3 spiderX path validation",
 
 # 4 IpInfo status + unknown risk
 check("4 ip-api status success required",
-      'optString("status") == "success"' in _ip63)
+      'optStringOrEmpty("status") == "success"' in _ip63)
 check("4 missing flags = unknown risk/native",
       "riskScore = if (ipApi == null) -1" in _ip63
       and '"Unknown"' in _ip63 and "Unknown Risk" in _ip63)
@@ -896,9 +896,9 @@ check("26 dead strings gone",
 
 # version bump
 _gradle63 = _read("app/build.gradle.kts")
-check("version 0.7.5 code 34",
-      'versionName = "0.7.5"' in _gradle63
-      and "versionCode = 34" in _gradle63)
+check("version 0.7.6 code 35",
+      'versionName = "0.7.6"' in _gradle63
+      and "versionCode = 35" in _gradle63)
 
 
 # --- v0.6.4 chain/config first-class + country P0 + VPNBook
@@ -1460,11 +1460,13 @@ check("66 P2 tryConfigOnce deadline hop+proof+realping",
 check("66 P2 vpnbook readBody connect+read split remaining",
       "attemptDeadline" in _vb66
       # v0.7.4: connect cap + read gets remaining,
-      # no halved phase split.
+      # no halved phase split. v0.7.6: total
+      # deadline is the watchdog, not retimed
+      # readTimeout phases.
       and "remaining / 2" not in _vb66
       and "conn.connect()" in _vb66
-      and "readRemaining" in _vb66
-      and "headerRemaining" in _vb66)
+      and "HttpBody.withDeadline" in _vb66
+      and "headerRemaining" not in _vb66)
 # P3 deadline DNS reason + dead counter
 check("66 P3 deadline-cut DNS = check-deadline, dead excludes",
       "deadlineCutHosts" in _chk66
@@ -1626,9 +1628,9 @@ check("67 P3 private-ip literal dead reason",
       and "isPrivateIpLiteral(host)" in _ip67)
 
 # Parity: no new strings this round; EN=FA keys+placeholders
-# already asserted above, version asserted at 0.7.5/34.
+# already asserted above, version asserted at 0.7.6/35.
 check("67 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.5") == 1)
+      _read("app/build.gradle.kts").count("0.7.6") == 1)
 
 
 # --- v0.6.8 night pass5 fix round
@@ -1752,10 +1754,10 @@ check("68 doc prefix exact db8/0db8 only",
       and 'startsWith("2001:db8")' not in _ip68)
 
 # Parity: no new strings this round; EN=FA keys+placeholders
-# already asserted above, version asserted at 0.7.5/34.
+# already asserted above, version asserted at 0.7.6/35.
 check("68 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.5") == 1
-      and "versionCode = 34" in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.7.6") == 1
+      and "versionCode = 35" in _read("app/build.gradle.kts"))
 
 
 # --- v0.6.9 night pass6 fix round
@@ -1857,7 +1859,7 @@ check("69 P3 city from hit, no name without code",
       == (None, None, None, None)
       and _batch69("DE", "Germany", "Bavaria", "Munich")[1]
       == "Germany"
-      and 'json?.optString("city_name")' in _ip69
+      and 'json?.optStringOrEmpty("city_name")' in _ip69
       and "city = hit.city," in _ip69
       and "city = hit.city ?: existing.city" not in _ip69
       and "val batchCode0 = cleanCountryCode" in _ip69
@@ -1949,10 +1951,10 @@ check("69 P3 proof probes deadline-capped",
       and "measureDirectLatencyMs(" in _aether69)
 
 # Parity: no new strings this round; EN=FA keys+placeholders
-# already asserted above, version asserted at 0.7.5/34.
+# already asserted above, version asserted at 0.7.6/35.
 check("69 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.5") == 1
-      and "versionCode = 34" in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.7.6") == 1
+      and "versionCode = 35" in _read("app/build.gradle.kts"))
 
 
 # --- v0.7.0 night pass7 fix round
@@ -2057,10 +2059,10 @@ check("70 P3 ipinfo sanitize + header first-non-null/Locale",
 
 # Parity: no new strings this round (diag_partial_label
 # reused); EN=FA keys+placeholders asserted above.
-check("70 parity no new string keys, version 0.7.5/34",
-      _read("app/build.gradle.kts").count("0.7.5") == 1
-      and "versionCode = 34" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.5"' in _read("app/build.gradle.kts"))
+check("70 parity no new string keys, version 0.7.6/35",
+      _read("app/build.gradle.kts").count("0.7.6") == 1
+      and "versionCode = 35" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.6"' in _read("app/build.gradle.kts"))
 
 # --- v0.7.1 night pass8 fix round
 _cat71 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigCatalog.kt")
@@ -2193,10 +2195,10 @@ check("71 diag atomic snapshot, no torn catalog reads",
 
 # Parity: no new strings this round (diag_partial_label
 # reused); EN=FA keys+placeholders asserted above.
-check("71 parity no new string keys, version 0.7.5/34",
-      _read("app/build.gradle.kts").count("0.7.5") == 1
-      and "versionCode = 34" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.5"' in _read("app/build.gradle.kts"))
+check("71 parity no new string keys, version 0.7.6/35",
+      _read("app/build.gradle.kts").count("0.7.6") == 1
+      and "versionCode = 35" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.6"' in _read("app/build.gradle.kts"))
 
 # --- v0.7.2 night pass9 fix round
 _loc72 = _read("app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt")
@@ -2254,7 +2256,7 @@ check("72 P3 parse allow_insecure underscore truthy",
       and not _allow72({})
       and 'truthy(q["allow_insecure"])' in _parser72
       and 'json.optBoolean("allow_insecure", false)' in _parser72
-      and 'truthy(json.optString("allow_insecure"))' in _parser72)
+      and 'truthy(json.optStringOrEmpty("allow_insecure"))' in _parser72)
 
 # 3 Configs tab IR: rows/chips/counts stay visible
 # (honest count), Connect excluded + honest label in
@@ -2306,13 +2308,13 @@ check("72 P3 diag methods all-skipped SKIP, mixed partial",
       and '"skipped=$skipCount"' in _diag72)
 
 # Parity: one new string key both locales (EN=FA keys +
-# placeholders asserted above); version 0.7.5/34.
-check("72 parity new IR string + version 0.7.5/34",
+# placeholders asserted above); version 0.7.6/35.
+check("72 parity new IR string + version 0.7.6/35",
       _en72.count('name="config_ir_no_connect"') == 1
       and _fa72.count('name="config_ir_no_connect"') == 1
-      and _read("app/build.gradle.kts").count("0.7.5") == 1
-      and "versionCode = 34" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.5"' in _read("app/build.gradle.kts"))
+      and _read("app/build.gradle.kts").count("0.7.6") == 1
+      and "versionCode = 35" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.6"' in _read("app/build.gradle.kts"))
 
 # --- v0.7.3 night pass11+12 fix round
 _home73 = _read("app/src/main/java/app/wallweb/vpn/ui/HomeFragment.kt")
@@ -2443,7 +2445,7 @@ check("73 P3 parse skip-cert-verify vmess/query",
       and 'truthy(q["skip-cert-verify"])' in _parser73
       and 'json.optBoolean("skip-cert-verify", false)'
           in _parser73
-      and 'truthy(json.optString("skipCertVerify"))'
+      and 'truthy(json.optStringOrEmpty("skipCertVerify"))'
           in _parser73)
 
 # 7 diag methods detail: honest skip reason.
@@ -2573,20 +2575,22 @@ def _record73(delay):
 check("73 P3 detail real-delay failure recorded",
       _record73(None) == (None, True)
       and _record73(123) == (123, False)
-      and "currentDelay = delay" in _cfg73
-      and _cfg73.index("ConfigCatalog.recordRealDelay(item, delay)")
+      # v0.7.6: only a Tested result records (null =
+      # tested failure); Untested omits.
+      and "currentDelay = result.delayMs" in _cfg73
+      and _cfg73.index("ConfigCatalog.recordRealDelay(")
           < _cfg73.index("R.string.config_real_delay_failed"))
 
 # Parity: two new string keys both locales (EN=FA keys +
-# placeholders asserted above); version 0.7.5/34.
-check("73 parity new strings + version 0.7.5/34",
+# placeholders asserted above); version 0.7.6/35.
+check("73 parity new strings + version 0.7.6/35",
       _en73.count('name="diag_skip_connecting"') == 1
       and _fa73.count('name="diag_skip_connecting"') == 1
       and _en73.count('name="country_picker_incomplete"') == 1
       and _fa73.count('name="country_picker_incomplete"') == 1
-      and _read("app/build.gradle.kts").count("0.7.5") == 1
-      and "versionCode = 34" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.5"'
+      and _read("app/build.gradle.kts").count("0.7.6") == 1
+      and "versionCode = 35" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.6"'
           in _read("app/build.gradle.kts"))
 
 
@@ -2713,8 +2717,12 @@ check("74 P3 connect cap + read remaining",
       and "conn.connect()" in _book74
       and "conn.connect()" in _src74
       and "conn.connect()" in _aether74
-      and "headerRemaining" in _ip74
-      and "headerRemaining" in _gate74)
+      # v0.7.6: watchdog deadline replaces the
+      # post-connect readTimeout retiming.
+      and "HttpBody.withDeadline" in _ip74
+      and "HttpBody.withDeadline" in _gate74
+      and "headerRemaining" not in _ip74
+      and "headerRemaining" not in _gate74)
 
 # 5 picker incomplete label on an EMPTY truncated
 # load; never-loaded empty stays unlabelled.
@@ -2786,11 +2794,11 @@ check("74 P3 traffic gen recheck + warp/bye snapshot",
           in _svc74)
 
 # Parity: no new string keys this round (EN=FA keys
-# + placeholders asserted above); version 0.7.5/34.
-check("74 parity no new strings, version 0.7.5/34",
-      _read("app/build.gradle.kts").count("0.7.5") == 1
-      and "versionCode = 34" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.5"'
+# + placeholders asserted above); version 0.7.6/35.
+check("74 parity no new strings, version 0.7.6/35",
+      _read("app/build.gradle.kts").count("0.7.6") == 1
+      and "versionCode = 35" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.6"'
           in _read("app/build.gradle.kts"))
 
 
@@ -2877,19 +2885,24 @@ check("75 P2 probeOnce total deadline + latency cap",
           in _aether75
       and "HttpBody.readText(" in _aether75)
 
-# 4 readTimeout refresh per chunk, all HTTP body
-# readers via HttpBody; no raw conn body reads left.
+# 4 deadline watchdog disconnect (v0.7.6 replaces
+# the false v0.7.5 readTimeout-refresh claim), all
+# HTTP body readers via HttpBody; no raw conn body
+# reads left.
 import glob as _glob75
 _all75 = ""
 for _f75 in _glob75.glob(
         "app/src/main/java/**/*.kt", recursive=True):
     _all75 += _read(_f75)
-check("75 P3 readTimeout refresh per chunk all readers",
-      "conn.readTimeout = minOf(" in _body75
-      and "Refresh per chunk" in _body75
+check("75 P3 deadline watchdog all readers",
+      "conn.disconnect()" in _body75
+      and "inline fun <T> withDeadline" in _body75
+      and "conn.readTimeout =" not in _body75
+      and "Per-chunk readTimeout refresh" not in _all75
       and "conn.inputStream.bufferedReader" not in _all75
       and "conn.inputStream.use" not in _all75
-      and _all75.count("HttpBody.read") >= 14)
+      and _all75.count("HttpBody.read") >= 14
+      and _all75.count("HttpBody.withDeadline") >= 18)
 
 # 5 resolveServerIp negative cache only if the
 # system phase ran; resolveA sub-4 s short cache.
@@ -2940,7 +2953,9 @@ def _chain75(loc, flag):
     return loc == "chain" or (loc != "config" and flag)
 check("75 P3 catalog loading + chain derivation",
       "loading = true" in _cat75
-      and _cat75.count("loading = false") >= 2
+      # v0.7.6: owner-token guarded clear.
+      and "claimLoadingLocked()" in _cat75
+      and _cat75.count("clearLoading(loadingToken)") >= 2
       and _chain75("chain", False)
       and not _chain75("config", True)
       and _chain75("auto", True)
@@ -3018,16 +3033,196 @@ check("75 P3 diag vpnbook shared deadline",
       and "deadlineMs = vpnBookDeadlineMs" in _diag75)
 
 # Parity: two new string keys both locales, same
-# placeholder; version 0.7.5/34.
-check("75 parity new strings + version 0.7.5/34",
+# placeholder; version 0.7.6/35.
+check("75 parity new strings + version 0.7.6/35",
       _en75.count('name="diag_vpngate_partial"') == 1
       and _fa75.count('name="diag_vpngate_partial"') == 1
       and _en75.count('name="vpngate_partial_list"') == 1
       and _fa75.count('name="vpngate_partial_list"') == 1
-      and _read("app/build.gradle.kts").count("0.7.5") == 1
-      and "versionCode = 34" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.5"'
+      and _read("app/build.gradle.kts").count("0.7.6") == 1
+      and "versionCode = 35" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.6"'
           in _read("app/build.gradle.kts"))
+
+
+
+# --- v0.7.6 night pass17+18 fix round
+_body76 = _read("app/src/main/java/app/wallweb/vpn/HttpBody.kt")
+_parser76 = _read("app/src/main/java/app/wallweb/vpn/configs/V2RayConfig.kt")
+_ip76 = _read("app/src/main/java/app/wallweb/vpn/configs/IpInfo.kt")
+_diag76 = _read("app/src/main/java/app/wallweb/vpn/diag/Diagnostics.kt")
+_chk76 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigChecker.kt")
+_cfg76 = _read("app/src/main/java/app/wallweb/vpn/ui/ConfigsFragment.kt")
+_cat76 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigCatalog.kt")
+_loc76 = _read("app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt")
+_en76 = _read("app/src/main/res/values/strings.xml")
+_fa76 = _read("app/src/main/res/values-fa/strings.xml")
+
+# 1 HttpBody watchdog: disconnect() scheduled at the
+# TOTAL deadline, armed before connect/headers/body on
+# every HttpURLConnection path; no post-connect
+# readTimeout retiming / refresh claim anywhere.
+def _arm76(deadline, now):
+    if deadline is None:  # Long.MAX_VALUE: no total bound
+        return ("none", None)
+    remaining = deadline - now
+    if remaining <= 0:
+        return ("disconnect-now", 0)
+    if remaining > 3_600_000:
+        return ("none", None)
+    return ("schedule", remaining)
+_http_files76 = [
+    "app/src/main/java/app/wallweb/vpn/vpn/AetherProcess.kt",
+    "app/src/main/java/app/wallweb/vpn/vpn/Tun2Socks.kt",
+    "app/src/main/java/app/wallweb/vpn/vpn/DnsOnlyForwarder.kt",
+    "app/src/main/java/app/wallweb/vpn/UpdateChecker.kt",
+    "app/src/main/java/app/wallweb/vpn/dns/ResolverRacer.kt",
+    "app/src/main/java/app/wallweb/vpn/vpngate/VpnGateFeed.kt",
+    "app/src/main/java/app/wallweb/vpn/byedpi/ByeDpiStrategies.kt",
+    "app/src/main/java/app/wallweb/vpn/byedpi/ByeDpiProcess.kt",
+    "app/src/main/java/app/wallweb/vpn/diag/Diagnostics.kt",
+    "app/src/main/java/app/wallweb/vpn/tor/MoatFetcher.kt",
+    "app/src/main/java/app/wallweb/vpn/tor/TorEngine.kt",
+    "app/src/main/java/app/wallweb/vpn/configs/ConfigSources.kt",
+    "app/src/main/java/app/wallweb/vpn/configs/IpInfo.kt",
+    "app/src/main/java/app/wallweb/vpn/vpnbook/VpnBookFeed.kt",
+]
+_all76 = ""
+import glob as _glob76
+for _f76 in _glob76.glob(
+        "app/src/main/java/**/*.kt", recursive=True):
+    _all76 += _read(_f76)
+check("76 P2 http watchdog disconnect all paths",
+      _arm76(10_000, 4_000) == ("schedule", 6_000)
+      and _arm76(10_000, 10_000) == ("disconnect-now", 0)
+      and _arm76(None, 0) == ("none", None)
+      and _arm76(7_200_000, 0) == ("none", None)
+      and "watchdogExecutor.schedule" in _body76
+      and "conn.disconnect()" in _body76
+      and "deadlineMs == Long.MAX_VALUE" in _body76
+      and "future?.cancel(false)" in _body76
+      and all("HttpBody.withDeadline" in _read(f)
+              for f in _http_files76)
+      and "headerRemaining" not in _all76
+      and "Per-chunk readTimeout refresh" not in _all76
+      and "readTimeout refreshed" not in _all76
+      and "readCapMs = " not in _all76.replace(
+          "readFeed(conn, deadlineMs, readCapMs = ", ""))
+
+# 2 vmess JSON null: optStringOrEmpty on EVERY field;
+# IpInfo provider + cache audit likewise. A present
+# JSON null reads "", a real "null" string is kept,
+# numbers still coerce.
+def _opt76(obj, name):
+    if name not in obj or obj[name] is None:
+        return ""
+    return str(obj[name])
+_vmess76 = _parser76[_parser76.index("private fun parseVmess"):]
+_vmess76 = _vmess76[:_vmess76.index("private fun decodeBase64Text")]
+check("76 P2 vmess+ipinfo json null optStringOrEmpty",
+      _opt76({"sni": None}, "sni") == ""
+      and _opt76({}, "sni") == ""
+      and _opt76({"ps": "null"}, "ps") == "null"
+      and _opt76({"port": 443}, "port") == "443"
+      and "fun JSONObject.optStringOrEmpty" in _parser76
+      and "fun JSONArray.optStringOrEmpty" in _parser76
+      and ".optString(" not in _vmess76
+      and _vmess76.count("optStringOrEmpty") >= 30
+      and ".optString(" not in _ip76
+      and _ip76.count("optStringOrEmpty") >= 40
+      and 'equals("null", ignoreCase = true)' in _ip76
+      and "org = cleanField(info.org)" in _ip76
+      and "networkRange = cleanField(info.networkRange)"
+          in _ip76)
+
+# 3 diag methods probe capped by remaining budget.
+def _method76(deadline, now):
+    remaining = deadline - now
+    if remaining < 300:
+        return None
+    return min(10_000, remaining)
+check("76 P3 diag methods probe cap remaining",
+      _method76(45_000, 0) == 10_000
+      and _method76(45_000, 44_000) == 1_000
+      and _method76(45_000, 44_800) is None
+      and "val remainingMs = deadline -" in _diag76
+      and "minOf(\n                                    10_000L, remainingMs,"
+          in _diag76
+      and "timeoutMs = 10_000," not in _diag76)
+
+# 4 single realDelay untested omitted, not failed.
+def _single76(kind):
+    # returns (record, delayMs, failed)
+    if kind == "untested":
+        return (False, None, False)
+    if kind == "tested-fail":
+        return (True, None, True)
+    return (True, 123, False)
+check("76 P3 single realDelay untested omit",
+      _single76("untested") == (False, None, False)
+      and _single76("tested-fail") == (True, None, True)
+      and "sealed class RealDelayResult" in _chk76
+      and _chk76.count("RealDelayResult.Untested") >= 4
+      and "xray binary missing, omitted" in _chk76
+      and "is ConfigChecker.RealDelayResult.Tested"
+          in _cfg76
+      and "is ConfigChecker.RealDelayResult.Untested"
+          in _cfg76
+      and "R.string.config_real_delay_untested" in _cfg76)
+
+# 5 catalog loading owner-token generation guard: a
+# stale finisher cannot clear a newer load's flag.
+class _Loading76:
+    def __init__(self):
+        self.loading = False
+        self.owner = 0
+    def claim(self):
+        self.loading = True
+        self.owner += 1
+        return self.owner
+    def clear(self, token):
+        if token == self.owner:
+            self.loading = False
+_l76 = _Loading76()
+_t1 = _l76.claim()          # load() pre-claim
+_t2 = _l76.claim()          # its pipeline claim
+_l76.clear(_t2)             # pipeline done
+assert not _l76.loading
+_t3 = _l76.claim()          # newer direct load
+_l76.clear(_t1)             # stale load() finally
+check("76 P3 catalog loading generation guard",
+      _l76.loading is True
+      and "private var loadingOwner: Long = 0" in _cat76
+      and "if (token == loadingOwner) loading = false"
+          in _cat76
+      and _cat76.count("clearLoading(loadingToken)") == 2
+      and "++loadGeneration to claimLoadingLocked()"
+          in _cat76)
+
+# 6 locations fromCache labels (picker + VPN Gate).
+check("76 P3 locations fromCache label",
+      "snap.counters.fromCache &&" in _loc76
+      and "R.string.country_picker_cached" in _loc76
+      and "freshResult?.fromCache == true" in _loc76
+      and "R.string.vpngate_cached_list" in _loc76)
+
+# Parity: three new string keys both locales, same
+# placeholders; version 0.7.6/35.
+check("76 parity new strings + version 0.7.6/35",
+      all(_en76.count(f'name="{k}"') == 1
+          and _fa76.count(f'name="{k}"') == 1
+          for k in ("config_real_delay_untested",
+                    "vpngate_cached_list",
+                    "country_picker_cached"))
+      and "%1$d" in _en76.split(
+          'name="vpngate_cached_list"')[1].split("</string>")[0]
+      and "%1$d" in _fa76.split(
+          'name="vpngate_cached_list"')[1].split("</string>")[0]
+      and _read("app/build.gradle.kts").count("0.7.6") == 1
+      and "versionCode = 35" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.6"'
+          in _read("app/build.gradle.kts"))
+
 
 
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")

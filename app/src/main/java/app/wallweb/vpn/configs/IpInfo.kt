@@ -82,16 +82,18 @@ data class IpInfo(
 
     companion object {
         fun fromJson(json: JSONObject): IpInfo = IpInfo(
-            ip = json.optString("ip"),
-            countryCode = json.optString("countryCode").ifEmpty { null },
-            countryName = json.optString("countryName").ifEmpty { null },
-            region = json.optString("region").ifEmpty { null },
-            city = json.optString("city").ifEmpty { null },
-            asn = json.optString("asn").ifEmpty { null },
-            org = json.optString("org").ifEmpty { null },
-            typeBadge = json.optString("typeBadge", "Unknown"),
-            networkRange = json.optString("networkRange").ifEmpty { null },
-            nativeLabel = json.optString("nativeLabel", "Likely Non-native"),
+            ip = json.optStringOrEmpty("ip"),
+            countryCode = json.optStringOrEmpty("countryCode").ifEmpty { null },
+            countryName = json.optStringOrEmpty("countryName").ifEmpty { null },
+            region = json.optStringOrEmpty("region").ifEmpty { null },
+            city = json.optStringOrEmpty("city").ifEmpty { null },
+            asn = json.optStringOrEmpty("asn").ifEmpty { null },
+            org = json.optStringOrEmpty("org").ifEmpty { null },
+            typeBadge = json.optStringOrEmpty("typeBadge").ifEmpty { "Unknown" },
+            networkRange = json.optStringOrEmpty("networkRange")
+                .ifEmpty { null },
+            nativeLabel = json.optStringOrEmpty("nativeLabel")
+                .ifEmpty { "Likely Non-native" },
             riskScore = json.optInt("riskScore", 50),
             isProxy = json.optBoolean("isProxy"),
             isHosting = json.optBoolean("isHosting"),
@@ -147,9 +149,19 @@ object IpInfoLookup {
         }
     }
 
-    /** ip2location/ip-api "-" placeholder = no data (v0.6.6). */
+    /**
+     * ip2location/ip-api "-" placeholder = no data
+     * (v0.6.6); literal "null" likewise (v0.7.6):
+     * provider string placeholders and stale cache
+     * entries written before optStringOrEmpty turned
+     * JSON null into the string "null" (org/asn/range
+     * showed as "null").
+     */
     private fun cleanField(value: String?): String? =
-        value?.trim()?.takeIf { it.isNotEmpty() && it != "-" }
+        value?.trim()?.takeIf {
+            it.isNotEmpty() && it != "-" &&
+                !it.equals("null", ignoreCase = true)
+        }
 
     private fun cleanCountryCode(value: String?): String? =
         cleanField(value)?.uppercase()
@@ -172,14 +184,26 @@ object IpInfoLookup {
      */
     private fun sanitize(info: IpInfo): IpInfo {
         val code = cleanCountryCode(info.countryCode)
+        // Literal-"null" fields from stale cache /
+        // providers are no-data too (v0.7.6), in every
+        // branch — org/asn/range/badge included.
+        val cleaned = info.copy(
+            asn = cleanField(info.asn),
+            org = cleanField(info.org),
+            typeBadge = cleanField(info.typeBadge)
+                ?: "Unknown",
+            networkRange = cleanField(info.networkRange),
+            nativeLabel = cleanField(info.nativeLabel)
+                ?: "Likely Non-native",
+        )
         return if (code == null) {
-            info.copy(
+            cleaned.copy(
                 countryCode = null, countryName = null,
                 region = null, city = null,
                 complete = false, lookupAttempted = false,
             )
         } else {
-            info.copy(
+            cleaned.copy(
                 countryCode = code,
                 countryName = cleanField(info.countryName),
                 region = cleanField(info.region),
@@ -545,7 +569,7 @@ object IpInfoLookup {
         val ipApi = getJson(
             "http://ip-api.com/json/$ip?fields=status,country,countryCode," +
                 "regionName,city,isp,org,as,asname,mobile,proxy,hosting,query",
-        )?.takeIf { it.optString("status") == "success" }
+        )?.takeIf { it.optStringOrEmpty("status") == "success" }
         if (ip2 == null && ripe == null && ipApi == null) {
             DiagLog.log("ip info lookup failed", "ip=$ip")
             return cachedInfo
@@ -560,16 +584,16 @@ object IpInfoLookup {
             ipApi != null -> "Residential"
             else -> "Unknown"
         }
-        val org = cleanField(ipApi?.optString("org"))
-            ?: cleanField(ipApi?.optString("isp"))
-            ?: cleanField(ip2?.optString("as"))
+        val org = cleanField(ipApi?.optStringOrEmpty("org"))
+            ?: cleanField(ipApi?.optStringOrEmpty("isp"))
+            ?: cleanField(ip2?.optStringOrEmpty("as"))
             ?: cleanField(
-                ripe?.optJSONObject("data")?.optString("holder"),
+                ripe?.optJSONObject("data")?.optStringOrEmpty("holder"),
             )
-        val asn = cleanField(ip2?.optString("asn"))
+        val asn = cleanField(ip2?.optStringOrEmpty("asn"))
             ?: ripe?.optJSONObject("data")?.optJSONArray("asns")
-                ?.optString(0)?.ifEmpty { null }
-            ?: ipApi?.optString("as")?.substringBefore(" ")
+                ?.optStringOrEmpty(0)?.ifEmpty { null }
+            ?: ipApi?.optStringOrEmpty("as")?.substringBefore(" ")
                 ?.removePrefix("AS")?.ifEmpty { null }
         val isProxy = proxyFlag || openProxy
         val native = !isProxy &&
@@ -581,31 +605,31 @@ object IpInfoLookup {
         // but no name/region/city leaves them null; cached
         // fields travel only with the cached code, when
         // neither provider gave one.
-        val ip2Code = cleanCountryCode(ip2?.optString("country_code"))
+        val ip2Code = cleanCountryCode(ip2?.optStringOrEmpty("country_code"))
         val ipApiCode = cleanCountryCode(
-            ipApi?.optString("countryCode"),
+            ipApi?.optStringOrEmpty("countryCode"),
         )
         val countryCode = ip2Code ?: ipApiCode
             ?: cachedInfo?.countryCode
         val countryName = when {
             ip2Code != null ->
-                cleanField(ip2?.optString("country_name"))
+                cleanField(ip2?.optStringOrEmpty("country_name"))
             ipApiCode != null ->
-                cleanField(ipApi?.optString("country"))
+                cleanField(ipApi?.optStringOrEmpty("country"))
             else -> cachedInfo?.countryName
         }
         val region = when {
             ip2Code != null ->
-                cleanField(ip2?.optString("region_name"))
+                cleanField(ip2?.optStringOrEmpty("region_name"))
             ipApiCode != null ->
-                cleanField(ipApi?.optString("regionName"))
+                cleanField(ipApi?.optStringOrEmpty("regionName"))
             else -> cachedInfo?.region
         }
         val city = when {
             ip2Code != null ->
-                cleanField(ip2?.optString("city_name"))
+                cleanField(ip2?.optStringOrEmpty("city_name"))
             ipApiCode != null ->
-                cleanField(ipApi?.optString("city"))
+                cleanField(ipApi?.optStringOrEmpty("city"))
             else -> cachedInfo?.city
         }
         // Final result sanitized too (v0.7.0): providers
@@ -621,7 +645,7 @@ object IpInfoLookup {
             org = org ?: cachedInfo?.org,
             typeBadge = typeBadge,
             networkRange = ripe?.optJSONObject("data")
-                ?.optString("prefix")?.ifEmpty { null }
+                ?.optStringOrEmpty("prefix")?.ifEmpty { null }
                 ?: cachedInfo?.networkRange,
             // No flag source: native/risk are unknown, never
             // "Likely Native" / Low by default (audit).
@@ -649,7 +673,7 @@ object IpInfoLookup {
             // partial card as full for 7 days.
             complete = countryCode != null && ipApi != null &&
                 (ripe?.optJSONObject("data")
-                    ?.optString("prefix")?.isNotEmpty() == true ||
+                    ?.optStringOrEmpty("prefix")?.isNotEmpty() == true ||
                     cachedInfo?.networkRange != null),
             lookupAttempted = true,
         ))
@@ -762,8 +786,8 @@ object IpInfoLookup {
                 val array = org.json.JSONArray(text)
                 for (i in 0 until array.length()) {
                     val item = array.optJSONObject(i) ?: continue
-                    if (item.optString("status") != "success") continue
-                    val ip = item.optString("query")
+                    if (item.optStringOrEmpty("status") != "success") continue
+                    val ip = item.optStringOrEmpty("query")
                     if (ip.isEmpty()) continue
                     val hosting = item.optBoolean("hosting")
                     val mobile = item.optBoolean("mobile")
@@ -773,10 +797,13 @@ object IpInfoLookup {
                         mobile -> "Mobile"
                         else -> "Residential"
                     }
-                    val org = item.optString("org").ifEmpty { null }
-                        ?: item.optString("isp").ifEmpty { null }
+                    val org = cleanField(
+                        item.optStringOrEmpty("org"),
+                    ) ?: cleanField(
+                        item.optStringOrEmpty("isp"),
+                    )
                     val batchCode0 = cleanCountryCode(
-                        item.optString("countryCode"),
+                        item.optStringOrEmpty("countryCode"),
                     )
                     val batchInfo = IpInfo(
                         ip = ip,
@@ -785,16 +812,19 @@ object IpInfoLookup {
                         // (v0.6.9): a nameless-code partial
                         // must not carry a country name.
                         countryName = batchCode0?.let {
-                            cleanField(item.optString("country"))
+                            cleanField(item.optStringOrEmpty("country"))
                         },
                         region = batchCode0?.let {
-                            cleanField(item.optString("regionName"))
+                            cleanField(item.optStringOrEmpty("regionName"))
                         },
                         city = batchCode0?.let {
-                            cleanField(item.optString("city"))
+                            cleanField(item.optStringOrEmpty("city"))
                         },
-                        asn = item.optString("as").substringBefore(" ")
-                            .removePrefix("AS").ifEmpty { null },
+                        asn = cleanField(
+                            item.optStringOrEmpty("as")
+                                .substringBefore(" ")
+                                .removePrefix("AS"),
+                        ),
                         org = org ?: result[ip]?.org,
                         typeBadge = typeBadge,
                         networkRange = null,
@@ -926,18 +956,18 @@ object IpInfoLookup {
                     deadlineMs = deadlineMs,
                 )
                 val code = cleanCountryCode(
-                    json?.optString("country_code"),
+                    json?.optStringOrEmpty("country_code"),
                 )
                 code?.let {
                     CountryHit(
                         code = it,
                         countryName = cleanField(
-                            json?.optString("country_name"),
+                            json?.optStringOrEmpty("country_name"),
                         ),
                         // City from the hit (v0.6.9):
                         // ip2location city_name was dropped.
                         city = cleanField(
-                            json?.optString("city_name"),
+                            json?.optStringOrEmpty("city_name"),
                         ),
                     )
                 }
@@ -982,7 +1012,7 @@ object IpInfoLookup {
                             val loc = locations.optJSONObject(i)
                                 ?: continue
                             val code = cleanCountryCode(
-                                loc.optString("country"),
+                                loc.optStringOrEmpty("country"),
                             )
                             if (code != null) {
                                 // RIPE geoloc gives a CITY,
@@ -993,7 +1023,7 @@ object IpInfoLookup {
                                     code = code,
                                     countryName = null,
                                     city = cleanField(
-                                        loc.optString("city"),
+                                        loc.optStringOrEmpty("city"),
                                     ),
                                 )
                                 break@outer
@@ -1213,8 +1243,9 @@ object IpInfoLookup {
                     parsed.file.ifEmpty { "/" },
                 )
                 val conn = targetUrl.openConnection() as HttpURLConnection
-                // Connect gets its cap, the read gets
-                // what remains after connect (v0.7.4) —
+                // Inactivity caps set before connect
+                // (v0.7.4); the total deadline is the
+                // HttpBody watchdog below (v0.7.6) —
                 // halving the budget per phase failed
                 // slow-but-in-budget connects and
                 // fast-connect slow headers alike.
@@ -1283,35 +1314,36 @@ object IpInfoLookup {
                     conn.setRequestProperty(
                         "Content-Type", "application/json",
                     )
-                    conn.outputStream.use {
-                        it.write(postBody.toByteArray())
-                    }
-                } else {
-                    conn.connect()
                 }
-                val headerRemaining = deadlineMs -
-                    System.currentTimeMillis()
-                if (headerRemaining < 100) return null
-                conn.readTimeout = minOf(
-                    TIMEOUT_MS.toLong(), headerRemaining,
-                ).toInt()
-                if (conn.responseCode != 200) continue
-                val readRemaining =
-                    deadlineMs - System.currentTimeMillis()
-                if (readRemaining < 100) return null
-                conn.readTimeout = minOf(
-                    TIMEOUT_MS.toLong(), readRemaining,
-                ).toInt()
-                // Chunked read, readTimeout refreshed
-                // per chunk (v0.7.5, HttpBody): a
-                // trickling body cannot block one
-                // stale timeout past the deadline, and
-                // an over-size body is incomplete, not
-                // silently truncated JSON.
-                return HttpBody.readText(
-                    conn, deadlineMs, 1024 * 1024,
-                    readCapMs = TIMEOUT_MS.toLong(),
-                )
+                // Watchdog disconnect at the deadline
+                // (v0.7.6) covers the POST write,
+                // headers and body (no-op for the
+                // MAX_VALUE single-lookup deadline,
+                // where per-phase caps apply). A
+                // trickling body cannot block past the
+                // deadline, and an over-size body is
+                // incomplete, not silently truncated
+                // JSON. A cut body tries the next
+                // target inside the same deadline.
+                val text = HttpBody.withDeadline(
+                    conn, deadlineMs,
+                ) {
+                    if (postBody != null) {
+                        conn.outputStream.use {
+                            it.write(postBody.toByteArray())
+                        }
+                    } else {
+                        conn.connect()
+                    }
+                    if (conn.responseCode != 200) {
+                        null
+                    } else {
+                        HttpBody.readText(
+                            conn, deadlineMs, 1024 * 1024,
+                        )
+                    }
+                }
+                if (text != null) return text
             } catch (_: Throwable) {
                 // next resolved IP
             }

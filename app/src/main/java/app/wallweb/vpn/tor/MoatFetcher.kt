@@ -287,26 +287,32 @@ object MoatFetcher {
                 conn.requestMethod = "POST"
                 conn.doOutput = true
                 conn.setRequestProperty("Content-Type", "application/json")
-                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             }
-            // Refresh readTimeout for the header wait
-            // and per body chunk (v0.7.5, HttpBody).
-            val headerRemaining = deadlineMs -
-                System.currentTimeMillis()
-            if (headerRemaining < 100) return null
-            conn.readTimeout = minOf(
-                20_000L, headerRemaining,
-            ).toInt()
-            val code = conn.responseCode
-            val stream = if (code in 200..299) {
-                conn.inputStream
-            } else {
-                conn.errorStream
+            // Watchdog disconnect at the deadline
+            // (v0.7.6) covers the POST write, headers
+            // and body; readTimeout cannot be retimed
+            // after connect.
+            val text = HttpBody.withDeadline(
+                conn, deadlineMs,
+            ) {
+                if (body != null) {
+                    conn.outputStream.use {
+                        it.write(body.toByteArray(Charsets.UTF_8))
+                    }
+                }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) {
+                    conn.inputStream
+                } else {
+                    conn.errorStream
+                }
+                stream?.let {
+                    HttpBody.readText(
+                        conn, deadlineMs, 1024 * 1024,
+                        input = it,
+                    )
+                }
             } ?: return null
-            val text = HttpBody.readText(
-                conn, deadlineMs, 1024 * 1024,
-                readCapMs = 20_000, input = stream,
-            ) ?: return null
             if (text.isBlank()) return null
             return JSONObject(text)
         } catch (t: Throwable) {

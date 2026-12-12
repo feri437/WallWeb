@@ -57,10 +57,17 @@ object ByeDpiStrategies {
             val conn = URL(REMOTE_URL).openConnection() as HttpURLConnection
             conn.connectTimeout = 10_000
             conn.readTimeout = 10_000
-            val text = HttpBody.readText(
-                conn, System.currentTimeMillis() + 10_000,
-                256 * 1024, readCapMs = 10_000,
-            ) ?: return cached(context)
+            // Watchdog at the 10 s deadline (v0.7.6)
+            // covers connect+headers+body.
+            val deadlineMs =
+                System.currentTimeMillis() + 10_000
+            val text = HttpBody.withDeadline(
+                conn, deadlineMs,
+            ) {
+                HttpBody.readText(
+                    conn, deadlineMs, 256 * 1024,
+                )
+            } ?: return cached(context)
             val list = parse(text)
             if (list.isNotEmpty()) {
                 File(context.filesDir, CACHE_FILE).writeText(text)

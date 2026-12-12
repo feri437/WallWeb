@@ -3,18 +3,109 @@ package app.wallweb.vpn
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 
 /**
- * Chunked HTTP body reader (v0.7.5): [HttpURLConnection]
- * readTimeout is per-read inactivity, so a body reader
- * that checks its deadline only BETWEEN chunks can
- * still block one whole stale readTimeout past the
- * deadline on the last chunk. Here the timeout is
- * refreshed before EVERY chunk to what actually
- * remains, so no single read can outlive [deadlineMs]
- * (capped by [readCapMs] inactivity when given).
+ * HTTP deadline enforcement (v0.7.6): [HttpURLConnection]
+ * readTimeout is captured when the connection is made —
+ * reassigning it after connect()/responseCode/inputStream
+ * does NOT retime the socket already blocked in a read
+ * (the v0.7.5 per-chunk "refresh" claim was false). The
+ * only reliable way to bound a header wait or a body read
+ * already in progress from another thread is
+ * [HttpURLConnection.disconnect], which closes the socket
+ * under the blocked call.
+ *
+ * So every HTTP path arms a watchdog at its TOTAL
+ * deadline BEFORE connect/outputStream/responseCode —
+ * covering connect, headers and body — via [withDeadline]
+ * (or [arm] where a lambda does not fit), and [read]
+ * re-arms for the body phase as a safety net for callers
+ * whose header phase already ran. The initial readTimeout
+ * set before connect remains the per-read INACTIVITY cap;
+ * it is never reassigned after connect.
  */
 object HttpBody {
+
+    private val watchdogExecutor =
+        Executors.newScheduledThreadPool(2) { runnable ->
+            Thread(runnable, "wallweb-http-watchdog").apply {
+                isDaemon = true
+            }
+        }
+
+    /** One armed deadline; [close] disarms it. Closing
+     *  after the deadline fired is a no-op — the
+     *  disconnect already happened. */
+    class Watchdog internal constructor(
+        private val future: ScheduledFuture<*>?,
+    ) : AutoCloseable {
+        override fun close() {
+            future?.cancel(false)
+        }
+    }
+
+    /**
+     * Schedule `conn.disconnect()` at [deadlineMs]
+     * (wall clock). A deadline of [Long.MAX_VALUE] means
+     * "no total deadline" (per-phase timeouts only, e.g.
+     * IpInfo single lookup) and arms nothing; an already
+     * passed deadline disconnects immediately so the
+     * caller's next network touch fails fast instead of
+     * starting a fresh unbounded phase.
+     */
+    fun arm(conn: HttpURLConnection, deadlineMs: Long): Watchdog {
+        if (deadlineMs == Long.MAX_VALUE) return Watchdog(null)
+        val remaining = deadlineMs - System.currentTimeMillis()
+        if (remaining <= 0) {
+            try {
+                conn.disconnect()
+            } catch (_: Throwable) {
+            }
+            return Watchdog(null)
+        }
+        // No real deadline here exceeds a few minutes;
+        // refuse absurd ones instead of overflowing the
+        // scheduler's nano-time conversion.
+        if (remaining > MAX_WATCHDOG_MS) return Watchdog(null)
+        val future = try {
+            watchdogExecutor.schedule(
+                {
+                    try {
+                        conn.disconnect()
+                    } catch (_: Throwable) {
+                    }
+                },
+                remaining,
+                TimeUnit.MILLISECONDS,
+            )
+        } catch (_: Throwable) {
+            null
+        }
+        return Watchdog(future)
+    }
+
+    private const val MAX_WATCHDOG_MS = 60L * 60 * 1000
+
+    /**
+     * Run [block] (connect + headers + body) under the
+     * [deadlineMs] watchdog. Inline, so non-local returns
+     * from [block] still disarm via the finally.
+     */
+    inline fun <T> withDeadline(
+        conn: HttpURLConnection,
+        deadlineMs: Long,
+        block: () -> T,
+    ): T {
+        val watchdog = arm(conn, deadlineMs)
+        try {
+            return block()
+        } finally {
+            watchdog.close()
+        }
+    }
 
     /** [complete] false = deadline / size cap / error
      *  cut the body; [bytes] holds what arrived (the
@@ -31,40 +122,45 @@ object HttpBody {
         conn: HttpURLConnection,
         deadlineMs: Long,
         maxBytes: Int,
-        readCapMs: Long = Long.MAX_VALUE,
         input: InputStream? = null,
     ): Result {
         val out = ByteArrayOutputStream()
-        return try {
-            (input ?: conn.inputStream).use { stream ->
-                val buffer = ByteArray(8192)
-                while (true) {
-                    val remaining = deadlineMs -
-                        System.currentTimeMillis()
-                    if (remaining <= 0) {
-                        return Result(
-                            out.toByteArray(), complete = false,
-                        )
-                    }
-                    // Refresh per chunk (v0.7.5): never
-                    // let this read block past the bound.
-                    conn.readTimeout = minOf(
-                        readCapMs, remaining,
-                        Int.MAX_VALUE.toLong(),
-                    ).coerceAtLeast(1).toInt()
-                    val read = stream.read(buffer)
-                    if (read < 0) break
-                    out.write(buffer, 0, read)
-                    if (out.size() > maxBytes) {
-                        return Result(
-                            out.toByteArray(), complete = false,
-                        )
+        // Body-phase watchdog (v0.7.6): armed BEFORE
+        // inputStream is touched, so when this call is
+        // the first network touch it also covers connect
+        // + headers. A trickling body is disconnected at
+        // the deadline even if no chunk boundary is hit.
+        return withDeadline(conn, deadlineMs) {
+            try {
+                (input ?: conn.inputStream).use { stream ->
+                    val buffer = ByteArray(8192)
+                    while (true) {
+                        if (System.currentTimeMillis() >=
+                            deadlineMs
+                        ) {
+                            return@withDeadline Result(
+                                out.toByteArray(),
+                                complete = false,
+                            )
+                        }
+                        val read = stream.read(buffer)
+                        if (read < 0) break
+                        out.write(buffer, 0, read)
+                        if (out.size() > maxBytes) {
+                            return@withDeadline Result(
+                                out.toByteArray(),
+                                complete = false,
+                            )
+                        }
                     }
                 }
+                Result(out.toByteArray(), complete = true)
+            } catch (t: Throwable) {
+                Result(
+                    out.toByteArray(), complete = false,
+                    error = t,
+                )
             }
-            Result(out.toByteArray(), complete = true)
-        } catch (t: Throwable) {
-            Result(out.toByteArray(), complete = false, error = t)
         }
     }
 
@@ -73,9 +169,8 @@ object HttpBody {
         conn: HttpURLConnection,
         deadlineMs: Long,
         maxBytes: Int,
-        readCapMs: Long = Long.MAX_VALUE,
         input: InputStream? = null,
     ): String? = read(
-        conn, deadlineMs, maxBytes, readCapMs, input,
+        conn, deadlineMs, maxBytes, input,
     ).takeIf { it.complete }?.text()
 }

@@ -48,15 +48,25 @@ object UpdateChecker {
                 setRequestProperty("Accept", "application/vnd.github+json")
                 setRequestProperty("User-Agent", "WallWeb-Android")
             }
-            val code = conn.responseCode
-            if (code != 200) {
-                return@withContext Result.Failed("HTTP $code")
-            }
-            // Per-chunk readTimeout refresh (v0.7.5).
-            val body = HttpBody.readText(
-                conn!!, System.currentTimeMillis() + 10_000,
-                1024 * 1024, readCapMs = 10_000,
-            ) ?: return@withContext Result.Failed("body cut")
+            // One 10 s total deadline (v0.7.6): the
+            // watchdog disconnects at it, covering
+            // connect+headers+body — each phase used
+            // to get its own 10 s.
+            val deadlineMs =
+                System.currentTimeMillis() + 10_000
+            val body = HttpBody.withDeadline(
+                conn!!, deadlineMs,
+            ) {
+                val code = conn!!.responseCode
+                if (code != 200) {
+                    return@withContext Result.Failed(
+                        "HTTP $code",
+                    )
+                }
+                HttpBody.readText(
+                    conn!!, deadlineMs, 1024 * 1024,
+                )
+            } ?: return@withContext Result.Failed("body cut")
             currentCoroutineContext().ensureActive()
             val releases = JSONArray(body)
             val currentIsPrerelease = isPrereleaseTag(currentVersion)

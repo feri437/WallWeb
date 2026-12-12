@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import app.wallweb.vpn.Config
 import app.wallweb.vpn.CrashLog
+import app.wallweb.vpn.HttpBody
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
@@ -151,7 +152,15 @@ class ByeDpiProcess(private val context: Context) {
                     conn.connectTimeout = 6_000
                     conn.readTimeout = 6_000
                     conn.instanceFollowRedirects = false
-                    val code = conn.responseCode
+                    // Watchdog at a 6 s total deadline
+                    // (v0.7.6) covers connect+headers;
+                    // no body is read on this probe.
+                    val code = HttpBody.withDeadline(
+                        conn,
+                        System.currentTimeMillis() + 6_000,
+                    ) {
+                        conn.responseCode
+                    }
                     conn.disconnect()
                     code in 200..399
                 } catch (e: Throwable) {

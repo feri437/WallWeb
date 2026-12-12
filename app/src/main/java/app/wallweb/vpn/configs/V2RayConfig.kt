@@ -1,8 +1,26 @@
 package app.wallweb.vpn.configs
 
 import android.util.Base64
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+
+/**
+ * JSON-null-safe string read (v0.7.6): org.json
+ * optString coerces a present JSON null to the literal
+ * string "null" (and optString(name, fallback) does
+ * NOT use the fallback for it), so a vmess link or a
+ * provider/cache field carrying `"sni": null` parsed
+ * as sni="null", host="null", cipher="null"… Absent
+ * and JSON-null both read as ""; a real string "null"
+ * is kept as-is. Numbers/booleans still coerce via
+ * optString (vmess port/aid as numbers).
+ */
+internal fun JSONObject.optStringOrEmpty(name: String): String =
+    if (isNull(name)) "" else optString(name)
+
+internal fun JSONArray.optStringOrEmpty(index: Int): String =
+    if (isNull(index)) "" else optString(index)
 
 /**
  * One public V2Ray config link (Farham's explicit order 2026-12-12:
@@ -649,79 +667,82 @@ object V2RayConfigParser {
         val body = link.substringAfter("://").substringBefore("#")
         val jsonText = decodeBase64Text(body) ?: return null
         val json = JSONObject(jsonText)
-        val server = json.optString("add").trim().trim('[', ']')
-        val port = json.optString("port").toIntOrNull()
+        val server = json.optStringOrEmpty("add").trim().trim('[', ']')
+        val port = json.optStringOrEmpty("port").toIntOrNull()
             ?: json.optInt("port", 0)
-        val uuid = json.optString("id").trim()
+        val uuid = json.optStringOrEmpty("id").trim()
         if (server.isEmpty() || port !in 1..65535 || uuid.isEmpty() ||
             !V2RayConfig.isValidServerHost(server)
         ) {
             return null
         }
-        val network = normalizeNetwork(json.optString("net", "tcp"))
-        val security = normalizeSecurity(json.optString("tls"), "none")
+        val network = normalizeNetwork(
+            json.optStringOrEmpty("net").ifEmpty { "tcp" },
+        )
+        val security = normalizeSecurity(json.optStringOrEmpty("tls"), "none")
         val allowInsecure = json.optBoolean("allowInsecure", false) ||
-            truthy(json.optString("allowInsecure")) ||
+            truthy(json.optStringOrEmpty("allowInsecure")) ||
             // Underscore spelling (v0.7.2), bool or string.
             json.optBoolean("allow_insecure", false) ||
-            truthy(json.optString("allow_insecure")) ||
-            truthy(json.optString("insecure")) ||
+            truthy(json.optStringOrEmpty("allow_insecure")) ||
+            truthy(json.optStringOrEmpty("insecure")) ||
             json.optBoolean("insecure", false) ||
             // Clash-style spelling (v0.7.3), bool or
             // string, hyphen / underscore / camelCase.
             json.optBoolean("skip-cert-verify", false) ||
-            truthy(json.optString("skip-cert-verify")) ||
+            truthy(json.optStringOrEmpty("skip-cert-verify")) ||
             json.optBoolean("skip_cert_verify", false) ||
-            truthy(json.optString("skip_cert_verify")) ||
+            truthy(json.optStringOrEmpty("skip_cert_verify")) ||
             json.optBoolean("skipCertVerify", false) ||
-            truthy(json.optString("skipCertVerify"))
+            truthy(json.optStringOrEmpty("skipCertVerify"))
         return V2RayConfig(
             link = link,
             protocol = "vmess",
-            name = json.optString("ps").trim().ifEmpty { "vmess $server" },
+            name = json.optStringOrEmpty("ps").trim()
+                .ifEmpty { "vmess $server" },
             server = server,
             port = port,
             source = source,
             uuid = uuid,
-            method = json.optString("scy", "auto").ifEmpty { "auto" },
-            alterId = (json.optString("aid").toIntOrNull()
+            method = json.optStringOrEmpty("scy").ifEmpty { "auto" },
+            alterId = (json.optStringOrEmpty("aid").toIntOrNull()
                 ?: json.optInt("aid", 0)).coerceAtLeast(0),
             network = network,
             security = security,
-            sni = json.optString("sni"),
-            host = json.optString("host"),
-            path = json.optString("path"),
-            serviceName = json.optString("serviceName").ifEmpty {
-                if (network == "grpc") json.optString("path") else ""
+            sni = json.optStringOrEmpty("sni"),
+            host = json.optStringOrEmpty("host"),
+            path = json.optStringOrEmpty("path"),
+            serviceName = json.optStringOrEmpty("serviceName").ifEmpty {
+                if (network == "grpc") json.optStringOrEmpty("path") else ""
             },
             fingerprint = V2RayConfig.sanitizeFingerprint(
-                json.optString("fp"),
+                json.optStringOrEmpty("fp"),
             ),
-            publicKey = json.optString("pbk"),
-            shortId = json.optString("sid"),
-            spiderX = json.optString("spx"),
-            headerType = json.optString("type"),
-            alpn = json.optString("alpn"),
+            publicKey = json.optStringOrEmpty("pbk"),
+            shortId = json.optStringOrEmpty("sid"),
+            spiderX = json.optStringOrEmpty("spx"),
+            headerType = json.optStringOrEmpty("type"),
+            alpn = json.optStringOrEmpty("alpn"),
             allowInsecure = allowInsecure,
-            pinnedPeerCertSha256 = json.optString("pcs"),
-            verifyPeerCertByName = json.optString("vcn"),
+            pinnedPeerCertSha256 = json.optStringOrEmpty("pcs"),
+            verifyPeerCertByName = json.optStringOrEmpty("vcn"),
             xhttpMode = if (network == "xhttp") {
-                json.optString("mode").lowercase().takeIf {
+                json.optStringOrEmpty("mode").lowercase().takeIf {
                     it in setOf("auto", "packet-up", "stream-up", "stream-one")
                 } ?: ""
             } else {
                 ""
             },
             grpcAuthority = if (network == "grpc") {
-                json.optString("authority")
+                json.optStringOrEmpty("authority")
             } else {
                 ""
             },
             grpcMultiMode = network == "grpc" &&
-                json.optString("mode").equals("multi", true),
-            packetEncoding = json.optString("packetEncoding").lowercase()
+                json.optStringOrEmpty("mode").equals("multi", true),
+            packetEncoding = json.optStringOrEmpty("packetEncoding").lowercase()
                 .takeIf { it in setOf("none", "xudp", "packet") } ?: "",
-            seed = json.optString("seed"),
+            seed = json.optStringOrEmpty("seed"),
         )
     }
 

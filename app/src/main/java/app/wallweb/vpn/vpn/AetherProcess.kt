@@ -321,17 +321,22 @@ object TunnelProber {
             conn.connectTimeout = timeoutMs
             conn.readTimeout = timeoutMs
             conn.setRequestProperty("User-Agent", "WallWeb-Android")
-            conn.connect()
-            val headerRemaining = deadlineMs -
-                System.currentTimeMillis()
-            if (headerRemaining < 100) {
+            // Watchdog disconnect at the deadline
+            // (v0.7.6) covers connect+headers+body;
+            // readTimeout cannot be retimed after
+            // connect, so it is set once above.
+            val (code, body) = HttpBody.withDeadline(
+                conn, deadlineMs,
+            ) {
+                conn.connect()
+                val code = conn.responseCode
+                code to HttpBody.readText(
+                    conn, deadlineMs, 65_536,
+                )
+            }
+            if (body == null) {
                 return TunnelProbe(success = false)
             }
-            conn.readTimeout = headerRemaining.toInt()
-            val code = conn.responseCode
-            val body = HttpBody.readText(
-                conn, deadlineMs, 65_536,
-            ) ?: return TunnelProbe(success = false)
             val httpsMs = System.currentTimeMillis() - started
             // Real tunnel latency, not probe duration: the trace request
             // includes DNS + TLS + HTTP through the tunnel and read
@@ -381,14 +386,17 @@ object TunnelProber {
             conn.connectTimeout = timeoutMs
             conn.readTimeout = timeoutMs
             conn.setRequestProperty("User-Agent", "WallWeb-Android")
-            conn.connect()
-            val headerRemaining = deadlineMs -
-                System.currentTimeMillis()
-            if (headerRemaining < 100) return null
-            conn.readTimeout = headerRemaining.toInt()
-            val code = conn.responseCode
-            HttpBody.readText(conn, deadlineMs, 65_536)
-                ?: return null
+            // Watchdog at the deadline (v0.7.6),
+            // connect+headers+body.
+            val code = HttpBody.withDeadline(
+                conn, deadlineMs,
+            ) {
+                conn.connect()
+                val code = conn.responseCode
+                HttpBody.readText(conn, deadlineMs, 65_536)
+                    ?: return null
+                code
+            }
             if (code == 200) {
                 System.currentTimeMillis() - started
             } else {
@@ -417,6 +425,14 @@ object TunnelProber {
         // is left after the trace succeeds.
         val remaining0 = deadlineMs - started
         if (remaining0 < 300) return TunnelProbe(success = false)
+        // Trace deadline (v0.7.6): the caller's route
+        // deadline AND timeoutMs both bound connect+
+        // headers+body — with deadlineMs=MAX_VALUE a
+        // trickling body used to run past timeoutMs on
+        // inactivity timeouts alone.
+        val traceDeadlineMs = minOf(
+            deadlineMs, started + timeoutMs,
+        )
         return try {
             val conn = URL("https://1.1.1.1/cdn-cgi/trace")
                 .openConnection() as HttpURLConnection
@@ -427,21 +443,21 @@ object TunnelProber {
                 timeoutMs.toLong(), remaining0,
             ).toInt()
             conn.setRequestProperty("User-Agent", "WallWeb-Android")
-            conn.connect()
-            val readRemaining = deadlineMs -
-                System.currentTimeMillis()
-            if (readRemaining < 100) {
+            // Watchdog disconnect at the trace deadline
+            // (v0.7.6); responseCode captured inside,
+            // before any disconnect can race it.
+            val (code, body) = HttpBody.withDeadline(
+                conn, traceDeadlineMs,
+            ) {
+                conn.connect()
+                val code = conn.responseCode
+                code to HttpBody.readText(
+                    conn, traceDeadlineMs, 65_536,
+                )
+            }
+            if (body == null) {
                 return TunnelProbe(success = false)
             }
-            conn.readTimeout = minOf(
-                timeoutMs.toLong(), readRemaining,
-            ).toInt()
-            // Per-chunk refresh (v0.7.5, HttpBody)
-            // inside the caller's route deadline.
-            val body = HttpBody.readText(
-                conn, deadlineMs, 65_536,
-                readCapMs = timeoutMs.toLong(),
-            ) ?: return TunnelProbe(success = false)
             val httpsMs = System.currentTimeMillis() - started
             val latencyRemaining = deadlineMs -
                 System.currentTimeMillis()
@@ -461,7 +477,7 @@ object TunnelProber {
                 }
                 .toMap()
             TunnelProbe(
-                success = conn.responseCode == 200,
+                success = code == 200,
                 latencyMs = latency,
                 exitCountry = fields["loc"],
                 warpOn = fields["warp"] == "on" || fields["warp"] == "plus",
@@ -541,19 +557,19 @@ object TunnelProber {
             conn.connectTimeout = timeoutMs
             conn.readTimeout = timeoutMs
             conn.setRequestProperty("User-Agent", "WallWeb-Android")
-            conn.connect()
-            val headerRemaining = deadlineMs -
-                System.currentTimeMillis()
-            if (headerRemaining < 100) return 0
-            conn.readTimeout = headerRemaining.toInt()
-            if (conn.responseCode != 200) return 0
-            // Per-chunk refresh (v0.7.5, HttpBody): a
-            // trickling download cannot run past the
+            // Watchdog at the deadline (v0.7.6): a
+            // trickling download is disconnected at the
             // sample window; partial bytes still count
             // toward the rate.
-            val total = HttpBody.read(
-                conn, deadlineMs, 262_144 + 65_536,
-            ).bytes.size.toLong()
+            val total = HttpBody.withDeadline(
+                conn, deadlineMs,
+            ) {
+                conn.connect()
+                if (conn.responseCode != 200) return 0
+                HttpBody.read(
+                    conn, deadlineMs, 262_144 + 65_536,
+                ).bytes.size.toLong()
+            }
             val elapsedMs = (System.currentTimeMillis() - started).coerceAtLeast(1)
             if (total == 0L) 0 else (total * 8) / elapsedMs // bits/ms == kbps
         } catch (t: Throwable) {

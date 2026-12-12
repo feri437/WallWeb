@@ -170,17 +170,24 @@ class DnsOnlyForwarder(
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/dns-message")
             conn.setRequestProperty("Accept", "application/dns-message")
-            conn.outputStream.use { it.write(query) }
-            if (conn.responseCode != 200) {
-                conn.disconnect()
-                return null
+            // One 4 s total deadline (v0.7.6): watchdog
+            // covers POST write+headers+body.
+            val deadlineMs =
+                System.currentTimeMillis() + 4_000
+            val body = HttpBody.withDeadline(
+                conn, deadlineMs,
+            ) {
+                conn.outputStream.use { it.write(query) }
+                if (conn.responseCode != 200) {
+                    null
+                } else {
+                    HttpBody.read(
+                        conn, deadlineMs, 65_536,
+                    ).takeIf { it.complete }?.bytes
+                }
             }
-            val body = HttpBody.read(
-                conn, System.currentTimeMillis() + 4_000,
-                65_536, readCapMs = 4_000,
-            ).takeIf { it.complete }?.bytes
-                ?: return null
             conn.disconnect()
+            if (body == null) return null
             body.takeIf { validResponse(query, it) }
         } catch (e: Exception) {
             Log.d(TAG, "DoH DNS failed: ${e.message}")

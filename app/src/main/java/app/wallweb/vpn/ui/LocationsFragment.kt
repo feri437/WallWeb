@@ -291,6 +291,19 @@ class LocationsFragment : Fragment() {
                 "\n" + getString(R.string.country_picker_incomplete)
             } else {
                 ""
+            } + if (
+                // Saved list labelled (v0.7.6): a
+                // fromCache catalog read as a fresh
+                // fetch. Only once loading finished —
+                // during a load the loading label wins.
+                snap.counters.fromCache &&
+                !ConfigCatalog.loading &&
+                !ConfigCatalog.pinging &&
+                snap.checked.isNotEmpty()
+            ) {
+                "\n" + getString(R.string.country_picker_cached)
+            } else {
+                ""
             }
             // Refresh during a real-ping run could only
             // bounce off the catalog busy guard (v0.7.3).
@@ -738,15 +751,28 @@ class LocationsFragment : Fragment() {
                         render(VpnGateFeed.countries(fresh))
                         // Salvaged partial is labelled
                         // (v0.7.5), not shown as a fresh
-                        // complete list.
-                        if (freshResult?.salvagedPartial == true) {
-                            status.visibility = View.VISIBLE
-                            status.text = getString(
-                                R.string.vpngate_partial_list,
-                                fresh.size,
-                            )
-                        } else {
-                            status.visibility = View.GONE
+                        // complete list; a saved/seed
+                        // list is labelled too (v0.7.6) —
+                        // fromCache used to hide the
+                        // status and read as a live fetch.
+                        when {
+                            freshResult?.salvagedPartial == true -> {
+                                status.visibility = View.VISIBLE
+                                status.text = getString(
+                                    R.string.vpngate_partial_list,
+                                    fresh.size,
+                                )
+                            }
+                            freshResult?.fromCache == true -> {
+                                status.visibility = View.VISIBLE
+                                status.text = getString(
+                                    R.string.vpngate_cached_list,
+                                    fresh.size,
+                                )
+                            }
+                            else -> {
+                                status.visibility = View.GONE
+                            }
                         }
                     }
                     cachedServers.isNotEmpty() -> {

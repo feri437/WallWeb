@@ -439,11 +439,17 @@ class TorEngine(private val context: Context) {
                 conn.connectTimeout = 5_000
                 conn.readTimeout = 5_000
                 conn.setRequestProperty("User-Agent", "WallWeb-Android")
-                val body = HttpBody.readText(
-                    conn,
-                    System.currentTimeMillis() + 5_000,
-                    65_536, readCapMs = 5_000,
-                )?.trim().orEmpty()
+                // Watchdog at the 5 s deadline (v0.7.6)
+                // covers connect+headers+body.
+                val deadlineMs =
+                    System.currentTimeMillis() + 5_000
+                val body = HttpBody.withDeadline(
+                    conn, deadlineMs,
+                ) {
+                    HttpBody.readText(
+                        conn, deadlineMs, 65_536,
+                    )
+                }?.trim().orEmpty()
                 val code = regex.find(body)?.groupValues?.getOrNull(1)
                     ?.uppercase()
                     ?.takeIf { it.length == 2 && it != "T1" }

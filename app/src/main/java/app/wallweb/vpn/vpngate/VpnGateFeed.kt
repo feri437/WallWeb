@@ -485,12 +485,13 @@ object VpnGateFeed {
 
     /**
      * Read [conn]'s body inside [deadlineMs]
-     * (v0.7.3, v0.7.4): connect gets its cap, the
-     * read gets what remains after connect, and the
-     * body read checks the deadline per chunk —
-     * readTimeout alone is inactivity, so a trickling
-     * feed could hold the fetch thread past the
-     * bound. A body cut off mid-read (deadline,
+     * (v0.7.3, v0.7.4, v0.7.6): [readCapMs] is the
+     * inactivity cap set BEFORE connect; the total
+     * deadline is enforced by the HttpBody watchdog
+     * disconnecting at [deadlineMs] (readTimeout
+     * cannot be retimed after connect, and inactivity
+     * alone lets a trickling feed hold the fetch
+     * thread past the bound). A body cut off mid-read (deadline,
      * reset, size cap, short Content-Length) returns
      * as [FeedBody] complete=false for row salvage
      * instead of being thrown away whole.
@@ -510,37 +511,23 @@ object VpnGateFeed {
         ).toInt()
         conn.setRequestProperty("User-Agent", "WallWeb-Android")
         try {
-            conn.connect()
-            val headerRemaining = deadlineMs -
-                System.currentTimeMillis()
-            if (headerRemaining < 100) {
-                throw IllegalStateException("feed deadline")
-            }
-            conn.readTimeout = minOf(
-                readCapMs.toLong(), headerRemaining,
-            ).toInt()
-            if (conn.responseCode != 200) {
-                throw IllegalStateException(
-                    "feed HTTP ${conn.responseCode}",
-                )
-            }
-            val readRemaining =
-                deadlineMs - System.currentTimeMillis()
-            if (readRemaining < 100) {
-                throw IllegalStateException("feed deadline")
-            }
-            conn.readTimeout = minOf(
-                readCapMs.toLong(), readRemaining,
-            ).toInt()
-            val expectedBytes = conn.contentLengthLong
-            // Per-chunk readTimeout refresh (v0.7.5,
-            // HttpBody); mid-body failure with rows
-            // already in hand is salvage, not a lost
-            // feed, an empty failure still throws.
-            val body = HttpBody.read(
-                conn, deadlineMs, 4 * 1024 * 1024,
-                readCapMs = readCapMs.toLong(),
-            )
+            // Watchdog disconnect at the deadline
+            // (v0.7.6) covers connect+headers+body;
+            // mid-body failure with rows already in
+            // hand is salvage, not a lost feed, an
+            // empty failure still throws.
+            val (expectedBytes, body) =
+                HttpBody.withDeadline(conn, deadlineMs) {
+                    conn.connect()
+                    if (conn.responseCode != 200) {
+                        throw IllegalStateException(
+                            "feed HTTP ${conn.responseCode}",
+                        )
+                    }
+                    conn.contentLengthLong to HttpBody.read(
+                        conn, deadlineMs, 4 * 1024 * 1024,
+                    )
+                }
             if (body.error != null && body.bytes.isEmpty()) {
                 throw body.error
             }

@@ -122,12 +122,22 @@ object Diagnostics {
             conn.connectTimeout = 8_000
             conn.readTimeout = 8_000
             conn.setRequestProperty("User-Agent", "WallWeb-Android")
-            val body = HttpBody.readText(
-                conn, started + 8_000, 65_536,
-                readCapMs = 8_000,
-            ) ?: throw java.io.IOException("trace body cut")
+            // Watchdog at the 8 s deadline (v0.7.6)
+            // covers connect+headers+body;
+            // responseCode captured inside.
+            val (code, body) = HttpBody.withDeadline(
+                conn, started + 8_000,
+            ) {
+                val code = conn.responseCode
+                code to HttpBody.readText(
+                    conn, started + 8_000, 65_536,
+                )
+            }
+            if (body == null) {
+                throw java.io.IOException("trace body cut")
+            }
             val fields = parseTrace(body)
-            val ok = conn.responseCode == 200
+            val ok = code == 200
             conn.disconnect()
             Triple(ok, System.currentTimeMillis() - started, fields)
         } catch (e: CancellationException) {
@@ -654,9 +664,20 @@ object Diagnostics {
                     } else {
                         val deadline = System.currentTimeMillis() + 45_000
                         var probe: app.wallweb.vpn.vpn.TunnelProbe? = null
-                        while (System.currentTimeMillis() < deadline) {
+                        while (true) {
+                            // Probe capped by what remains
+                            // of the 45 s method budget
+                            // (v0.7.6): a probe starting at
+                            // 44 s used to run its full
+                            // 10 s past the deadline (and
+                            // the 2 s delay likewise).
+                            val remainingMs = deadline -
+                                System.currentTimeMillis()
+                            if (remainingMs < 300) break
                             val attempt = TunnelProber.probeOnce(
-                                timeoutMs = 10_000,
+                                timeoutMs = minOf(
+                                    10_000L, remainingMs,
+                                ).toInt(),
                                 port = Config.AETHER_SOCKS_PORT,
                             )
                             if (attempt.success) {
@@ -664,7 +685,13 @@ object Diagnostics {
                                 break
                             }
                             if (!methodAether.isRunning) break
-                            delay(2_000)
+                            val delayMs = minOf(
+                                2_000L,
+                                deadline -
+                                    System.currentTimeMillis(),
+                            )
+                            if (delayMs <= 0) break
+                            delay(delayMs)
                         }
                         line = if (probe != null && probe.success) {
                             okCount++

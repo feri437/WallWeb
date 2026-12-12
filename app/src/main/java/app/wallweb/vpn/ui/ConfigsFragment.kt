@@ -491,26 +491,46 @@ class ConfigsFragment : Fragment() {
             button.text = getString(R.string.config_real_delay_running)
             lifecycleScope.launch {
                 val app = ctx.applicationContext
-                val delay = withContext(Dispatchers.IO) {
+                val result = withContext(Dispatchers.IO) {
                     ConfigChecker.realDelay(app, item.config, serverIp = item.serverIp)
                 }
                 if (!isAdded) return@launch
                 button.isEnabled = true
                 button.text = getString(R.string.config_real_delay)
-                // Record failure too (v0.7.3): recordRealDelay
-                // marks realDelayFailed on null, so the row
-                // badge/sort stop showing a stale ping as
-                // if the detail test had never run. A stale
-                // success in the body is cleared the same way.
-                currentDelay = delay
-                ConfigCatalog.recordRealDelay(item, delay)
-                renderInfo()
-                if (delay == null) {
-                    Toast.makeText(
-                        ctx,
-                        R.string.config_real_delay_failed,
-                        Toast.LENGTH_LONG,
-                    ).show()
+                when (result) {
+                    is ConfigChecker.RealDelayResult.Tested -> {
+                        // Record failure too (v0.7.3):
+                        // recordRealDelay marks
+                        // realDelayFailed on null, so the
+                        // row badge/sort stop showing a
+                        // stale ping as if the detail test
+                        // had never run. A stale success
+                        // in the body is cleared the same
+                        // way.
+                        currentDelay = result.delayMs
+                        ConfigCatalog.recordRealDelay(
+                            item, result.delayMs,
+                        )
+                        renderInfo()
+                        if (result.delayMs == null) {
+                            Toast.makeText(
+                                ctx,
+                                R.string.config_real_delay_failed,
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                    }
+                    is ConfigChecker.RealDelayResult.Untested -> {
+                        // No test ran (v0.7.6): omit —
+                        // keep the previous delay/badge,
+                        // never mark the config failed
+                        // for a missing core/deadline cut.
+                        Toast.makeText(
+                            ctx,
+                            R.string.config_real_delay_untested,
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
                 }
             }
         }

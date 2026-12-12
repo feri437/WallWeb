@@ -144,6 +144,7 @@
     <string name="vpngate_saved_list_failed">Could not refresh — showing the last saved list.</string>
     <string name="vpngate_saved_list_age">Could not refresh — showing the saved list from %1$d hours ago.</string>
     <string name="vpngate_partial_list">Partial list (%1$d servers) — the live list was cut off; tap Refresh list to try again.</string>
+    <string name="vpngate_cached_list">Showing the saved list (%1$d servers).</string>
 
     <string name="suggestion_fastest">Fastest on this network before: %1$s — ping %2$dms. Tap to use it</string>
     <string name="suggestion_applied">Fastest method selected ✓</string>
@@ -260,6 +261,7 @@
     <string name="config_real_delay_running">Testing…</string>
     <string name="config_real_delay_result">Real delay: %1$d ms</string>
     <string name="config_real_delay_failed">Real delay test failed — this config does not carry traffic.</string>
+    <string name="config_real_delay_untested">Real delay was not tested — try again.</string>
     <string name="ip_type_datacenter">Data Center</string>
     <string name="ip_type_residential">Residential</string>
     <string name="ip_type_mobile">Mobile</string>
@@ -374,4 +376,5 @@
     <string name="diag_vpnbook_partial">%1$d servers from saved data, or profile not fetched — not a live pass</string>
     <string name="country_picker_vanished">Your saved country %1$s has no alive configs now — pick another country or refresh</string>
     <string name="country_picker_incomplete">Partial list — refresh for the full list</string>
+    <string name="country_picker_cached">Showing the saved list — refresh for the latest.</string>
 </resources>

@@ -132,6 +132,31 @@ object ConfigCatalog {
     @Volatile
     private var loadGeneration: Int = 0
 
+    /**
+     * Loading-flag owner (v0.7.6): load() claims the
+     * flag before its pipeline takes [loadLock], and
+     * loadBlockingLocked claims it again under its
+     * generation. A stale finisher (the load() coroutine
+     * whose pipeline already returned, while a newer
+     * direct loadBlocking is running) must not clear
+     * the newer load's flag — only the current owner
+     * token clears it. Guarded by [lock].
+     */
+    private var loadingOwner: Long = 0
+
+    /** Claim [loading]; returns the owner token. */
+    private fun claimLoadingLocked(): Long {
+        loading = true
+        return ++loadingOwner
+    }
+
+    /** Clear [loading] only if [token] still owns it. */
+    private fun clearLoading(token: Long) {
+        synchronized(lock) {
+            if (token == loadingOwner) loading = false
+        }
+    }
+
     private var loadJob: Job? = null
     private var pingJob: Job? = null
     private val listeners =
@@ -242,14 +267,14 @@ object ConfigCatalog {
         forceFetch: Boolean,
         onDone: () -> Unit = {},
     ): Boolean {
-        synchronized(lock) {
+        val loadingToken = synchronized(lock) {
             if (loadJob?.isActive == true ||
                 pingJob?.isActive == true
             ) {
                 return false
             }
-            loading = true
             loadComplete = false
+            claimLoadingLocked()
         }
         val app = context.applicationContext
         publish()
@@ -267,7 +292,9 @@ object ConfigCatalog {
                 DiagLog.log("config catalog load failed", t.toString())
                 if (checked.isEmpty()) loaded = false
             } finally {
-                loading = false
+                // Owner-guarded (v0.7.6): a newer load
+                // may own the flag by now.
+                clearLoading(loadingToken)
                 publish()
                 onDone()
             }
@@ -321,15 +348,15 @@ object ConfigCatalog {
         deadlineMs: Long,
         clearCaches: Boolean = forceFetch,
     ): List<CheckedConfig> {
-        val generation = synchronized(lock) {
+        val (generation, loadingToken) = synchronized(lock) {
             loadComplete = false
             // Loading flag here (v0.7.5), not only in
             // load(): direct loadBlocking callers
             // (connect, diagnostics) left the UI and
             // ensureLoadedBlocking blind to the
-            // in-flight pipeline.
-            loading = true
-            ++loadGeneration
+            // in-flight pipeline. Owner token claimed
+            // with the generation (v0.7.6).
+            ++loadGeneration to claimLoadingLocked()
         }
         publish()
         try {
@@ -533,7 +560,9 @@ object ConfigCatalog {
             }
             return current
         } finally {
-            synchronized(lock) { loading = false }
+            // Owner-guarded (v0.7.6): only this
+            // generation's claim clears the flag.
+            clearLoading(loadingToken)
             publish()
         }
     }

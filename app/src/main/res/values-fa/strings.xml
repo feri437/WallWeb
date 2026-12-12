@@ -144,6 +144,7 @@
     <string name="vpngate_saved_list_failed">به‌روزرسانی نشد — آخرین لیست ذخیره‌شده نمایش داده می‌شود.</string>
     <string name="vpngate_saved_list_age">به‌روزرسانی نشد — لیست ذخیره‌شده %1$d ساعت پیش نمایش داده می‌شود.</string>
     <string name="vpngate_partial_list">لیست ناقص (%1$d سرور) — لیست زنده قطع شد؛ برای تلاش دوباره «به‌روزرسانی لیست» را بزن.</string>
+    <string name="vpngate_cached_list">لیست ذخیره‌شده نمایش داده می‌شود (%1$d سرور).</string>
 
     <string name="suggestion_fastest">سریع‌ترین روش قبلی روی این شبکه: %1$s — پینگ %2$d میلی‌ثانیه. بزن تا همونو بذارم</string>
     <string name="suggestion_applied">سریع‌ترین روش انتخاب شد ✓</string>
@@ -260,6 +261,7 @@
     <string name="config_real_delay_running">در حال تست…</string>
     <string name="config_real_delay_result">تأخیر واقعی: %1$d میلی‌ثانیه</string>
     <string name="config_real_delay_failed">تست تأخیر واقعی ناموفق بود — این کانفیگ ترافیک رد نمی‌کند.</string>
+    <string name="config_real_delay_untested">تأخیر واقعی تست نشد — دوباره تلاش کن.</string>
     <string name="ip_type_datacenter">دیتاسنتر</string>
     <string name="ip_type_residential">خانگی</string>
     <string name="ip_type_mobile">موبایل</string>
@@ -374,4 +376,5 @@
     <string name="diag_vpnbook_partial">%1$d سرور از داده ذخیره‌شده، یا پروفایل گرفته نشد — قبولی زنده نیست</string>
     <string name="country_picker_vanished">کشور ذخیره‌شده‌ات %1$s الان کانفیگ زنده‌ای ندارد — کشور دیگری انتخاب کن یا به‌روزرسانی کن</string>
     <string name="country_picker_incomplete">فهرست ناقص است — برای فهرست کامل به‌روزرسانی کن</string>
+    <string name="country_picker_cached">لیست ذخیره‌شده نمایش داده می‌شود — برای تازه‌ترین، به‌روزرسانی کن.</string>
 </resources>

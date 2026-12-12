@@ -323,11 +323,9 @@ object ResolverRacer {
                     )
                     val conn = url.openConnection()
                         as HttpsURLConnection
-                    // Connect gets its cap, the read gets
-                    // what remains after connect (v0.7.4)
-                    // — not a halved phase each, which
-                    // failed slow-but-in-budget connects
-                    // and fast-connect slow headers alike.
+                    // Inactivity caps set before connect
+                    // (v0.7.4); total deadline is the
+                    // HttpBody watchdog (v0.7.6).
                     val remaining0 = deadlineMs -
                         System.currentTimeMillis()
                     if (remaining0 < 100) {
@@ -343,23 +341,24 @@ object ResolverRacer {
                     conn.setRequestProperty(
                         "User-Agent", "WallWeb-Android",
                     )
-                    conn.connect()
-                    val readRemaining = deadlineMs -
-                        System.currentTimeMillis()
-                    if (readRemaining < 100) {
-                        return@Callable emptyList<String>()
+                    // Watchdog disconnect at the phase
+                    // deadline (v0.7.6) covers connect+
+                    // headers+body.
+                    val text = HttpBody.withDeadline(
+                        conn, deadlineMs,
+                    ) {
+                        conn.connect()
+                        if (conn.responseCode != 200) {
+                            null
+                        } else {
+                            HttpBody.readText(
+                                conn, deadlineMs, 65_536,
+                            )
+                        }
                     }
-                    conn.readTimeout = readRemaining.toInt()
-                    if (conn.responseCode != 200) {
+                    if (text == null) {
                         emptyList()
                     } else {
-                        // Per-chunk readTimeout refresh
-                        // (v0.7.5, HttpBody): the last
-                        // chunk cannot block past the
-                        // JSON phase deadline.
-                        val text = HttpBody.readText(
-                            conn, deadlineMs, 65_536,
-                        ) ?: return@Callable emptyList<String>()
                         val answers = org.json.JSONObject(text)
                             .optJSONArray("Answer")
                         val ips = mutableListOf<String>()
@@ -629,9 +628,10 @@ object ResolverRacer {
             if (remaining0 < 100) return null
             val url = URL("https://${endpoint.ip}${endpoint.path}")
             val conn = url.openConnection() as HttpsURLConnection
-            // Connect cap + read gets the remainder
-            // (v0.7.4): fixed 6 s + 6 s phases outlived
-            // the race deadline on pool threads.
+            // Inactivity caps set before connect
+            // (v0.7.4); total deadline is the HttpBody
+            // watchdog (v0.7.6): fixed 6 s + 6 s phases
+            // outlived the race deadline on pool threads.
             conn.connectTimeout = minOf(
                 6_000L, remaining0,
             ).toInt()
@@ -670,15 +670,21 @@ object ResolverRacer {
                 javax.net.ssl.HttpsURLConnection.getDefaultHostnameVerifier()
                     .verify(endpoint.host, session)
             }
-            conn.outputStream.use { it.write(query) }
-            val readRemaining = deadlineMs -
-                System.currentTimeMillis()
-            if (readRemaining < 100) return null
-            conn.readTimeout = readRemaining.toInt()
-            if (conn.responseCode != 200) return null
-            val response = HttpBody.read(
-                conn, deadlineMs, 65_536,
-            ).takeIf { it.complete }?.bytes ?: return null
+            // Watchdog disconnect at the deadline
+            // (v0.7.6) covers the POST write, headers
+            // and body.
+            val response = HttpBody.withDeadline(
+                conn, deadlineMs,
+            ) {
+                conn.outputStream.use { it.write(query) }
+                if (conn.responseCode != 200) {
+                    null
+                } else {
+                    HttpBody.read(
+                        conn, deadlineMs, 65_536,
+                    ).takeIf { it.complete }?.bytes
+                }
+            } ?: return null
             if (!isValidResponse(query, response)) return null
             Result(
                 if (sendSni) Transport.DOH else Transport.DOH_NO_SNI,

@@ -263,6 +263,24 @@ object ConfigChecker {
     }
 
     /**
+     * Single real-delay outcome (v0.7.6): [Tested]
+     * carries the delay (null = tested and failed,
+     * record it); [Untested] means no test ran
+     * (missing core, deadline cut before the probe,
+     * no free port) and must be OMITTED — the caller
+     * used to record every null as realDelayFailed,
+     * so a missing xray binary marked the config
+     * dead, the single-test twin of the batch omit
+     * fixed in v0.7.5.
+     */
+    sealed class RealDelayResult {
+        data class Tested(val delayMs: Long?) :
+            RealDelayResult()
+        data class Untested(val reason: String) :
+            RealDelayResult()
+    }
+
+    /**
      * Real delay: run a throwaway Xray instance for this one config
      * and time a real HTTPS request through its SOCKS5. Ephemeral
      * port + unique process tag, so it can run beside a batch test
@@ -274,16 +292,26 @@ object ConfigChecker {
         config: V2RayConfig,
         timeoutMs: Int = 15_000,
         serverIp: String? = null,
-    ): Long? {
+    ): RealDelayResult {
         config.unsupportedReason?.let { reason ->
             DiagLog.log(
                 "config real delay skipped",
                 "name=${config.name} unsupported=$reason",
             )
-            return null
+            // Unsupported = proven unusable, same as
+            // the batch pre-filter recording null.
+            return RealDelayResult.Tested(null)
         }
         val xray = XrayProcess(context)
-        if (!xray.binaryPresent()) return null
+        if (!xray.binaryPresent()) {
+            DiagLog.log(
+                "config real delay untested",
+                "name=${config.name} xray binary missing, omitted",
+            )
+            return RealDelayResult.Untested(
+                "xray binary missing",
+            )
+        }
         // timeoutMs is the TOTAL budget (v0.7.5):
         // resolve + SOCKS wait + both probes share
         // one deadline — each used to get its own
@@ -295,14 +323,37 @@ object ConfigChecker {
         val ip = serverIp ?: IpInfoLookup.resolveServerIp(
             context, config.server, deadlineMs = deadlineMs,
         )
-        if (remainingMs() < 300) return null
-        val port = allocateFreePorts(1) ?: return null
+        if (remainingMs() < 300) {
+            return RealDelayResult.Untested(
+                "deadline before probe",
+            )
+        }
+        val port = allocateFreePorts(1)
+            ?: return RealDelayResult.Untested(
+                "no free port",
+            )
         val json = XrayConfigBuilder.build(
             config, port, serverIpOverride = ip,
         )
-        if (!xray.start(json, tag = "test-${System.nanoTime()}")) return null
+        if (!xray.start(json, tag = "test-${System.nanoTime()}")) {
+            // Core refused this config: tested, failed
+            // (batch single-bind-failed parity).
+            return RealDelayResult.Tested(null)
+        }
         try {
-            if (!waitForSocks(xray, port, deadlineMs)) return null
+            if (!waitForSocks(xray, port, deadlineMs)) {
+                // Deadline cut while binding/waiting is
+                // untested (batch parity); a core that
+                // died / never bound inside the budget
+                // is a tested failure.
+                return if (remainingMs() < 300) {
+                    RealDelayResult.Untested(
+                        "deadline while binding",
+                    )
+                } else {
+                    RealDelayResult.Tested(null)
+                }
+            }
             // First probe gets 3/5 of what remains so a
             // retry still fits inside the budget.
             var probe = TunnelProber.probeOnce(
@@ -324,7 +375,9 @@ object ConfigChecker {
                     "ok=${probe.success} delay=${probe.latencyMs}ms " +
                     "exit=${probe.exitCountry}",
             )
-            return if (probe.success) probe.latencyMs else null
+            return RealDelayResult.Tested(
+                if (probe.success) probe.latencyMs else null,
+            )
         } finally {
             xray.stop()
         }

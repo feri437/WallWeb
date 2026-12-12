@@ -1146,13 +1146,23 @@ class Tun2Socks(
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/dns-message")
             conn.setRequestProperty("Accept", "application/dns-message")
-            conn.outputStream.use { it.write(query) }
-            if (conn.responseCode != 200) return null
-            val body = HttpBody.read(
-                conn, System.currentTimeMillis() + 8_000,
-                65_536, readCapMs = 8_000,
-            ).takeIf { it.complete }?.bytes
-                ?: return null
+            // One 8 s total deadline (v0.7.6): watchdog
+            // covers POST write+headers+body — the body
+            // used to get a fresh 8 s after headers.
+            val deadlineMs =
+                System.currentTimeMillis() + 8_000
+            val body = HttpBody.withDeadline(
+                conn, deadlineMs,
+            ) {
+                conn.outputStream.use { it.write(query) }
+                if (conn.responseCode != 200) {
+                    null
+                } else {
+                    HttpBody.read(
+                        conn, deadlineMs, 65_536,
+                    ).takeIf { it.complete }?.bytes
+                }
+            } ?: return null
             body.takeIf { it.size >= 12 }
         } catch (e: Exception) {
             Log.d(TAG, "DNS via DoH failed: ${e.message}")

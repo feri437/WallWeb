@@ -508,8 +508,9 @@ object VpnBookFeed {
         conn: HttpURLConnection,
         deadlineMs: Long,
     ): String? {
-        // Connect gets its cap, the read gets what
-        // remains after connect (v0.7.4) — not half
+        // Connect/read inactivity caps set before
+        // connect (v0.7.4); the total deadline is the
+        // HttpBody watchdog below (v0.7.6) — not half
         // the budget each, which failed slow-but-in-
         // budget connects and slow headers alike.
         val remaining = deadlineMs - System.currentTimeMillis()
@@ -527,27 +528,17 @@ object VpnBookFeed {
         )
         conn.setRequestProperty("Referer", PAGE_URL)
         conn.instanceFollowRedirects = true
-        conn.connect()
-        val headerRemaining =
-            deadlineMs - System.currentTimeMillis()
-        if (headerRemaining < 100) return null
-        conn.readTimeout = minOf(
-            TIMEOUT_MS.toLong(), headerRemaining,
-        ).toInt()
-        if (conn.responseCode != 200) return null
-        val readRemaining =
-            deadlineMs - System.currentTimeMillis()
-        if (readRemaining < 100) return null
-        conn.readTimeout = minOf(
-            TIMEOUT_MS.toLong(), readRemaining,
-        ).toInt()
-        // Per-chunk readTimeout refresh (v0.7.5,
-        // HttpBody): the last chunk cannot block
-        // past the attempt deadline.
-        val body = HttpBody.readText(
-            conn, deadlineMs, MAX_BODY_BYTES,
-            readCapMs = TIMEOUT_MS.toLong(),
-        ) ?: return null
+        // Watchdog disconnect at the deadline
+        // (v0.7.6) covers connect+headers+body.
+        val body = HttpBody.withDeadline(
+            conn, deadlineMs,
+        ) {
+            conn.connect()
+            if (conn.responseCode != 200) return null
+            HttpBody.readText(
+                conn, deadlineMs, MAX_BODY_BYTES,
+            )
+        } ?: return null
         return body.takeIf { it.isNotBlank() }
     }
 
