@@ -2,6 +2,8 @@
 <resources>
     <string name="app_name">WallWeb</string>
     <string name="online_count">Online: %1$d</string>
+    <string name="settings_presence">Online count</string>
+    <string name="settings_presence_desc">People in the app now. Sends a random hashed id every 30 s on Home; kept 90 s. Off = sends nothing.</string>
     <string name="tagline">Free VPN</string>
 
     <string name="nav_home">Home</string>
@@ -476,7 +478,7 @@
     <string name="notif_alerts_channel">Connection alerts</string>
     <string name="notif_alerts_desc">Degraded, failover, update and refresh alerts</string>
     <string name="notif_degraded">Connection quality dropped</string>
-    <string name="notif_failover">Switched to a better route</string>
+    <string name="notif_failover">Switching to a better route…</string>
     <string name="notif_update_available">Update available: %1$s</string>
     <string name="notif_configs_refreshed">Configs refreshed: %1$d alive in %2$d countries</string>
     <string name="notif_reconnect">Reconnect</string>

@@ -117,7 +117,7 @@ object DiagLog {
         var out = text
         out = out.replace(
             Regex(
-                "(?i)\\b(vless|vmess|trojan|ss|hysteria2|hy2|socks5?|http)://" +
+                "(?i)\\b(vless|vmess|trojan|ss|ssr|tuic|wireguard|hysteria2|hy2|socks5?|https?)://" +
                     "[^\\s\"']+",
             ),
             "\$1://[redacted]",
@@ -131,9 +131,10 @@ object DiagLog {
         )
         out = out.replace(
             Regex(
-                "(?i)\\b(password|passwd|pwd|token|secret|" +
-                    "api[_-]?key|private[_-]?key|preshared[_-]?key|" +
-                    "psk|ssid)\\s*[:=]\\s*[^\\s,;]+",
+                "(?i)\\b(password|passwd|pwd|token|secret|auth|" +
+                    "cookie|cert|api[_-]?key|private[_-]?key|" +
+                    "preshared(?:[_-]?key)?|psk|ssid)" +
+                    "\\s*[:=]\\s*(\"[^\"]*\"|'[^']*'|[^\\s,;]+)",
             ),
             "\$1=[redacted]",
         )
@@ -144,7 +145,8 @@ object DiagLog {
         // Quoted JSON keys, bare key=, Bearer (v0.7.25)
         out = out.replace(
             Regex(
-                "(?i)\"(password|privateKey|token|secret)\"" +
+                "(?i)\"(password|privateKey|private_key|token|" +
+                    "secret|auth|preshared|cookie|cert|id)\"" +
                     "\\s*:\\s*\"[^\"]*\"",
             ),
             "\"$1\": \"[redacted]\"",

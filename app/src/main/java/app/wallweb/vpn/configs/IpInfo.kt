@@ -65,7 +65,8 @@ data class IpInfo(
      * labelled as such in the detail sheet.
      */
     val cleanlinessPercent: Int?
-        get() = riskScore.takeIf { it >= 0 }?.let { 100 - it }
+        get() = riskScore.takeIf { it >= 0 }
+            ?.let { (100 - it).coerceAtMost(95) }
 
     /** riskScore -1 = unknown (flag source missing, audit). */
     val riskLabel: String
@@ -490,6 +491,9 @@ object IpInfoLookup {
                     timeoutMs = minOf(
                         6_000L, startBudget * 3 / 5,
                     ).coerceAtLeast(300),
+                    // Config-server names: encrypted only,
+                    // never plain DNS (v0.7.31).
+                    allowPlain = false,
                 ).firstOrNull()
             } catch (_: Throwable) {
             }
@@ -516,21 +520,10 @@ object IpInfoLookup {
                 if (resolved != null) break
             }
         }
-        var systemPhaseRan = false
-        if (resolved == null && remaining() >= 1_000) {
-            systemPhaseRan = true
-            // System resolver last, and never started
-            // with <1 s left (v0.7.4): it has no timeout
-            // knob, so a starved start only guarantees
-            // blowing the caller's deadline for an
-            // answer that arrives too late to use.
-            resolved = try {
-                InetAddress.getByName(host).hostAddress
-                    ?.takeIf { ResolverRacer.isPublicIpv4(it) }
-            } catch (_: Throwable) {
-                null
-            }
-        }
+        // v0.7.31: NO system-resolver fallback for config
+        // servers — it leaks the name to the filtered local
+        // resolver and accepts hijacked public answers.
+        // Encrypted racer + tunnel SOCKS + AAAA only.
         if (resolved == null && remaining() >= 1_500) {
             // AAAA last (v0.7.11): an IPv6-only host still
             // gets a country (providers answer for v6);
@@ -552,7 +545,7 @@ object IpInfoLookup {
         // proves nothing about the host — pinning it
         // dead for 10 min was wrong.
         if (resolved != null ||
-            (startBudget >= 4_000 && systemPhaseRan)
+            (startBudget >= 4_000)
         ) {
             context?.let { hostCacheWrite(it, host, resolved) }
         }
@@ -695,9 +688,10 @@ object IpInfoLookup {
         val proxyFlag = security?.optBoolean("proxy") == true ||
             security?.optBoolean("vpn") == true
         val openProxy = ip2?.optBoolean("is_proxy") == true
+        // v0.7.31: not-hosting is NOT proof of residential;
+        // badge stays Unknown without an explicit signal.
         val typeBadge = when {
             hosting -> "Data Center"
-            security != null -> "Residential"
             else -> "Unknown"
         }
         val org = cleanField(
@@ -1233,7 +1227,7 @@ object IpInfoLookup {
         ) ?: existing?.org
         val typeBadge = when {
             hosting -> "Data Center"
-            else -> "Residential"
+            else -> "Unknown"
         }
         val info = sanitize(IpInfo(
             ip = ip,

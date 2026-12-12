@@ -357,25 +357,42 @@ func (c *coreConfig) peerUapi(
 }
 
 // endpointUapi renders the peer update that moves the tunnel
-// to another endpoint without rebuilding the device.
+// to another endpoint. v0.7.31: the peer is REMOVED and
+// re-added, not just re-pointed — a bare endpoint change
+// keeps the old session/keypair, so the new server drops
+// our data and no fresh handshake is initiated until the
+// ~15 s timer, far beyond scan/prove budgets. Remove+re-add
+// forces a fresh initiation to the new endpoint.
 func (c *coreConfig) endpointUapi(endpoint string) (string, error) {
-	return peerEndpointUapi(c.peerPublicB64, endpoint)
+	return peerResetUapi(c.peerPublicB64, c.presharedB64, endpoint)
 }
 
 func (c *coreConfig) innerEndpointUapi(
 	endpoint string,
 ) (string, error) {
-	return peerEndpointUapi(c.innerPeerB64, endpoint)
+	return peerResetUapi(c.innerPeerB64, "", endpoint)
 }
 
-func peerEndpointUapi(
-	peerB64, endpoint string,
+func peerResetUapi(
+	peerB64, presharedB64, endpoint string,
 ) (string, error) {
 	peer, err := keyHex(peerB64)
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf(
-		"public_key=%s\nendpoint=%s\npersistent_keepalive_interval=25\n",
-		peer, endpoint), nil
+	var b strings.Builder
+	fmt.Fprintf(&b, "public_key=%s\nremove=true\n", peer)
+	fmt.Fprintf(&b, "public_key=%s\n", peer)
+	if presharedB64 != "" {
+		psk, err := keyHex(presharedB64)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&b, "preshared_key=%s\n", psk)
+	}
+	b.WriteString("replace_allowed_ips=true\n")
+	b.WriteString("allowed_ip=0.0.0.0/0\nallowed_ip=::/0\n")
+	fmt.Fprintf(&b, "endpoint=%s\n", endpoint)
+	b.WriteString("persistent_keepalive_interval=25\n")
+	return b.String(), nil
 }

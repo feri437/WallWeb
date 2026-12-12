@@ -2,6 +2,8 @@
 <resources>
     <string name="app_name">وال‌وب</string>
     <string name="online_count">آنلاین: %1$d</string>
+    <string name="settings_presence">تعداد آنلاین</string>
+    <string name="settings_presence_desc">چند نفر الان تو برنامه‌ان. هر ۳۰ ثانیه یه شناسه هش‌شده، نگه‌داری ۹۰ ثانیه. خاموش = هیچی فرستاده نمی‌شه.</string>
     <string name="tagline">وی‌پی‌ان رایگان</string>
 
     <string name="nav_home">خانه</string>
@@ -476,7 +478,7 @@
     <string name="notif_alerts_channel">هشدارهای اتصال</string>
     <string name="notif_alerts_desc">هشدار افت کیفیت، جابه‌جایی مسیر، آپدیت و رفرش</string>
     <string name="notif_degraded">کیفیت اتصال افت کرد</string>
-    <string name="notif_failover">به مسیر بهتر جابه‌جا شد</string>
+    <string name="notif_failover">در حال جابه‌جایی به مسیر بهتر…</string>
     <string name="notif_update_available">آپدیت آماده است: %1$s</string>
     <string name="notif_configs_refreshed">کانفیگ‌ها تازه شدند: %1$d زنده در %2$d کشور</string>
     <string name="notif_reconnect">اتصال دوباره</string>

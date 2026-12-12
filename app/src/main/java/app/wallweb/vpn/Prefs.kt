@@ -57,6 +57,22 @@ object Prefs {
     /** Anonymous presence id: SHA-256 of a random per-install
      *  UUID, generated once. Only the hash ever leaves the phone;
      *  the server keeps it in memory for 90 s (online count). */
+    /** Online-count opt-out (v0.7.31, Settings toggle). */
+    fun presenceEnabled(): Boolean = try {
+        prefs.getBoolean("presence_enabled", true)
+    } catch (_: Throwable) {
+        true
+    }
+
+    fun setPresenceEnabled(enabled: Boolean) {
+        try {
+            prefs.edit()
+                .putBoolean("presence_enabled", enabled)
+                .apply()
+        } catch (_: Throwable) {
+        }
+    }
+
     fun presenceIdHash(): String {
         var raw = prefs.getString("presence_install_id", null)
         if (raw.isNullOrEmpty()) {
@@ -646,7 +662,10 @@ object Prefs {
 
     fun pinSstpCert(host: String, fingerprint: String) {
         try {
-            prefs.edit().putString("sstp_cert_$host", fingerprint).apply()
+            prefs.edit().putString(
+                "sstp_cert_$host",
+                "$fingerprint|${System.currentTimeMillis()}",
+            ).apply()
         } catch (_: Throwable) {
         }
     }
@@ -662,7 +681,10 @@ object Prefs {
     fun pinSoftEtherCert(host: String, fingerprint: String) {
         try {
             prefs.edit()
-                .putString("softether_cert_$host", fingerprint)
+                .putString(
+                    "softether_cert_$host",
+                    "$fingerprint|${System.currentTimeMillis()}",
+                )
                 .apply()
         } catch (_: Throwable) {
         }

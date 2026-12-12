@@ -732,12 +732,14 @@ class HomeFragment : Fragment() {
                     val online = kotlinx.coroutines.withContext(
                         kotlinx.coroutines.Dispatchers.IO,
                     ) { Presence.heartbeat() }
+                    // INVISIBLE (not GONE): reserve the row
+                    // height so the globe never resizes on flap.
                     if (online != null && online > 0) {
                         onlineText.visibility = View.VISIBLE
                         onlineText.text =
                             getString(R.string.online_count, online)
-                    } else if (online == null) {
-                        onlineText.visibility = View.GONE
+                    } else {
+                        onlineText.visibility = View.INVISIBLE
                     }
                     kotlinx.coroutines.delay(Presence.HEARTBEAT_MS)
                 }
@@ -772,7 +774,14 @@ class HomeFragment : Fragment() {
                         }
                         // Globe pin/arc follows the exit country;
                         // static redraw only on change.
-                        globe.exitCountry = info.exitCountry
+                        globe.exitCountry = if (
+                            VpnState.state.value ==
+                                ConnectionState.CONNECTED
+                        ) {
+                            info.exitCountry
+                        } else {
+                            null
+                        }
                         globe.contentDescription = exit
                         statPing.text = info.pingMs?.let {
                             getString(R.string.ping_ms, it.toInt())

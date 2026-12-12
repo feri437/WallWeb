@@ -150,7 +150,7 @@ func run(cfg *coreConfig) error {
 		return err
 	}
 	rotateEndpoints(cfg, dev, tnet, cfg.endpoints,
-		cfg.endpointUapi, nil)
+		cfg.endpointUapi, nil, "outer")
 	// Settled (or exhausted): keep serving until killed.
 	// The app's own HTTPS proof through SOCKS5 is the final
 	// gate; a core that never proved stays up only until
@@ -200,7 +200,7 @@ func runNested(
 	// outer does not burn the inner endpoint list.
 	outerOk := rotateEndpoints(
 		cfg, outerDev, outerNet, cfg.endpoints,
-		cfg.endpointUapi, nil)
+		cfg.endpointUapi, nil, "outer")
 	if !outerOk {
 		log.Printf("nested: outer not proven; inner left for app probe/kill")
 		select {}
@@ -208,7 +208,7 @@ func runNested(
 	log.Printf("nested: outer proven, rotating inner endpoints")
 	rotateEndpoints(
 		cfg, innerDev, innerNet, cfg.innerEndpoints,
-		cfg.innerEndpointUapi, bind.rebind)
+		cfg.innerEndpointUapi, bind.rebind, "inner")
 	select {}
 }
 
@@ -225,6 +225,7 @@ func rotateEndpoints(
 	tnet *netstack.Net, endpoints []string,
 	endpointUapi func(string) (string, error),
 	onSwitch func(string) error,
+	hop string,
 ) bool {
 	ordered := endpoints
 	if cfg.scan && len(endpoints) > 1 {
@@ -265,8 +266,8 @@ func rotateEndpoints(
 			// The Kotlin side parses this exact shape
 			// (provenEndpoint) to cache the winner.
 			log.Printf(
-				"endpoint %s proven warp=on loc=%s in %dms",
-				endpoint, loc,
+				"endpoint %s proven warp=on loc=%s hop=%s in %dms",
+				endpoint, loc, hop,
 				time.Since(started).Milliseconds())
 			return true
 		}
@@ -319,7 +320,7 @@ func scanEndpoints(
 			results = append(results, scored{endpoint, -1, i})
 			continue
 		}
-		before := lastHandshakeUnix(dev)
+		before := lastHandshakeNanos(dev)
 		started := time.Now()
 		// Kick a handshake initiation through the tunnel
 		// dial (queues a packet, device initiates).
@@ -331,7 +332,7 @@ func scanEndpoints(
 			window = remain
 		}
 		for time.Since(started) < window {
-			if lastHandshakeUnix(dev) > before {
+			if lastHandshakeNanos(dev) > before {
 				rtt = time.Since(started).Milliseconds()
 				break
 			}
@@ -393,22 +394,28 @@ func kickHandshake(tnet *netstack.Net) {
 	}()
 }
 
-// lastHandshakeUnix reads the peer's last handshake time
-// (seconds) via UAPI; 0 when never / unreadable.
-func lastHandshakeUnix(dev *device.Device) int64 {
+// lastHandshakeNanos reads the peer's last handshake time
+// via UAPI at nanosecond resolution (v0.7.31: whole seconds
+// hid same-second handshakes from the endpoint scan);
+// 0 when never / unreadable.
+func lastHandshakeNanos(dev *device.Device) int64 {
 	text, err := dev.IpcGet()
 	if err != nil {
 		return 0
 	}
+	var sec, nsec int64
 	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
 		if v, ok := strings.CutPrefix(
-			strings.TrimSpace(line),
-			"last_handshake_time_sec="); ok {
-			sec, _ := strconv.ParseInt(v, 10, 64)
-			return sec
+			line, "last_handshake_time_sec="); ok {
+			sec, _ = strconv.ParseInt(v, 10, 64)
+		}
+		if v, ok := strings.CutPrefix(
+			line, "last_handshake_time_nsec="); ok {
+			nsec, _ = strconv.ParseInt(v, 10, 64)
 		}
 	}
-	return 0
+	return sec*1_000_000_000 + nsec
 }
 
 // proveEndpoint waits for a fresh handshake, then runs the

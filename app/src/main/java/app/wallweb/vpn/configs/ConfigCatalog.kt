@@ -283,6 +283,13 @@ object ConfigCatalog {
      */
     const val MAX_PER_COUNTRY = 20
 
+    /** Ranked excess rows (next 20/country), memory-only:
+     *  backfill after real-ping failures (v0.7.31) so a
+     *  country does not shrink below 20 while working
+     *  #21-40 rows were discarded by TCP ranking. */
+    @Volatile
+    private var reserveItems: List<CheckedConfig> = emptyList()
+
     /** Precomputed trim rank for one row (see [trimToCap]). */
     private data class RankedRow(
         val item: CheckedConfig,
@@ -291,7 +298,10 @@ object ConfigCatalog {
         val score: Long,
     )
 
-    fun trimToCap(items: List<CheckedConfig>): List<CheckedConfig> {
+    fun trimToCap(
+        items: List<CheckedConfig>,
+        cap: Int = MAX_PER_COUNTRY,
+    ): List<CheckedConfig> {
         val keep = items.filter { it.alive && !it.realDelayFailed }
         if (keep.isEmpty()) return keep
         // Proof signals, read once for the whole ranking:
@@ -352,7 +362,7 @@ object ConfigCatalog {
         return ranked.filter { item ->
             val country = item.groupCountryCode
             val count = perCountry[country] ?: 0
-            if (count >= MAX_PER_COUNTRY) {
+            if (count >= cap) {
                 false
             } else if (!seenEndpoints.add(
                     "$country|${item.endpointKey}",
@@ -372,6 +382,14 @@ object ConfigCatalog {
         // UI, picker, connect pool and disk only ever see
         // the trimmed catalog.
         val items = trimToCap(rawItems)
+        if (rawItems.size > items.size) {
+            val keptKeys = items.map {
+                it.config.dedupeKey
+            }.toSet()
+            reserveItems = trimToCap(
+                rawItems, MAX_PER_COUNTRY * 2,
+            ).filter { it.config.dedupeKey !in keptKeys }
+        }
         checked = items
         counters = counters.copy(
             total = items.size,
@@ -1482,6 +1500,58 @@ object ConfigCatalog {
                 }
             }
         }
+        // Backfill (v0.7.31): countries that lost rows to
+        // real-ping failures refill from the reserve, and
+        // the refills get one real-ping pass themselves.
+        val reserve = reserveItems
+        if (reserve.isNotEmpty() &&
+            System.currentTimeMillis() < deadlineMs
+        ) {
+            val current = snapshot().checked
+            val counts = current.filter { it.alive }
+                .groupingBy { it.groupCountryCode }
+                .eachCount()
+            val refill = reserve.filter {
+                (counts[it.groupCountryCode] ?: 0) <
+                    MAX_PER_COUNTRY
+            }
+            if (refill.isNotEmpty()) {
+                reserveItems = reserve - refill.toSet()
+                mutateChecked(generation) { cur ->
+                    cur + refill
+                }
+                val refillResults = ConfigChecker
+                    .realDelayBatch(
+                        context, refill,
+                        deadlineMs = deadlineMs,
+                    ) { done, total ->
+                        progressListener?.invoke(
+                            done, total, true,
+                        )
+                    }
+                mutateChecked(generation) { cur ->
+                    cur.map { item ->
+                        if (item.config.dedupeKey in
+                            refillResults
+                        ) {
+                            val delay = refillResults[
+                                item.config.dedupeKey]
+                            item.copy(
+                                realDelayMs = delay?.ms,
+                                realDelayAtMs =
+                                    delay?.measuredAtMs
+                                        ?: System
+                                            .currentTimeMillis(),
+                                realDelayFailed =
+                                    delay == null,
+                            )
+                        } else {
+                            item
+                        }
+                    }
+                }
+            }
+        }
         saveToDisk(context)
         return results
     }
@@ -1616,7 +1686,7 @@ object ConfigCatalog {
         // when direct TCP failed (proof decides).
         val pool = items.filter {
             (it.alive || (scope == "chain" &&
-                    it.serverIp != null)) &&
+                    it.unsupportedReason == null)) &&
                 !it.groupCountryCode.equals("IR", ignoreCase = true) &&
                 (countryCode == null ||
                     it.countryCode.equals(

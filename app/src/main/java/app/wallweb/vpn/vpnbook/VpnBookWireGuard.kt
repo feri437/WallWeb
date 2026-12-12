@@ -133,9 +133,7 @@ object VpnBookWireGuard {
             val addr = part.trim().substringBefore('/')
             when {
                 isIpv4(addr) -> addressV4 = addr
-                ":" in addr && addr.all {
-                    it.isDigit() || it in "abcdefABCDEF:."
-                } -> addressV6 = addr
+                isIpv6(addr) -> addressV6 = addr
             }
         }
         if (addressV4.isEmpty()) return null
@@ -174,7 +172,43 @@ object VpnBookWireGuard {
         val parts = value.split(".")
         return parts.size == 4 && parts.all {
             it.isNotEmpty() && it.all { c -> c.isDigit() } &&
+                // No leading zeros: Go core rejects them and
+                // other parsers read them as octal.
+                (it.length == 1 || !it.startsWith("0")) &&
                 (it.toIntOrNull() ?: -1) in 0..255
+        }
+    }
+
+    /** Strict IPv6 literal (v0.7.31): the old hex-ish check
+     *  accepted 1:2:3:4:5:6:7:8:9, which the Go core then
+     *  rejected at every start with no explanation. */
+    private fun isIpv6(value: String): Boolean {
+        if (":" !in value) return false
+        val halves = value.split("::")
+        if (halves.size > 2) return false
+        fun groups(part: String): List<String> =
+            if (part.isEmpty()) emptyList()
+            else part.split(":")
+        val left = groups(halves[0])
+        val right = if (halves.size == 2) {
+            groups(halves[1])
+        } else {
+            emptyList()
+        }
+        val all = left + right
+        if (all.any {
+                it.isEmpty() || it.length > 4 ||
+                    it.any { c ->
+                        c !in "0123456789abcdefABCDEF"
+                    }
+            }
+        ) {
+            return false
+        }
+        return if (halves.size == 2) {
+            all.size < 8
+        } else {
+            all.size == 8
         }
     }
 

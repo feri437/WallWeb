@@ -631,6 +631,49 @@
                 android:layout_marginTop="6dp"
                 android:background="@color/ww_outline" />
             <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:gravity="center_vertical"
+                android:minHeight="56dp"
+                android:orientation="horizontal"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp">
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_presence"
+                        android:textColor="@color/ww_text"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+                    <TextView
+                        style="@style/TextAppearance.WallWeb.Caption"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:lineSpacingMultiplier="1.15"
+                        android:text="@string/settings_presence_desc" />
+                </LinearLayout>
+                <com.google.android.material.switchmaterial.SwitchMaterial
+                    android:id="@+id/presence_switch"
+                    style="@style/Widget.WallWeb.Switch"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:contentDescription="@string/settings_presence"
+                    android:minHeight="0dp" />
+            </LinearLayout>
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="6dp"
+                android:background="@color/ww_outline" />
+            <LinearLayout
                 android:id="@+id/always_on_button"
                 android:contentDescription="@string/settings_always_on"
                 android:layout_width="match_parent"

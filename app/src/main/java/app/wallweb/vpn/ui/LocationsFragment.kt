@@ -796,8 +796,11 @@ class LocationsFragment : Fragment() {
             if (!ConfigCatalog.loading &&
                 !ConfigCatalog.pinging
             ) {
+                // Only rendered rows (verified>0): including
+                // skipped groups made reorder never happen.
                 val desiredKeys = listOf("__best__") +
-                    groups.mapNotNull { it.code }
+                    groups.filter { it.verifiedCount > 0 }
+                        .mapNotNull { it.code }
                 val currentKeys = rowViews.entries
                     .sortedBy {
                         rowsContainer.indexOfChild(it.value)
@@ -828,8 +831,18 @@ class LocationsFragment : Fragment() {
                     val q = s?.toString()?.trim()
                         ?.lowercase().orEmpty()
                     for ((key, rowView) in rowViews) {
-                        val label = rowLabels[key]
-                            ?.lowercase().orEmpty()
+                        // Search FA + EN names in either UI
+                        // language (v0.7.31).
+                        val label = (rowLabels[key].orEmpty() +
+                            " " + app.wallweb.vpn.CountryNames
+                                .shortName(
+                                    key, java.util.Locale.ENGLISH,
+                                ) + " " +
+                            app.wallweb.vpn.CountryNames
+                                .shortName(
+                                    key,
+                                    java.util.Locale("fa"),
+                                )).lowercase()
                         rowView.visibility = if (
                             q.isEmpty() || key == "__best__" ||
                             label.contains(q) ||

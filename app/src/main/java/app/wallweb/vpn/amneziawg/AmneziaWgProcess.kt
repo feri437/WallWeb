@@ -290,7 +290,8 @@ class AmneziaWgProcess(private val context: Context) {
     /** Endpoint from the core's "proven" log line, if any. */
     fun provenEndpoint(): String? {
         val line = logTail().lastOrNull {
-            it.contains(" proven warp=on ")
+            it.contains(" proven warp=on ") &&
+                !it.contains("hop=inner")
         } ?: return null
         return Regex("""endpoint (\S+) proven""")
             .find(line)?.groupValues?.get(1)

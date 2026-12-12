@@ -16,7 +16,7 @@ import androidx.core.app.NotificationCompat
  */
 object Notifications {
 
-    private const val CHANNEL_ALERTS = "alerts2"
+    private const val CHANNEL_ALERTS = "alerts3"
     private val lastAt = mutableMapOf<String, Long>()
 
     fun alert(
@@ -35,7 +35,7 @@ object Notifications {
                 val channel = NotificationChannel(
                     CHANNEL_ALERTS,
                     context.getString(R.string.notif_alerts_channel),
-                    NotificationManager.IMPORTANCE_DEFAULT,
+                    NotificationManager.IMPORTANCE_LOW,
                 ).apply {
                     description = context.getString(
                         R.string.notif_alerts_desc,
@@ -65,9 +65,9 @@ object Notifications {
                 .setColor(0xFFFF7A00.toInt())
                 .setContentIntent(open)
                 .setAutoCancel(true)
-                .setSilent(false)
+                .setSilent(true)
                 .setOnlyAlertOnce(true)
-                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
                 .build()
             if (!manager.areNotificationsEnabled()) return
             manager.notify(1000 + (kind.hashCode() and 0x3FF), notif)

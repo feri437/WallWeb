@@ -94,6 +94,16 @@ object ByeDpiStrategies {
             val conn = URL(REMOTE_URL).openConnection() as HttpURLConnection
             conn.connectTimeout = 10_000
             conn.readTimeout = 10_000
+            conn.setRequestProperty("User-Agent", "WallWeb")
+            // v0.7.31: a 404 body used to parse to empty and
+            // never start the cache TTL, so every connect
+            // re-fetched. Non-200 = negative-cache 24 h.
+            if (conn.responseCode != 200) {
+                cacheFile.writeText(
+                    cached(context).joinToString("\n"),
+                )
+                return cached(context)
+            }
             // Watchdog at the 10 s deadline (v0.7.6)
             // covers connect+headers+body.
             val deadlineMs =
@@ -110,6 +120,10 @@ object ByeDpiStrategies {
                 File(context.filesDir, CACHE_FILE).writeText(text)
                 list
             } else {
+                // Negative cache: keep bundled, retry tomorrow.
+                cacheFile.writeText(
+                    cached(context).joinToString("\n"),
+                )
                 cached(context)
             }
         } catch (e: Exception) {

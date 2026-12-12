@@ -171,6 +171,14 @@ class SettingsFragment : Fragment() {
             }
         }
         view.findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(
+            R.id.presence_switch
+        ).apply {
+            isChecked = Prefs.presenceEnabled()
+            setOnCheckedChangeListener { _, checked ->
+                Prefs.setPresenceEnabled(checked)
+            }
+        }
+        view.findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(
             R.id.byedpi_switch
         ).apply {
             isChecked = Prefs.byeDpiEnabled

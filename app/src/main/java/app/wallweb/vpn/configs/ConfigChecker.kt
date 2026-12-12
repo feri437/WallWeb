@@ -75,6 +75,14 @@ data class CheckedConfig(
         const val FRESH_MS: Long = 6L * 60 * 60 * 1000
     }
 
+    /** Real-delay probe identity (v0.7.31): endpoint +
+     *  credential fingerprint. Endpoint-only dedupe let a
+     *  dead credential's failure (or success) be inherited
+     *  by a different credential on the same server. */
+    val probeKey: String
+        get() = endpointKey + "|" +
+            (config.uuid + config.password).hashCode()
+
     /** Endpoint by resolved IP when known (v0.7.22). */
     val endpointKey: String
         get() = config.endpointKeyFor(
@@ -650,9 +658,9 @@ object ConfigChecker {
         val endpointOwners = mutableMapOf<String, CheckedConfig>()
         val endpointDupes = mutableMapOf<String, MutableList<CheckedConfig>>()
         for (item in usable) {
-            val owner = endpointOwners[item.endpointKey]
+            val owner = endpointOwners[item.probeKey]
             if (owner == null) {
-                endpointOwners[item.endpointKey] = item
+                endpointOwners[item.probeKey] = item
             } else {
                 endpointDupes.getOrPut(owner.config.dedupeKey) {
                     mutableListOf()

@@ -144,7 +144,10 @@ object ResolverRacer {
         }
     }
 
-    fun resolve(hostname: String, timeoutMs: Long = 8_000): Result? {
+    fun resolve(
+        hostname: String, timeoutMs: Long = 8_000,
+        allowPlain: Boolean = true,
+    ): Result? {
         if (!isValidHostname(hostname)) return null
         val query = buildQuery(hostname)
         val startedMs = System.currentTimeMillis()
@@ -241,6 +244,9 @@ object ResolverRacer {
             )
             if (lastWinner != null) return lastWinner
         }
+        // v0.7.31: config-server names never go plain —
+        // cleartext leak + hijackable public answers.
+        if (!allowPlain) return null
         // Plain DNS is LAST RESORT ONLY, after every DoH transport
         // failed: racing it in parallel let Iran's hijack answers
         // (and plain-DNS exposure) into every lookup.
@@ -331,7 +337,10 @@ object ResolverRacer {
      * reserved answers (the filtering signature) are dropped and never
      * win the race (see [resolve]). Blocking — IO.
      */
-    fun resolveA(hostname: String, timeoutMs: Long = 9_000): List<String> {
+    fun resolveA(
+        hostname: String, timeoutMs: Long = 9_000,
+        allowPlain: Boolean = true,
+    ): List<String> {
         if (!isValidHostname(hostname)) return emptyList()
         val key = hostname.lowercase()
         // ONE total deadline for both phases (v0.7.4):
@@ -399,7 +408,7 @@ object ResolverRacer {
                         emptyList()
                     } else {
                         val result = resolve(
-                            hostname, wireBudget,
+                            hostname, wireBudget, allowPlain,
                         )
                         if (result == null) {
                             emptyList()

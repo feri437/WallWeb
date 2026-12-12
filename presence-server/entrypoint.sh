@@ -1,6 +1,10 @@
 #!/bin/sh
 set -e
-UUID="${XRAY_UUID:-00000000-0000-0000-0000-000000000000}"
+UUID="${XRAY_UUID:-}"
+# Fail closed: never serve VLESS with a known zero UUID.
+if [ -z "$UUID" ] || [ "$UUID" = "00000000-0000-0000-0000-000000000000" ]; then
+  echo "XRAY_UUID missing" >&2; exit 1
+fi
 cat > /tmp/xray-config.json <<EOF2
 {
   "log": {"loglevel": "warning"},

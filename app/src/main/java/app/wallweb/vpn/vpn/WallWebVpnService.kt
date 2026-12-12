@@ -5350,15 +5350,22 @@ class WallWebVpnService : VpnService() {
         // builder's DoH section does not resolve the
         // proxy server's own name. Chain mode is safe:
         // the name is resolved by Aether inside WARP.
-        val serverIp = item?.serverIp
-            ?: app.wallweb.vpn.configs.IpInfoLookup
-                .resolveServerIp(
+        // v0.7.31: chain mode must NOT resolve locally at
+        // all (leak + wasted budget); Aether resolves the
+        // hostname inside WARP.
+        val serverIp = if (chain) {
+            item?.serverIp
+        } else {
+            item?.serverIp
+                ?: app.wallweb.vpn.configs.IpInfoLookup
+                    .resolveServerIp(
                     this, config.server,
                     deadlineMs = minOf(
                         deadlineMs - 8_000,
                         System.currentTimeMillis() + 12_000,
                     ),
                 )
+        }
         if (!chain && serverIp == null) {
             DiagLog.log(
                 "config stage resolve failed",

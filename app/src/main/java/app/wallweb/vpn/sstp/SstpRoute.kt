@@ -173,10 +173,12 @@ class SstpRoute(
                 remaining().coerceIn(1_000, 5_000).toInt(),
             )
             var peerCert: X509Certificate? = null
+            var peerChain: Array<out X509Certificate>? = null
             val trustManager = object : X509TrustManager {
                 override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
                 override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
                     peerCert = chain?.firstOrNull()
+                    peerChain = chain
                 }
                 override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
             }
@@ -208,10 +210,22 @@ class SstpRoute(
             val fingerprint = MessageDigest.getInstance("SHA-256")
                 .digest(cert.encoded).joinToString("") { "%02x".format(it) }
             val pinned = Prefs.sstpCertPin(server.hostName)
-            if (pinned != null && pinned != fingerprint) {
+            // v0.7.31: system-chain + *.opengw.net SAN is real
+            // authentication and may re-pin; TOFU pins expire
+            // after 90 days (LE rotation) instead of bricking
+            // the host forever.
+            val certDecision = app.wallweb.vpn.vpngate
+                .VpnGateCert.decide(
+                    pinned, fingerprint,
+                    app.wallweb.vpn.vpngate.VpnGateCert
+                        .chainValidOpengw(peerChain),
+                )
+            if (certDecision == app.wallweb.vpn.vpngate
+                    .VpnGateCert.Decision.REJECT_CHANGED
+            ) {
                 DiagLog.log(
                     "sstp cert pin mismatch",
-                    "host=${server.hostName} pinned=${pinned.take(16)}… seen=${fingerprint.take(16)}…",
+                    "host=${server.hostName} seen=${fingerprint.take(16)}…",
                 )
                 lastEvent = "CERT_CHANGED"
                 stopIfCurrent(gen)
@@ -267,7 +281,9 @@ class SstpRoute(
             // Pin on first SUCCESSFUL auth+IPCP (v0.7.11):
             // pinning at TLS time let one hijacked first
             // connect permanently pin the attacker's cert.
-            if (pinned == null) {
+            if (certDecision == app.wallweb.vpn.vpngate
+                    .VpnGateCert.Decision.ACCEPT_REPIN
+            ) {
                 Prefs.pinSstpCert(server.hostName, fingerprint)
             }
 

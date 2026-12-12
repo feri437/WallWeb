@@ -8,7 +8,10 @@ import java.net.URL
  * Anonymous online count (Farham 2026-12-12, free Stackap host).
  * Sends only the SHA-256 of a random per-install id; the server
  * keeps it in memory for 90 s and returns how many are online.
- * No IP, name or history. Heartbeat runs only while the home
+ * The host necessarily sees the source IP (platform logs are
+ * outside our control); nothing else is sent. Disclosed in
+ * Settings with an opt-out (v0.7.31). Heartbeat runs only
+ * while the home
  * screen is visible (HomeFragment), every 30 s, tiny payload.
  * Any failure is silent: the label just stays hidden.
  */
@@ -19,7 +22,9 @@ object Presence {
 
     /** One heartbeat; returns the online count or null. Blocking:
      *  call from IO. */
-    fun heartbeat(): Int? = try {
+    fun heartbeat(): Int? {
+        if (!Prefs.presenceEnabled()) return null
+        return try {
         val conn = URL(ENDPOINT).openConnection() as HttpURLConnection
         try {
             conn.requestMethod = "POST"
@@ -27,6 +32,8 @@ object Presence {
             conn.readTimeout = 5_000
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/json")
+            // Generic UA: default Dalvik UA leaks device model.
+            conn.setRequestProperty("User-Agent", "WallWeb")
             val body = JSONObject()
                 .put("id", Prefs.presenceIdHash())
                 .toString()
@@ -45,7 +52,8 @@ object Presence {
         } finally {
             conn.disconnect()
         }
-    } catch (_: Throwable) {
-        null
+        } catch (_: Throwable) {
+            null
+        }
     }
 }
