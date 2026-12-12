@@ -277,8 +277,12 @@ class WallWebVpnService : VpnService() {
     }
 
     private fun handlePossibleNetworkChange() {
-        if (VpnState.state.value == ConnectionState.DISCONNECTED) return
         val snapshot = NetworkIdentity.snapshot(this)
+        // Resolver cache must not serve old-network
+        // answers on the new network (core audit P2).
+        app.wallweb.vpn.dns.ResolverRacer
+            .noteNetworkKey(snapshot.key)
+        if (VpnState.state.value == ConnectionState.DISCONNECTED) return
         if (snapshot.key == activeNetworkKey) return
         DiagLog.log(
             "network changed",
@@ -770,6 +774,8 @@ class WallWebVpnService : VpnService() {
                 "byedpi=$sessionByeDpiEnabled"
         )
         val snapshot = NetworkIdentity.snapshot(this)
+        app.wallweb.vpn.dns.ResolverRacer
+            .noteNetworkKey(snapshot.key)
         if (snapshot.key == "none" || !snapshot.hasInternetCapability) {
             DiagLog.log("no active network")
             VpnState.updateInfo { it.copy(errorRes = R.string.error_no_internet) }
@@ -788,6 +794,25 @@ class WallWebVpnService : VpnService() {
         val mode = sessionWarpMode
         val candidates = Candidates.forSelection(location.kind, mode)
         val fallbackCandidates = Candidates.fallbackFor(location.kind, mode)
+        if (!app.wallweb.vpn.CoreAvailability.locationAvailable(
+                this, location.kind,
+            )
+        ) {
+            // Chain/Config/Tor/WARP on a device whose ABI
+            // has no such core (core audit P1): fail
+            // honestly up front, before catalog load /
+            // real-ping budgets burn for minutes.
+            DiagLog.log(
+                "core missing for location",
+                "location=${location.id} abis=" +
+                    Build.SUPPORTED_ABIS.joinToString(","),
+            )
+            VpnState.updateInfo {
+                it.copy(errorRes = R.string.error_core_missing)
+            }
+            stopTunnel(userInitiated = false)
+            return
+        }
         if (!sessionByeDpiEnabled && !aether.binaryFile().exists() &&
             candidates.all { it.kind.isAether }
         ) {
@@ -1149,8 +1174,18 @@ class WallWebVpnService : VpnService() {
         val results = extraResults.toMutableList()
         // Location-scoped learned best: a Tor/VPN Gate win under its
         // own location must not gate/budget the Auto ladder (audit).
+        // Picked country is part of the learning key (core
+        // audit P2) for country-pinned locations.
+        val pickedCountry = when (locationKind) {
+            LocationKind.CHAIN -> sessionChainCountry
+            LocationKind.CONFIG -> sessionConfigCountry
+            LocationKind.VPNGATE -> sessionVpnGateCountry
+            LocationKind.VPNBOOK -> sessionVpnBookCountry
+            LocationKind.TOR -> sessionTorExitCountry
+            else -> null
+        }?.uppercase()
         val learnedBestId = Prefs.bestForNetwork(
-            activeNetworkKey, sessionLocationId,
+            activeNetworkKey, sessionLocationId, pickedCountry,
         )?.record?.candidateId
         var lastProbedId: String? = null
 
@@ -1182,7 +1217,8 @@ class WallWebVpnService : VpnService() {
         ): List<ProbeResult> {
             val locationId = if (fellBack) "warp" else sessionLocationId
             val rankedIds = Prefs.rankCandidates(
-                activeNetworkKey, locationId, ladder.map { it.id }
+                activeNetworkKey, locationId, ladder.map { it.id },
+                if (fellBack) null else pickedCountry,
             )
             val ranked = rankedIds.mapNotNull { id -> ladder.firstOrNull { it.id == id } }
             // Auto mode partition (v0.7.11 audit P1): learned
@@ -1205,7 +1241,10 @@ class WallWebVpnService : VpnService() {
                     "order=${ordered.map { it.id }} scores=" +
                     ordered.joinToString(",") {
                         "${it.id}=" +
-                            (Prefs.candidateScore(activeNetworkKey, it.id, locationId)
+                            (Prefs.candidateScore(
+                                activeNetworkKey, it.id, locationId,
+                                if (fellBack) null else pickedCountry,
+                            )
                                 ?.toInt()?.toString() ?: "new")
                     },
             )
@@ -1246,6 +1285,11 @@ class WallWebVpnService : VpnService() {
                 ) {
                     val (fails, wins) = Prefs.recentOutcomes(
                         activeNetworkKey, candidate.id, locationId,
+                        country = if (fellBack) {
+                            null
+                        } else {
+                            pickedCountry
+                        },
                     )
                     if (fails >= 3 && wins == 0) {
                         DiagLog.log(
@@ -1402,7 +1446,10 @@ class WallWebVpnService : VpnService() {
                     }
                 } else {
                     stopRoute(candidate)
-                    Prefs.recordFailure(activeNetworkKey, candidate.id, locationId)
+                    Prefs.recordFailure(
+                        activeNetworkKey, candidate.id, locationId,
+                        if (fellBack) null else pickedCountry,
+                    )
                 }
             }
             return probed
@@ -1524,6 +1571,7 @@ class WallWebVpnService : VpnService() {
             Prefs.recordFailure(
                 activeNetworkKey, choice.candidate.id,
                 if (choice.fellBack) "warp" else sessionLocationId,
+                if (choice.fellBack) null else pickedCountry,
             )
         }
         publish()
@@ -2556,6 +2604,7 @@ class WallWebVpnService : VpnService() {
             // No substitution: OpenDNS has no DoH; queries then go
             // DNS-over-TCP to the chosen resolver, not Cloudflare.
             dnsDohUrl = dnsService().dohUrl,
+            dnsDohIp = dnsService().primary,
         ).also { it.start() }
         DiagLog.log("TUN established", "proxyPort=$proxyPort")
         true
@@ -2630,6 +2679,7 @@ class WallWebVpnService : VpnService() {
                 var attempt = ForwarderSelfTest.run(
                     proxyPort = proxyPort,
                     dnsDohUrl = if (torMode) null else dnsService().dohUrl,
+                    dnsDohIp = if (torMode) null else dnsService().primary,
                     dnsUdpPort = if (torMode) Config.TOR_DNS_PORT else null,
                     timeoutMs = selfTestTimeout,
                 )
@@ -2640,6 +2690,12 @@ class WallWebVpnService : VpnService() {
                         dnsDohUrl = if (torMode) null
                             else dnsService().dohUrl
                                 ?: "https://cloudflare-dns.com/dns-query",
+                        dnsDohIp = if (torMode) null
+                            else if (dnsService().dohUrl != null) {
+                                dnsService().primary
+                            } else {
+                                "1.1.1.1"
+                            },
                         dnsUdpPort = if (torMode) Config.TOR_DNS_PORT else null,
                         timeoutMs = selfTestTimeout,
                     )
@@ -3678,9 +3734,15 @@ class WallWebVpnService : VpnService() {
         // at 12 s and always leaving 8 s of the
         // caller's budget for the Xray proof below —
         // an unbounded resolve could eat the whole
-        // method budget before Xray even started. A
-        // null here is not fatal: Xray then resolves
-        // the hostname through the outbound itself.
+        // method budget before Xray even started.
+        // DIRECT mode + null = FAIL the try (core audit
+        // P1): Xray would hand the hostname to the Go
+        // system dialer = Android's local/filtered
+        // resolver (leak + poisoned answer + private-IP
+        // rebinding past the non-public check). The
+        // builder's DoH section does not resolve the
+        // proxy server's own name. Chain mode is safe:
+        // the name is resolved by Aether inside WARP.
         val serverIp = item?.serverIp
             ?: app.wallweb.vpn.configs.IpInfoLookup
                 .resolveServerIp(
@@ -3690,6 +3752,16 @@ class WallWebVpnService : VpnService() {
                         System.currentTimeMillis() + 12_000,
                     ),
                 )
+        if (!chain && serverIp == null) {
+            DiagLog.log(
+                "config stage resolve failed",
+                "name=${config.name} server=${config.server} " +
+                    "direct mode refuses system-resolver fallback",
+            )
+            return ConfigTryResult(
+                null, R.string.probe_fail_dns_resolve, hopUp,
+            )
+        }
         DiagLog.log(
             "config stage resolved",
             "name=${config.name} protocol=${config.protocol} " +
@@ -3756,9 +3828,16 @@ class WallWebVpnService : VpnService() {
                 "name=${config.name} chain=$chain " +
                     "tail=${xrayProcess.logTail().takeLast(3)}",
             )
+            val coreDied = !xrayProcess.isRunning
             if (!stale(generation)) xrayProcess.stop()
             return ConfigTryResult(
-                null, R.string.probe_fail_timeout, hopUp,
+                null,
+                if (coreDied) {
+                    R.string.probe_fail_core
+                } else {
+                    R.string.probe_fail_timeout
+                },
+                hopUp,
             )
         }
         if (!xrayProcess.isRunning || (chain && !aether.isRunning)) {
@@ -3832,6 +3911,19 @@ class WallWebVpnService : VpnService() {
             "method=${candidate.id} chain=$chain " +
                 "country=${country ?: "best"} budget=${budgetMs}ms",
         )
+        if (!xrayProcess.binaryPresent() ||
+            (chain && !aether.binaryFile().exists())
+        ) {
+            // Non-arm64 (core audit P1): never burn the
+            // catalog/real-ping budget for a core that
+            // cannot start on this device.
+            return ProbeResult(
+                candidate, success = false,
+                failureReasonRes = R.string.probe_fail_core,
+                connectDurationMs =
+                    System.currentTimeMillis() - startedAt,
+            )
+        }
         // Wait for a UI load already in flight to COMPLETE
         // (v0.6.6), not its first partial publish: country
         // candidates from a partial list miss most configs.
@@ -4315,6 +4407,15 @@ class WallWebVpnService : VpnService() {
                 probeResults = emptyList(), awaitingChoice = false,
             )
         }
+        if (!xrayProcess.binaryPresent() ||
+            (chain && !aether.binaryFile().exists())
+        ) {
+            VpnState.updateInfo {
+                it.copy(errorRes = R.string.error_core_missing)
+            }
+            stopTunnel(userInitiated = false)
+            return
+        }
         DiagLog.log(
             "config connect tapped",
             "name=${config.name} protocol=${config.protocol} " +
@@ -4630,7 +4731,7 @@ class WallWebVpnService : VpnService() {
         }
         tunFd = fd
         val forwarder = try {
-            DnsOnlyForwarder(fd, service.primary, service.secondary, service.dohUrl).also { it.start() }
+            DnsOnlyForwarder(fd, service.primary, service.secondary, service.dohUrl, service.primary).also { it.start() }
         } catch (t: Throwable) {
             Log.e(TAG, "DNS-only forwarder failed", t)
             CrashLog.record("startDnsOnly forwarder", t)
@@ -4673,6 +4774,63 @@ class WallWebVpnService : VpnService() {
             VpnState.set(ConnectionState.CONNECTED)
             DiagLog.log("DNS-only on", "service=${service.name} probe=ok")
             startForegroundSafe(connected = true, dnsOnly = true)
+            startDnsOnlyMonitor(forwarder, generation)
+        }
+    }
+
+    /**
+     * DNS-only monitor (core audit P2): CONNECTED used to be
+     * permanent after the one validated probe — resolver
+     * death / network change never surfaced. Re-probe every
+     * 30 s; two consecutive failures demote honestly with
+     * the DNS-only error instead of a fake connected state.
+     */
+    private fun startDnsOnlyMonitor(
+        forwarder: DnsOnlyForwarder, generation: Int,
+    ) {
+        monitorJob?.cancel()
+        monitorJob = scope.launch {
+            var failures = 0
+            while (isActive && !cancelled.get() &&
+                generation == connectGeneration &&
+                !userStopped.get()
+            ) {
+                delay(30_000)
+                if (generation != connectGeneration ||
+                    VpnState.state.value !=
+                    ConnectionState.CONNECTED ||
+                    !VpnState.info.value.dnsOnly
+                ) {
+                    break
+                }
+                val ok = withContext(Dispatchers.IO) {
+                    try {
+                        forwarder.probe()
+                    } catch (_: Throwable) {
+                        false
+                    }
+                }
+                if (generation != connectGeneration) break
+                if (ok) {
+                    failures = 0
+                } else {
+                    failures++
+                    DiagLog.log(
+                        "dns-only monitor probe failed",
+                        "failures=$failures",
+                    )
+                    if (failures >= 2) {
+                        VpnState.updateInfo {
+                            it.copy(
+                                errorRes =
+                                    R.string.error_dns_only_failed,
+                            )
+                        }
+                        stopTunnel(userInitiated = false)
+                        break
+                    }
+                }
+            }
         }
     }
 

@@ -258,11 +258,43 @@ class SstpRoute(
             running.set(true)
             isConnected = true
             lastEvent = "CONNECTED"
-            tls.soTimeout = 0
+            // Dead-peer detection (core audit P2): a 20 s
+            // read timeout + SSTP Echo-Request; three
+            // silent rounds (60 s, despite echoes and the
+            // service monitor's probes) = dead session.
+            // Was soTimeout=0: a silently dead NAT/server
+            // left the reader blocked forever.
+            tls.soTimeout = 20_000
             readerThread = Thread({ readerLoop(session, fd, tls, gen) }, "wallweb-sstp-read")
                 .apply { isDaemon = true; start() }
             pumpThread = Thread({ pumpLoop(session, fd, tls, gen) }, "wallweb-sstp-pump")
                 .apply { isDaemon = true; start() }
+            if (gen != generation) {
+                // Stop landed between the establish gen-check
+                // and publishing running/isConnected (core
+                // audit P2): stop() closed fields that were
+                // not set yet, pumps exit on gen mismatch,
+                // and stale onPumpDeath deliberately does
+                // not clear flags — isConnected/isRunning
+                // would lie true on a dead session. Clear
+                // only when no newer session has published
+                // (generation == gen+1 means just the stop).
+                if (generation == gen + 1) {
+                    isConnected = false
+                    running.set(false)
+                    lastEvent = "DISCONNECTED"
+                    disconnectedSinceMs =
+                        System.currentTimeMillis()
+                }
+                if (tunFd === fd) tunFd = null
+                if (socket === tls) {
+                    socket = null
+                    tlsOut = null
+                }
+                try { tls.close() } catch (_: Throwable) {}
+                try { fd.close() } catch (_: Throwable) {}
+                return false
+            }
             return true
         } catch (t: Throwable) {
             DiagLog.log("sstp connect failed", "host=${server.hostName} error=$t")
@@ -374,9 +406,35 @@ class SstpRoute(
         gen: Int,
     ) {
         val tunOut = FileOutputStream(fd.fileDescriptor)
+        var silentRounds = 0
         try {
             while (running.get() && gen == generation) {
-                val packet = session.readSstpPacket() ?: break
+                val packet = try {
+                    session.readSstpPacket()
+                } catch (e: java.net.SocketTimeoutException) {
+                    if (session.partialPacket) {
+                        DiagLog.log(
+                            "sstp framing lost",
+                            "timeout mid-packet",
+                        )
+                        break
+                    }
+                    silentRounds++
+                    if (silentRounds >= 3) {
+                        DiagLog.log(
+                            "sstp dead peer",
+                            "no packet for 60s despite echoes",
+                        )
+                        break
+                    }
+                    try {
+                        session.sendControl(MSG_ECHO_REQUEST)
+                    } catch (_: Throwable) {
+                        break
+                    }
+                    continue
+                } ?: break
+                silentRounds = 0
                 when {
                     packet.control -> {
                         when (packet.messageType) {
@@ -597,7 +655,7 @@ class SstpRoute(
         // ---- LCP ----
         private fun sendLcpRequest() {
             lastLcpRequestAt = System.currentTimeMillis()
-            lcpId = ++frameId
+            lcpId = ++frameId and 0xFF
             val options = ByteBuffer.allocate(4 + 6)
                 .put(1).put(4).putShort(TUN_MTU.toShort()) // MRU
                 .put(5).put(6).putInt(magic) // magic number
@@ -640,7 +698,7 @@ class SstpRoute(
                 3 -> { /* Nak: accept defaults, resend */ if (!postConnect) sendLcpRequest() }
                 4 -> { /* Reject: resend without options */ if (!postConnect) {
                     lastLcpRequestAt = System.currentTimeMillis()
-                    lcpId = ++frameId
+                    lcpId = ++frameId and 0xFF
                     sendPpp(PPP_LCP, configFrame(1, lcpId, ByteArray(0)))
                 } }
                 5 -> { // Terminate-Request
@@ -763,7 +821,7 @@ class SstpRoute(
         // ---- IPCP ----
         private fun sendIpcpRequest() {
             lastIpcpRequestAt = System.currentTimeMillis()
-            ipcpId = ++frameId
+            ipcpId = ++frameId and 0xFF
             val options = ByteBuffer.allocate(6 + if (dnsRejected) 0 else 12)
             options.put(3).put(6).put(localIp) // IP address
             if (!dnsRejected) {
@@ -784,11 +842,26 @@ class SstpRoute(
             val id = payload[1].toInt() and 0xFF
             val options = payload.copyOfRange(4, payload.size)
             when (code) {
-                1 -> { // server request: ack all its options.
-                    // v0.6.0: rejecting DNS/unknown options stalled
-                    // SoftEther IPCP after Call Connected (auth ok,
-                    // then silence). Acking is harmless — we use our
-                    // own DNS in the TUN builder.
+                1 -> { // server request.
+                    // ACK only known options (IP/DNS). Unknown
+                    // options get Configure-Reject (core audit
+                    // P2): ACKing IP-Compression (VJ, option 2)
+                    // let the server send VJ-compressed TCP
+                    // (PPP 0x002d) our reader drops — TCP dead
+                    // inside a "connected" tunnel. The old
+                    // ack-everything was for DNS options,
+                    // which stay ACKed here.
+                    val parsed = parseOptions(options)
+                    val unknown = parsed.filter {
+                        it.first !in KNOWN_IPCP_OPTIONS
+                    }
+                    if (unknown.isNotEmpty()) {
+                        sendPpp(
+                            PPP_IPCP,
+                            configFrame(4, id, joinOptions(unknown)),
+                        )
+                        return
+                    }
                     sendPpp(PPP_IPCP, configFrame(2, id, options))
                     ipcpServerAcked = true
                 }
@@ -923,6 +996,11 @@ class SstpRoute(
         // compressed frames our parser misreads. They now get a
         // Configure-Reject and the server resends without them.
         private val KNOWN_LCP_OPTIONS = setOf(1, 2, 3, 5)
+
+        // IPCP options we can honour: IP address + DNS.
+        // Everything else (incl. VJ IP-Compression, 2) is
+        // Configure-Rejected.
+        private val KNOWN_IPCP_OPTIONS = setOf(3, 129, 131)
 
         internal fun u16(bytes: ByteArray, offset: Int): Int =
             ((bytes[offset].toInt() and 0xFF) shl 8) or (bytes[offset + 1].toInt() and 0xFF)

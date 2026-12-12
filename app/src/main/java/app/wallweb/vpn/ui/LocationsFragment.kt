@@ -12,6 +12,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.appcompat.app.AlertDialog
 import app.wallweb.vpn.ConnectionState
+import app.wallweb.vpn.CoreAvailability
 import app.wallweb.vpn.LocationKind
 import app.wallweb.vpn.MainActivity
 import app.wallweb.vpn.NetworkIdentity
@@ -95,7 +96,17 @@ class LocationsFragment : Fragment() {
                 }
             },
             onUnavailable = { location ->
-                if (location.kind == LocationKind.PSIPHON) showPsiphonDialog()
+                if (location.kind == LocationKind.PSIPHON) {
+                    showPsiphonDialog()
+                } else {
+                    // Core missing on this ABI (non-arm64):
+                    // honest explanation, same pattern.
+                    AlertDialog.Builder(requireContext())
+                        .setTitle(location.nameRes)
+                        .setMessage(R.string.error_core_missing)
+                        .setPositiveButton(android.R.string.ok, null)
+                        .show()
+                }
             },
             onToggleByeDpi = {
                 Prefs.byeDpiEnabled = !Prefs.byeDpiEnabled
@@ -893,8 +904,22 @@ class LocationsFragment : Fragment() {
                 else R.drawable.bg_card_clickable
             )
             holder.name.setText(location.nameRes)
-            holder.desc.setText(location.descRes)
-            if (location.available) {
+            // Non-arm64 honesty (core audit P1): Chain/
+            // Config/Tor/WARP cards dim with the
+            // core-missing subtitle when their binary did
+            // not ship for this ABI.
+            val coreAvailable = CoreAvailability.locationAvailable(
+                holder.itemView.context, location.kind,
+            )
+            val available = location.available && coreAvailable
+            holder.desc.setText(
+                if (coreAvailable) {
+                    location.descRes
+                } else {
+                    R.string.error_core_missing
+                },
+            )
+            if (available) {
                 val ids = Candidates.forSelection(
                     location.kind, Prefs.warpModeEnum,
                 ).map { it.id }
@@ -904,10 +929,10 @@ class LocationsFragment : Fragment() {
                 holder.status.visibility = View.GONE
             }
             holder.check.visibility =
-                if (selected) View.VISIBLE else View.GONE
-            holder.itemView.alpha = if (location.available) 1f else 0.45f
+                if (selected && available) View.VISIBLE else View.GONE
+            holder.itemView.alpha = if (available) 1f else 0.45f
             holder.itemView.setOnClickListener {
-                if (location.available) {
+                if (available) {
                     onSelect(location)
                 } else {
                     onUnavailable(location)

@@ -83,6 +83,29 @@ object ResolverRacer {
         cache.clear()
     }
 
+    @Volatile
+    private var lastNetworkKey: String? = null
+
+    /**
+     * Invalidate the cache when the network changes (core
+     * audit P2): answers resolved on the old network (e.g.
+     * filtered/sinkholed or CDN-localized) must not serve
+     * the new one for up to 10 min. Called by the service
+     * on every network snapshot/check.
+     */
+    fun noteNetworkKey(key: String) {
+        if (key.isEmpty() || key == "none") return
+        val previous = lastNetworkKey
+        if (previous != null && previous != key) {
+            cache.clear()
+            DiagLog.log(
+                "resolver cache cleared",
+                "network changed $previous -> $key",
+            )
+        }
+        lastNetworkKey = key
+    }
+
     /**
      * Resolve [hostname] A record, racing transports. Returns raw DNS
      * response of the winner, or null if all fail. Blocking — IO dispatcher.

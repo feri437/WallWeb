@@ -1,6 +1,7 @@
 package app.wallweb.vpn.dns
 
 import androidx.annotation.StringRes
+import app.wallweb.vpn.HttpBody
 import app.wallweb.vpn.R
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -246,5 +247,115 @@ object DnsPing {
         out.add(0); out.add(1)       // QTYPE A
         out.add(0); out.add(1)       // QCLASS IN
         return out.toByteArray()
+    }
+}
+
+/**
+ * DoH POST to an IP-literal endpoint (core audit P2): the
+ * hostname form (https://cloudflare-dns.com/…) made Android's
+ * system resolver look the DoH host up in the clear — a leak
+ * and a sinkhole point that killed DoH before fallback. Here
+ * we dial [dohIp] directly, carry the name in SNI + Host, and
+ * verify the certificate against the hostname (the
+ * ResolverRacer pattern). No system DNS is ever consulted.
+ * [proxy] routes through the tunnel SOCKS when given.
+ * Returns the wire-format response body or null. Blocking.
+ */
+object DohIp {
+    fun post(
+        dohUrl: String,
+        dohIp: String,
+        query: ByteArray,
+        timeoutMs: Int,
+        proxy: java.net.Proxy? = null,
+    ): ByteArray? {
+        if (timeoutMs < 100) return null
+        return try {
+            val parsed = java.net.URL(dohUrl)
+            val host = parsed.host
+            val path = parsed.path.ifEmpty { "/dns-query" }
+            val url = java.net.URL("https://$dohIp$path")
+            val conn = (if (proxy != null) {
+                url.openConnection(proxy)
+            } else {
+                url.openConnection()
+            }) as javax.net.ssl.HttpsURLConnection
+            conn.connectTimeout = timeoutMs
+            conn.readTimeout = timeoutMs
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.setRequestProperty(
+                "Content-Type", "application/dns-message",
+            )
+            conn.setRequestProperty(
+                "Accept", "application/dns-message",
+            )
+            conn.setRequestProperty("Host", host)
+            val defaultFactory =
+                javax.net.ssl.SSLSocketFactory.getDefault()
+                    as javax.net.ssl.SSLSocketFactory
+            conn.sslSocketFactory =
+                object : javax.net.ssl.SSLSocketFactory() {
+                    override fun getDefaultCipherSuites() =
+                        defaultFactory.defaultCipherSuites
+                    override fun getSupportedCipherSuites() =
+                        defaultFactory.supportedCipherSuites
+                    override fun createSocket(
+                        s: java.net.Socket, h: String,
+                        port: Int, autoClose: Boolean,
+                    ): java.net.Socket {
+                        val socket = defaultFactory.createSocket(
+                            s, h, port, autoClose,
+                        ) as javax.net.ssl.SSLSocket
+                        socket.sslParameters =
+                            javax.net.ssl.SSLParameters().apply {
+                                serverNames = listOf(
+                                    javax.net.ssl.SNIHostName(host),
+                                )
+                            }
+                        return socket
+                    }
+                    override fun createSocket(
+                        h: String, port: Int,
+                    ) = defaultFactory.createSocket(h, port)
+                    override fun createSocket(
+                        h: String, port: Int,
+                        localHost: InetAddress, localPort: Int,
+                    ) = defaultFactory.createSocket(
+                        h, port, localHost, localPort,
+                    )
+                    override fun createSocket(
+                        address: InetAddress, port: Int,
+                    ) = defaultFactory.createSocket(address, port)
+                    override fun createSocket(
+                        address: InetAddress, port: Int,
+                        localAddress: InetAddress, localPort: Int,
+                    ) = defaultFactory.createSocket(
+                        address, port, localAddress, localPort,
+                    )
+                }
+            // Certificate is issued for the hostname, not the IP.
+            conn.hostnameVerifier =
+                javax.net.ssl.HostnameVerifier { _, session ->
+                    javax.net.ssl.HttpsURLConnection
+                        .getDefaultHostnameVerifier()
+                        .verify(host, session)
+                }
+            val deadlineMs =
+                System.currentTimeMillis() + timeoutMs
+            val body = HttpBody.withDeadline(conn, deadlineMs) {
+                conn.outputStream.use { it.write(query) }
+                if (conn.responseCode != 200) {
+                    null
+                } else {
+                    HttpBody.read(
+                        conn, deadlineMs, 65_536,
+                    ).takeIf { it.complete }?.bytes
+                }
+            }
+            body?.takeIf { it.size >= 12 }
+        } catch (_: Throwable) {
+            null
+        }
     }
 }

@@ -76,6 +76,10 @@ object Prefs {
         val locationId: String,
         val atMs: Long,
         val timeBucket: Int,
+        /** Picked country at failure time (core audit P2:
+         *  learning key includes picked country); null in
+         *  old records / unpinned methods. */
+        val exitCountry: String? = null,
     )
 
     /** A network's learned best method, for Home suggestion + Settings. */
@@ -132,11 +136,16 @@ object Prefs {
         }
     }
 
-    fun recordFailure(networkKey: String, candidateId: String, locationId: String) {
+    fun recordFailure(
+        networkKey: String, candidateId: String, locationId: String,
+        exitCountry: String? = null,
+    ) {
         synchronized(memoryLock) {
             val now = System.currentTimeMillis()
             val all = (failureHistory() + FailureRecord(
-                networkKey, candidateId, locationId, now, NetworkIdentity.timeBucket(now),
+                networkKey, candidateId, locationId, now,
+                NetworkIdentity.timeBucket(now),
+                exitCountry?.uppercase()?.takeIf { it.length == 2 },
             )).filter { now - it.atMs <= HISTORY_RETENTION_MS }.takeLast(MAX_HISTORY)
             saveFailures(all)
         }
@@ -205,6 +214,7 @@ object Prefs {
                 FailureRecord(
                     o.optString("net"), o.optString("cand"), o.optString("loc"),
                     o.optLong("at", 0), o.optInt("bucket", -1),
+                    o.optString("exit").ifEmpty { null },
                 ).takeIf { it.candidateId.isNotEmpty() && it.atMs > 0 }
             }
         } catch (_: Throwable) {
@@ -237,7 +247,8 @@ object Prefs {
             array.put(JSONObject()
                 .put("net", r.networkKey).put("cand", r.candidateId)
                 .put("loc", r.locationId).put("at", r.atMs)
-                .put("bucket", r.timeBucket))
+                .put("bucket", r.timeBucket)
+                .put("exit", r.exitCountry ?: ""))
         }
         val raw = array.toString()
         prefs.edit().putString(KEY_FAILURES, raw).commit()
@@ -267,6 +278,10 @@ object Prefs {
         networkKey: String,
         candidateId: String,
         locationId: String? = null,
+        // Picked country (core audit P2): a DE win must not
+        // boost the same candidate for a JP pick. Null =
+        // unpinned (any country counts).
+        country: String? = null,
     ): Double? {
         val now = System.currentTimeMillis()
         val bucket = NetworkIdentity.timeBucket(now)
@@ -282,12 +297,14 @@ object Prefs {
         val successes = connectionHistory().filter {
             it.candidateId == candidateId && sameNetwork(it.networkKey, networkKey) &&
                 now - it.atMs in 0..HISTORY_RETENTION_MS &&
-                (locationId == null || it.locationId == locationId)
+                (locationId == null || it.locationId == locationId) &&
+                (country == null || it.exitCountry == country)
         }
         val failures = failureHistory().filter {
             it.candidateId == candidateId && sameNetwork(it.networkKey, networkKey) &&
                 now - it.atMs in 0..FAILURE_PENALTY_WINDOW_MS &&
-                (locationId == null || it.locationId == locationId)
+                (locationId == null || it.locationId == locationId) &&
+                (country == null || it.exitCountry == country)
         }
         if (successes.isEmpty() && failures.isEmpty()) return null
         var score = if (successes.isEmpty()) {
@@ -332,16 +349,19 @@ object Prefs {
         candidateId: String,
         locationId: String,
         windowMs: Long = 24L * 60 * 60 * 1000,
+        country: String? = null,
     ): Pair<Int, Int> {
         val now = System.currentTimeMillis()
         val failures = failureHistory().count {
             it.candidateId == candidateId && sameNetwork(it.networkKey, networkKey) &&
                 it.locationId == locationId &&
+                (country == null || it.exitCountry == country) &&
                 now - it.atMs in 0..windowMs
         }
         val successes = connectionHistory().count {
             it.candidateId == candidateId && sameNetwork(it.networkKey, networkKey) &&
                 it.locationId == locationId &&
+                (country == null || it.exitCountry == country) &&
                 now - it.atMs in 0..windowMs
         }
         return failures to successes
@@ -357,9 +377,14 @@ object Prefs {
         networkKey: String,
         locationId: String,
         candidateIds: List<String>,
+        country: String? = null,
     ): List<String> {
         val scored = candidateIds.mapIndexed { index, id ->
-            Triple(id, candidateScore(networkKey, id, locationId), index)
+            Triple(
+                id,
+                candidateScore(networkKey, id, locationId, country),
+                index,
+            )
         }
         return scored.sortedWith(
             compareBy<Triple<String, Double?, Int>> { it.second ?: UNKNOWN_SCORE }
@@ -373,7 +398,10 @@ object Prefs {
      * win must not make Tor the "learned best" for the Auto ladder);
      * null = any location (Home/Settings display).
      */
-    fun bestForNetwork(networkKey: String, locationId: String? = null): NetworkBest? {
+    fun bestForNetwork(
+        networkKey: String, locationId: String? = null,
+        country: String? = null,
+    ): NetworkBest? {
         val now = System.currentTimeMillis()
         // Learned-best eligibility expires (v0.7.7): this
         // used the 30 d history retention, and candidateScore
@@ -388,12 +416,15 @@ object Prefs {
         val records = connectionHistory().filter {
             sameNetwork(it.networkKey, networkKey) &&
                 now - it.atMs in 0..AutoBestPolicy.MEMORY_EXPIRY_MS &&
-                (locationId == null || it.locationId == locationId)
+                (locationId == null || it.locationId == locationId) &&
+                (country == null || it.exitCountry == country)
         }
         if (records.isEmpty()) return null
         return records.map { it.candidateId }.distinct()
             .mapNotNull { id ->
-                val score = candidateScore(networkKey, id, locationId)
+                val score = candidateScore(
+                    networkKey, id, locationId, country,
+                )
                     ?: return@mapNotNull null
                 val mine = records.filter { it.candidateId == id }
                 // Representative record: best recent ping for display.

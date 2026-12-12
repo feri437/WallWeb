@@ -35,6 +35,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.HttpURLConnection
@@ -81,7 +82,23 @@ object Diagnostics {
             return@withContext
         }
         try {
-            runLocked(context, onStep)
+            // Global deadline (core audit P2): worst case
+            // summed to many minutes and looked hung.
+            // After 6 min remaining steps report SKIP.
+            val finished = withTimeoutOrNull(360_000) {
+                runLocked(context, onStep)
+                true
+            }
+            if (finished == null) {
+                DiagLog.log("diagnostics budget exceeded")
+                onStep(
+                    DiagStep(
+                        R.string.diag_budget_exceeded,
+                        DiagStep.Status.SKIP,
+                        techDetail = "global 360s budget reached",
+                    ),
+                )
+            }
         } finally {
             running.set(false)
         }
@@ -1487,6 +1504,11 @@ object Diagnostics {
                     dnsDohUrl = if (methodRes == R.string.method_tor) null
                         else dnsService?.dohUrl
                             ?: "https://cloudflare-dns.com/dns-query",
+                    dnsDohIp = if (methodRes == R.string.method_tor) {
+                        null
+                    } else {
+                        dnsService?.primary ?: "1.1.1.1"
+                    },
                     dnsUdpPort = if (methodRes == R.string.method_tor) {
                         Config.TOR_DNS_PORT
                     } else {

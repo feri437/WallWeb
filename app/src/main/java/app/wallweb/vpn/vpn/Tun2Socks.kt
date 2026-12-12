@@ -57,6 +57,9 @@ class Tun2Socks(
      * DNS dead every app looks offline while the tunnel itself works.
      */
     private val dnsDohUrl: String? = null,
+    /** IP-literal endpoint for [dnsDohUrl] (no system DNS
+     *  lookup of the DoH hostname — core audit P2). */
+    private val dnsDohIp: String? = null,
 ) {
     val bytesUp = AtomicLong(0)    // client -> internet payload
     val bytesDown = AtomicLong(0)  // internet -> client payload
@@ -338,6 +341,9 @@ class Tun2Socks(
         var queuedBytes = 0
         val pendingWhileConnecting = mutableListOf<ByteArray>()
         var pendingBytes = 0
+        // Bytes drained by the writer since the last window
+        // update ACK (uplink backpressure, core audit P1).
+        var drainedSinceWindowUpdate = 0
         // Flow control / retransmission (audit C4): without these, a
         // burst blasted into the TUN could be dropped by the kernel
         // and never resent — flow stalls forever, app looks dead.
@@ -590,7 +596,7 @@ class Tun2Socks(
             }
         } catch (e: Exception) {
             tcpFailCount.incrementAndGet()
-            Log.d(TAG, "TCP connect via SOCKS failed $dstHost:${flow.key.dstPort}: ${e.message}")
+            Log.d(TAG, "TCP connect via SOCKS failed: ${e.message}")
             sendRst(flow.key.clientIp, flow.key.clientPort, flow.key.dstIp, flow.key.dstPort, flow.clientSeqNext)
             flow.close()
             return
@@ -659,6 +665,25 @@ class Tun2Socks(
                 out.write(data)
                 out.flush()
                 flow.lastActivityMs = System.currentTimeMillis()
+                // Window update as the queue drains (core
+                // audit P1): without it the shrunken
+                // advertised window would stall the client
+                // until its persist timer fires.
+                val sendWindowUpdate = synchronized(flow) {
+                    flow.drainedSinceWindowUpdate += data.size
+                    if (flow.established && !flow.closed &&
+                        (flow.drainedSinceWindowUpdate >= 65_536 ||
+                            flow.queuedBytes == 0)
+                    ) {
+                        flow.drainedSinceWindowUpdate = 0
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (sendWindowUpdate) {
+                    sendTcp(flow, FLAG_ACK, null)
+                }
             }
         } catch (e: Exception) {
             if (!flow.closed) {
@@ -677,22 +702,54 @@ class Tun2Socks(
                 if (read < 0) break
                 flow.lastActivityMs = System.currentTimeMillis()
                 var offset = 0
+                var zeroWindowWaitedMs = 0
                 while (offset < read) {
-                    // Respect the client's advertised window: blasting
-                    // past it gets segments dropped by the kernel with
-                    // no retransmission source. Blocking here applies
-                    // backpressure to the SOCKS socket instead.
-                    var waitedMs = 0
-                    while (!flow.closed &&
-                        synchronized(flow.unacked) { flow.unackedBytes } >=
-                        flow.clientWindow.coerceAtLeast(MSS) &&
-                        waitedMs < 30_000
-                    ) {
-                        Thread.sleep(25)
-                        waitedMs += 25
+                    // Respect the client's advertised window AND
+                    // a hard unacked-retention cap (core audit
+                    // P1): the old loop waited 30 s then sent a
+                    // full chunk into a zero window, and a large
+                    // scaled client window retained unbounded
+                    // unacked segments in heap. Blocking here
+                    // applies backpressure to the SOCKS socket;
+                    // a zero window gets a 1-byte persist probe
+                    // per second, never a full chunk.
+                    val usable = minOf(
+                        flow.clientWindow, MAX_UNACKED_BYTES,
+                    ) - synchronized(flow.unacked) {
+                        flow.unackedBytes
                     }
-                    if (flow.closed) return
-                    val chunk = minOf(MSS, read - offset)
+                    if (usable <= 0) {
+                        if (flow.closed) return
+                        Thread.sleep(25)
+                        if (flow.clientWindow <= 0) {
+                            zeroWindowWaitedMs += 25
+                            if (zeroWindowWaitedMs >= 1_000) {
+                                zeroWindowWaitedMs = 0
+                                val probe = buffer.copyOfRange(
+                                    offset, offset + 1,
+                                )
+                                val probeSeq = flow.serverSeqNext
+                                synchronized(flow.unacked) {
+                                    flow.unacked.addLast(
+                                        UnackedSegment(
+                                            probeSeq, probe,
+                                            System.currentTimeMillis(),
+                                        )
+                                    )
+                                    flow.unackedBytes += 1
+                                }
+                                sendTcp(
+                                    flow, FLAG_PSH or FLAG_ACK, probe,
+                                )
+                                flow.serverSeqNext += 1
+                                bytesDown.addAndGet(1)
+                                offset += 1
+                            }
+                        }
+                        continue
+                    }
+                    zeroWindowWaitedMs = 0
+                    val chunk = minOf(MSS, read - offset, usable)
                     val data = buffer.copyOfRange(offset, offset + chunk)
                     val segSeq = flow.serverSeqNext
                     synchronized(flow.unacked) {
@@ -732,11 +789,34 @@ class Tun2Socks(
         writeTun(packet)
     }
 
+    /**
+     * Uplink receive window we may honestly advertise: queue
+     * capacity minus what is already queued/pending (core
+     * audit P1). The old fixed 65535<<3 window with ACK-on-
+     * enqueue let the client slide its window as fast as the
+     * TUN reader queued; a slow SOCKS writer then filled the
+     * 512 KiB queue and a healthy flow was RST instead of
+     * slowed. Now ACK + advertised window never exceeds
+     * queue capacity, and the writer sends window updates
+     * as it drains.
+     */
+    private fun advertisedWindowBytes(flow: TcpFlow): Int =
+        synchronized(flow) {
+            (MAX_WRITE_QUEUE_BYTES - flow.queuedBytes -
+                flow.pendingBytes).coerceAtLeast(0)
+        }
+
     private fun sendTcp(
         flow: TcpFlow, flags: Int, payload: ByteArray?,
         withMss: Boolean = false, withWindowScale: Boolean = false,
         seqOverride: Int? = null,
     ) {
+        val windowBytes = advertisedWindowBytes(flow)
+        val windowField = if (flow.offeredWindowScale) {
+            (windowBytes shr OUR_WINDOW_SCALE).coerceIn(0, 65535)
+        } else {
+            windowBytes.coerceIn(0, 65535)
+        }
         val packet = buildTcpPacket(
             srcIp = flow.key.dstIp, srcPort = flow.key.dstPort,
             dstIp = flow.key.clientIp, dstPort = flow.key.clientPort,
@@ -744,6 +824,7 @@ class Tun2Socks(
             ack = flow.clientSeqNext,
             flags = flags, payload = payload, withMss = withMss,
             withWindowScale = withWindowScale,
+            windowField = windowField,
         )
         writeTun(packet)
     }
@@ -752,6 +833,7 @@ class Tun2Socks(
         srcIp: Int, srcPort: Int, dstIp: Int, dstPort: Int,
         seq: Int, ack: Int, flags: Int, payload: ByteArray?, withMss: Boolean,
         withWindowScale: Boolean = false,
+        windowField: Int = 65535,
     ): ByteArray {
         val tcpHeaderLen = when {
             withMss && withWindowScale -> 28
@@ -769,7 +851,7 @@ class Tun2Socks(
         put32(packet, t + 8, ack)
         packet[t + 12] = ((tcpHeaderLen / 4) shl 4).toByte()
         packet[t + 13] = flags.toByte()
-        put16(packet, t + 14, 65535) // window
+        put16(packet, t + 14, windowField.coerceIn(0, 65535))
         if (withMss) {
             packet[t + 20] = 2 // MSS option
             packet[t + 21] = 4
@@ -1004,8 +1086,19 @@ class Tun2Socks(
 // DNS answer cache: apps re-ask the same names constantly; without
     // a cache every query paid a fresh SOCKS+TLS/TCP round trip and
     // the flood starved the forwarder.
-    private data class DnsCacheEntry(val response: ByteArray, val expiresAtMs: Long)
+    private data class DnsCacheEntry(
+        val response: ByteArray,
+        val expiresAtMs: Long,
+        val storedAtMs: Long,
+    )
     private val dnsCache = ConcurrentHashMap<String, DnsCacheEntry>()
+    // In-flight dedupe (core audit P1): identical concurrent
+    // queries share one upstream resolution instead of each
+    // burning a pool thread + full fallback chain.
+    private val dnsInFlight = ConcurrentHashMap<
+        String,
+        java.util.concurrent.CompletableFuture<ByteArray?>,
+        >()
 
     private fun dnsCacheKey(query: ByteArray): String? {
         if (query.size < 17) return null
@@ -1024,8 +1117,32 @@ class Tun2Socks(
         // Header flags (RD/CD/AD...) change the answer's meaning:
         // a CD=1 answer must not serve a CD=0 query and vice versa.
         val flags = u16(query, 2) and 0x7FF0
+        // EDNS DO bit (core audit P2): a DNSSEC-stripped answer
+        // must not serve a DO=1 query and vice versa. Walk the
+        // additional section for the OPT record (type 41); its
+        // TTL low half carries the DO flag (0x8000).
+        var doBit = 0
+        var off = i + 4
+        val arCount = if (query.size >= 12) u16(query, 10) else 0
+        repeat(arCount) {
+            var p = off
+            while (p < query.size) {
+                val len = query[p].toInt() and 0xFF
+                if (len == 0) { p++; break }
+                if (len and 0xC0 == 0xC0) { p += 2; break }
+                p += len + 1
+            }
+            if (p + 10 > query.size) return@repeat
+            val type = u16(query, p)
+            if (type == 41 &&
+                (i32(query, p + 4) and 0x8000) != 0
+            ) {
+                doBit = 1
+            }
+            off = p + 10 + u16(query, p + 8)
+        }
         return labels.joinToString(".") + "/" + qtype + "/" + qclass +
-            "/" + flags
+            "/" + flags + "/do" + doBit
     }
 
     /** Cacheable = NOERROR with answers, not truncated. Negative
@@ -1040,7 +1157,9 @@ class Tun2Socks(
     }
 
     private fun dnsTtlSeconds(response: ByteArray): Long {
-        // Minimum answer TTL, clamped 10..300 s; default 60 s.
+        // Minimum answer TTL, clamped 0..300 s (core audit:
+        // the old 10 s floor cached TTL-0 records); 0 = do
+        // not cache. Default 60 s when unparseable.
         return try {
             if (response.size < 12) return 60
             val qd = u16(response, 4)
@@ -1066,7 +1185,7 @@ class Tun2Socks(
                 if (ttl < minTtl) minTtl = ttl
                 off += 10 + u16(response, off + 8)
             }
-            if (minTtl == Long.MAX_VALUE) 60 else minTtl.coerceIn(10, 300)
+            if (minTtl == Long.MAX_VALUE) 60 else minTtl.coerceIn(0, 300)
         } catch (_: Throwable) {
             60
         }
@@ -1109,25 +1228,67 @@ class Tun2Socks(
      * Answer one DNS query. Order: cache → DoH through the SOCKS tunnel
      * (HTTPS 443, the path proven to work) → DNS-over-TCP through SOCKS
      * → UDP ASSOCIATE query. Any success replies into the TUN.
+     *
+     * One 8 s total deadline for the whole chain (core audit
+     * P1: sequential 8+18+16 s fallbacks head-of-line blocked
+     * all DNS for ~40 s and saturated the pool). Identical
+     * in-flight queries dedupe onto one upstream resolution.
      */
     private fun dnsResolve(key: FlowKey, query: ByteArray) {
         val cacheKey = dnsCacheKey(query)
         if (cacheKey != null) {
             val hit = dnsCache[cacheKey]
-            if (hit != null && hit.expiresAtMs > System.currentTimeMillis()) {
+            val now = System.currentTimeMillis()
+            if (hit != null && hit.expiresAtMs > now) {
                 val response = hit.response.copyOf()
                 if (response.size >= 2 && query.size >= 2) {
                     response[0] = query[0]
                     response[1] = query[1]
                 }
+                // Age TTLs (core audit P2): serving the
+                // stored TTL verbatim let the stub resolver
+                // re-cache at full TTL on every hit.
+                ageDnsTtls(response, (now - hit.storedAtMs) / 1000)
                 val fitted = fitDnsResponse(response)
                 bytesDown.addAndGet(fitted.size.toLong())
                 writeTun(buildUdpPacket(key, fitted))
                 return
             }
         }
-        val response = dnsViaDoh(query) ?: dnsOverTcpQuery(key, query)
-            ?: dnsViaUdpAssociate(key, query)
+        val deadlineMs = System.currentTimeMillis() + DNS_TOTAL_MS
+        val response: ByteArray?
+        if (cacheKey == null) {
+            response = dnsResolveUpstream(key, query, deadlineMs)
+        } else {
+            val mine =
+                java.util.concurrent.CompletableFuture<ByteArray?>()
+            val existing = dnsInFlight.putIfAbsent(cacheKey, mine)
+            if (existing != null) {
+                // Follower: wait for the leader, bounded by
+                // our own deadline.
+                response = try {
+                    existing.get(
+                        (deadlineMs - System.currentTimeMillis())
+                            .coerceAtLeast(1),
+                        TimeUnit.MILLISECONDS,
+                    )
+                } catch (_: Throwable) {
+                    null
+                }
+            } else {
+                try {
+                    response = dnsResolveUpstream(
+                        key, query, deadlineMs,
+                    )
+                    mine.complete(response)
+                } catch (t: Throwable) {
+                    mine.complete(null)
+                    throw t
+                } finally {
+                    dnsInFlight.remove(cacheKey, mine)
+                }
+            }
+        }
         if (response == null) {
             dnsFailCount.incrementAndGet()
             if (loggedFirstDns.compareAndSet(false, true)) {
@@ -1140,15 +1301,89 @@ class Tun2Socks(
             DiagLog.log("TUN first DNS answer ok", "cache=${dnsCache.size}")
         }
         if (cacheKey != null && dnsCacheable(response)) {
-            if (dnsCache.size > 512) dnsCache.clear()
-            dnsCache[cacheKey] = DnsCacheEntry(
-                response.copyOf(),
-                System.currentTimeMillis() + dnsTtlSeconds(response) * 1000,
-            )
+            val ttlSec = dnsTtlSeconds(response)
+            if (ttlSec > 0) {
+                if (dnsCache.size > 512) dnsCache.clear()
+                val now = System.currentTimeMillis()
+                dnsCache[cacheKey] = DnsCacheEntry(
+                    response.copyOf(),
+                    now + ttlSec * 1000,
+                    now,
+                )
+            }
         }
-        val fitted = fitDnsResponse(response)
+        // Reply with OUR txid (a deduped leader's answer
+        // carries the leader's id).
+        val reply = response.copyOf()
+        if (reply.size >= 2 && query.size >= 2) {
+            reply[0] = query[0]
+            reply[1] = query[1]
+        }
+        val fitted = fitDnsResponse(reply)
         bytesDown.addAndGet(fitted.size.toLong())
         writeTun(buildUdpPacket(key, fitted))
+    }
+
+    /** Decrement every RR TTL in [response] by [ageSec]
+     *  (floor 0), skipping the EDNS OPT pseudo-record. */
+    private fun ageDnsTtls(response: ByteArray, ageSec: Long) {
+        if (ageSec <= 0 || response.size < 12) return
+        try {
+            fun skipName(start: Int): Int {
+                var i = start
+                while (i < response.size) {
+                    val len = response[i].toInt() and 0xFF
+                    if (len == 0) return i + 1
+                    if (len and 0xC0 == 0xC0) return i + 2
+                    i += len + 1
+                }
+                return i
+            }
+            var off = 12
+            repeat(u16(response, 4)) { off = skipName(off) + 4 }
+            val records = u16(response, 6) + u16(response, 8) +
+                u16(response, 10)
+            repeat(records) {
+                off = skipName(off)
+                if (off + 10 > response.size) return
+                val type = u16(response, off)
+                if (type != 41) {
+                    val ttl = i32(response, off + 4).toLong() and
+                        0xFFFFFFFFL
+                    val aged = (ttl - ageSec).coerceAtLeast(0)
+                    put32(response, off + 4, aged.toInt())
+                }
+                off += 10 + u16(response, off + 8)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** Sequential fallbacks inside one shared deadline:
+     *  DoH ≤4 s, DNS-over-TCP ≤2.5 s, UDP ASSOCIATE the rest. */
+    private fun dnsResolveUpstream(
+        key: FlowKey, query: ByteArray, deadlineMs: Long,
+    ): ByteArray? {
+        fun remaining(): Long =
+            deadlineMs - System.currentTimeMillis()
+        if (remaining() > 300) {
+            dnsViaDoh(
+                query,
+                minOf(4_000L, remaining()).toInt(),
+            )?.let { return it }
+        }
+        if (remaining() > 300) {
+            dnsOverTcpQuery(
+                key, query,
+                minOf(2_500L, remaining()).toInt(),
+            )?.let { return it }
+        }
+        if (remaining() > 300) {
+            return dnsViaUdpAssociate(
+                key, query, remaining().toInt(),
+            )
+        }
+        return null
     }
 
     /**
@@ -1166,51 +1401,44 @@ class Tun2Socks(
         return truncated
     }
 
-    /** DoH POST through the SOCKS tunnel to the chosen DNS service. */
-    private fun dnsViaDoh(query: ByteArray): ByteArray? {
+    /** DoH POST through the SOCKS tunnel to the chosen DNS
+     *  service, dialed by IP literal (no system DNS). */
+    private fun dnsViaDoh(query: ByteArray, timeoutMs: Int): ByteArray? {
         val url = dnsDohUrl ?: return null
-        return try {
-            val proxy = java.net.Proxy(
-                java.net.Proxy.Type.SOCKS,
-                java.net.InetSocketAddress.createUnresolved(proxyHost, proxyPort),
-            )
-            val conn = java.net.URL(url).openConnection(proxy)
-                as java.net.HttpURLConnection
-            conn.connectTimeout = 8_000
-            conn.readTimeout = 8_000
-            conn.requestMethod = "POST"
-            conn.doOutput = true
-            conn.setRequestProperty("Content-Type", "application/dns-message")
-            conn.setRequestProperty("Accept", "application/dns-message")
-            // One 8 s total deadline (v0.7.6): watchdog
-            // covers POST write+headers+body — the body
-            // used to get a fresh 8 s after headers.
-            val deadlineMs =
-                System.currentTimeMillis() + 8_000
-            val body = HttpBody.withDeadline(
-                conn, deadlineMs,
-            ) {
-                conn.outputStream.use { it.write(query) }
-                if (conn.responseCode != 200) {
-                    null
-                } else {
-                    HttpBody.read(
-                        conn, deadlineMs, 65_536,
-                    ).takeIf { it.complete }?.bytes
-                }
-            } ?: return null
-            body.takeIf { it.size >= 12 }
-        } catch (e: Exception) {
-            Log.d(TAG, "DNS via DoH failed: ${e.message}")
-            null
+        val host = try {
+            java.net.URL(url).host
+        } catch (_: Throwable) {
+            return null
         }
+        val ip = dnsDohIp ?: when (host) {
+            "cloudflare-dns.com" -> "1.1.1.1"
+            "dns.google" -> "8.8.8.8"
+            "dns.adguard-dns.com" -> "94.140.14.14"
+            else -> return null
+        }
+        val proxy = java.net.Proxy(
+            java.net.Proxy.Type.SOCKS,
+            java.net.InetSocketAddress.createUnresolved(proxyHost, proxyPort),
+        )
+        val body = app.wallweb.vpn.dns.DohIp.post(
+            url, ip, query, timeoutMs, proxy,
+        )
+        if (body == null) {
+            Log.d(TAG, "DNS via DoH failed")
+        }
+        return body
     }
 
-    private fun dnsOverTcpQuery(key: FlowKey, query: ByteArray): ByteArray? {
+    private fun dnsOverTcpQuery(
+        key: FlowKey, query: ByteArray, timeoutMs: Int,
+    ): ByteArray? {
         return try {
-            val socket = Socks5.connectTcp(proxyHost, proxyPort, ipToString(key.dstIp), 53, CONNECT_TIMEOUT_MS)
+            val socket = Socks5.connectTcp(
+                proxyHost, proxyPort, ipToString(key.dstIp), 53,
+                timeoutMs.coerceAtLeast(300),
+            )
             socket.use {
-                it.soTimeout = 8_000
+                it.soTimeout = timeoutMs.coerceAtLeast(300)
                 val out = it.getOutputStream()
                 out.write(byteArrayOf((query.size shr 8).toByte(), query.size.toByte()))
                 out.write(query)
@@ -1227,13 +1455,18 @@ class Tun2Socks(
         }
     }
 
-    private fun dnsViaUdpAssociate(key: FlowKey, query: ByteArray): ByteArray? {
+    private fun dnsViaUdpAssociate(
+        key: FlowKey, query: ByteArray, timeoutMs: Int,
+    ): ByteArray? {
         return try {
-            val association = Socks5.associateUdp(proxyHost, proxyPort, timeoutMs = 8_000)
+            val association = Socks5.associateUdp(
+                proxyHost, proxyPort,
+                timeoutMs = timeoutMs.coerceAtLeast(300),
+            )
             try {
                 DatagramSocket().use { datagram ->
                     datagram.connect(association.relay)
-                    datagram.soTimeout = 8_000
+                    datagram.soTimeout = timeoutMs.coerceAtLeast(300)
                     val header = ByteArray(10)
                     header[3] = 0x01
                     put32(header, 4, key.dstIp)
@@ -1408,9 +1641,13 @@ class Tun2Socks(
         private const val MAX_UDP_FLOWS = 128
         private const val MAX_PENDING_BYTES = 256 * 1024
         private const val MAX_WRITE_QUEUE_BYTES = 512 * 1024
+        // Downlink sent-but-unacked retention cap per flow.
+        private const val MAX_UNACKED_BYTES = 512 * 1024
         private const val RTO_MS = 1_500L
         private const val RTO_MAX_MS = 12_000L
         private const val CONNECT_TIMEOUT_MS = 10_000
+        // Whole DNS fallback chain budget per query.
+        private const val DNS_TOTAL_MS = 8_000L
         private const val TCP_IDLE_TIMEOUT_MS = 300_000L
         private const val UDP_IDLE_TIMEOUT_MS = 60_000
         private val POISON = ByteArray(0)

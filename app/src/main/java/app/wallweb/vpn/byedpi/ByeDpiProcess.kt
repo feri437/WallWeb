@@ -55,9 +55,8 @@ class ByeDpiProcess(private val context: Context) {
             val started = process
             Thread {
                 try {
-                    started?.inputStream?.bufferedReader()?.forEachLine {
-                        Log.d(TAG, it)
-                    }
+                    // Drain only, no logcat mirror (core audit).
+                    started?.inputStream?.bufferedReader()?.forEachLine { }
                 } catch (_: Throwable) {
                 }
             }.apply { isDaemon = true }.start()

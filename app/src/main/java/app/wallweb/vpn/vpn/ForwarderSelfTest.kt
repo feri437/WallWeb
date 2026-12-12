@@ -41,6 +41,7 @@ object ForwarderSelfTest {
     fun run(
         proxyPort: Int,
         dnsDohUrl: String? = null,
+        dnsDohIp: String? = null,
         dnsUdpPort: Int? = null,
         timeoutMs: Long = 20_000,
     ): Result {
@@ -65,6 +66,7 @@ object ForwarderSelfTest {
                 udpDropNonDns = dnsUdpPort != null,
                 dnsUdpPort = dnsUdpPort,
                 dnsDohUrl = dnsDohUrl,
+                dnsDohIp = dnsDohIp,
             ).also { it.start() }
 
             val deadline = startedAt + timeoutMs

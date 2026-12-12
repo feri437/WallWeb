@@ -95,7 +95,8 @@ class AetherProcess(private val context: Context) {
         // copy and restore it before start; snapshot on stop.
         val carrier = carrierOf(modeArgs)
         lastCarrier = carrier
-        restoreLastConn(dir, carrier)
+        lastExitLoc = exitLoc
+        restoreLastConn(dir, carrier, exitLoc)
         val args = mutableListOf(
             binary.absolutePath,
         )
@@ -136,6 +137,23 @@ class AetherProcess(private val context: Context) {
     @Volatile
     private var lastCarrier: String? = null
 
+    /** Exit-loc policy of the current/last core: part of the
+     *  gateway cache key (core audit P1). A nearest/IR gateway
+     *  cached by a plain connect must not be quick-reconnected
+     *  by a Foreign hunt (rejected in-core, budget burned),
+     *  and vice versa. */
+    @Volatile
+    private var lastExitLoc: String? = null
+
+    private fun lastConnCacheFile(
+        dir: File, carrier: String, exitLoc: String?,
+    ): File = File(
+        dir,
+        "lastconn-cache-$carrier-" +
+            (exitLoc?.let { Integer.toHexString(it.hashCode()) }
+                ?: "any") + ".toml",
+    )
+
     // Core lastconn files (vendored source): MASQUE/gool/mim identity
     // is aether-masque.toml -> aether-masque-lastconn.toml; WireGuard
     // identity is aether.toml -> aether-lastconn.toml. mim/gool-classic
@@ -159,20 +177,38 @@ class AetherProcess(private val context: Context) {
         null
     }
 
-    private fun restoreLastConn(dir: File, carrier: String) {
+    private fun restoreLastConn(
+        dir: File, carrier: String, exitLoc: String?,
+    ) {
         if (carrier == "none") return
         try {
             val live = liveLastConnFile(dir, carrier)
-            val cache = File(dir, "lastconn-cache-$carrier.toml")
-            if (lastConnCarrier(live) == carrier) {
-                // Newest copy already in place; refresh the cache copy.
-                live.copyTo(cache, overwrite = true)
-            } else if (cache.exists()) {
+            var cache = lastConnCacheFile(dir, carrier, exitLoc)
+            if (!cache.exists() && exitLoc == null) {
+                // Pre-v0.7.12 carrier-only cache: policy
+                // unknown, only safe for a nearest connect.
+                val legacy = File(dir, "lastconn-cache-$carrier.toml")
+                if (legacy.exists()) cache = legacy
+            }
+            if (cache.exists()) {
                 cache.copyTo(live, overwrite = true)
                 CrashLog.note("restored cached $carrier gateway, quick-reconnect")
-                DiagLog.log("aether gateway cache hit", "carrier=$carrier")
+                DiagLog.log(
+                    "aether gateway cache hit",
+                    "carrier=$carrier exitLoc=${exitLoc ?: "any"}",
+                )
             } else {
-                DiagLog.log("aether gateway cache miss", "carrier=$carrier (full scan)")
+                // No gateway proven under THIS exit-loc
+                // policy: drop the live file too, or the
+                // core quick-reconnects to the previous
+                // policy's gateway (e.g. IR exit on a
+                // Foreign hunt) and burns the budget
+                // re-rejecting it.
+                if (lastConnCarrier(live) == carrier) live.delete()
+                DiagLog.log(
+                    "aether gateway cache miss",
+                    "carrier=$carrier exitLoc=${exitLoc ?: "any"} (full scan)",
+                )
             }
         } catch (t: Throwable) {
             Log.w(TAG, "lastconn restore failed", t)
@@ -187,7 +223,8 @@ class AetherProcess(private val context: Context) {
             val live = liveLastConnFile(dir, carrier)
             if (lastConnCarrier(live) == carrier) {
                 live.copyTo(
-                    File(dir, "lastconn-cache-$carrier.toml"), overwrite = true
+                    lastConnCacheFile(dir, carrier, lastExitLoc),
+                    overwrite = true,
                 )
             }
         } catch (t: Throwable) {
@@ -247,7 +284,9 @@ class AetherProcess(private val context: Context) {
             // not delete the WireGuard gateway cache (v0.3.8 audit).
             val carrier = lastCarrier
             if (carrier != null && carrier != "none") {
-                File(identityDir(), "lastconn-cache-$carrier.toml").delete()
+                lastConnCacheFile(
+                    identityDir(), carrier, lastExitLoc,
+                ).delete()
                 liveLastConnFile(identityDir(), carrier).delete()
             }
             DiagLog.log("aether lastconn cache invalidated")
@@ -258,7 +297,9 @@ class AetherProcess(private val context: Context) {
     private fun drainLog(proc: Process) {
         try {
             proc.inputStream.bufferedReader().forEachLine { line ->
-                Log.i(TAG, line)
+                // No logcat mirror (core audit): ring buffer
+                // + DiagLog only; core stdout can carry
+                // gateway/endpoint detail any adb reader sees.
                 synchronized(logLock) {
                     recentLog.addLast(line)
                     while (recentLog.size > MAX_LOG_LINES) recentLog.removeFirst()

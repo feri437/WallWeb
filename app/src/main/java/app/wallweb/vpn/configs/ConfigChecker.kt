@@ -323,6 +323,17 @@ object ConfigChecker {
         val ip = serverIp ?: IpInfoLookup.resolveServerIp(
             context, config.server, deadlineMs = deadlineMs,
         )
+        if (ip == null) {
+            // Direct Xray with a hostname falls back to
+            // Android's system resolver (core audit P1:
+            // leak/filter/rebinding). DoH resolution
+            // failing = tested failure, never dial by name.
+            DiagLog.log(
+                "config real delay dns failed",
+                "name=${config.name} server=${config.server}",
+            )
+            return RealDelayResult.Tested(null)
+        }
         if (remainingMs() < 300) {
             return RealDelayResult.Untested(
                 "deadline before probe",
@@ -477,7 +488,14 @@ object ConfigChecker {
 
         val usable = items.filter { item ->
             val reason = item.config.unsupportedReason
-            if (reason != null) {
+            if (reason == null && item.serverIp == null) {
+                // No DoH-resolved IP: batch Xray would
+                // system-resolve the hostname (core audit
+                // P1). Record failed, never enter the chunk.
+                result[item.config.dedupeKey] = null
+                done.incrementAndGet()
+                false
+            } else if (reason != null) {
                 result[item.config.dedupeKey] = null
                 done.incrementAndGet()
                 false

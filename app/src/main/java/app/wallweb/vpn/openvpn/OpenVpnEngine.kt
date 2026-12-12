@@ -295,6 +295,11 @@ class OpenVpnEngine(private val host: Host) {
                 "block-outside-dns", "script-security",
                 "up ", "down ", "plugin", "management",
                 "iproute", "route-gateway", "redirect-private",
+                // Replaced by our own insertion below (core
+                // audit P1): a feed profile must not weaken
+                // server-cert verification. verify-x509-name
+                // is KEPT when present (stronger, not weaker).
+                "remote-cert-tls", "ns-cert-type",
             )
             val strip = stripDanger + if (genericProfile) {
                 listOf(
@@ -327,6 +332,16 @@ class OpenVpnEngine(private val host: Host) {
                 if (genericProfile) {
                     listOf(
                         "auth-user-pass",
+                        // Server must present a serverAuth
+                        // cert (core audit P1 F-3): without
+                        // this, any cert from the profile CA
+                        // (VPN Gate: public ISRG root) passes.
+                        // NOTE: the pinned OpenVPN3 master
+                        // snapshot may discard this directive
+                        // (CVE-2026-106017 ancestry unknown) —
+                        // the native rebuild decides; inserting
+                        // it is correct either way.
+                        "remote-cert-tls server",
                         "redirect-gateway def1",
                         "ping 10",
                         "ping-restart 60",
@@ -341,6 +356,7 @@ class OpenVpnEngine(private val host: Host) {
                     // DECRYPT_ERROR on every server).
                     listOf(
                         "auth-user-pass",
+                        "remote-cert-tls server",
                         "cipher AES-128-CBC",
                         "auth SHA1",
                         "data-ciphers AES-128-CBC",
@@ -351,6 +367,7 @@ class OpenVpnEngine(private val host: Host) {
                 } else {
                     listOf(
                         "auth-user-pass",
+                        "remote-cert-tls server",
                         "cipher CHACHA20-POLY1305",
                         // No CBC in the AEAD profile (audit D-10): a CBC
                         // fallback without an auth digest decrypt-fails
@@ -443,7 +460,11 @@ class VpnServiceOpenVpnHost(
     override fun tunAddAddress(
         address: String, prefixLength: Int, gateway: String, ipv6: Boolean,
     ): Boolean = try {
-        builder?.addAddress(address, prefixLength)
+        // Builder-null guard (core audit P1 F-4): setting
+        // the "saw" flags on a no-op suppressed the safety
+        // net and established a leaking TUN.
+        val b = builder ?: return false
+        b.addAddress(address, prefixLength)
         sawAddress = true
         if (ipv6) sawV6Address = true
         routeLog += "addr $address/$prefixLength"
@@ -454,12 +475,13 @@ class VpnServiceOpenVpnHost(
     }
 
     override fun tunRerouteGw(ipv4: Boolean, ipv6: Boolean): Boolean = try {
+        val b = builder ?: return false
         if (ipv4) {
-            builder?.addRoute("0.0.0.0", 0)
+            b.addRoute("0.0.0.0", 0)
             sawDefaultRoute = true
         }
         if (ipv6) {
-            builder?.addRoute("::", 0)
+            b.addRoute("::", 0)
             sawV6DefaultRoute = true
         }
         routeLog += "rerouteGw v4=$ipv4 v6=$ipv6"
@@ -471,7 +493,8 @@ class VpnServiceOpenVpnHost(
 
     override fun tunAddRoute(address: String, prefixLength: Int, ipv6: Boolean): Boolean =
         try {
-            builder?.addRoute(address, prefixLength)
+            val b = builder ?: return false
+            b.addRoute(address, prefixLength)
             // redirect-gateway def1 arrives as 0.0.0.0/1 +
             // 128.0.0.0/1 (v6: ::/1 + 8000::/1): default
             // only when prefix 0 or both halves arrived.
@@ -513,7 +536,8 @@ class VpnServiceOpenVpnHost(
         // so accepting here is correct.
         if (Build.VERSION.SDK_INT >= 33) {
             return try {
-                builder?.excludeRoute(
+                val b = builder ?: return false
+                b.excludeRoute(
                     android.net.IpPrefix(
                         java.net.InetAddress.getByName(address), prefixLength,
                     ),
@@ -533,7 +557,8 @@ class VpnServiceOpenVpnHost(
     }
 
     override fun tunSetMtu(mtu: Int): Boolean = try {
-        if (mtu > 0) builder?.setMtu(mtu)
+        // Clamp server-pushed MTU (core audit P3).
+        if (mtu > 0) builder?.setMtu(mtu.coerceIn(576, 1500))
         true
     } catch (e: Exception) {
         false
@@ -585,7 +610,11 @@ class VpnServiceOpenVpnHost(
                     }
                 }
             } catch (e: Exception) {
+                // Fatal (core audit P1 F-4): a TUN without
+                // the IPv4 default silently leaks traffic
+                // outside while claiming connected.
                 Log.w(TAG, "fallback addRoute failed", e)
+                return -1
             }
         }
         if (!sawV6DefaultRoute) {
@@ -609,7 +638,11 @@ class VpnServiceOpenVpnHost(
                         routeLog += "v6 blackhole"
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                // Fatal (core audit P1 F-4): no IPv6
+                // blackhole = IPv6 leak outside the TUN.
+                Log.w(TAG, "ipv6 blackhole failed", e)
+                return -1
             }
         }
         // Pushed DNS validated (v0.7.11): sinkhole/private
@@ -623,12 +656,21 @@ class VpnServiceOpenVpnHost(
             "openvpn tun",
             routeLog.joinToString(" ") + " dns=$dns",
         )
+        var dnsAdded = 0
         for (server in dns) {
             try {
                 b.addDnsServer(server)
+                dnsAdded++
             } catch (e: Exception) {
                 Log.w(TAG, "addDnsServer $server failed", e)
             }
+        }
+        if (dnsAdded == 0) {
+            // Fatal (core audit P1 F-4): a TUN with no DNS
+            // server leaves the system resolver path
+            // undefined (leak), not "connected".
+            Log.w(TAG, "no DNS server could be added")
+            return -1
         }
         val pfd: ParcelFileDescriptor = try {
             b.establish() ?: return -1

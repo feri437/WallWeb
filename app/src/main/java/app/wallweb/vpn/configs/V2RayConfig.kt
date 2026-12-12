@@ -127,6 +127,16 @@ data class V2RayConfig(
                 else -> return "unknown security: $security"
             }
             if (security == "reality") {
+                // REALITY only loads on RAW/XHTTP/gRPC in Xray
+                // v26 (run -test exit 23 on ws/httpupgrade/kcp,
+                // core audit P1): reject here instead of wasting
+                // a connect try / killing a real-ping chunk.
+                if (network !in setOf(
+                        "tcp", "raw", "xhttp", "splithttp", "grpc",
+                    )
+                ) {
+                    return "reality on unsupported transport: $network"
+                }
                 if (publicKey.isBlank()) return "reality without pbk"
                 if (base64DecodedLength(publicKey) != 32) {
                     return "reality pbk malformed"
