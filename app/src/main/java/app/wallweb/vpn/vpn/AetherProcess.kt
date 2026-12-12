@@ -68,6 +68,11 @@ class AetherProcess(private val context: Context) {
             DiagLog.log("aether start aborted", "previous core still running")
             return false
         }
+        // Fresh log per core (v0.7.7): recentLog was never
+        // cleared, so a failed candidate's tail (shown in
+        // diagnostics / "all routes failed") mixed lines
+        // from every previous core and misled the read.
+        synchronized(logLock) { recentLog.clear() }
         val binary = binaryFile()
         if (!binary.exists()) {
             Log.e(TAG, "Aether binary missing at ${binary.absolutePath}")
@@ -459,13 +464,16 @@ object TunnelProber {
                 return TunnelProbe(success = false)
             }
             val httpsMs = System.currentTimeMillis() - started
-            val latencyRemaining = deadlineMs -
+            // Latency measure capped by the TRACE deadline
+            // (v0.7.7), not only the caller's: with
+            // deadlineMs=MAX_VALUE the measure added up to
+            // 12 s past timeoutMs. timeoutMs is the total
+            // probe budget, trace + latency included.
+            val latencyRemaining = traceDeadlineMs -
                 System.currentTimeMillis()
             val latency = if (latencyRemaining > 300) {
                 measureDirectLatencyMs(
-                    timeoutMs = minOf(
-                        6_000L, latencyRemaining / 2,
-                    ).toInt().coerceAtLeast(100),
+                    deadlineMs = traceDeadlineMs,
                 ).takeIf { it > 0 } ?: httpsMs
             } else {
                 httpsMs
@@ -528,16 +536,33 @@ object TunnelProber {
         return if (best == Long.MAX_VALUE) -1 else best
     }
 
-    /** Direct TCP RTT to 1.1.1.1:443 (OpenVPN route, app in TUN). IO. */
-    fun measureDirectLatencyMs(timeoutMs: Int = 6_000): Long {
+    /** Direct TCP RTT to 1.1.1.1:443 (OpenVPN route, app in TUN). IO.
+     *  [timeoutMs] caps the WHOLE measure (v0.7.7): the two
+     *  attempts split what remains of it / of [deadlineMs],
+     *  instead of each attempt getting the full timeout. */
+    fun measureDirectLatencyMs(
+        timeoutMs: Int = 6_000,
+        deadlineMs: Long = Long.MAX_VALUE,
+    ): Long {
+        val measureDeadlineMs = minOf(
+            deadlineMs,
+            System.currentTimeMillis() + timeoutMs,
+        )
         var best = Long.MAX_VALUE
-        repeat(2) {
+        repeat(2) { index ->
+            val remainingMs = measureDeadlineMs -
+                System.currentTimeMillis()
+            if (remainingMs < 50) return@repeat
+            val attemptTimeoutMs = minOf(
+                6_000L, remainingMs / (2 - index),
+            ).coerceAtLeast(50).toInt()
             val started = System.currentTimeMillis()
             try {
                 java.net.Socket().use { socket ->
                     socket.tcpNoDelay = true
                     socket.connect(
-                        InetSocketAddress("1.1.1.1", 443), timeoutMs,
+                        InetSocketAddress("1.1.1.1", 443),
+                        attemptTimeoutMs,
                     )
                 }
                 best = minOf(best, System.currentTimeMillis() - started)

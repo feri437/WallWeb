@@ -362,7 +362,12 @@ class HomeFragment : Fragment() {
             // method, so the chip hid as "already first"
             // while the toggle disagreed.
             val alreadyFirst = when (bestId) {
-                "byedpi" -> Prefs.byeDpiEnabled
+                // ByeDPI only runs first on Auto location +
+                // Auto mode (service byeDpiApplies, v0.7.7):
+                // the toggle alone does not make it first.
+                "byedpi" -> Prefs.byeDpiEnabled &&
+                    Prefs.selectedLocationId == "auto" &&
+                    Prefs.warpMode == "auto"
                 "config_chain" ->
                     currentLadder.firstOrNull() == bestId &&
                         Prefs.configChainEnabled
@@ -383,7 +388,14 @@ class HomeFragment : Fragment() {
             var targetByeDpi: Boolean? = null
             var targetChain: Boolean? = null
             when (bestId) {
-                "byedpi" -> targetByeDpi = true
+                "byedpi" -> {
+                    // Apply must set all three (v0.7.7):
+                    // location=auto + mode=auto + toggle on,
+                    // or ByeDPI never actually runs first.
+                    targetByeDpi = true
+                    targetLocation = "auto"
+                    targetMode = "auto"
+                }
                 "tor" -> {
                     targetByeDpi = false
                     targetLocation = "tor"

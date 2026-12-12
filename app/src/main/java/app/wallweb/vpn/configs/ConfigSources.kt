@@ -530,10 +530,22 @@ object ConfigSources {
                 lastFailure = "zero-parse lines=$lines"
                 return null
             }
-            val sampled = if (parsed.size > source.sampleCap) {
-                diverseRank(parsed).take(source.sampleCap)
+            // Usable-filter BEFORE the sample cap (v0.7.7):
+            // sampling the unfiltered bundle wasted most of
+            // the cap on configs Xray cannot load (morpheus
+            // sample was 139/300 usable). Zero usable is a
+            // fetch failure like zero-parse: keep walking
+            // the mirror chain instead of accepting a source
+            // that contributes nothing.
+            val usable = parsed.filter { it.isUsable }
+            if (usable.isEmpty()) {
+                lastFailure = "zero-usable parsed=${parsed.size}"
+                return null
+            }
+            val sampled = if (usable.size > source.sampleCap) {
+                diverseRank(usable).take(source.sampleCap)
             } else {
-                parsed
+                usable
             }
             return SourceOutcome(
                 source, sampled, lines, parsed.size, null,

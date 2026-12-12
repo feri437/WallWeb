@@ -700,6 +700,21 @@ class WallWebVpnService : VpnService() {
                     }
                     if (!Prefs.askAfterTest && byeProbe.success) {
                         // Auto mode keeps the old light-mode-first behavior.
+                        // Stop any stuck predecessor core first
+                        // (v0.7.7): the gate switch proceeds after
+                        // SWITCH_WAIT_MS even if a core is still
+                        // stopping, and this path never called
+                        // stopRoutesExcept — the old core kept
+                        // running beside the ByeDPI TUN. ByeDPI
+                        // itself is not a route core and survives.
+                        withContext(Dispatchers.IO) {
+                            stopRoutesExcept(null)
+                        }
+                        if (cancelled.get() ||
+                            generation != connectGeneration
+                        ) {
+                            return@launch
+                        }
                         if (!establishTun(Config.BYEDPI_SOCKS_PORT)) {
                             VpnState.updateInfo { it.copy(errorRes = R.string.error_tun_failed) }
                             stopTunnel(userInitiated = false)
@@ -2836,13 +2851,20 @@ class WallWebVpnService : VpnService() {
         if (generation != connectGeneration || userStopped.get()) return
         val current = activeCandidate
         lastSwitchAtMs = System.currentTimeMillis()
+        // Effective learning bucket (v0.7.7): a session that
+        // fell back to nearest learns under "warp", not the
+        // foreign session location — ranking, failures and
+        // success below all use it (previously only the
+        // current method's failure did, so nearest-exit
+        // results polluted the foreign bucket).
+        val effectiveBucket =
+            if (activeFellBack) "warp" else sessionLocationId
         // Next-best by learned score for this network; current method last.
         // Penalise the degraded current method so it is not ranked
         // first again next connect (audit).
         if (current != null) {
             Prefs.recordFailure(
-                activeNetworkKey, current.id,
-                if (activeFellBack) "warp" else sessionLocationId,
+                activeNetworkKey, current.id, effectiveBucket,
             )
         }
         // Keep the exit class by foreignExit flag (masque_foreign is
@@ -2853,11 +2875,21 @@ class WallWebVpnService : VpnService() {
                 (current?.foreignExit != true || it.foreignExit)
         }
         val rankedIds = Prefs.rankCandidates(
-            activeNetworkKey, sessionLocationId, others.map { it.id }
+            activeNetworkKey, effectiveBucket, others.map { it.id }
         )
         val rotated = rankedIds.mapNotNull { id -> others.firstOrNull { it.id == id } } +
             listOfNotNull(current)
         VpnState.updateInfo { it.copy(stage = ConnectStage.FINDING_BEST) }
+        // Total failover deadline (v0.7.7): full per-candidate
+        // budgets summed to ~630 s of blackhole TUN while the
+        // UI still said CONNECTED. Cap the whole rotation at
+        // FAILOVER_TOTAL_MS; each candidate gets
+        // min(full budget, remaining), and on expiry the
+        // full reconnect ladder takes over with the state
+        // honestly CONNECTING.
+        val failoverDeadlineMs =
+            System.currentTimeMillis() + FAILOVER_TOTAL_MS
+        var deadlineExceeded = false
         val winner = withContext(Dispatchers.IO) {
             if (generation != connectGeneration || userStopped.get()) {
                 return@withContext null
@@ -2868,6 +2900,12 @@ class WallWebVpnService : VpnService() {
                 if (cancelled.get() || generation != connectGeneration ||
                     userStopped.get()
                 ) break
+                val remainingMs = failoverDeadlineMs -
+                    System.currentTimeMillis()
+                if (remainingMs < 3_000) {
+                    deadlineExceeded = true
+                    break
+                }
                 VpnState.updateInfo {
                     it.copy(
                         stage = ConnectStage.TRYING_ROUTE,
@@ -2876,14 +2914,24 @@ class WallWebVpnService : VpnService() {
                         attemptTotal = rotated.size,
                     )
                 }
-                val result = tryCandidate(candidate, candidate.budgetMs, generation)
+                val result = tryCandidate(
+                    candidate,
+                    minOf(candidate.budgetMs, remainingMs),
+                    generation,
+                )
                 if (generation != connectGeneration) break
                 if (result.success) {
                     found = result
                     break
                 }
                 aether.stop()
-                Prefs.recordFailure(activeNetworkKey, candidate.id, sessionLocationId)
+                Prefs.recordFailure(
+                    activeNetworkKey, candidate.id, effectiveBucket,
+                )
+                if (System.currentTimeMillis() >= failoverDeadlineMs) {
+                    deadlineExceeded = true
+                    break
+                }
             }
             found
         }
@@ -2893,8 +2941,24 @@ class WallWebVpnService : VpnService() {
             userStopped.get()
         ) return
         if (winner == null) {
-            DiagLog.log("failover: no Aether route reconnected")
-            if (candidates.any { !it.kind.isAether }) {
+            DiagLog.log(
+                "failover: no Aether route reconnected",
+                "deadlineExceeded=$deadlineExceeded",
+            )
+            if (deadlineExceeded) {
+                // Rotation cap hit with routes untried: hand
+                // over to the reconnect ladder (backoff, all
+                // methods) and say CONNECTING, not CONNECTED
+                // over a blackhole TUN (v0.7.7).
+                VpnState.set(ConnectionState.CONNECTING)
+                VpnState.updateInfo {
+                    it.copy(reconnecting = true)
+                }
+                scheduleReconnect(
+                    noticeRes = R.string.notice_quality_switching,
+                    reconnectedNoticeRes = R.string.notice_quality_switched,
+                )
+            } else if (candidates.any { !it.kind.isAether }) {
                 // Auto ladder still has OpenVPN/Tor to try.
                 scheduleReconnect(
                     noticeRes = R.string.notice_quality_switching,
@@ -2909,9 +2973,20 @@ class WallWebVpnService : VpnService() {
         activeCandidate = winner.candidate
         activeFellBack = !winner.candidate.foreignExit &&
             sessionLocationId == "foreign"
+        // Success bucket by proven exit class (v0.7.7): a
+        // foreign session whose failover winner is nearest
+        // records under "warp" (the effective bucket), not
+        // "foreign"; a winner that recovers a foreign exit
+        // records under "foreign" again.
+        val successBucket = when {
+            sessionLocationId == "foreign" &&
+                winner.candidate.foreignExit -> "foreign"
+            sessionLocationId == "foreign" -> "warp"
+            else -> effectiveBucket
+        }
         Prefs.recordSuccess(
             activeNetworkKey, activeNetworkLabel, winner.candidate.id,
-            if (winner.candidate.foreignExit) "foreign" else sessionLocationId,
+            successBucket,
             winner.latencyMs, winner.connectDurationMs,
             winner.exitCountry,
         )
@@ -2923,8 +2998,19 @@ class WallWebVpnService : VpnService() {
                 stage = ConnectStage.NONE,
                 attemptMethodRes = null,
                 exitCountry = winner.exitCountry ?: it.exitCountry,
-                noticeRes = R.string.notice_switched_to,
-                noticeArgRes = winner.candidate.plainNameRes,
+                // A foreign session that failed over to a
+                // nearest exit must say so (v0.7.7), not hide
+                // behind the generic switched notice.
+                noticeRes = if (activeFellBack) {
+                    R.string.notice_fell_back_nearest
+                } else {
+                    R.string.notice_switched_to
+                },
+                noticeArgRes = if (activeFellBack) {
+                    null
+                } else {
+                    winner.candidate.plainNameRes
+                },
                 reconnecting = false,
                 connectedSinceMs = System.currentTimeMillis(),
             )
@@ -4188,8 +4274,33 @@ class WallWebVpnService : VpnService() {
      * are forwarded directly. No Aether, no full tunnel — for gaming and
      * sanction-blocked services that only need a different resolver.
      */
-    private fun startDnsOnly(internal: Boolean = false) {
+    private fun startDnsOnly(
+        internal: Boolean = false,
+        routesStopped: Boolean = false,
+    ) {
         if (!internal && gateSwitch { startDnsOnly(internal = true) }) return
+        if (!routesStopped && coresRunning()) {
+            // Stuck predecessor core (v0.7.7): the gate switch
+            // proceeds after SWITCH_WAIT_MS even if a core is
+            // still stopping, and DNS-only never stopped the
+            // routes — establish() would replace the TUN while
+            // the old core kept running. Stop routes on IO
+            // (OpenVPN stop can wait), then start for real.
+            // Teardown cancels connectJob, so a superseded
+            // start never establishes over the new session.
+            userStopped.set(false)
+            VpnState.set(ConnectionState.CONNECTING)
+            connectJob = scope.launch {
+                withContext(Dispatchers.IO) {
+                    stopRoutesExcept(null)
+                    try { byeDpi?.stop() } catch (_: Throwable) {}
+                    byeDpi = null
+                }
+                if (userStopped.get()) return@launch
+                startDnsOnly(internal = true, routesStopped = true)
+            }
+            return
+        }
         userStopped.set(false)
         activeConfig = null
         activeCandidate = null
@@ -4587,5 +4698,7 @@ class WallWebVpnService : VpnService() {
         private const val OPENVPN_PER_SERVER_MS = 15_000L
         private const val SSTP_PER_SERVER_MS = 15_000L
         private const val SWITCH_WAIT_MS = 6_000L
+        /** Total in-place Aether failover cap (v0.7.7). */
+        private const val FAILOVER_TOTAL_MS = 120_000L
     }
 }

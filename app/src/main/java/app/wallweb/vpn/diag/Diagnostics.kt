@@ -112,7 +112,11 @@ object Diagnostics {
             !VpnState.info.value.dnsOnly
         fun busyNow() = stateNow() != ConnectionState.DISCONNECTED
 
-        // 1) Internet reachable (direct; our app is excluded from the VPN).
+        // 1) Internet reachable. Our app is excluded from the
+        // TUN on the SOCKS routes, so this is a direct check —
+        // except OpenVPN/SSTP, whose TUNs do not exclude the
+        // app: connected via those, ip= below is the tunnel
+        // EXIT, and the tech detail must say so (v0.7.7).
         currentCoroutineContext().ensureActive()
         onStep(DiagStep(R.string.diag_internet, DiagStep.Status.RUNNING))
         val internet = try {
@@ -156,7 +160,19 @@ object Diagnostics {
                     )
                 }
                 else app.getString(R.string.diag_fix_internet),
-                techDetail = "ip=${internet.third["ip"] ?: "?"} loc=${internet.third["loc"] ?: "?"}",
+                techDetail = run {
+                    val viaTunnel =
+                        stateNow() == ConnectionState.CONNECTED &&
+                            VpnState.info.value.methodNameRes in
+                            setOf(
+                                R.string.method_openvpn,
+                                R.string.method_sstp,
+                                R.string.method_vpnbook,
+                            )
+                    (if (viaTunnel) "via-tunnel " else "direct ") +
+                        "ip=${internet.third["ip"] ?: "?"} " +
+                        "loc=${internet.third["loc"] ?: "?"}"
+                },
             )
         )
 

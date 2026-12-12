@@ -136,10 +136,23 @@ data class V2RayConfig(
                 // in Xray v26 (audit).
                 return "spiderX not a path"
             }
-            if (allowInsecure && pinnedPeerCertSha256.isBlank()) {
+            if (security == "tls" && allowInsecure &&
+                pinnedPeerCertSha256.isBlank()
+            ) {
                 // allowInsecure was removed in v26; without a pcs pin
-                // there is no loadable equivalent.
+                // there is no loadable equivalent. TLS only (v0.7.7):
+                // REALITY links carrying allowInsecure=1 (70 live)
+                // never emit it — realitySettings has no such field —
+                // and were wrongly dropped.
                 return "allowInsecure without pcs pin"
+            }
+            if ((security == "tls" || security == "reality") &&
+                sni.isNotBlank() && !isValidSni(sni)
+            ) {
+                // Wildcard/junk SNI (v0.7.7): "*.gsmarena.com",
+                // "/?TELEGRAM---" as serverName can never verify /
+                // REALITY-handshake; drop instead of mystery-dead.
+                return "invalid sni"
             }
             if (pinnedPeerCertSha256.isNotBlank()) {
                 val hex = pinnedPeerCertSha256.replace(":", "")
@@ -265,6 +278,15 @@ data class V2RayConfig(
             }
         }
 
+        /**
+         * SNI shape (v0.7.7): a plain hostname (or IP).
+         * A colon means a leftover :port / IPv6 literal —
+         * parsers strip a trailing :port first, anything
+         * still carrying one is junk as a serverName.
+         */
+        fun isValidSni(sni: String): Boolean =
+            !sni.contains(":") && isValidServerHost(sni.trim())
+
         /** Strict IPv6 literal: :: at most once, hextets
          *  1-4 hex, optional embedded IPv4 tail. */
         private fun isValidIpv6(host: String): Boolean {
@@ -363,6 +385,11 @@ data class V2RayConfig(
 
 object V2RayConfigParser {
 
+    private val UUID_REGEX = Regex(
+        "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-" +
+            "[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+    )
+
     private val linkRegex = Regex(
         """(vless|vmess|trojan|ss)://[^\s"'<>]+""",
         RegexOption.IGNORE_CASE,
@@ -381,6 +408,10 @@ object V2RayConfigParser {
                 .replace("&amp;", "&")
                 .replace("&#38;", "&")
                 .replace("&#x26;", "&")
+                // Literal JSON escape as separator (v0.7.7):
+                // 7 live links join query params with the
+                // six characters \u0026 instead of &.
+                .replace("\\u0026", "&")
             if (next == unescaped) break
             unescaped = next
         }
@@ -586,6 +617,34 @@ object V2RayConfigParser {
     private fun truthy(value: String?): Boolean =
         value == "1" || value.equals("true", true)
 
+    /** Strip a trailing :port from an SNI (v0.7.7):
+     *  sni=world.yahoo.com:443 is a live spelling; the
+     *  port is not part of the serverName. */
+    private fun cleanSni(raw: String): String {
+        val sni = raw.trim()
+        val colon = sni.lastIndexOf(':')
+        return if (colon > 0 &&
+            sni.substring(colon + 1).let {
+                it.isNotEmpty() && it.all { c -> c.isDigit() }
+            }
+        ) {
+            sni.substring(0, colon)
+        } else {
+            sni
+        }
+    }
+
+    /**
+     * Implied xhttp (v0.7.7): mode=packet-up|stream-up|
+     * stream-one is xhttp-only vocabulary; with a path
+     * and no type= the transport is xhttp, not tcp.
+     * mode=auto is generic and never implies it.
+     */
+    private fun impliedXhttp(mode: String?, path: String?): Boolean =
+        (mode ?: "").lowercase() in
+            setOf("packet-up", "stream-up", "stream-one") &&
+            !path.isNullOrBlank()
+
     private fun parseVlessLike(
         link: String,
         source: String,
@@ -601,7 +660,13 @@ object V2RayConfigParser {
             ?.let { percentDecode(it) }
             ?.takeIf { it.isNotEmpty() } ?: return null
         val q = queryParams(raw.query)
-        val network = normalizeNetwork(q["type"] ?: "tcp")
+        val network = if (q["type"].isNullOrBlank() &&
+            impliedXhttp(q["mode"], q["path"])
+        ) {
+            "xhttp"
+        } else {
+            normalizeNetwork(q["type"] ?: "tcp")
+        }
         val security = normalizeSecurity(
             q["security"] ?: "",
             if (protocol == "trojan") "tls" else "none",
@@ -617,7 +682,7 @@ object V2RayConfigParser {
             password = if (protocol == "trojan") credential else "",
             network = network,
             security = security,
-            sni = q["sni"] ?: q["peer"] ?: "",
+            sni = cleanSni(q["sni"] ?: q["peer"] ?: ""),
             host = q["host"] ?: "",
             path = q["path"] ?: "",
             serviceName = q["servicename"] ?: q["service_name"] ?: "",
@@ -676,9 +741,18 @@ object V2RayConfigParser {
         ) {
             return null
         }
-        val network = normalizeNetwork(
-            json.optStringOrEmpty("net").ifEmpty { "tcp" },
-        )
+        val network = if (json.optStringOrEmpty("net").isBlank() &&
+            impliedXhttp(
+                json.optStringOrEmpty("mode"),
+                json.optStringOrEmpty("path"),
+            )
+        ) {
+            "xhttp"
+        } else {
+            normalizeNetwork(
+                json.optStringOrEmpty("net").ifEmpty { "tcp" },
+            )
+        }
         val security = normalizeSecurity(json.optStringOrEmpty("tls"), "none")
         val allowInsecure = json.optBoolean("allowInsecure", false) ||
             truthy(json.optStringOrEmpty("allowInsecure")) ||
@@ -709,7 +783,7 @@ object V2RayConfigParser {
                 ?: json.optInt("aid", 0)).coerceAtLeast(0),
             network = network,
             security = security,
-            sni = json.optStringOrEmpty("sni"),
+            sni = cleanSni(json.optStringOrEmpty("sni")),
             host = json.optStringOrEmpty("host"),
             path = json.optStringOrEmpty("path"),
             serviceName = json.optStringOrEmpty("serviceName").ifEmpty {
@@ -767,6 +841,27 @@ object V2RayConfigParser {
         // ss://method:password@host:port#name          (SIP002 plain)
         // ss://base64(method:password@host:port)#name  (legacy)
         val raw = splitLink(link)
+        // Mislabeled VLESS (v0.7.7, morpheus 143/145): an
+        // ss:// link whose userinfo is a bare UUID and
+        // whose query carries VLESS vocabulary
+        // (security=/pbk=/flow=) is a VLESS link with the
+        // wrong scheme — base64-decoding the UUID gave a
+        // garbage ss cipher and the config was dropped.
+        // A real ss userinfo is method:password (colon)
+        // or base64 of it, never a bare UUID + VLESS query.
+        val rawUserInfo = raw.authority.substringBeforeLast('@', "")
+        val ssQuery = queryParams(raw.query)
+        if (raw.authority.contains('@') &&
+            UUID_REGEX.matches(percentDecode(rawUserInfo).trim()) &&
+            listOf("security", "pbk", "flow").any {
+                !ssQuery[it].isNullOrBlank()
+            }
+        ) {
+            return parseVlessLike(
+                "vless://" + link.substringAfter("://"),
+                source, "vless",
+            )
+        }
         val name = fragmentName(raw, "ss")
         val authority = parseAuthority(raw.authority)
         if (authority != null && authority.userInfo != null &&

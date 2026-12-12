@@ -22,6 +22,9 @@ import java.security.cert.X509Certificate
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
@@ -80,6 +83,7 @@ class SstpRoute(
 
     private val running = AtomicBoolean(false)
     private val writeLock = Any()
+    private val tunWriteLock = ReentrantLock()
     @Volatile private var socket: Socket? = null
     @Volatile private var tlsOut: OutputStream? = null
     @Volatile private var tunFd: ParcelFileDescriptor? = null
@@ -253,11 +257,28 @@ class SstpRoute(
         if (gen == generation) stop()
     }
 
+    /** Bounded barrier on the reader's TUN write
+     *  (v0.7.7): after running/generation flip, wait for a
+     *  write already past its check so closing the fd
+     *  cannot let the next session reuse the number under
+     *  a stale writer. A writer blocked in the syscall
+     *  holds the old description, so tryLock suffices. */
+    private fun tunWriteBarrier() {
+        try {
+            if (tunWriteLock.tryLock(300, TimeUnit.MILLISECONDS)) {
+                tunWriteLock.unlock()
+            }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+    }
+
     fun stop() {
         generation++
         val wasConnected = isConnected
         isConnected = false
         running.set(false)
+        tunWriteBarrier()
         if (wasConnected) disconnectedSinceMs = System.currentTimeMillis()
         val out = tlsOut
         tlsOut = null
@@ -317,6 +338,7 @@ class SstpRoute(
         if (tunFd === fd) {
             tunFd = null
         }
+        tunWriteBarrier()
         try { fd.close() } catch (_: Throwable) {}
     }
 
@@ -346,8 +368,23 @@ class SstpRoute(
                     packet.pppProtocol == PPP_IP -> {
                         val ip = packet.payload
                         if (ip.isNotEmpty() && (ip[0].toInt() ushr 4) == 4) {
-                            tunOut.write(ip)
-                            bytesDown.addAndGet(ip.size.toLong())
+                            // Re-check inside the write lock
+                            // (v0.7.7): stop()/onPumpDeath flip
+                            // running/generation, then barrier
+                            // on this lock before closing the
+                            // fd — a stale reader packet must
+                            // not land in the next session's
+                            // TUN via fd reuse.
+                            tunWriteLock.withLock {
+                                if (running.get() &&
+                                    gen == generation
+                                ) {
+                                    tunOut.write(ip)
+                                    bytesDown.addAndGet(
+                                        ip.size.toLong(),
+                                    )
+                                }
+                            }
                         }
                     }
                     packet.pppProtocol == PPP_LCP -> session.handleLcp(packet.payload, postConnect = true)

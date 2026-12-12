@@ -89,6 +89,96 @@ object DnsServices {
 }
 
 /**
+ * DNS response validation shared by DNS-only forwarding
+ * and [DnsPing] (v0.7.7): txid + QR alone accepted the
+ * Iranian filter sink — a hijacked answer for a blocked
+ * name points at 10.10.34.0/24, and probe()/auto-pick
+ * claimed a working resolver on it. A valid response
+ * echoes the question (name labels + qtype/qclass, the
+ * ResolverRacer rule; EDNS additional in the query is
+ * not part of the question and is not compared) and
+ * carries no A answer inside the sink range. Only that
+ * /24 is rejected: Electro/Shecan legitimately answer
+ * with their own public proxy IPs, which pass.
+ */
+internal object DnsResponseCheck {
+
+    fun isValid(query: ByteArray, response: ByteArray): Boolean {
+        if (response.size < 12 || query.size < 12) return false
+        if (response[0] != query[0] || response[1] != query[1]) {
+            return false
+        }
+        if (response[2].toInt() and 0x80 == 0) return false // QR
+        val queryQuestions = u16(query, 4)
+        val responseQuestions = u16(response, 4)
+        if (queryQuestions < 1 || responseQuestions < 1) return false
+        // Question echo: walk the query's first question
+        // (labels + qtype/qclass) and compare byte-for-byte
+        // with the response's first question. A query name
+        // cannot use compression.
+        val questionEnd = questionEnd(query, 12) ?: return false
+        val questionLength = questionEnd - 12
+        if (response.size < 12 + questionLength) return false
+        for (i in 0 until questionLength) {
+            if (response[12 + i] != query[12 + i]) return false
+        }
+        // Answer walk: skip every question, then scan A
+        // records for the sink range. Compression pointers
+        // in answer names are skipped, never followed.
+        var pos = 12
+        repeat(responseQuestions) {
+            pos = questionEnd(response, pos) ?: return false
+        }
+        val answers = u16(response, 6)
+        val truncated = response[2].toInt() and 0x02 != 0
+        repeat(answers) {
+            pos = skipName(response, pos) ?: return truncated
+            if (pos + 10 > response.size) return truncated
+            val type = u16(response, pos)
+            val rdLength = u16(response, pos + 8)
+            val rdata = pos + 10
+            if (rdata + rdLength > response.size) return truncated
+            if (type == 1 && rdLength == 4 &&
+                (response[rdata].toInt() and 0xFF) == 10 &&
+                (response[rdata + 1].toInt() and 0xFF) == 10 &&
+                (response[rdata + 2].toInt() and 0xFF) == 34
+            ) {
+                return false // Iran filter sink 10.10.34.0/24
+            }
+            pos = rdata + rdLength
+        }
+        return true
+    }
+
+    private fun u16(bytes: ByteArray, offset: Int): Int =
+        ((bytes[offset].toInt() and 0xFF) shl 8) or
+            (bytes[offset + 1].toInt() and 0xFF)
+
+    /** End offset (exclusive) of the question at [start]:
+     *  labels (or one compression pointer) + qtype/qclass. */
+    private fun questionEnd(bytes: ByteArray, start: Int): Int? {
+        val nameEnd = skipName(bytes, start) ?: return null
+        val end = nameEnd + 4
+        return if (end <= bytes.size) end else null
+    }
+
+    private fun skipName(bytes: ByteArray, start: Int): Int? {
+        var pos = start
+        while (true) {
+            if (pos >= bytes.size) return null
+            val length = bytes[pos].toInt() and 0xFF
+            when {
+                length == 0 -> return pos + 1
+                length and 0xC0 == 0xC0 ->
+                    return if (pos + 2 <= bytes.size) pos + 2 else null
+                length and 0xC0 != 0 -> return null
+                else -> pos += 1 + length
+            }
+        }
+    }
+}
+
+/**
  * Measures real DNS response time: sends an A query for a stable name and
  * times the answer. Median of [samples]. Blocking — call on IO dispatcher.
  * Returns null if the resolver does not answer.
@@ -118,15 +208,16 @@ object DnsPing {
                 val buffer = ByteArray(512)
                 val response = DatagramPacket(buffer, buffer.size)
                 socket.receive(response)
-                // Must be a real answer: txid match, QR set, rcode 0,
-                // at least one answer — a filtered/SERVFAIL/spoofed
-                // reply must not win auto-pick (audit).
-                val valid = response.length >= 12 &&
-                    buffer[0] == query[0] && buffer[1] == query[1] &&
-                    (buffer[2].toInt() and 0x80) != 0 &&
-                    (buffer[3].toInt() and 0x0F) == 0 &&
-                    (((buffer[6].toInt() and 0xFF) shl 8) or
-                        (buffer[7].toInt() and 0xFF)) > 0
+                // Must be a real answer: txid + question echo,
+                // QR set, rcode 0, at least one answer, and no
+                // Iran sink (10.10.34.0/24) A record — a
+                // filtered/SERVFAIL/spoofed reply must not win
+                // auto-pick (audit; sink check v0.7.7).
+                val bytes = buffer.copyOf(response.length)
+                val valid = DnsResponseCheck.isValid(query, bytes) &&
+                    (bytes[3].toInt() and 0x0F) == 0 &&
+                    (((bytes[6].toInt() and 0xFF) shl 8) or
+                        (bytes[7].toInt() and 0xFF)) > 0
                 if (valid) System.currentTimeMillis() - started else null
             }
         } catch (e: Exception) {

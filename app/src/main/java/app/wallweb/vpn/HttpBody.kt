@@ -3,7 +3,7 @@ package app.wallweb.vpn
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
-import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
@@ -30,10 +30,18 @@ import java.util.concurrent.TimeUnit
 object HttpBody {
 
     private val watchdogExecutor =
-        Executors.newScheduledThreadPool(2) { runnable ->
+        ScheduledThreadPoolExecutor(2) { runnable ->
             Thread(runnable, "wallweb-http-watchdog").apply {
                 isDaemon = true
             }
+        }.apply {
+            // Cancelled watchdogs leave the queue at once
+            // (v0.7.7): the default policy retains every
+            // cancelled future (holding its connection)
+            // until its deadline fires — with minutes-long
+            // deadlines and many fetches, dead futures and
+            // their HttpURLConnection captures piled up.
+            removeOnCancelPolicy = true
         }
 
     /** One armed deadline; [close] disarms it. Closing

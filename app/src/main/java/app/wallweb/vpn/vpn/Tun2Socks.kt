@@ -18,6 +18,8 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlin.random.Random
 
 /**
@@ -62,7 +64,7 @@ class Tun2Socks(
     private val running = AtomicBoolean(false)
     private val tunIn = FileInputStream(tunFd.fileDescriptor)
     private val tunOut = FileOutputStream(tunFd.fileDescriptor)
-    private val tunWriteLock = Any()
+    private val tunWriteLock = ReentrantLock()
     private val ipId = AtomicInteger(Random.nextInt(0x10000))
     // Separate bounded pools per job type. Field bug: ONE pool with
     // core=8 + a 256-deep queue meant only 8 tasks ever ran (the pool
@@ -129,6 +131,22 @@ class Tun2Socks(
 
     fun stop() {
         if (!running.compareAndSet(true, false)) return
+        // Write barrier (v0.7.7): wait (bounded) for a
+        // writeTun already past its running check, so the
+        // service closing the TUN fd after stop() cannot
+        // have the fd number reused by the next session
+        // while this forwarder still writes into it. A
+        // writer blocked inside the write syscall itself
+        // holds the old file description — fd reuse cannot
+        // redirect it — so a short tryLock is enough and
+        // stop() can never hang on a full TUN queue.
+        try {
+            if (tunWriteLock.tryLock(300, TimeUnit.MILLISECONDS)) {
+                tunWriteLock.unlock()
+            }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
         tcpFlows.values.forEach { it.close() }
         udpFlows.values.forEach { it.close() }
         tcpFlows.clear()
@@ -185,7 +203,12 @@ class Tun2Socks(
     }
 
     private fun writeTun(packet: ByteArray) {
-        synchronized(tunWriteLock) {
+        tunWriteLock.withLock {
+            // Stale-forwarder guard (v0.7.7): checked inside
+            // the lock stop() barriers on, so a packet from
+            // a dead session never lands in the next
+            // session's TUN via fd reuse.
+            if (!running.get()) return
             try {
                 tunOut.write(packet)
             } catch (e: Exception) {
@@ -892,15 +915,28 @@ class Tun2Socks(
     }
 
     private fun sendUdp(flow: UdpFlow, payload: ByteArray) {
-        val datagram = flow.datagram ?: run {
-            // Still associating: queue instead of dropping — QUIC's
-            // first flight must not vanish while ASSOCIATE completes.
-            if (!flow.closed) {
-                synchronized(flow.pending) {
-                    if (flow.pending.size < 32) flow.pending.add(payload)
+        // Re-check datagram inside the pending lock
+        // (v0.7.7): openUdpFlow assigns datagram, then
+        // flushUdpPending drains under the same lock. A
+        // send that saw datagram=null, then queued after
+        // the flush had already drained, stranded the
+        // packet in pending forever. Now queueing and
+        // flushing are atomic w.r.t. each other: either
+        // this send queues before the flush (and is
+        // drained) or it sees the assigned datagram
+        // inside the lock and sends directly.
+        val datagram = flow.datagram ?: synchronized(flow.pending) {
+            val assigned = flow.datagram
+            if (assigned == null) {
+                // Still associating: queue instead of
+                // dropping — QUIC's first flight must not
+                // vanish while ASSOCIATE completes.
+                if (!flow.closed && flow.pending.size < 32) {
+                    flow.pending.add(payload)
                 }
+                return
             }
-            return
+            assigned
         }
         if (flow.direct) {
             try {

@@ -365,8 +365,19 @@ object Prefs {
      */
     fun bestForNetwork(networkKey: String, locationId: String? = null): NetworkBest? {
         val now = System.currentTimeMillis()
+        // Learned-best eligibility expires (v0.7.7): this
+        // used the 30 d history retention, and candidateScore
+        // normalizes its age weights away for a lone record,
+        // so a month-old win still gated probing, took the
+        // remembered budget and drove the Home suggestion /
+        // recommendation. MEMORY_EXPIRY_MS (7 d) is the
+        // policy the legacy rememberedBest already applied.
+        // Ranking (candidateScore/rankCandidates) keeps the
+        // longer retention; only best/budget/recommendation
+        // eligibility — all fed from here — expires.
         val records = connectionHistory().filter {
-            sameNetwork(it.networkKey, networkKey) && now - it.atMs <= HISTORY_RETENTION_MS &&
+            sameNetwork(it.networkKey, networkKey) &&
+                now - it.atMs in 0..AutoBestPolicy.MEMORY_EXPIRY_MS &&
                 (locationId == null || it.locationId == locationId)
         }
         if (records.isEmpty()) return null

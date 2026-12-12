@@ -390,9 +390,11 @@ object XrayConfigBuilder {
                             .ifEmpty { config.server },
                     )
                     // NEVER emit allowInsecure: removed in Xray v26
-                    // (load error, verified). allowInsecure links
+                    // (load error, verified). TLS allowInsecure links
                     // without a pcs pin are marked unsupported
                     // upstream; with a pin, pcs/vcn below replace it.
+                    // (REALITY allowInsecure is ignored upstream —
+                    // realitySettings never carried the field.)
                     .apply {
                         // fp=chrome convention: empty fingerprint on WS
                         // links gets chrome (Farham's standing rule).

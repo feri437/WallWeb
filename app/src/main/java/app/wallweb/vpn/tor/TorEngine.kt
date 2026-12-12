@@ -342,20 +342,32 @@ class TorEngine(private val context: Context) {
         bootstrapPct = 100
         progress.onProgress(R.string.stage_tor_bootstrap, 100)
         // 7) Real HTTPS proof through Tor SOCKS (exit + ping).
+        // No 5 s floor past the deadline (v0.7.7):
+        // a 5 s floor on remaining let the proof run
+        // seconds beyond the attempt budget it was given.
         val remaining = deadlineMs - System.currentTimeMillis()
-        var probe = TunnelProber.probeOnce(
-            timeoutMs = minOf(25_000L, remaining.coerceAtLeast(5_000)).toInt(),
-            port = Config.TOR_SOCKS_PORT,
-            latencyAttempts = 4,
-        )
+        var probe = if (remaining < 300) {
+            TunnelProbe(success = false)
+        } else {
+            TunnelProber.probeOnce(
+                timeoutMs = minOf(25_000L, remaining).toInt(),
+                port = Config.TOR_SOCKS_PORT,
+                latencyAttempts = 4,
+            )
+        }
         var tries = 0
         while (!probe.success && tries < 2 &&
             System.currentTimeMillis() < deadlineMs && !cancelled.get()
         ) {
-            Thread.sleep(2_000)
+            val sleepMs = minOf(
+                2_000L, deadlineMs - System.currentTimeMillis(),
+            )
+            if (sleepMs <= 0) break
+            Thread.sleep(sleepMs)
             val left = deadlineMs - System.currentTimeMillis()
+            if (left < 300) break
             probe = TunnelProber.probeOnce(
-                timeoutMs = minOf(25_000L, left.coerceAtLeast(5_000)).toInt(),
+                timeoutMs = minOf(25_000L, left).toInt(),
                 port = Config.TOR_SOCKS_PORT,
                 latencyAttempts = 4,
             )
@@ -365,7 +377,7 @@ class TorEngine(private val context: Context) {
             // Cloudflare trace reports loc=T1 for Tor exits, so the
             // real exit country (SE picked in field log) was never
             // shown. Look it up through the Tor SOCKS itself.
-            val realExit = lookupExitCountry()
+            val realExit = lookupExitCountry(deadlineMs)
             // Never fabricate the requested country: if the lookup
             // fails, exit stays unknown (T1 filtered by UI); if a
             // country was requested and the real exit differs, the
@@ -413,7 +425,7 @@ class TorEngine(private val context: Context) {
      * Providers are tried in order, each short-timeout, failures
      * logged — never fabricate a country.
      */
-    private fun lookupExitCountry(): String? {
+    private fun lookupExitCountry(deadlineMs: Long): String? {
         val proxy = java.net.Proxy(
             java.net.Proxy.Type.SOCKS,
             java.net.InetSocketAddress.createUnresolved(
@@ -433,21 +445,30 @@ class TorEngine(private val context: Context) {
                 Regex(""""country"\s*:\s*"([A-Za-z]{2})""""),
         )
         for ((url, regex) in providers) {
+            // Threaded attempt deadline (v0.7.7): each
+            // provider gets min(5 s, remaining), never a
+            // fresh 5 s past the caller's budget — three
+            // providers used to add up to 15 s overshoot.
+            val remainingMs = deadlineMs -
+                System.currentTimeMillis()
+            if (remainingMs < 300) return null
+            val providerTimeoutMs =
+                minOf(5_000L, remainingMs).toInt()
             try {
                 val conn = java.net.URL(url)
                     .openConnection(proxy) as java.net.HttpURLConnection
-                conn.connectTimeout = 5_000
-                conn.readTimeout = 5_000
+                conn.connectTimeout = providerTimeoutMs
+                conn.readTimeout = providerTimeoutMs
                 conn.setRequestProperty("User-Agent", "WallWeb-Android")
-                // Watchdog at the 5 s deadline (v0.7.6)
+                // Watchdog at the provider deadline (v0.7.6)
                 // covers connect+headers+body.
-                val deadlineMs =
-                    System.currentTimeMillis() + 5_000
+                val providerDeadlineMs =
+                    System.currentTimeMillis() + providerTimeoutMs
                 val body = HttpBody.withDeadline(
-                    conn, deadlineMs,
+                    conn, providerDeadlineMs,
                 ) {
                     HttpBody.readText(
-                        conn, deadlineMs, 65_536,
+                        conn, providerDeadlineMs, 65_536,
                     )
                 }?.trim().orEmpty()
                 val code = regex.find(body)?.groupValues?.getOrNull(1)

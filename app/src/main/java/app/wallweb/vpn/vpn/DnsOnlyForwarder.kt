@@ -3,6 +3,7 @@ package app.wallweb.vpn.vpn
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import app.wallweb.vpn.HttpBody
+import app.wallweb.vpn.dns.DnsResponseCheck
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.DatagramPacket
@@ -14,6 +15,8 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlin.random.Random
 
 /**
@@ -37,7 +40,7 @@ class DnsOnlyForwarder(
     private val running = AtomicBoolean(false)
     private val tunIn = FileInputStream(tunFd.fileDescriptor)
     private val tunOut = FileOutputStream(tunFd.fileDescriptor)
-    private val tunWriteLock = Any()
+    private val tunWriteLock = ReentrantLock()
     private val ipId = AtomicInteger(Random.nextInt(0x10000))
     private val executor = ThreadPoolExecutor(
         0, 32, 30, TimeUnit.SECONDS,
@@ -53,6 +56,17 @@ class DnsOnlyForwarder(
 
     fun stop() {
         if (!running.compareAndSet(true, false)) return
+        // Write barrier (v0.7.7), same fd-reuse guard as
+        // Tun2Socks.stop: bounded wait for a writeTun past
+        // its running check before the service closes the
+        // TUN fd and the next session may reuse the number.
+        try {
+            if (tunWriteLock.tryLock(300, TimeUnit.MILLISECONDS)) {
+                tunWriteLock.unlock()
+            }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
         executor.shutdownNow()
     }
 
@@ -195,14 +209,13 @@ class DnsOnlyForwarder(
         }
     }
 
-    /** Response must echo the query ID, be a response, and not be the
-     *  Iranian filter sink (10.10.34.x) unless that is the resolver. */
-    private fun validResponse(query: ByteArray, response: ByteArray): Boolean {
-        if (response.size < 12 || query.size < 12) return false
-        if (response[0] != query[0] || response[1] != query[1]) return false
-        if (response[2].toInt() and 0x80 == 0) return false
-        return true
-    }
+    /** Response must echo txid + question, be a response, and
+     *  carry no Iranian filter-sink (10.10.34.0/24) A answer
+     *  (v0.7.7: the old txid+QR check accepted sink answers,
+     *  so probe() claimed CONNECTED on a hijacked resolver).
+     *  Electro/Shecan public proxy IPs are unaffected. */
+    private fun validResponse(query: ByteArray, response: ByteArray): Boolean =
+        DnsResponseCheck.isValid(query, response)
 
     private fun queryResolver(resolver: String, query: ByteArray): ByteArray? {
         // UDP first, DNS-over-TCP fallback for truncated/blocked UDP.
@@ -274,7 +287,11 @@ class DnsOnlyForwarder(
     }
 
     private fun writeTun(packet: ByteArray) {
-        synchronized(tunWriteLock) {
+        tunWriteLock.withLock {
+            // Stale-forwarder guard (v0.7.7): a DNS answer
+            // resolving after stop() must not write into
+            // the next session's TUN via fd reuse.
+            if (!running.get()) return
             try {
                 tunOut.write(packet)
             } catch (e: Exception) {
