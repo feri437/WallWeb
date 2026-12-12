@@ -160,9 +160,11 @@ class ByeDpiProcess(private val context: Context) {
         // strategy; Cloudflare is probed for honesty but
         // tunnel-only — its failure never fails a
         // strategy (fragmenting CF breaks it).
+        // Judged only (v0.7.39): the Cloudflare probe
+        // was pure cost/exposure and its verdict was
+        // discarded; CF never decides a strategy.
         private val TEST_PROFILES =
-            ServiceProfiles.judgedProfiles +
-                ServiceProfiles.Profile.CLOUDFLARE
+            ServiceProfiles.judgedProfiles
 
         /**
          * Detailed probe outcome (v0.7.10): [process]/[strategy]
@@ -190,6 +192,11 @@ class ByeDpiProcess(private val context: Context) {
             val serviceResults:
                 Map<ServiceProfiles.Profile, Boolean> =
                 emptyMap(),
+            /** Median judged-probe HTTPS delay of the
+             *  winner; Long.MAX_VALUE = unmeasured. */
+            val latencyMs: Long = Long.MAX_VALUE,
+            val measuredAtMs: Long = 0,
+            val elapsedMs: Long = 0,
         )
 
         // Full-probe failure cache (PART B residual):
@@ -267,26 +274,41 @@ class ByeDpiProcess(private val context: Context) {
             val learnerStats = networkKey?.let {
                 ByeDpiLearner.decode(Prefs.byeDpiStatsJson(it))
             }
+            val distinctStrategies = strategies.distinct()
             val ordered = when {
                 learnerStats != null &&
                     !ByeDpiLearner.needsSearch(
-                        strategies, learnerStats,
+                        distinctStrategies, learnerStats,
                         System.currentTimeMillis(),
-                    ) -> listOfNotNull(
-                    ByeDpiLearner.champion(
-                        strategies, learnerStats,
-                    ) ?: cachedWinner,
-                )
+                    ) -> {
+                    // Champion first, diverse search right
+                    // behind it (v0.7.39): champion-only
+                    // failure used to cache a complete
+                    // failure and block search for 15 min
+                    // instead of searching on degradation.
+                    val champ = ByeDpiLearner.champion(
+                        distinctStrategies, learnerStats,
+                    ) ?: cachedWinner
+                    (listOfNotNull(champ) +
+                        ByeDpiLearner.order(
+                            distinctStrategies, learnerStats,
+                            preferredNiches =
+                                ServiceProfiles.searchNiches(),
+                        )).distinct()
+                        .take(
+                            ByeDpiLearner.MAX_PROBES_PER_SEARCH,
+                        )
+                }
                 learnerStats != null -> ByeDpiLearner.order(
-                    strategies, learnerStats,
+                    distinctStrategies, learnerStats,
                     preferredNiches =
                         ServiceProfiles.searchNiches(),
                 )
                 cachedWinner != null &&
-                    cachedWinner in strategies ->
+                    cachedWinner in distinctStrategies ->
                     listOf(cachedWinner) +
-                        (strategies - cachedWinner)
-                else -> strategies
+                        (distinctStrategies - cachedWinner)
+                else -> distinctStrategies
             }
             if (learnerStats != null) {
                 DiagLog.log(
@@ -342,20 +364,36 @@ class ByeDpiProcess(private val context: Context) {
                 // (first) keeps the full slice cap.
                 val remainingStrategies =
                     ordered.size - index
-                val sliceMs = (
-                    (deadline - System.currentTimeMillis()) /
-                        remainingStrategies
-                    ).coerceIn(2_500L, 8_000L)
+                val sliceMs = if (index == 0) {
+                    8_000L
+                } else {
+                    ((deadline - System.currentTimeMillis()) /
+                        remainingStrategies)
+                        .coerceIn(2_500L, 8_000L)
+                }
                 val strategyDeadline = minOf(
                     deadline,
                     System.currentTimeMillis() + sliceMs,
                 )
+                val probeStartedMs =
+                    System.currentTimeMillis()
                 val serviceResults = testThroughSocks(
                     strategyDeadline, cancelled,
                 )
+                val probeElapsedMs =
+                    System.currentTimeMillis() - probeStartedMs
                 val passed = ServiceProfiles
                     .strategyPasses(serviceResults)
-                if (learnerStats != null && networkKey != null) {
+                // Conclusive only (v0.7.39): cancelled or
+                // slice-truncated tests must not poison
+                // failStreak.
+                val conclusive =
+                    cancelled?.get() != true &&
+                        (passed ||
+                            serviceResults.values.any { !it })
+                if (conclusive &&
+                    learnerStats != null && networkKey != null
+                ) {
                     ByeDpiLearner.record(
                         learnerStats, strategy, passed,
                         System.currentTimeMillis(),
@@ -376,6 +414,16 @@ class ByeDpiProcess(private val context: Context) {
                         runner, strategy, tried.toList(),
                         budgetExpired = false,
                         serviceResults = serviceResults,
+                        latencyMs = lastProbeLatencyMs,
+                        measuredAtMs =
+                            if (lastProbeLatencyMs in
+                                1..600_000
+                            ) {
+                                System.currentTimeMillis()
+                            } else {
+                                0
+                            },
+                        elapsedMs = probeElapsedMs,
                     )
                 }
                 // A failure landing at/past the deadline may
@@ -396,7 +444,8 @@ class ByeDpiProcess(private val context: Context) {
             // about the untried strategies.
             if (failureKey != null && !budgetExpired &&
                 cancelled?.get() != true &&
-                tried.size == ordered.size
+                tried.toSet().size >=
+                distinctStrategies.size
             ) {
                 lastFailureKey = failureKey
                 lastFailureAtMs = System.currentTimeMillis()
@@ -406,10 +455,46 @@ class ByeDpiProcess(private val context: Context) {
             )
         }
 
+        @Volatile
+        private var lastProbeLatencyMs: Long =
+            Long.MAX_VALUE
+
+        /**
+         * One judged-profile HTTPS probe through the
+         * running ciadpi (v0.7.39): ByeDPI proof/monitor
+         * must not be Cloudflare-trace based — CF is
+         * tunnel-only and its failure must not fail a
+         * strategy. Rotates YouTube/Telegram/general.
+         * Returns success to median delay ms.
+         */
+        fun judgedProbe(
+            timeoutMs: Long,
+        ): Pair<Boolean, Long> {
+            val profiles = ServiceProfiles.judgedProfiles
+                .filter { it.probeUrl != null }
+            if (profiles.isEmpty()) {
+                return false to Long.MAX_VALUE
+            }
+            val profile = profiles[
+                ((System.currentTimeMillis() / 30_000) %
+                    profiles.size).toInt()
+            ]
+            val deadline =
+                System.currentTimeMillis() + timeoutMs
+            val results = testThroughSocks(
+                deadline, null, listOf(profile),
+            )
+            return (results[profile] == true) to
+                lastProbeLatencyMs
+        }
+
         private fun testThroughSocks(
             deadlineMs: Long,
             cancelled: java.util.concurrent.atomic.AtomicBoolean?,
+            profiles: List<ServiceProfiles.Profile> =
+                TEST_PROFILES,
         ): Map<ServiceProfiles.Profile, Boolean> {
+            val latencies = mutableListOf<Long>()
             val results = mutableMapOf<
                 ServiceProfiles.Profile, Boolean,
             >()
@@ -418,7 +503,7 @@ class ByeDpiProcess(private val context: Context) {
                 InetSocketAddress("127.0.0.1", Config.BYEDPI_SOCKS_PORT)
             )
             for ((index, profile) in
-                TEST_PROFILES.withIndex()) {
+                profiles.withIndex()) {
                 val url = profile.probeUrl ?: continue
                 // Cancellation checked between probes too
                 // (v0.7.8), not only between strategies.
@@ -433,8 +518,9 @@ class ByeDpiProcess(private val context: Context) {
                 // slice: it is recorded, never judged.
                 val timeoutMs = minOf(
                     if (profile.tunnelOnly) 2_500L else 6_000L,
-                    remaining / (TEST_PROFILES.size - index),
+                    remaining / (profiles.size - index),
                 ).toInt().coerceAtLeast(1)
+                val startedMs = System.currentTimeMillis()
                 val ok = try {
                     val conn = URL(url).openConnection(proxy) as HttpURLConnection
                     conn.connectTimeout = timeoutMs
@@ -457,6 +543,15 @@ class ByeDpiProcess(private val context: Context) {
                 } catch (e: Throwable) {
                     Log.d(TAG, "probe $url failed: ${e.message}")
                     false
+                }
+                if (ok) {
+                    latencies +=
+                        System.currentTimeMillis() - startedMs
+                }
+                lastProbeLatencyMs = if (latencies.isEmpty()) {
+                    Long.MAX_VALUE
+                } else {
+                    latencies.sorted()[latencies.size / 2]
                 }
                 results[profile] = ok
                 // Judged failure ends the strategy early;

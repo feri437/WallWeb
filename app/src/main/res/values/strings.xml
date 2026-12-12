@@ -112,7 +112,7 @@
     <string name="settings_smart_routing">Smart routing</string>
     <string name="settings_smart_routing_desc">Iranian sites direct; foreign via tunnel.</string>
     <string name="settings_byedpi">ByeDPI light mode</string>
-    <string name="settings_byedpi_desc">Auto only; learns your network. Cloudflare via tunnel.</string>
+    <string name="settings_byedpi_desc">Auto only; learns your network.</string>
     <string name="byedpi_probing">Testing ByeDPI strategies on your network…</string>
 
     <string name="settings_error_log">Error log</string>

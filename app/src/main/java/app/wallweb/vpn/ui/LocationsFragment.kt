@@ -185,15 +185,7 @@ class LocationsFragment : Fragment() {
                 }
                 val changed =
                     Prefs.selectedLocationId != location.id
-                Prefs.selectedLocationId = location.id
-                // Keep Configs-tab chain toggle synced (v0.6.4).
-                when (location.kind) {
-                    LocationKind.CHAIN ->
-                        Prefs.configChainEnabled = true
-                    LocationKind.CONFIG ->
-                        Prefs.configChainEnabled = false
-                    else -> Unit
-                }
+                Prefs.selectLocation(location.id)
                 list.adapter?.notifyDataSetChanged()
                 updateSections(view)
                 if (location.id == "vpngate") {
@@ -812,12 +804,10 @@ class LocationsFragment : Fragment() {
             picked = true
             if (chain) {
                 Prefs.chainCountry = code
-                Prefs.configChainEnabled = true
-                Prefs.selectedLocationId = "chain"
+                Prefs.selectLocation("chain")
             } else {
                 Prefs.configCountry = code
-                Prefs.configChainEnabled = false
-                Prefs.selectedLocationId = "config"
+                Prefs.selectLocation("config")
             }
             // The sheet can outlive the fragment (nav /
             // recreate while it shows): a row tap then
@@ -1236,7 +1226,7 @@ class LocationsFragment : Fragment() {
                 container.addView(
                     countryRow(ctx, flag, label, null, selected) {
                         Prefs.vpnBookCountry = code
-                        Prefs.selectedLocationId = "vpnbook"
+                        Prefs.selectLocation("vpnbook")
                         locationsList.adapter?.notifyDataSetChanged()
                         refreshHero(view)
                         render()
@@ -1320,7 +1310,7 @@ class LocationsFragment : Fragment() {
                     statusSelected,
                 ) {
                     Prefs.vpnBookCountry = config.countryCode
-                    Prefs.selectedLocationId = "vpnbook"
+                    Prefs.selectLocation("vpnbook")
                     locationsList.adapter
                         ?.notifyDataSetChanged()
                     refreshHero(view)
@@ -1528,7 +1518,7 @@ class LocationsFragment : Fragment() {
                     ).show()
                 } else {
                     Prefs.vpnBookCountry = config.countryCode
-                    Prefs.selectedLocationId = "vpnbook"
+                    Prefs.selectLocation("vpnbook")
                     val name = app.wallweb.vpn.CountryNames
                         .shortName(
                             config.countryCode,
@@ -1664,7 +1654,7 @@ class LocationsFragment : Fragment() {
             container.addView(
                 countryRow(ctx, flag, label, null, selected) {
                     Prefs.torExitCountry = code
-                    Prefs.selectedLocationId = "tor"
+                    Prefs.selectLocation("tor")
                     locationsList.adapter?.notifyDataSetChanged()
                     refreshHero(view)
                     setupTorExit(view, locationsList)
@@ -1715,7 +1705,7 @@ class LocationsFragment : Fragment() {
                     null, anySelected,
                 ) {
                     Prefs.vpnGateCountry = null
-                    Prefs.selectedLocationId = "vpngate"
+                    Prefs.selectLocation("vpngate")
                     locationsList.adapter?.notifyDataSetChanged()
                     refreshHero(view)
                     render(countries)
@@ -1765,7 +1755,7 @@ class LocationsFragment : Fragment() {
                         selected,
                     ) {
                         Prefs.vpnGateCountry = country.countryShort
-                        Prefs.selectedLocationId = "vpngate"
+                        Prefs.selectLocation("vpngate")
                         locationsList.adapter?.notifyDataSetChanged()
                         refreshHero(view)
                         render(countries)
@@ -1797,7 +1787,7 @@ class LocationsFragment : Fragment() {
                         ) + " • —",
                         Prefs.selectedLocationId == "vpngate",
                     ) {
-                        Prefs.selectedLocationId = "vpngate"
+                        Prefs.selectLocation("vpngate")
                         locationsList.adapter
                             ?.notifyDataSetChanged()
                         refreshHero(view)

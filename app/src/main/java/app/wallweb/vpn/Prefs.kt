@@ -100,6 +100,19 @@ object Prefs {
         get() = prefs.getString("location", "auto") ?: "auto"
         set(value) = prefs.edit().putString("location", value).apply()
 
+    /**
+     * THE selection write (v0.7.39): selectedLocationId is
+     * the single source; the legacy chain flag is derived
+     * here so a stale flag can never make Configs show
+     * chain while Home/Protocols show Tor/WARP/etc.
+     */
+    fun selectLocation(id: String) {
+        prefs.edit()
+            .putString("location", id)
+            .putBoolean("config_chain_enabled", id == "chain")
+            .apply()
+    }
+
     // ------------------------------------------------- connection memory
     //
     // Learning memory (v0.2.3): every successful connect is recorded with
@@ -506,9 +519,13 @@ object Prefs {
                 // Representative record for display: best
                 // KNOWN ping (unknown 0 must not win), else
                 // the most recent success.
-                val representative = mine
+                val measured = mine
                     .filter { it.pingMs in 1..600_000 }
-                    .minByOrNull { it.pingMs }
+                    .sortedBy { it.pingMs }
+                // Median record, not the best-ever ping:
+                // the chip quotes this number as typical.
+                val representative = measured
+                    .getOrNull(measured.size / 2)
                     ?: mine.maxByOrNull { it.atMs }
                     ?: return@mapNotNull null
                 NetworkBest(representative, mine.size, score)
@@ -520,10 +537,23 @@ object Prefs {
     fun bestByNetwork(): List<NetworkBest> {
         val now = System.currentTimeMillis()
         val records = connectionHistory()
-            .filter { now - it.atMs <= HISTORY_RETENTION_MS }
-        return records.map { it.networkKey }.distinct()
-            .mapNotNull { bestForNetwork(it) }
-            .sortedByDescending { it.record.atMs }
+            .filter { now - it.atMs in 0..HISTORY_RETENTION_MS }
+        // Canonical grouping (v0.7.39): casing variants
+        // and legacy wifi/wifi:SSID are one network, not
+        // duplicate Settings rows.
+        val groups = records.groupBy { r ->
+            val k = r.networkKey.lowercase()
+            if (k == "wifi" || k.startsWith("wifi:")) {
+                "wifi"
+            } else {
+                k
+            }
+        }
+        return groups.values.mapNotNull { group ->
+            val key = group.maxByOrNull { it.atMs }
+                ?.networkKey ?: return@mapNotNull null
+            bestForNetwork(key)
+        }.sortedByDescending { it.record.atMs }
     }
 
     /** Per-method status on one network (Locations cards). */
@@ -543,15 +573,23 @@ object Prefs {
     fun methodStatus(
         networkKey: String,
         candidateIds: List<String>,
+        locationId: String? = null,
+        country: String? = null,
     ): Map<String, MethodStatus> {
         val now = System.currentTimeMillis()
         val successes = connectionHistory().filter {
             sameNetwork(it.networkKey, networkKey) &&
-                now - it.atMs in 0..HISTORY_RETENTION_MS
+                now - it.atMs in 0..HISTORY_RETENTION_MS &&
+                (locationId == null ||
+                    it.locationId == locationId) &&
+                (country == null || it.exitCountry == country)
         }
         val failures = failureHistory().filter {
             sameNetwork(it.networkKey, networkKey) &&
-                now - it.atMs in 0..HISTORY_RETENTION_MS
+                now - it.atMs in 0..HISTORY_RETENTION_MS &&
+                (locationId == null ||
+                    it.locationId == locationId) &&
+                (country == null || it.exitCountry == country)
         }
         return candidateIds.associateWith { id ->
             val mine = successes.filter { it.candidateId == id }
@@ -566,7 +604,15 @@ object Prefs {
     }
 
     /** Most recent successful connect anywhere (Home "last used"). */
-    fun lastUsed(): ConnectionRecord? = connectionHistory().maxByOrNull { it.atMs }
+    fun lastUsed(): ConnectionRecord? {
+        val now = System.currentTimeMillis()
+        return connectionHistory()
+            .filter {
+                now - it.atMs in
+                    0..AutoBestPolicy.MEMORY_EXPIRY_MS
+            }
+            .maxByOrNull { it.atMs }
+    }
 
     // ------------------------------------------------- VPN Gate servers
     // Per-server reachability memory: volunteer servers churn and UDP
@@ -800,16 +846,44 @@ object Prefs {
         }
     }
 
+    /** Any on-device learning store non-empty? */
+    fun hasLearningMemory(): Boolean =
+        prefs.all.keys.any { k ->
+            k == KEY_HISTORY || k == KEY_FAILURES ||
+                k == KEY_CONFIG_SMART ||
+                k == KEY_PROOF_FAILED ||
+                k == "vpngate_servers" ||
+                k == "dns_auto_picked" ||
+                k.startsWith("best:") ||
+                k.startsWith("byedpi_best_") ||
+                k.startsWith("byedpi_stats_") ||
+                k.startsWith("warp_scan_best_") ||
+                k == "vpnbook_proven_host"
+        }
+
     fun clearConnectionMemory() {
         synchronized(memoryLock) {
         cachedHistoryRaw = null
         cachedFailuresRaw = null
         val editor = prefs.edit()
+        // ALL learning stores (v0.7.39): config smart
+        // history, ByeDPI learner, WARP scan best and
+        // VPNBook proven host used to survive a
+        // "clear memory" the UI presented as complete.
         editor.remove(KEY_HISTORY).remove(KEY_FAILURES)
             .remove("vpngate_servers").remove("dns_auto_picked")
             .remove(KEY_PROOF_FAILED)
+            .remove(KEY_CONFIG_SMART)
+            .remove("vpnbook_proven_host")
         prefs.all.keys
-            .filter { it.startsWith("best:") || it.startsWith("byedpi_best_") || it.startsWith("sstp_cert_") || it.startsWith("softether_cert_") }
+            .filter {
+                it.startsWith("best:") ||
+                    it.startsWith("byedpi_best_") ||
+                    it.startsWith("byedpi_stats_") ||
+                    it.startsWith("warp_scan_best_") ||
+                    it.startsWith("sstp_cert_") ||
+                    it.startsWith("softether_cert_")
+            }
             .forEach { editor.remove(it) }
         editor.apply()
         }
@@ -898,9 +972,21 @@ object Prefs {
         prefs.getString("byedpi_stats_$networkKey", null)
 
     fun saveByeDpiStatsJson(networkKey: String, json: String) {
-        prefs.edit()
-            .putString("byedpi_stats_$networkKey", json)
-            .apply()
+        synchronized(memoryLock) {
+            val editor = prefs.edit()
+                .putString("byedpi_stats_$networkKey", json)
+            // Cap tracked networks (v0.7.39): per-network
+            // keys accumulated unbounded.
+            val keys = prefs.all.keys.filter {
+                it.startsWith("byedpi_stats_") &&
+                    it != "byedpi_stats_$networkKey"
+            }
+            if (keys.size >= 20) {
+                keys.take(keys.size - 19)
+                    .forEach { editor.remove(it) }
+            }
+            editor.apply()
+        }
     }
 
     /**
@@ -936,12 +1022,12 @@ object Prefs {
 
     /** Selected VPN Gate country (ISO code), null = best server overall. */
     var vpnGateCountry: String?
-        get() = prefs.getString("vpngate_country", null)
+        get() = countryPin("vpngate_country", allowIr = true)
         set(value) = prefs.edit().putString("vpngate_country", value).apply()
 
     /** Selected Tor exit country (ISO code), null = Auto (any exit). */
     var torExitCountry: String?
-        get() = prefs.getString("tor_exit_country", null)
+        get() = countryPin("tor_exit_country", allowIr = true)
         set(value) = prefs.edit().putString("tor_exit_country", value).apply()
 
     /**
@@ -952,10 +1038,13 @@ object Prefs {
      * foreign exit, so honouring it only guaranteed failure.
      * The stored value is left untouched.
      */
-    private fun countryPin(key: String): String? =
-        prefs.getString(key, null)?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?.takeUnless { it.equals("IR", ignoreCase = true) }
+    private fun countryPin(
+        key: String,
+        allowIr: Boolean = false,
+    ): String? = prefs.getString(key, null)?.trim()
+        ?.uppercase()
+        ?.takeIf { it.matches(Regex("[A-Z]{2}")) }
+        ?.takeUnless { !allowIr && it == "IR" }
 
     /** Proxy-chain country (ISO), null = best overall (v0.6.4). */
     var chainCountry: String?
@@ -969,7 +1058,7 @@ object Prefs {
 
     /** VPNBook country (ISO), null = best overall. */
     var vpnBookCountry: String?
-        get() = prefs.getString("vpnbook_country", null)
+        get() = countryPin("vpnbook_country")
         set(value) = prefs.edit().putString("vpnbook_country", value).apply()
 
     /**
@@ -1238,21 +1327,32 @@ object Prefs {
         val protoBonus = mutableMapOf<String, Long>()
         obj.keys().forEach { k ->
             val v = obj.optJSONObject(k) ?: return@forEach
+            val ageMs = now - v.optLong("at")
+            if (ageMs !in 0..30L * 24 * 3600 * 1000) {
+                return@forEach
+            }
+            val decay = exp(-ageMs / 86_400_000.0 / 7.0)
             val c = v.optString("country").lowercase()
             if (c.isNotEmpty()) {
-                countryOk[c] = (countryOk[c] ?: 0) + v.optInt("ok")
-                countryBad[c] = (countryBad[c] ?: 0) + v.optInt("bad")
+                countryOk[c] = (countryOk[c] ?: 0) +
+                    (v.optInt("ok") * decay).toInt()
+                countryBad[c] = (countryBad[c] ?: 0) +
+                    (v.optInt("bad") * decay).toInt()
             }
             val proto = v.optString("proto")
             if (proto.isNotEmpty()) {
                 protoBonus[proto] = (protoBonus[proto] ?: 0L) +
-                    minOf(v.optInt("ok"), 5) * 4L
+                    (minOf(v.optInt("ok"), 5) * 4L * decay)
+                        .toLong()
             }
         }
         requests.map { (endpointKey, country, protocol) ->
             var bonus = 0L
             val e = obj.optJSONObject(endpointKey)
-            if (e != null) {
+            if (e != null &&
+                now - e.optLong("at") in
+                0..30L * 24 * 3600 * 1000
+            ) {
                 val ageDays = (now - e.optLong("at")) / 86_400_000.0
                 val decay = exp(-ageDays / 7.0)
                 bonus -= (e.optInt("ok") * 120 * decay).toLong()
@@ -1275,23 +1375,55 @@ object Prefs {
         requests.map { 0L }
     }
 
-    /** Best country by past config success + ping, or null. */
+    /**
+     * Best country by recent config success, or null.
+     * Decayed, 7-day read expiry, ping averaged (not
+     * summed per endpoint), needs 2+ successes
+     * (v0.7.39 — was cumulative forever).
+     */
     fun smartCountrySuggestion(): String? = try {
         val obj = JSONObject(
             prefs.getString(KEY_CONFIG_SMART, null) ?: "{}",
         )
-        val agg = mutableMapOf<String, Long>()
+        val now = System.currentTimeMillis()
+        val score = mutableMapOf<String, Double>()
+        val okSum = mutableMapOf<String, Double>()
+        val pingSum = mutableMapOf<String, Long>()
+        val pingN = mutableMapOf<String, Int>()
         obj.keys().forEach { k ->
             val v = obj.optJSONObject(k) ?: return@forEach
             val c = v.optString("country").uppercase()
-            if (c.length != 2 || c == "IR") return@forEach
-            var s = agg[c] ?: 0L
-            s += v.optInt("ok") * 100L - v.optInt("bad") * 150L
+            if (!c.matches(Regex("[A-Z]{2}")) ||
+                c == "IR"
+            ) {
+                return@forEach
+            }
+            val ageMs = now - v.optLong("at")
+            if (ageMs !in 0..7L * 24 * 3600 * 1000) {
+                return@forEach
+            }
+            val decay = exp(-ageMs / 86_400_000.0 / 3.0)
+            score[c] = (score[c] ?: 0.0) +
+                (v.optInt("ok") * 100.0 -
+                    v.optInt("bad") * 150.0) * decay
+            okSum[c] = (okSum[c] ?: 0.0) +
+                v.optInt("ok") * decay
             val ping = v.optLong("ping", 0)
-            if (ping > 0) s -= ping / 10
-            agg[c] = s
+            if (ping in 1..600_000) {
+                pingSum[c] = (pingSum[c] ?: 0L) + ping
+                pingN[c] = (pingN[c] ?: 0) + 1
+            }
         }
-        agg.maxByOrNull { it.value }
+        score.entries
+            .filter { (okSum[it.key] ?: 0.0) >= 1.5 }
+            .maxByOrNull { (c, s) ->
+                val n = pingN[c] ?: 0
+                s - if (n > 0) {
+                    (pingSum[c] ?: 0L) / n / 10.0
+                } else {
+                    0.0
+                }
+            }
             ?.takeIf { it.value > 0 }?.key
     } catch (_: Throwable) {
         null

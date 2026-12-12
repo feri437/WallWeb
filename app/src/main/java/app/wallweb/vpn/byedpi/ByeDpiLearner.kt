@@ -50,7 +50,14 @@ object ByeDpiLearner {
      * strategy is not filed under generic fake.
      */
     fun nicheOf(strategy: String): String {
-        val s = " $strategy "
+        // Primary section only (v0.7.39): the -Ar/-At/-As
+        // auto tail in nearly every preset filed almost
+        // everything as oob/fake-ttl, so diversity
+        // round-robin was within one family.
+        val primary = strategy.split(
+            Regex("\\s+-A[rt s]"),
+        ).firstOrNull() ?: strategy
+        val s = " $primary "
         return when {
             "-n" in s || "--fake-sni" in s -> "fake-sni"
             "-Q" in s || "--fake-tls-mod" in s -> "fake-tls"
@@ -121,10 +128,21 @@ object ByeDpiLearner {
         stats: Map<String, Stat>,
     ): String? = strategies
         .mapNotNull { stats[it] }
-        .filter { it.successes >= 1.0 && it.failStreak == 0 }
+        .filter {
+            it.successes >= 1.0 && it.failStreak == 0 &&
+                it.lastSuccessMs > 0 &&
+                System.currentTimeMillis() -
+                it.lastSuccessMs in
+                0..30L * 24 * 3600 * 1000
+        }
+        // Lower confidence bound-ish: one lucky success
+        // must not outrank a proven strategy.
         .maxWithOrNull(
-            compareBy<Stat> { it.successRate }
-                .thenBy { it.lastSuccessMs },
+            compareBy<Stat> {
+                it.successRate *
+                    (it.observations /
+                        (it.observations + 2.0))
+            }.thenBy { it.lastSuccessMs },
         )?.strategy
 
     /**
@@ -172,14 +190,26 @@ object ByeDpiLearner {
                 (stat?.failures ?: 0.0) + 1.0,
                 random,
             )
-            val nicheBoost = when (
+            val nicheIdx =
                 preferredNiches.indexOf(nicheOf(strategy))
-            ) {
-                0 -> 0.06
-                1 -> 0.03
-                else -> 0.0
+            val nicheBoost = if (nicheIdx >= 0) {
+                0.06 / (nicheIdx + 1)
+            } else {
+                0.0
             }
-            strategy to (sample + nicheBoost)
+            // Just-failed cooldown (v0.7.39): order()
+            // ignored failStreak, re-probing the dead
+            // champion first.
+            val cooldown = if (
+                stat != null && stat.failStreak > 0 &&
+                System.currentTimeMillis() -
+                stat.lastFailureMs in 0..15 * 60_000L
+            ) {
+                0.25
+            } else {
+                0.0
+            }
+            strategy to (sample + nicheBoost - cooldown)
         }
         val byNiche = scored.groupBy { nicheOf(it.first) }
             .values

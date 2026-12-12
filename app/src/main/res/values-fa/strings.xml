@@ -112,7 +112,7 @@
     <string name="settings_smart_routing">مسیریابی هوشمند</string>
     <string name="settings_smart_routing_desc">سایت ایرانی مستقیم؛ خارجی از تونل.</string>
     <string name="settings_byedpi">حالت سبک ByeDPI</string>
-    <string name="settings_byedpi_desc">فقط خودکار؛ شبکه‌ات را یاد می‌گیرد. کلودفلر از تونل.</string>
+    <string name="settings_byedpi_desc">فقط خودکار؛ شبکه‌ات را یاد می‌گیرد.</string>
     <string name="byedpi_probing">در حال تست استراتژی‌های ByeDPI روی شبکه شما…</string>
 
     <string name="settings_error_log">گزارش خطا</string>

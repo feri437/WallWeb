@@ -653,11 +653,9 @@ class HomeFragment : Fragment() {
                     Prefs.selectedLocationId == "auto" &&
                     Prefs.warpMode == "auto"
                 "config_chain" ->
-                    currentLadder.firstOrNull() == bestId &&
-                        Prefs.configChainEnabled
+                    Prefs.selectedLocationId == "chain"
                 "config_direct" ->
-                    currentLadder.firstOrNull() == bestId &&
-                        !Prefs.configChainEnabled
+                    Prefs.selectedLocationId == "config"
                 else -> currentLadder.firstOrNull() == bestId
             }
             if (alreadyFirst) return
@@ -702,7 +700,11 @@ class HomeFragment : Fragment() {
                     targetByeDpi = false
                     targetLocation = "warp2"
                 }
-                "warp_scan", "amneziawg" -> {
+                "amneziawg" -> {
+                    targetByeDpi = false
+                    targetLocation = "amneziawg"
+                }
+                "warp_scan" -> {
                     targetByeDpi = false
                     targetLocation = "warp"
                     targetMode = "wg"
@@ -743,7 +745,8 @@ class HomeFragment : Fragment() {
                     (targetByeDpi == null ||
                         Prefs.byeDpiEnabled == targetByeDpi) &&
                     (targetChain == null ||
-                        Prefs.configChainEnabled == targetChain)
+                        (Prefs.selectedLocationId == "chain") ==
+                        targetChain)
             if (alreadyApplied) return
             suggestionButton.text = (if (
                 best.record.pingMs in 1..600_000
@@ -783,9 +786,26 @@ class HomeFragment : Fragment() {
                     return@setOnClickListener
                 }
                 targetByeDpi?.let { Prefs.byeDpiEnabled = it }
-                targetLocation?.let { Prefs.selectedLocationId = it }
+                targetLocation?.let { Prefs.selectLocation(it) }
                 targetMode?.let { Prefs.warpMode = it }
-                targetChain?.let { Prefs.configChainEnabled = it }
+                // Restore the country that produced
+                // this record (v0.7.39): applying the
+                // method with a different pin quoted
+                // another country's ping.
+                best.record.exitCountry?.let { cc ->
+                    when (bestId) {
+                        "config_chain" -> Prefs.chainCountry = cc
+                        "config_direct" -> Prefs.configCountry = cc
+                        "vpnbook", "vpnbook_wg",
+                        "vpnbook_outline" ->
+                            Prefs.vpnBookCountry = cc
+                        "openvpn_vpngate", "sstp_vpngate",
+                        "softether_vpngate" ->
+                            Prefs.vpnGateCountry = cc
+                        "tor" -> Prefs.torExitCountry = cc
+                        else -> Unit
+                    }
+                }
                 refreshLocationRow()
                 suggestionButton.visibility = View.GONE
                 Toast.makeText(ctx, R.string.suggestion_applied, Toast.LENGTH_SHORT).show()
@@ -1136,7 +1156,11 @@ class HomeFragment : Fragment() {
                             errorText.visibility = View.GONE
                             diagButton.visibility = View.GONE
                         }
-                        if (VpnState.state.value == ConnectionState.CONNECTING) {
+                        if (info.reconnecting) {
+                            statusText.setText(
+                                R.string.status_connecting,
+                            )
+                        } else if (VpnState.state.value == ConnectionState.CONNECTING) {
                             val methodRes = info.attemptMethodRes
                             statusText.text = when {
                                 info.stage == app.wallweb.vpn.ConnectStage.TRYING_ROUTE &&

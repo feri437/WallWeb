@@ -578,7 +578,8 @@ class SettingsFragment : Fragment() {
             val best = Prefs.bestByNetwork()
             // Nothing learned yet: clearing is a dead
             // confirm dialog, so the button says so.
-            clearMemoryButton.isEnabled = best.isNotEmpty()
+            clearMemoryButton.isEnabled =
+                Prefs.hasLearningMemory()
             memoryText.text = if (best.isEmpty()) {
                 getString(R.string.settings_memory_empty)
             } else {

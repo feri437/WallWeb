@@ -494,7 +494,7 @@ class WallWebVpnService : VpnService() {
             // constrained (v0.7.13); placeholder keeps
             // blocking after exhaustion either way.
             val backoffsMs = if (screenOff ||
-                NetworkIdentity.batteryConstrained(this@WallWebVpnService)
+                batteryConstrainedCached()
             ) {
                 longArrayOf(400, 15_000, 60_000)
             } else {
@@ -1077,6 +1077,7 @@ class WallWebVpnService : VpnService() {
           try {
             val extraResults = mutableListOf<RouteProbeUi>()
             var byeProbeResult: TunnelProbe? = null
+            var byeElapsedMs = 0L
             // ByeDPI light mode first (if enabled): probe strategies on this
             // network; fail through to Aether when none passes. In
             // ask-after-test mode it becomes one tested method among the
@@ -1091,7 +1092,21 @@ class WallWebVpnService : VpnService() {
             val byeDpiApplies = sessionByeDpiEnabled &&
                 location.kind == LocationKind.AUTO &&
                 mode == app.wallweb.vpn.WarpMode.AUTO
-            if (byeDpiApplies) {
+            // Smart gate (v0.7.39): a network where
+            // ByeDPI keeps failing must not burn 60 s
+            // before the learned ladder every connect.
+            val byeRecent = Prefs.recentOutcomes(
+                activeNetworkKey, "byedpi", location.id,
+            )
+            val byeDpiGated = byeDpiApplies &&
+                !(byeRecent.first >= 3 && byeRecent.second == 0)
+            if (byeDpiApplies && !byeDpiGated) {
+                DiagLog.log(
+                    "ByeDPI skipped by smart history",
+                    "fails=${byeRecent.first} wins=${byeRecent.second}",
+                )
+            }
+            if (byeDpiGated) {
                 DiagLog.log("ByeDPI probing strategies")
                 VpnState.updateInfo { it.copy(stage = ConnectStage.BYEDPI_PROBING) }
                 val byeOutcome = withContext(Dispatchers.IO) {
@@ -1099,13 +1114,18 @@ class WallWebVpnService : VpnService() {
                     ByeDpiProcess.probeDetailed(
                         this@WallWebVpnService, strategies,
                         Prefs.byeDpiBest(activeNetworkKey),
-                        budgetMs = 60_000, cancelled = cancelled,
+                        budgetMs = if (batteryConstrainedCached()) {
+                            25_000
+                        } else {
+                            60_000
+                        }, cancelled = cancelled,
                         // PART B: same-network complete
                         // failure minutes ago skips the
                         // 60 s reprobe on every connect.
                         networkKey = activeNetworkKey,
                     )
                 }
+                byeElapsedMs = byeOutcome.elapsedMs
                 val probed = byeOutcome.process?.let { proc ->
                     byeOutcome.strategy?.let { proc to it }
                 }
@@ -1125,9 +1145,19 @@ class WallWebVpnService : VpnService() {
                                 },
                         )
                     }
-                    val byeProbe = withContext(Dispatchers.IO) {
-                        TunnelProber.probeOnce(timeoutMs = 8_000, port = Config.BYEDPI_SOCKS_PORT)
-                    }
+                    // Judged-profile proof (v0.7.39):
+                    // strategy already passed YouTube/
+                    // Telegram/general; Cloudflare trace
+                    // must not veto it. Exit is known IR
+                    // (ByeDPI does not change IP).
+                    val byeProbe = TunnelProbe(
+                        success = true,
+                        latencyMs = byeOutcome.latencyMs,
+                        exitCountry = "IR",
+                        measuredAtMs = byeOutcome.measuredAtMs,
+                        samples = byeOutcome.serviceResults
+                            .values.count { it },
+                    )
                     byeProbeResult = byeProbe
                     extraResults += RouteProbeUi(
                         candidateId = "byedpi",
@@ -1149,7 +1179,8 @@ class WallWebVpnService : VpnService() {
                             // then skips its second record.
                             Prefs.recordProbeSuccess(
                                 activeNetworkKey, activeNetworkLabel,
-                                "byedpi", location.id, byeProbe.latencyMs, 0,
+                                "byedpi", location.id, byeProbe.latencyMs,
+                                byeOutcome.elapsedMs,
                                 byeProbe.exitCountry,
                             )
                         }
@@ -1184,7 +1215,8 @@ class WallWebVpnService : VpnService() {
                         }
                         Prefs.recordSuccess(
                             activeNetworkKey, activeNetworkLabel, "byedpi",
-                            location.id, byeProbe.latencyMs, 0,
+                            location.id, byeProbe.latencyMs,
+                            byeOutcome.elapsedMs,
                             byeProbe.exitCountry,
                         )
                         VpnState.setInfo(
@@ -1245,9 +1277,19 @@ class WallWebVpnService : VpnService() {
                 // before claiming CONNECTED.
                 val reproof = withContext(Dispatchers.IO) {
                     if (byeDpi?.isRunning == true) {
-                        TunnelProber.probeOnce(
-                            timeoutMs = 8_000,
-                            port = Config.BYEDPI_SOCKS_PORT,
+                        val (ok, latency) =
+                            ByeDpiProcess.judgedProbe(8_000)
+                        TunnelProbe(
+                            success = ok,
+                            latencyMs = latency,
+                            exitCountry = "IR",
+                            measuredAtMs =
+                                if (ok) {
+                                    System.currentTimeMillis()
+                                } else {
+                                    0
+                                },
+                            samples = if (ok) 1 else 0,
                         )
                     } else {
                         null
@@ -1283,7 +1325,8 @@ class WallWebVpnService : VpnService() {
                 ) {
                     Prefs.recordSuccess(
                         activeNetworkKey, activeNetworkLabel, "byedpi",
-                        location.id, byeProbe.latencyMs, 0,
+                        location.id, byeProbe.latencyMs,
+                            byeElapsedMs,
                         byeProbe.exitCountry,
                     )
                 }
@@ -3872,6 +3915,7 @@ class WallWebVpnService : VpnService() {
             // before it crosses the failover threshold.
             var pingEwma = 0.0
             var pingTrend = 0.0
+            var lastPingSampleAtMs = 0L
             var firstCycle = true
             // Stable stretch: after ~1 min of clean
             // cycles the tunnel has proven itself, so the
@@ -4001,13 +4045,25 @@ class WallWebVpnService : VpnService() {
                                 },
                             )
                         else -> if (activeByeDpi) {
-                            TunnelProber.probeOnce(
-                                timeoutMs = if (constrained) {
-                                    8_000
-                                } else {
-                                    12_000
-                                },
-                                port = Config.BYEDPI_SOCKS_PORT,
+                            val (ok, latency) =
+                                ByeDpiProcess.judgedProbe(
+                                    if (constrained) {
+                                        8_000
+                                    } else {
+                                        12_000
+                                    },
+                                )
+                            TunnelProbe(
+                                success = ok,
+                                latencyMs = latency,
+                                exitCountry = "IR",
+                                measuredAtMs =
+                                    if (ok) {
+                                        System.currentTimeMillis()
+                                    } else {
+                                        0
+                                    },
+                                samples = if (ok) 1 else 0,
                             )
                         } else {
                             TunnelProber.probeOnce(
@@ -4147,20 +4203,72 @@ class WallWebVpnService : VpnService() {
                             info.ping
                         }
                         info.copy(
+                            noticeRes = if (
+                                info.noticeRes ==
+                                R.string.notice_quality_weak &&
+                                badSamples == 0
+                            ) {
+                                null
+                            } else {
+                                info.noticeRes
+                            },
                             ping = newPing,
-                            probeResults = info.probeResults
-                                .map { row ->
-                                    if (row.winner) {
-                                        row.copy(
-                                            pingMs = newPing
-                                                .freshMs(),
+                            // Winner row follows the live
+                            // method (v0.7.39): failover
+                            // used to paint the new ping
+                            // onto the dead method's row.
+                            probeResults = run {
+                                val liveId =
+                                    activeCandidate?.id
+                                        ?: if (activeByeDpi) {
+                                            "byedpi"
+                                        } else {
+                                            null
+                                        }
+                                val rows = info.probeResults
+                                if (liveId != null &&
+                                    rows.none {
+                                        it.winner &&
+                                            it.candidateId ==
+                                            liveId
+                                    } &&
+                                    info.methodNameRes != null
+                                ) {
+                                    listOf(
+                                        RouteProbeUi(
+                                            candidateId = liveId,
+                                            methodNameRes =
+                                                info.methodNameRes,
+                                            success = true,
+                                            pingMs =
+                                                newPing.freshMs(),
                                             pingMeasuredAtMs =
-                                                newPing.measuredAtMs,
-                                        )
-                                    } else {
-                                        row
+                                                newPing
+                                                    .measuredAtMs,
+                                            exitCountry =
+                                                probe.exitCountry,
+                                            winner = true,
+                                        ),
+                                    )
+                                } else {
+                                    rows.map { row ->
+                                        if (row.winner) {
+                                            row.copy(
+                                                pingMs = newPing
+                                                    .freshMs(),
+                                                pingMeasuredAtMs =
+                                                    newPing
+                                                        .measuredAtMs,
+                                                exitCountry =
+                                                    probe
+                                                        .exitCountry,
+                                            )
+                                        } else {
+                                            row
+                                        }
                                     }
-                                },
+                                }
+                            },
                             // Tor trace loc=T1 is not a country.
                             exitCountry = probe.exitCountry
                                 ?.takeUnless { c -> c == "T1" }
@@ -4197,10 +4305,23 @@ class WallWebVpnService : VpnService() {
                         // no EWMA update
                     } else if (pingEwma == 0.0) {
                         pingEwma = probe.latencyMs.toDouble()
+                        lastPingSampleAtMs =
+                            System.currentTimeMillis()
                     } else {
+                        // Time-normalized (v0.7.39): sample
+                        // cadence varies 10-180 s; one alpha
+                        // made trend incomparable.
+                        val nowMs = System.currentTimeMillis()
+                        val dtSec = ((nowMs -
+                            lastPingSampleAtMs) / 1000.0)
+                            .coerceIn(1.0, 180.0)
+                        lastPingSampleAtMs = nowMs
+                        val alpha = 1.0 -
+                            kotlin.math.exp(-dtSec / 60.0)
                         val delta = probe.latencyMs - pingEwma
-                        pingTrend = pingTrend * 0.6 + delta * 0.4
-                        pingEwma += delta * 0.3
+                        pingTrend = pingTrend * (1 - alpha) +
+                            delta * alpha
+                        pingEwma += delta * alpha
                         // Trend bonus only when this sample
                         // was not already counted bad
                         // (v0.7.26 double-count).
@@ -4234,16 +4355,24 @@ class WallWebVpnService : VpnService() {
                 // real monitor probe feed the learner, so
                 // degradation is detected from use, not
                 // from re-probing the whole list.
+                // Traffic alone never records success
+                // (v0.7.39): aggregate counters include
+                // direct Iran/LAN/DNS bytes and froze a
+                // dead champion forever. Only a real
+                // judged probe, and slow = failure.
                 if (activeByeDpi &&
                     activeByeDpiStrategy != null &&
-                    (!probeSkipped || trafficFlowing)
+                    !probeSkipped
                 ) {
                     val stats = ByeDpiLearner.decode(
                         Prefs.byeDpiStatsJson(activeNetworkKey),
                     )
                     ByeDpiLearner.record(
                         stats, activeByeDpiStrategy!!,
-                        probeSkipped || probe.success,
+                        probe.success &&
+                            (!probe.pingMeasured ||
+                                probe.latencyMs <=
+                                AutoBestPolicy.FAILOVER_PING_MS),
                         System.currentTimeMillis(),
                     )
                     Prefs.saveByeDpiStatsJson(

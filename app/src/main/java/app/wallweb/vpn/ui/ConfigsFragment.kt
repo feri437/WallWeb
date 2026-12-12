@@ -387,11 +387,10 @@ class ConfigsFragment : Fragment() {
             paintToggleCell(
                 view.findViewById(R.id.configs_chain_cell), isChecked,
             )
-            Prefs.configChainEnabled = isChecked
             if (isChecked) {
-                Prefs.selectedLocationId = "chain"
+                Prefs.selectLocation("chain")
             } else if (Prefs.selectedLocationId == "chain") {
-                Prefs.selectedLocationId = "config"
+                Prefs.selectLocation("config")
             }
             // The toggle also selects the Home protocol;
             // say what changed instead of flipping silently.
@@ -1572,9 +1571,7 @@ class ConfigsFragment : Fragment() {
      *  selected location decides, the flag only
      *  breaks the tie for other locations. */
     private fun chainEnabled(): Boolean =
-        Prefs.selectedLocationId == "chain" ||
-            (Prefs.selectedLocationId != "config" &&
-                Prefs.configChainEnabled)
+        Prefs.selectedLocationId == "chain"
 
     private fun connect(item: CheckedConfig) {
         val ctx = context ?: return
