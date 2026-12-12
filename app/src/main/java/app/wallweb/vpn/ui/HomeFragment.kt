@@ -96,6 +96,7 @@ class HomeFragment : Fragment() {
         val statusText = view.findViewById<TextView>(R.id.status_text)
         val connectButton = view.findViewById<Button>(R.id.connect_button)
         val ring = view.findViewById<View>(R.id.connect_ring)
+        val orbit = view.findViewById<OrbitRingView>(R.id.connect_orbit)
         val locationIcon = view.findViewById<android.widget.ImageView>(R.id.location_icon)
         val locationValue = view.findViewById<TextView>(R.id.location_value)
         val statusDot = view.findViewById<View>(R.id.status_dot)
@@ -600,6 +601,16 @@ class HomeFragment : Fragment() {
                         statPing.text = info.pingMs?.let {
                             getString(R.string.ping_ms, it.toInt())
                         } ?: "—"
+                        // Chosen design: ping lives inside the
+                        // orbit connect button while connected.
+                        if (VpnState.state.value ==
+                            ConnectionState.CONNECTED
+                        ) {
+                            connectButton.text = info.pingMs?.let {
+                                getString(R.string.ping_ms, it.toInt()) +
+                                    "\n" + getString(R.string.disconnect)
+                            } ?: getString(R.string.disconnect)
+                        }
                         context?.let { ctx ->
                             statPing.setTextColor(
                                 ContextCompat.getColor(
@@ -699,6 +710,7 @@ class HomeFragment : Fragment() {
                                 )
                             }
                             connectButton.setText(R.string.connect)
+                            orbit.mode = OrbitRingView.MODE_IDLE
                             stopRing(ring)
                         }
                         ConnectionState.CONNECTING -> {
@@ -723,6 +735,7 @@ class HomeFragment : Fragment() {
                             }
                             // While connecting the button cancels.
                             connectButton.setText(R.string.cancel)
+                            orbit.mode = OrbitRingView.MODE_CONNECTING
                             startRing(ring)
                         }
                         ConnectionState.CONNECTED -> {
@@ -741,6 +754,7 @@ class HomeFragment : Fragment() {
                                 )
                             }
                             connectButton.setText(R.string.disconnect)
+                            orbit.mode = OrbitRingView.MODE_CONNECTED
                             stopRing(ring)
                         }
                     }

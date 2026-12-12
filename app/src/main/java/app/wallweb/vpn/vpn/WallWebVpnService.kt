@@ -2302,11 +2302,10 @@ class WallWebVpnService : VpnService() {
         // its whole /24 in ranking.
         val deadHosts = candidates.map { it.first.hostName }
             .filter { host ->
-                host !in reachable && jobs
+                !reachable.containsKey(host) && jobs
                     .filter { it.first.hostName == host }
                     .all {
-                        (host + ":" + it.second) in
-                            completedJobs
+                        completedJobs.contains(host + ":" + it.second)
                     }
             }.toSet()
         return Reachability(reachable.toMap(), deadHosts)
