@@ -126,6 +126,8 @@
                 android:paddingStart="8dp"
                 android:paddingEnd="8dp"
                 android:text="@string/configs_refresh"
+                android:ellipsize="end"
+                android:maxLines="1"
                 android:textSize="13sp"
                 app:icon="@drawable/ic_configs_refresh"
                 app:iconSize="18dp" />
@@ -141,6 +143,8 @@
                 android:paddingStart="8dp"
                 android:paddingEnd="8dp"
                 android:text="@string/configs_real_ping"
+                android:ellipsize="end"
+                android:maxLines="1"
                 android:textSize="13sp"
                 app:icon="@drawable/ic_bolt"
                 app:iconSize="18dp" />
@@ -204,7 +208,7 @@
                 android:paddingTop="3dp"
                 android:paddingBottom="3dp"
                 android:textColor="@color/ww_text_dim"
-                android:textSize="12sp" />
+                android:textSize="11sp" />
         </LinearLayout>
     </LinearLayout>
 

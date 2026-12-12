@@ -9,6 +9,7 @@
      by updateSections. All padding/margins use start/end so FA
      (RTL) mirrors EN. -->
 <androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/protocols_scroll"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:fillViewport="true"
@@ -141,8 +142,6 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="1dp"
-                    android:ellipsize="end"
-                    android:maxLines="3"
                     android:text="@string/vpngate_volunteer" />
             </LinearLayout>
 
@@ -236,8 +235,6 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="1dp"
-                    android:ellipsize="end"
-                    android:maxLines="3"
                     android:text="@string/tor_exit_desc" />
             </LinearLayout>
         </LinearLayout>
@@ -297,8 +294,6 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="1dp"
-                    android:ellipsize="end"
-                    android:maxLines="3"
                     android:text="@string/vpnbook_desc" />
             </LinearLayout>
         </LinearLayout>

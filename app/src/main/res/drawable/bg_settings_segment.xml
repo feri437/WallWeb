@@ -3,6 +3,19 @@
      checked = tonal container + orange stroke, same selected
      language as the configs toggle cells and country chips. -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Checked + focused: focus ring must stay visible
+         on the already-selected cell. -->
+    <item android:state_checked="true" android:state_focused="true">
+        <ripple android:color="@color/ww_ripple">
+            <item>
+                <shape android:shape="rectangle">
+                    <corners android:radius="@dimen/ww_radius_row"/>
+                    <solid android:color="@color/ww_primary_container"/>
+                    <stroke android:width="3dp" android:color="@color/ww_orange"/>
+                </shape>
+            </item>
+        </ripple>
+    </item>
     <item android:state_checked="true">
         <ripple android:color="@color/ww_ripple">
             <item>

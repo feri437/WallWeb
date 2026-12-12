@@ -48,8 +48,14 @@ data class VpnBookWgConfig(
     fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
         nowMs >= expiresAtMs
 
-    fun daysLeft(nowMs: Long = System.currentTimeMillis()): Long =
-        ((expiresAtMs - nowMs) / 86_400_000L).coerceAtLeast(0)
+    /** Whole days remaining, rounded up: a fresh import
+     *  reads 7 (not 6 from floor division) and the last
+     *  partial day reads 1, never "about 0 days left". */
+    fun daysLeft(nowMs: Long = System.currentTimeMillis()): Long {
+        val remainingMs = expiresAtMs - nowMs
+        if (remainingMs <= 0) return 0
+        return (remainingMs + 86_399_999L) / 86_400_000L
+    }
 
     companion object {
         const val VALIDITY_MS: Long = 7L * 24 * 60 * 60 * 1000

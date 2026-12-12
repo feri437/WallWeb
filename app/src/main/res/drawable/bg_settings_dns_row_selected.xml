@@ -1,6 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- DNS service row, selected: tonal + orange stroke + check. -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true">
+        <ripple android:color="@color/ww_ripple">
+            <item>
+                <shape android:shape="rectangle">
+                    <corners android:radius="@dimen/ww_radius_row"/>
+                    <solid android:color="@color/ww_primary_container"/>
+                    <stroke android:width="3dp" android:color="@color/ww_orange"/>
+                </shape>
+            </item>
+        </ripple>
+    </item>
     <item>
         <ripple android:color="@color/ww_ripple">
             <item>

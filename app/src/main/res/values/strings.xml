@@ -4,7 +4,7 @@
     <string name="online_count">Online: %1$d</string>
     <string name="home_globe_exit">Exit: %1$s</string>
     <string name="settings_presence">Online count</string>
-    <string name="settings_presence_desc">Anonymous count on Home. Random hashed id every 30 s, kept 90 s. Off sends nothing.</string>
+    <string name="settings_presence_desc">Anonymous count. Hashed id every 30 s on Home; server sees IP, keeps id 90 s. Off: nothing.</string>
     <string name="tagline">Free VPN</string>
 
     <string name="nav_home">Home</string>
@@ -60,7 +60,7 @@
     <string name="loc_psiphon">Psiphon</string>
     <string name="loc_tor">Tor</string>
     <string name="settings_mode">Connection mode</string>
-    <string name="settings_mode_desc">Leave on Auto</string>
+    <string name="settings_mode_desc">Leave on Auto. WireGuard / MASQUE force that WARP transport.</string>
     <string name="mode_auto">Auto</string>
     <string name="mode_wg">WireGuard</string>
     <string name="mode_masque">MASQUE</string>
@@ -74,7 +74,7 @@
     <string name="route_path">Route: Phone → %1$s → %2$s</string>
 
     <string name="settings_kill_switch">Kill switch</string>
-    <string name="settings_kill_switch_desc">Blocks traffic until connected. Full lockdown: Always-on below.</string>
+    <string name="settings_kill_switch_desc">Blocks traffic while connecting or reconnecting. Full lockdown: Always-on below.</string>
     <string name="notice_kill_switch_blocking">Blocked until tunnel is up. Disconnect to go direct.</string>
     <string name="notice_reconnect_unprotected">Reconnecting — traffic may go direct until the tunnel is back.</string>
     <string name="notice_private_dns">Private DNS on: may bypass chosen DNS. Turn off in Android network settings.</string>
@@ -91,13 +91,13 @@
     <string name="dns_purpose_security">Security</string>
     <string name="dns_purpose_encrypted">Encrypted DNS</string>
     <string name="dns_purpose_anon">Encrypted, resolver can\'t see your IP</string>
-    <string name="settings_dns_desc2">Some work in DNS-only mode. In tunnel: Cloudflare.</string>
+    <string name="settings_dns_desc2">Iranian / encrypted picks work in DNS-only mode; inside the tunnel they use Cloudflare.</string>
     <string name="dns_auto">Auto (fastest)</string>
     <string name="dns_ping_test">Test DNS ping</string>
     <string name="dns_pinging">Testing…</string>
     <string name="dns_only_enable">Enable DNS only</string>
     <string name="dns_only_disable">Disable DNS only</string>
-    <string name="dns_only_desc">Good for gaming. IP unchanged.</string>
+    <string name="dns_only_desc">Only DNS changes; your IP stays the same.</string>
     <string name="method_dns">DNS only</string>
     <string name="notif_dns_connected">WallWeb DNS is on</string>
 
@@ -398,6 +398,7 @@
     <string name="home_country_auto_hint">Auto country — tap to pick</string>
     <string name="home_country_pick_hint">tap to change country</string>
     <string name="configs_locating">Locating… %1$d grouped, %2$d left</string>
+    <string name="configs_finishing">Grouping &amp; IP check…</string>
     <string name="vpnbook_title">VPNBook country</string>
     <string name="vpnbook_desc">WireGuard, Outline, OpenVPN (US, CA, UK, DE, FR, PL). Anonymous operator, logs IP + time; not for sensitive use.</string>
     <string name="vpnbook_best_any">Best server (any country)</string>
@@ -470,6 +471,7 @@
     <string name="diag_clear_confirm">Delete the connection and error logs from this phone?</string>
     <string name="action_failed">That did not work — try again</string>
     <string name="configs_age_label">Saved %1$d h ago — refresh</string>
+    <string name="configs_age_label_days">Saved %1$d d ago — refresh</string>
     <string name="diag_binary_present">Core present — connect to prove it</string>
     <string name="diag_tor_connected2">Connected via %1$s — exit %2$s</string>
     <string name="diag_cached_label">Cached result — not a fresh test</string>
@@ -485,6 +487,7 @@
     <string name="notif_reconnect">Reconnect</string>
     <string name="smart_learning_note">On this phone only — nothing sent.</string>
     <string name="tor_transport">Tor transport</string>
+    <string name="tor_transport_desc">Preferred first; the others stay as fallback.</string>
     <string name="tor_transport_auto">Auto (recommended)</string>
     <string name="settings_subtitle">Appearance, connection and privacy — all in one place</string>
     <string name="settings_appearance">Appearance</string>
@@ -509,6 +512,6 @@
     <string name="configs_chain_on">Chain on — Aether first, then config</string>
     <string name="configs_chain_off">Direct — config only</string>
     <string name="dns_only_busy">Disconnect the current connection first</string>
-    <string name="settings_clear_memory_confirm">Forget the fastest method learned per network?</string>
+    <string name="settings_clear_memory_confirm">Forget learned methods, the DNS auto-pick and saved server memory?</string>
     <string name="diag_summary">Done: %1$d passed, %2$d failed</string>
 </resources>

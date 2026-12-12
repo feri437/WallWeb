@@ -50,6 +50,7 @@ class HomeFragment : Fragment() {
     private var choiceSheet: BottomSheetDialog? = null
     private var choiceSheetKey: String? = null
     private var resultsKey: String? = null
+    private var lastConnectTapMs: Long = 0
 
     // Notification permission first, then VPN consent: two system
     // dialogs must never race/stack (v0.3.8 audit).
@@ -61,8 +62,13 @@ class HomeFragment : Fragment() {
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            startVpnService()
-        } else {
+            // Consent may return after the session already
+            // started another way (tile/notification): never
+            // fire a second START over a live session.
+            if (VpnState.state.value == ConnectionState.DISCONNECTED) {
+                startVpnService()
+            }
+        } else if (VpnState.state.value == ConnectionState.DISCONNECTED) {
             context?.let {
                 Toast.makeText(it, R.string.vpn_permission_denied, Toast.LENGTH_LONG).show()
             }
@@ -358,9 +364,18 @@ class HomeFragment : Fragment() {
                 probeButton.visibility = View.GONE
             } else {
                 probeButton.visibility = View.VISIBLE
+                // Localized digits: a raw Int showed Latin
+                // digits inside the Persian UI.
+                val locale = try {
+                    resources.configuration.locales[0]
+                } catch (_: Throwable) {
+                    java.util.Locale.getDefault()
+                }
                 probeButton.text = getString(
                     R.string.probe_results_title,
-                ) + " (" + results.size + ")"
+                ) + " (" + java.text.NumberFormat
+                    .getIntegerInstance(locale)
+                    .format(results.size) + ")"
                 probeButton.setOnClickListener {
                     showProbeResultsSheet()
                 }
@@ -513,6 +528,27 @@ class HomeFragment : Fragment() {
                     hint.visibility = View.VISIBLE
                 }
             }
+            if (VpnState.state.value != ConnectionState.DISCONNECTED) {
+                // Changing protocol/country mid-session does
+                // not switch the live tunnel; say so on the
+                // card instead of implying an instant change
+                // (the route line above still shows the live
+                // method, which otherwise looks like a bug).
+                hint.text = if (country != null) {
+                    (exitLabel(country) ?: country) + "  \u2022  " +
+                        getString(R.string.applies_next_connect)
+                } else {
+                    getString(R.string.applies_next_connect)
+                }
+                hint.visibility = View.VISIBLE
+            }
+            // One TalkBack stop for the whole card (icon and
+            // chevron are decorative); without this the row
+            // read as disconnected text fragments.
+            view.findViewById<View>(R.id.location_row)
+                .contentDescription =
+                getString(R.string.selected_location) + ": " +
+                    locationValue.text + ". " + hint.text
         }
         refreshLocationRow()
 
@@ -715,6 +751,15 @@ class HomeFragment : Fragment() {
         }
 
         connectButton.setOnClickListener {
+            // Double-tap guard: the second tap of an accidental
+            // double-tap landed after the state flipped to
+            // CONNECTING and cancelled the connect the user
+            // had just asked for (or re-launched the permission
+            // dialogs). A deliberate cancel/disconnect still
+            // works after this short window.
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            if (nowMs - lastConnectTapMs < 700) return@setOnClickListener
+            lastConnectTapMs = nowMs
             when (VpnState.state.value) {
                 ConnectionState.DISCONNECTED -> {
                     val ctx = context
@@ -764,11 +809,37 @@ class HomeFragment : Fragment() {
             val effective = heightDp -
                 ((fontScale - 1f) * 220f).coerceAtLeast(0f)
             val landscape = widthDp > heightDp
+            // Optional rows (notice/suggestion/probe/error/
+            // diagnostics) used to be invisible to the tier
+            // choice: several at once overflowed the one-page
+            // layout and cut the bottom cards off-screen,
+            // because the globe weight cannot go below zero.
+            // Estimate their height from visibility (fixed
+            // allowances, font scale already in `effective`);
+            // the globe absorbs the first ~70dp by shrinking.
+            fun extraDp(id: Int, allowance: Int): Int =
+                if (view.findViewById<View>(id).visibility ==
+                    View.VISIBLE
+                ) {
+                    allowance
+                } else {
+                    0
+                }
+            val optionalExtra =
+                extraDp(R.id.notice_text, 56) +
+                    extraDp(R.id.last_used_text, 22) +
+                    extraDp(R.id.suggestion_button, 72) +
+                    extraDp(R.id.probe_results_button, 56) +
+                    extraDp(R.id.error_text, 56) +
+                    extraDp(R.id.home_diag_button, 56)
+            val adjusted = effective -
+                (optionalExtra - 70).coerceAtLeast(0)
             val tier = when {
-                landscape && effective < 250f -> 3
+                landscape &&
+                    (effective < 250f || optionalExtra > 110) -> 3
                 landscape -> 2
-                effective >= 620f -> 0
-                effective >= 540f -> 1
+                adjusted >= 620f -> 0
+                adjusted >= 540f -> 1
                 else -> 4
             }
             if (tier == homeSizeTier) return
@@ -817,6 +888,16 @@ class HomeFragment : Fragment() {
                 view.setPadding(
                     view.paddingLeft, pad, view.paddingRight, pad,
                 )
+            } else {
+                // Landscape tier 3 (short height or several
+                // optional rows in the start column): drop
+                // the tagline so error/diagnostics stay
+                // on-screen; the globe absorbs the rest.
+                val compact = tier == 3
+                view.findViewById<View>(R.id.home_tagline).visibility =
+                    if (compact) View.GONE else View.VISIBLE
+                view.findViewById<TextView>(R.id.home_title)
+                    .textSize = if (compact) 20f else 24f
             }
         }
         view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
@@ -826,6 +907,16 @@ class HomeFragment : Fragment() {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 var onlineMisses = 0
                 while (true) {
+                    if (!Prefs.presenceEnabled()) {
+                        // Opt-out must hide the count at once,
+                        // not after 3 "misses" (90 s of stale
+                        // count), and must not even call the
+                        // heartbeat path.
+                        onlineMisses = 0
+                        onlineText.visibility = View.INVISIBLE
+                        kotlinx.coroutines.delay(Presence.HEARTBEAT_MS)
+                        continue
+                    }
                     val online = kotlinx.coroutines.withContext(
                         kotlinx.coroutines.Dispatchers.IO,
                     ) { Presence.heartbeat() }
@@ -855,9 +946,16 @@ class HomeFragment : Fragment() {
                         // button. Ping lives once, in the stats
                         // card (labelled live); the button carries
                         // no ping; quality rides the stats caption.
+                        val connected =
+                            VpnState.state.value ==
+                                ConnectionState.CONNECTED
                         val res = info.methodNameRes
                         val exit = exitLabel(info.exitCountry)
-                        if (res != null) {
+                        // Route line only while actually
+                        // connected: during reconnect/failover
+                        // the retained method+exit described a
+                        // tunnel that was already down.
+                        if (connected && res != null) {
                             methodText.visibility = View.VISIBLE
                             methodText.text = if (exit != null) {
                                 getString(
@@ -883,20 +981,24 @@ class HomeFragment : Fragment() {
                         } else {
                             null
                         }
-                        globe.contentDescription = exit?.let {
-                            getString(R.string.home_globe_exit, it)
+                        globe.contentDescription = if (connected) {
+                            exit?.let {
+                                getString(R.string.home_globe_exit, it)
+                            }
+                        } else {
+                            null
                         }
-                        statPing.text = info.pingMs?.let {
+                        // Ping only while connected, like
+                        // down/up: a retained fresh ping during
+                        // reconnect read as live for a dead
+                        // tunnel.
+                        val pingNow = if (connected) info.pingMs else null
+                        statPing.text = pingNow?.let {
                             getString(R.string.ping_ms, it.toInt())
                         } ?: "—"
                         // Quality word in the live-ping caption
                         // (was its own line above the button).
-                        val pingNow = info.pingMs
-                        statPingLabel.text = if (
-                            VpnState.state.value ==
-                                ConnectionState.CONNECTED &&
-                            pingNow != null
-                        ) {
+                        statPingLabel.text = if (pingNow != null) {
                             getString(R.string.stat_ping) + " \u00b7 " +
                                 getString(
                                     when {
@@ -922,15 +1024,14 @@ class HomeFragment : Fragment() {
                                 ContextCompat.getColor(
                                     ctx,
                                     when {
-                                        info.pingMs == null -> R.color.ww_text
-                                        (info.pingMs ?: Long.MAX_VALUE) < 400 -> R.color.ww_green
-                                        (info.pingMs ?: Long.MAX_VALUE) < 900 -> R.color.ww_orange
+                                        pingNow == null -> R.color.ww_text
+                                        pingNow < 400 -> R.color.ww_green
+                                        pingNow < 900 -> R.color.ww_orange
                                         else -> R.color.ww_red
                                     }
                                 )
                             )
                         }
-                        val connected = VpnState.state.value == ConnectionState.CONNECTED
                         refreshMemoryUi()
                         renderProbeResults()
                         statDown.text = if (connected) formatSpeed(info.downBps) else "—"
@@ -966,14 +1067,22 @@ class HomeFragment : Fragment() {
                         } else {
                             noticeText.visibility = View.GONE
                         }
-                        info.errorRes?.let { errorRes ->
-                            errorText.setText(errorRes)
+                        if (info.errorRes != null) {
+                            errorText.setText(info.errorRes)
                             errorText.visibility = View.VISIBLE
                             diagButton.visibility = View.VISIBLE
                             // Not cleared here: switching tabs
                             // and back must not erase the
                             // failure + diagnostics entry.
                             // Cleared on the next attempt.
+                        } else {
+                            // Cleared elsewhere (next attempt /
+                            // success): a stale failure +
+                            // diagnostics entry must not linger
+                            // just because no state transition
+                            // happened on this screen.
+                            errorText.visibility = View.GONE
+                            diagButton.visibility = View.GONE
                         }
                         if (VpnState.state.value == ConnectionState.CONNECTING) {
                             val methodRes = info.attemptMethodRes
@@ -1006,9 +1115,27 @@ class HomeFragment : Fragment() {
                                 else -> getString(R.string.status_connecting)
                             }
                         }
+                        // Optional-row visibility just changed;
+                        // re-tier so they cannot push the
+                        // bottom cards off-screen.
+                        applyHomeSize()
                     }
                 }
                 VpnState.state.collect { state ->
+                    // Location hint carries the applies-next
+                    // note while busy; globe pin must not
+                    // outlive the connected state waiting for
+                    // the next info emission.
+                    refreshLocationRow()
+                    globe.exitCountry =
+                        if (state == ConnectionState.CONNECTED) {
+                            VpnState.info.value.exitCountry
+                        } else {
+                            null
+                        }
+                    if (state != ConnectionState.CONNECTED) {
+                        globe.contentDescription = null
+                    }
                     when (state) {
                         ConnectionState.DISCONNECTED -> {
                             progress.visibility = View.INVISIBLE
@@ -1078,9 +1205,19 @@ class HomeFragment : Fragment() {
                             stopRing(ring)
                         }
                     }
+                    applyHomeSize()
                 }
             }
         }
+    }
+
+    override fun onStop() {
+        // Ring pulse must not run while the app is in the
+        // background; repeatOnLifecycle re-emits CONNECTING
+        // on return and startRing restarts it.
+        ringAnimator?.cancel()
+        ringAnimator = null
+        super.onStop()
     }
 
     override fun onDestroyView() {
@@ -1097,12 +1234,15 @@ class HomeFragment : Fragment() {
         val bps = bytesPerSec.coerceAtLeast(0)
         // One decimal at every tier (KB used to truncate while MB
         // rounded), with a GB tier for very fast links.
+        // Tier edges sit at the rounding boundary, so a
+        // value just under 1MB shows 1.0MB/s, never
+        // 1024.0KB/s.
         val raw = when {
             bps < 1024 -> "${bps}B/s"
-            bps < 1024L * 1024 -> String.format(
+            bps < 1023.5 * 1024 -> String.format(
                 java.util.Locale.US, "%.1fKB/s", bps / 1024.0,
             )
-            bps < 1024L * 1024 * 1024 -> String.format(
+            bps < 1023.5 * 1024 * 1024 -> String.format(
                 java.util.Locale.US, "%.1fMB/s", bps / 1048576.0,
             )
             else -> String.format(
@@ -1153,6 +1293,10 @@ class HomeFragment : Fragment() {
     }
 
     private fun requestVpnAndStart() {
+        // Notification-permission callback can arrive after a
+        // session started another way; do not stack consent
+        // dialogs or a second START over it.
+        if (VpnState.state.value != ConnectionState.DISCONNECTED) return
         val ctx = context ?: return
         try {
             val prepareIntent = VpnService.prepare(ctx)

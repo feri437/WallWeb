@@ -59,6 +59,12 @@ class LocationsFragment : Fragment() {
         @Volatile var pendingPickerChain: Boolean? = null
     }
 
+    /** First VPN Gate load, armed by setupVpnGate and fired
+     *  only when the method is actually selected: opening
+     *  the tab to pick Tor/chain must not spend a feed
+     *  fetch (up to 30 s ladder) on a hidden section. */
+    private var vpnGateLoadOnce: (() -> Unit)? = null
+
     /** Location changes only take effect on the next connect; say
      *  so instead of letting the tap look like a live switch. */
     private fun appliesNextConnectSuffix(): String {
@@ -121,6 +127,9 @@ class LocationsFragment : Fragment() {
                 }
                 list.adapter?.notifyDataSetChanged()
                 updateSections(view)
+                if (location.id == "vpngate") {
+                    vpnGateLoadOnce?.invoke()
+                }
                 // Scroll the expanded section into view
                 // (v0.7.23 M10): selecting VPN Gate/Tor/
                 // VPNBook expanded below the fold.
@@ -212,12 +221,30 @@ class LocationsFragment : Fragment() {
         pendingPickerChain?.let { chain ->
             pendingPickerChain = null
             view.post {
-                if (isAdded) {
-                    showCountryPicker(
-                        view, list,
-                        if (chain) LocationKind.CHAIN
-                        else LocationKind.CONFIG,
-                    )
+                if (!isAdded) return@post
+                val kind = if (chain) {
+                    LocationKind.CHAIN
+                } else {
+                    LocationKind.CONFIG
+                }
+                val ctx = context ?: return@post
+                // Same core gate as the card tap: a stored
+                // chain/config selection restored onto a
+                // core-missing ABI must not open the picker
+                // and re-pin a method that cannot run.
+                if (!CoreAvailability.locationAvailable(ctx, kind)) {
+                    val location = Locations.all.first {
+                        it.kind == kind
+                    }
+                    AlertDialog.Builder(ctx)
+                        .setTitle(location.nameRes)
+                        .setMessage(R.string.error_core_missing)
+                        .setPositiveButton(
+                            android.R.string.ok, null,
+                        )
+                        .show()
+                } else {
+                    showCountryPicker(view, list, kind)
                 }
             }
         }
@@ -230,9 +257,19 @@ class LocationsFragment : Fragment() {
         val pill = view.findViewById<TextView>(
             R.id.protocols_selected,
         ) ?: return
-        val selected = Locations.all.firstOrNull {
-            it.id == Prefs.selectedLocationId
-        } ?: Locations.all.first()
+        // Effective selection, same fallback Connect uses:
+        // a stored unavailable id (Psiphon / removed method)
+        // or a method whose core did not ship for this ABI
+        // must not read as selected here while the card
+        // shows no check and Connect cannot run it.
+        val stored = Locations.byId(Prefs.selectedLocationId)
+        val selected = if (
+            CoreAvailability.locationAvailable(ctx, stored.kind)
+        ) {
+            stored
+        } else {
+            Locations.all.first()
+        }
         pill.text = ctx.getString(
             R.string.protocols_selected,
             ctx.getString(selected.nameRes),
@@ -373,8 +410,15 @@ class LocationsFragment : Fragment() {
         } else {
             View.GONE
         }
+        // Tor section only when Tor can run here: a stored
+        // Tor selection on a core-missing ABI otherwise
+        // expanded and re-pinned a dead method.
         view.findViewById<View>(R.id.tor_section)?.visibility =
-            if (Prefs.selectedLocationId == "tor") {
+            if (Prefs.selectedLocationId == "tor" &&
+                CoreAvailability.locationAvailable(
+                    view.context, LocationKind.TOR,
+                )
+            ) {
                 View.VISIBLE
             } else {
                 View.GONE
@@ -471,6 +515,12 @@ class LocationsFragment : Fragment() {
         val search = android.widget.EditText(ctx).apply {
             hint = ctx.getString(R.string.country_picker_search)
             isSingleLine = true
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            importantForAutofill =
+                View.IMPORTANT_FOR_AUTOFILL_NO
+            imeOptions =
+                android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
             textSize = 14f
             minHeight = dp(ctx, 48)
             setBackgroundResource(R.drawable.bg_configs_search)
@@ -628,17 +678,50 @@ class LocationsFragment : Fragment() {
         // never rebuilt, so scroll position survives a load.
         val rowViews = linkedMapOf<String, View>()
         val rowLabels = linkedMapOf<String, String>()
+        // One filter for the watcher AND render(): rows
+        // appended by a progressive load while a query is
+        // typed used to appear unfiltered.
+        fun applySearchFilter() {
+            val q = search.text?.toString()?.trim()
+                ?.lowercase().orEmpty()
+            for ((key, rowView) in rowViews) {
+                // Search FA + EN names in either UI
+                // language (v0.7.31).
+                val label = (rowLabels[key].orEmpty() +
+                    " " + app.wallweb.vpn.CountryNames
+                        .shortName(
+                            key, java.util.Locale.ENGLISH,
+                        ) + " " +
+                    app.wallweb.vpn.CountryNames
+                        .shortName(
+                            key,
+                            java.util.Locale("fa"),
+                        )).lowercase()
+                rowView.visibility = if (
+                    q.isEmpty() || key == "__best__" ||
+                    label.contains(q) ||
+                    key.lowercase().contains(q)
+                ) View.VISIBLE else View.GONE
+            }
+        }
         fun render() {
             if (!isAdded) return
             val groups = ConfigCatalog.countryGroups()
                 .filter { it.code != null }
+            // Rows actually rendered (verified configs only):
+            // status country count and the vanished check
+            // must match what the user can see/pick. A pin
+            // whose group has only unverified configs has
+            // no row and no check — it vanished too.
+            val visibleGroups =
+                groups.filter { it.verifiedCount > 0 }
             val selected = selectedCountry()
             // Vanished needs no non-empty list (v0.7.2):
             // a load that came back empty vanished the
             // saved country too.
             val vanished = selected != null &&
                 !ConfigCatalog.loading && !ConfigCatalog.pinging &&
-                groups.none { it.code == selected }
+                visibleGroups.none { it.code == selected }
             // Incomplete finished load (v0.7.3): counts /
             // vanished from a truncated list must not read
             // as the full picture. Atomic snapshot so the
@@ -674,16 +757,27 @@ class LocationsFragment : Fragment() {
                         snap.counters.alive,
                     )
                 vanished -> ctx.getString(
-                    R.string.country_picker_vanished, selected,
+                    R.string.country_picker_vanished,
+                    // Flag + name like every other row,
+                    // not the bare ISO code.
+                    VpnGateCountry.flagEmoji(selected!!) + " " +
+                        app.wallweb.vpn.CountryNames.shortName(
+                            selected,
+                            ctx.resources.configuration.locales[0],
+                        ),
                 )
-                groups.isEmpty() ->
+                // "No configs" only when nothing is alive:
+                // alive configs with unknown country still
+                // serve the Best row, so counts must show.
+                visibleGroups.isEmpty() &&
+                    snap.counters.alive == 0 ->
                     ctx.getString(R.string.country_picker_empty)
                 else -> ctx.getString(
                     R.string.configs_counts,
                     snap.counters.alive,
                     // Dead excludes unchecked/unsupported.
                     snap.counters.dead,
-                    groups.size,
+                    visibleGroups.size,
                 )
             }) + if (incomplete) {
                 "\n" + ctx.getString(R.string.country_picker_incomplete)
@@ -732,14 +826,18 @@ class LocationsFragment : Fragment() {
                     // without rebuilding the row (scroll kept).
                     val refs = existing.tag as? CountryRowRefs
                     refs?.title?.text = title
+                    // Keep the Vazirmatn family: a null
+                    // typeface here dropped every picker
+                    // title to the system font.
                     refs?.title?.setTypeface(
-                        null,
+                        refs.title.typeface,
                         if (isSelected) {
                             Typeface.BOLD
                         } else {
                             Typeface.NORMAL
                         },
                     )
+                    existing.isSelected = isSelected
                     refs?.meta?.text = meta.orEmpty()
                     refs?.meta?.visibility =
                         if (meta.isNullOrBlank()) {
@@ -772,7 +870,11 @@ class LocationsFragment : Fragment() {
             val bestLabel = ctx.getString(
                 R.string.country_picker_best,
             ) + (smartCc?.let {
-                " • " + VpnGateCountry.flagEmoji(it) + " " + it
+                " • " + VpnGateCountry.flagEmoji(it) + " " +
+                    app.wallweb.vpn.CountryNames.shortName(
+                        it,
+                        ctx.resources.configuration.locales[0],
+                    )
             } ?: "")
             row(null, bestLabel, null, bestLabel, null)
             // Drop rows whose country vanished (only removals
@@ -876,6 +978,7 @@ class LocationsFragment : Fragment() {
                     ordered.forEach { rowsContainer.addView(it) }
                 }
             }
+            applySearchFilter()
         }
 
         search.addTextChangedListener(
@@ -890,27 +993,7 @@ class LocationsFragment : Fragment() {
                     s: android.text.Editable?,
                 ) {
                     paintSearchClear()
-                    val q = s?.toString()?.trim()
-                        ?.lowercase().orEmpty()
-                    for ((key, rowView) in rowViews) {
-                        // Search FA + EN names in either UI
-                        // language (v0.7.31).
-                        val label = (rowLabels[key].orEmpty() +
-                            " " + app.wallweb.vpn.CountryNames
-                                .shortName(
-                                    key, java.util.Locale.ENGLISH,
-                                ) + " " +
-                            app.wallweb.vpn.CountryNames
-                                .shortName(
-                                    key,
-                                    java.util.Locale("fa"),
-                                )).lowercase()
-                        rowView.visibility = if (
-                            q.isEmpty() || key == "__best__" ||
-                            label.contains(q) ||
-                            key.lowercase().contains(q)
-                        ) View.VISIBLE else View.GONE
-                    }
+                    applySearchFilter()
                 }
             },
         )
@@ -1027,14 +1110,29 @@ class LocationsFragment : Fragment() {
                         config.daysLeft(),
                     )
                 }
+                // Selected like the country row above it:
+                // tapping this row pins the country, so it
+                // must carry the check too, not stay plain.
+                val statusSelected =
+                    Prefs.vpnBookCountry == config.countryCode &&
+                        Prefs.selectedLocationId == "vpnbook"
                 val statusRow = countryRow(
-                    ctx, null, label, config.hostName, false,
+                    ctx, null, label, config.hostName,
+                    statusSelected,
                 ) {
                     Prefs.vpnBookCountry = config.countryCode
                     Prefs.selectedLocationId = "vpnbook"
                     locationsList.adapter
                         ?.notifyDataSetChanged()
+                    refreshHero(view)
                     render()
+                    Toast.makeText(
+                        ctx,
+                        ctx.getString(
+                            R.string.vpnbook_selected, label,
+                        ) + appliesNextConnectSuffix(),
+                        Toast.LENGTH_LONG,
+                    ).show()
                 }
                 statusRow.setOnLongClickListener {
                     AlertDialog.Builder(ctx)
@@ -1063,7 +1161,14 @@ class LocationsFragment : Fragment() {
                     ctx, null,
                     ctx.getString(R.string.vpnbook_wg_import),
                     null, false,
-                ) { showVpnBookWgImport { render() } },
+                ) {
+                    showVpnBookWgImport {
+                        locationsList.adapter
+                            ?.notifyDataSetChanged()
+                        refreshHero(view)
+                        render()
+                    }
+                },
             )
             container.addView(
                 countryRow(
@@ -1094,6 +1199,21 @@ class LocationsFragment : Fragment() {
         val input = android.widget.EditText(ctx).apply {
             hint = ctx.getString(R.string.vpnbook_wg_import_hint)
             minLines = 6
+            // Cap + scroll inside: a pasted .conf used to
+            // grow the dialog until the buttons left the
+            // screen on short phones.
+            maxLines = 10
+            isVerticalScrollBarEnabled = true
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType
+                    .TYPE_TEXT_FLAG_MULTI_LINE or
+                android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            importantForAutofill =
+                View.IMPORTANT_FOR_AUTOFILL_NO
+            setPadding(
+                dp(ctx, 16), dp(ctx, 12),
+                dp(ctx, 16), dp(ctx, 12),
+            )
             gravity = android.view.Gravity.TOP
             // Prefill from clipboard when it already holds
             // a WireGuard config (the common flow).
@@ -1140,7 +1260,7 @@ class LocationsFragment : Fragment() {
                         ctx,
                         ctx.getString(
                             R.string.vpnbook_wg_import_ok, name,
-                        ),
+                        ) + appliesNextConnectSuffix(),
                         Toast.LENGTH_LONG,
                     ).show()
                     onDone()
@@ -1317,7 +1437,20 @@ class LocationsFragment : Fragment() {
                     ).show()
                 },
             )
-            countries.take(30).forEach { country ->
+            // The pinned country always gets a row: past
+            // the 30-row cap it used to lose its check,
+            // and vanished from the feed it left no
+            // selected row at all (silent dead pin).
+            val shown = countries.take(30).toMutableList()
+            val pinned = Prefs.vpnGateCountry
+            if (pinned != null &&
+                shown.none { it.countryShort == pinned }
+            ) {
+                countries.firstOrNull {
+                    it.countryShort == pinned
+                }?.let { shown.add(it) }
+            }
+            shown.forEach { country ->
                 val selected = Prefs.vpnGateCountry == country.countryShort &&
                     Prefs.selectedLocationId == "vpngate"
                 // Feed ping, labeled as list ping — it is not a
@@ -1349,6 +1482,39 @@ class LocationsFragment : Fragment() {
                             ctx.getString(
                                 R.string.vpngate_selected,
                                 "${country.flag} $name",
+                            ) + appliesNextConnectSuffix(),
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    },
+                )
+            }
+            if (pinned != null &&
+                countries.none { it.countryShort == pinned }
+            ) {
+                val name = app.wallweb.vpn.CountryNames
+                    .shortName(
+                        pinned,
+                        ctx.resources.configuration.locales[0],
+                    )
+                val flag = VpnGateCountry.flagEmoji(pinned)
+                container.addView(
+                    countryRow(
+                        ctx, flag, name,
+                        ctx.getString(
+                            R.string.vpngate_servers_count, 0,
+                        ) + " • —",
+                        Prefs.selectedLocationId == "vpngate",
+                    ) {
+                        Prefs.selectedLocationId = "vpngate"
+                        locationsList.adapter
+                            ?.notifyDataSetChanged()
+                        refreshHero(view)
+                        render(countries)
+                        Toast.makeText(
+                            ctx,
+                            ctx.getString(
+                                R.string.vpngate_selected,
+                                "$flag $name",
                             ) + appliesNextConnectSuffix(),
                             Toast.LENGTH_LONG,
                         ).show()
@@ -1460,7 +1626,19 @@ class LocationsFragment : Fragment() {
         }
 
         refresh.setOnClickListener { load(fetchFresh = true) }
-        load(fetchFresh = false)
+        // Lazy first load (see vpnGateLoadOnce): only when
+        // VPN Gate is the selected method, now or on tap.
+        // After that the Refresh button owns re-fetching.
+        var gateLoaded = false
+        vpnGateLoadOnce = {
+            if (!gateLoaded) {
+                gateLoaded = true
+                load(fetchFresh = false)
+            }
+        }
+        if (Prefs.selectedLocationId == "vpngate") {
+            vpnGateLoadOnce?.invoke()
+        }
     }
 
     private sealed class Row {
@@ -1506,11 +1684,15 @@ class LocationsFragment : Fragment() {
             add(Row.Location(loc("chain")))
             add(Row.Location(loc("config")))
             add(Row.Location(loc("amneziawg")))
+            // WARP x2 sits with the WARP family, not under
+            // Foreign exit: its exit may stay Iran (the
+            // card says so), so the group header must not
+            // promise a foreign exit for it.
+            add(Row.Location(loc("warp2")))
             add(Row.Header(R.string.loc_group_foreign))
             add(Row.Location(loc("foreign")))
             add(Row.Location(loc("vpngate")))
             add(Row.Location(loc("vpnbook")))
-            add(Row.Location(loc("warp2")))
             add(Row.Location(loc("tor")))
             add(Row.Location(loc("psiphon")))
             add(Row.Header(R.string.loc_group_light))
@@ -1581,18 +1763,6 @@ class LocationsFragment : Fragment() {
 
         private fun bindLocation(holder: Holder, location: VpnLocation) {
             holder.icon.setImageResource(location.iconRes)
-            val selected = location.id == Prefs.selectedLocationId
-            holder.itemView.setBackgroundResource(
-                if (selected) R.drawable.bg_card_selected
-                else R.drawable.bg_card_clickable
-            )
-            holder.name.setText(location.nameRes)
-            // Selection is check + stroke + bold, never
-            // color alone (the card comment promised bold).
-            holder.name.setTypeface(
-                null,
-                if (selected) Typeface.BOLD else Typeface.NORMAL,
-            )
             // Non-arm64 honesty (core audit P1): Chain/
             // Config/Tor/WARP cards dim with the
             // core-missing subtitle when their binary did
@@ -1601,6 +1771,24 @@ class LocationsFragment : Fragment() {
                 holder.itemView.context, location.kind,
             )
             val available = location.available && coreAvailable
+            // Effective selection only: a stored but
+            // unavailable method (Psiphon / missing core)
+            // must not wear the selected fill + bold while
+            // Connect falls back to Auto.
+            val selected = available &&
+                location.id == Prefs.selectedLocationId
+            holder.itemView.setBackgroundResource(
+                if (selected) R.drawable.bg_card_selected
+                else R.drawable.bg_card_clickable
+            )
+            holder.name.setText(location.nameRes)
+            // Selection is check + stroke + bold, never
+            // color alone (the card comment promised bold).
+            // Keep the Vazirmatn family (null dropped it).
+            holder.name.setTypeface(
+                holder.name.typeface,
+                if (selected) Typeface.BOLD else Typeface.NORMAL,
+            )
             if (!coreAvailable) {
                 holder.desc.setText(R.string.error_core_missing)
             } else if (location.kind == LocationKind.CHAIN ||
@@ -1688,6 +1876,19 @@ class LocationsFragment : Fragment() {
                     R.drawable.bg_protocols_icon_tile_disabled
                 },
             )
+            // Dim the glyph too: the muted tile alone left
+            // a bright orange icon on an unavailable card.
+            // Cleared on available binds (holder recycling).
+            if (available) {
+                holder.icon.clearColorFilter()
+            } else {
+                holder.icon.setColorFilter(
+                    ContextCompat.getColor(
+                        holder.itemView.context,
+                        R.color.ww_on_disabled,
+                    ),
+                )
+            }
             // Token dim instead of whole-row alpha
             // (v0.7.23 M13 contrast).
             holder.itemView.alpha = 1f
@@ -1726,6 +1927,7 @@ class LocationsFragment : Fragment() {
             holder.icon.setBackgroundResource(
                 R.drawable.bg_settings_icon_tile,
             )
+            holder.icon.clearColorFilter()
             val enabled = Prefs.byeDpiEnabled
             holder.itemView.setBackgroundResource(
                 if (enabled) R.drawable.bg_card_selected
@@ -1733,7 +1935,7 @@ class LocationsFragment : Fragment() {
             )
             holder.name.setText(R.string.settings_byedpi)
             holder.name.setTypeface(
-                null,
+                holder.name.typeface,
                 if (enabled) Typeface.BOLD else Typeface.NORMAL,
             )
             holder.desc.setText(R.string.settings_byedpi_desc)
@@ -1786,6 +1988,9 @@ class LocationsFragment : Fragment() {
                 ),
             )
             holder.itemView.alpha = 1f
+            // Recycled holders kept the previous row's
+            // selected state for TalkBack.
+            holder.itemView.isSelected = enabled
             holder.itemView.setOnClickListener { onToggleByeDpi() }
         }
 
@@ -1794,11 +1999,22 @@ class LocationsFragment : Fragment() {
             holder.icon.setBackgroundResource(
                 R.drawable.bg_settings_icon_tile,
             )
+            holder.icon.clearColorFilter()
+            // DNS-only actually running (enabled in
+            // Settings) must read as on here too, like
+            // ByeDPI: selected fill + bold + On badge.
+            val dnsActive = VpnState.info.value.dnsOnly &&
+                VpnState.state.value !=
+                ConnectionState.DISCONNECTED
             holder.itemView.setBackgroundResource(
-                R.drawable.bg_card_clickable
+                if (dnsActive) R.drawable.bg_card_selected
+                else R.drawable.bg_card_clickable
             )
             holder.name.setText(R.string.method_dns)
-            holder.name.setTypeface(null, Typeface.NORMAL)
+            holder.name.setTypeface(
+                holder.name.typeface,
+                if (dnsActive) Typeface.BOLD else Typeface.NORMAL,
+            )
             holder.desc.setText(R.string.dns_only_desc)
             // Real status like every other card (the chosen
             // DNS service); a missing pill made this card
@@ -1807,12 +2023,32 @@ class LocationsFragment : Fragment() {
             holder.status.text =
                 DnsServices.byId(Prefs.dnsServiceId)?.name
                     ?: dnsCtx.getString(R.string.dns_auto)
-            holder.status.setBackgroundResource(R.drawable.bg_badge)
+            holder.status.setBackgroundResource(
+                if (dnsActive) {
+                    R.drawable.bg_status_pill
+                } else {
+                    R.drawable.bg_badge
+                },
+            )
             holder.status.visibility = View.VISIBLE
             holder.check.visibility = View.GONE
-            holder.badge.visibility = View.GONE
-            // Tap opens Settings (DNS choice lives there).
-            holder.chevron.visibility = View.VISIBLE
+            if (dnsActive) {
+                holder.badge.setText(R.string.protocols_on)
+                holder.badge.setBackgroundResource(
+                    R.drawable.bg_configs_count_pill,
+                )
+                holder.badge.setTextColor(
+                    ContextCompat.getColor(
+                        holder.itemView.context, R.color.ww_orange,
+                    ),
+                )
+                holder.badge.visibility = View.VISIBLE
+                holder.chevron.visibility = View.GONE
+            } else {
+                holder.badge.visibility = View.GONE
+                // Tap opens Settings (DNS choice lives there).
+                holder.chevron.visibility = View.VISIBLE
+            }
             holder.name.setTextColor(
                 ContextCompat.getColor(
                     holder.itemView.context, R.color.ww_text,
@@ -1824,6 +2060,7 @@ class LocationsFragment : Fragment() {
                 ),
             )
             holder.itemView.alpha = 1f
+            holder.itemView.isSelected = dnsActive
             holder.itemView.setOnClickListener { onOpenDns() }
         }
     }

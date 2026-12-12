@@ -46,6 +46,12 @@ class SettingsFragment : Fragment() {
         /** Set by the Protocols DNS card: land on the
          *  DNS section, not the top of Settings. */
         @Volatile var pendingScrollToDns: Boolean = false
+
+        // DNS ping results survive tab switches (fragments
+        // are replaced, not kept): the age label in the
+        // list keeps an old result honest. Main-thread only.
+        private val dnsPingResults = mutableMapOf<String, Long?>()
+        private var dnsPingAtMs: Long = 0
     }
 
     /** Mode/DNS changes only take effect on the next connect; say so
@@ -57,9 +63,6 @@ class SettingsFragment : Fragment() {
                 .show()
         }
     }
-
-    private val dnsPingResults = mutableMapOf<String, Long?>()
-    private var dnsPingAtMs: Long = 0
 
     /** Age of a historical ping, for honest labelling. */
     private fun pingAgeText(atMs: Long): String {
@@ -88,7 +91,9 @@ class SettingsFragment : Fragment() {
         if (result.resultCode == Activity.RESULT_OK) {
             startDnsOnlyService()
         } else {
-            Toast.makeText(requireContext(), R.string.vpn_permission_denied, Toast.LENGTH_LONG).show()
+            context?.let {
+                Toast.makeText(it, R.string.vpn_permission_denied, Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -98,6 +103,27 @@ class SettingsFragment : Fragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+
+        // Self-heal stored choices an older build / restore
+        // may have left invalid: the checked cell/row must
+        // be the value actually in effect, not a display
+        // fallback over a different stored string.
+        if (Prefs.themeMode !in setOf("system", "light", "dark")) {
+            Prefs.themeMode = "system"
+        }
+        if (Prefs.warpMode !in setOf("auto", "wg", "masque")) {
+            Prefs.warpMode = "auto"
+        }
+        if (Prefs.torTransport !in
+            setOf("auto", "obfs4", "webtunnel", "snowflake", "dnstt")
+        ) {
+            Prefs.torTransport = "auto"
+        }
+        if (Prefs.dnsServiceId != DnsServices.AUTO_ID &&
+            DnsServices.byId(Prefs.dnsServiceId) == null
+        ) {
+            Prefs.dnsServiceId = DnsServices.AUTO_ID
+        }
 
         // Language: system default / فارسی (RTL) / English, persisted by AppCompat.
         val group = view.findViewById<RadioGroup>(R.id.language_group)
@@ -145,13 +171,15 @@ class SettingsFragment : Fragment() {
         // Real installed version; never a stale hardcoded fallback
         // and never the literal "null" in the UI. (BuildConfig
         // generation is off in this project, so package info it is.)
-        val version: String = try {
+        val installedVersion: String? = try {
             requireContext().packageManager
                 .getPackageInfo(requireContext().packageName, 0)
                 .versionName?.takeIf { it.isNotBlank() }
         } catch (e: Exception) {
             null
-        } ?: getString(R.string.version_unknown)
+        }
+        val version: String =
+            installedVersion ?: getString(R.string.version_unknown)
         view.findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(
             R.id.smart_routing_switch
         ).apply {
@@ -192,9 +220,27 @@ class SettingsFragment : Fragment() {
             getString(R.string.about_text, version)
 
         view.findViewById<View>(R.id.licenses_button).setOnClickListener {
-            AlertDialog.Builder(requireContext())
+            // Scrollable + tappable source URLs: the plain
+            // setMessage form showed ~2 KB of dead text with
+            // links the user could neither tap nor copy.
+            val ctx = requireContext()
+            val textView = TextView(ctx).apply {
+                setText(R.string.licenses_body)
+                textSize = 13f
+                setTextColor(ContextCompat.getColor(ctx, R.color.ww_text))
+                setLineSpacing(0f, 1.2f)
+                autoLinkMask = android.text.util.Linkify.WEB_URLS
+                movementMethod =
+                    android.text.method.LinkMovementMethod.getInstance()
+                val pad = (16 * resources.displayMetrics.density).toInt()
+                setPaddingRelative(pad, pad, pad, pad)
+            }
+            val scroll = android.widget.ScrollView(ctx).apply {
+                addView(textView)
+            }
+            AlertDialog.Builder(ctx)
                 .setTitle(R.string.settings_licenses)
-                .setMessage(R.string.licenses_body)
+                .setView(scroll)
                 .setPositiveButton(android.R.string.ok, null)
                 .show()
         }
@@ -236,9 +282,11 @@ class SettingsFragment : Fragment() {
                         options.map { it.second }.toTypedArray(),
                         current,
                     ) { dialog, which ->
-                        Prefs.torTransport = options[which].first
-                        renderTorValue()
-                        hintAppliesNextConnect()
+                        if (Prefs.torTransport != options[which].first) {
+                            Prefs.torTransport = options[which].first
+                            renderTorValue()
+                            hintAppliesNextConnect()
+                        }
                         dialog.dismiss()
                     }
                     .setNegativeButton(android.R.string.cancel, null)
@@ -308,8 +356,15 @@ class SettingsFragment : Fragment() {
         )) {
             val sw = view.findViewById<
                 com.google.android.material.switchmaterial.SwitchMaterial>(id)
-            (sw.parent as? View)?.setOnClickListener {
-                sw.isChecked = !sw.isChecked
+            (sw.parent as? View)?.apply {
+                // Same ripple feedback as the action rows;
+                // the row itself stays out of the a11y tree
+                // (unlabeled duplicate of the switch).
+                setBackgroundResource(R.drawable.bg_settings_action_row)
+                importantForAccessibility =
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                isFocusable = false
+                setOnClickListener { sw.isChecked = !sw.isChecked }
             }
         }
 
@@ -319,6 +374,14 @@ class SettingsFragment : Fragment() {
         val updateStatus = view.findViewById<TextView>(R.id.update_status)
         val checkButton = view.findViewById<Button>(R.id.check_update_button)
         checkButton.setOnClickListener {
+            if (installedVersion == null) {
+                // Comparing releases against "unknown" (0)
+                // would offer an "update" to the version
+                // already installed.
+                updateStatus.visibility = View.VISIBLE
+                updateStatus.setText(R.string.update_failed)
+                return@setOnClickListener
+            }
             checkButton.isEnabled = false
             updateStatus.visibility = View.VISIBLE
             updateStatus.setText(R.string.checking_update)
@@ -339,7 +402,9 @@ class SettingsFragment : Fragment() {
                             ?: ("https://github.com/" +
                                 app.wallweb.vpn.Config.GITHUB_REPO +
                                 "/releases")
-                        run {
+                        if (isAdded &&
+                            activity?.isFinishing != true
+                        ) {
                             AlertDialog.Builder(requireContext())
                                 .setTitle(R.string.settings_update)
                                 .setMessage(
@@ -419,7 +484,10 @@ class SettingsFragment : Fragment() {
             memoryText.text = if (best.isEmpty()) {
                 getString(R.string.settings_memory_empty)
             } else {
-                best.joinToString("\n") { entry ->
+                // Most recent first; cap the inset so a long
+                // network history cannot stretch Settings
+                // into an endless list.
+                best.take(8).joinToString("\n") { entry ->
                     val methodRes = when (entry.record.candidateId) {
                         "byedpi" -> R.string.method_byedpi
                         else -> Candidates.byId(entry.record.candidateId)?.plainNameRes
@@ -446,7 +514,7 @@ class SettingsFragment : Fragment() {
                             entry.successes,
                         )
                     }) + " • " + pingAgeText(entry.record.atMs)
-                }
+                } + if (best.size > 8) "\n…" else ""
             }
         }
         renderMemory()
@@ -478,8 +546,16 @@ class SettingsFragment : Fragment() {
         fun renderDnsList() {
             list.removeAllViews()
             // Auto row first, then each service: name • purpose • ping.
+            val autoPicked = DnsServices.byId(Prefs.dnsAutoPickedId)
             val rows = listOf<Pair<String, String>>(
-                DnsServices.AUTO_ID to getString(R.string.dns_auto)
+                DnsServices.AUTO_ID to if (autoPicked != null) {
+                    // Name the measured pick: "Auto" alone
+                    // hid which resolver is actually used.
+                    getString(R.string.dns_auto) +
+                        " • " + autoPicked.name
+                } else {
+                    getString(R.string.dns_auto)
+                }
             ) + DnsServices.all.map { service ->
                 val ping = when {
                     dnsPingResults.containsKey(service.id) &&
@@ -556,9 +632,11 @@ class SettingsFragment : Fragment() {
                     contentDescription =
                         if (selected) "✓ $label" else label
                     setOnClickListener {
-                        Prefs.dnsServiceId = id
-                        renderDnsList()
-                        hintAppliesNextConnect()
+                        if (Prefs.dnsServiceId != id) {
+                            Prefs.dnsServiceId = id
+                            renderDnsList()
+                            hintAppliesNextConnect()
+                        }
                     }
                 }
                 list.addView(row)
@@ -605,7 +683,8 @@ class SettingsFragment : Fragment() {
                     scored.map { it.first to it.second },
                 )
                 dnsPingAtMs = System.currentTimeMillis()
-                scored.filter { it.second != null }
+                val previousPick = Prefs.dnsAutoPickedId
+                val newPick = scored.filter { it.second != null }
                     .filter { DnsServices.byId(it.first)?.iranOnly != true }
                     // Auto-pick is encrypted/DoH only
                     // (v0.7.23): a plain-only service is
@@ -616,9 +695,18 @@ class SettingsFragment : Fragment() {
                         svc?.dohUrl != null ||
                             svc?.encryptedGroup != null
                     }
-                    .minByOrNull { it.third }
-                    ?.let { Prefs.dnsAutoPickedId = it.first }
+                    .minByOrNull { it.third }?.first
+                // No eligible answer: clear the stale pick
+                // instead of silently keeping a resolver
+                // that just failed its real transport
+                // (effective() then falls back to Cloudflare).
+                Prefs.dnsAutoPickedId = newPick
                 renderDnsList()
+                if (Prefs.dnsServiceId == DnsServices.AUTO_ID &&
+                    newPick != previousPick
+                ) {
+                    hintAppliesNextConnect()
+                }
               } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
               } catch (t: Throwable) {
@@ -639,12 +727,20 @@ class SettingsFragment : Fragment() {
         fun renderDnsOnlyButton() {
             val active = VpnState.info.value.dnsOnly &&
                 VpnState.state.value == ConnectionState.CONNECTED
+            // Label + enabled state must match the tap:
+            // a full tunnel used to show "Enable DNS only"
+            // and answer with a disconnect-first toast.
+            dnsOnlyButton.isEnabled = active ||
+                VpnState.state.value == ConnectionState.DISCONNECTED
             dnsOnlyButton.setText(
                 when {
                     active -> R.string.dns_only_disable
                     VpnState.state.value ==
                         ConnectionState.CONNECTING ->
                         R.string.status_connecting
+                    VpnState.state.value ==
+                        ConnectionState.CONNECTED ->
+                        R.string.dns_only_busy
                     else -> R.string.dns_only_enable
                 }
             )
@@ -652,7 +748,10 @@ class SettingsFragment : Fragment() {
         renderDnsOnlyButton()
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                VpnState.info.collect { renderDnsOnlyButton() }
+                // State alone can flip without an info
+                // change; watch both.
+                launch { VpnState.info.collect { renderDnsOnlyButton() } }
+                launch { VpnState.state.collect { renderDnsOnlyButton() } }
             }
         }
 
@@ -718,7 +817,15 @@ class SettingsFragment : Fragment() {
                 return
             }
             val textView = TextView(ctx).apply {
-                text = log
+                // Newest tail, same cap as copy/share:
+                // the full 256 KB log laid out in one
+                // TextView janked and opened on the
+                // oldest entry.
+                text = app.wallweb.vpn.DiagLog.capTail(
+                    log,
+                    app.wallweb.vpn.DiagLog.SHARE_LOG_BYTES,
+                    getString(R.string.log_truncated_note),
+                )
                 textSize = 12f
                 setTextIsSelectable(true)
                 setTextColor(
@@ -832,6 +939,9 @@ class SettingsFragment : Fragment() {
                         .show()
                 }
                 .show()
+            scroll.post {
+                scroll.fullScroll(View.FOCUS_DOWN)
+            }
         } catch (t: Throwable) {
             CrashLog.record("showErrorLog", t)
         }

@@ -11,6 +11,9 @@
     <dimen name="ww_space_xxl">24dp</dimen>
     <dimen name="ww_screen_padding">16dp</dimen>
     <dimen name="ww_screen_padding_bottom">32dp</dimen>
+    <!-- Settings column inset; widened in landscape so
+         cards do not stretch edge to edge. -->
+    <dimen name="ww_settings_padding_h">12dp</dimen>
     <dimen name="ww_card_padding">16dp</dimen>
     <dimen name="ww_card_gap">12dp</dimen>
 

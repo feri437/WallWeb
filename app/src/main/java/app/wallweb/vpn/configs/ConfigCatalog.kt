@@ -201,6 +201,22 @@ object ConfigCatalog {
         progressListener = listener
     }
 
+    /** Clear the progress listener only if [listener]
+     *  still owns it: on a tab switch the new fragment
+     *  can register before the old one's onDestroyView
+     *  runs, and the old view must not silence the new
+     *  view's progress text (same identity rule the
+     *  refresh listeners already follow). */
+    fun clearProgressListener(
+        listener: (Int, Int, Boolean) -> Unit,
+    ) {
+        synchronized(lock) {
+            if (progressListener === listener) {
+                progressListener = null
+            }
+        }
+    }
+
     private fun publish() {
         val snapshot = synchronized(lock) { listeners.toList() }
         snapshot.forEach { runCatching { it() } }
@@ -406,6 +422,41 @@ object ConfigCatalog {
         }
     }
 
+    /** Merge a reserve pool: fresh candidates first,
+     *  then the previous pool, deduped by key, kept
+     *  rows excluded, capped per country. Caller holds
+     *  [lock]. A publish must never WIPE a pool just
+     *  because its raw list was already capped — one
+     *  detail real-ping failure (raw == catalog, one
+     *  row dropped by the cap) used to empty both
+     *  reserves, so no country could backfill again
+     *  until the next manual refresh. Stale pools are
+     *  cleared where a new catalog generation starts
+     *  (load / disk restore), not here. */
+    private fun mergeReserveLocked(
+        fresh: List<CheckedConfig>,
+        previous: List<CheckedConfig>,
+        keptKeys: Set<String>,
+    ): List<CheckedConfig> {
+        val perCountry = mutableMapOf<String?, Int>()
+        val seen = mutableSetOf<String>()
+        return (fresh + previous).filter { item ->
+            val key = item.config.dedupeKey
+            if (key in keptKeys || !seen.add(key)) {
+                false
+            } else {
+                val c = item.groupCountryCode
+                val n = perCountry[c] ?: 0
+                if (n >= MAX_PER_COUNTRY) {
+                    false
+                } else {
+                    perCountry[c] = n + 1
+                    true
+                }
+            }
+        }
+    }
+
     /** Caller must hold [lock]. */
     private fun applyCheckedLocked(rawItems: List<CheckedConfig>) {
         // Every publish lands capped (see trimToCap): the
@@ -415,38 +466,40 @@ object ConfigCatalog {
         val keptKeys = items.map {
             it.config.dedupeKey
         }.toSet()
-        if (rawItems.size > items.size) {
-            reserveItems = trimToCap(
-                rawItems, MAX_PER_COUNTRY * 2,
-            ).filter { it.config.dedupeKey !in keptKeys }
+        // Ranked excess of THIS publish (next 20/country)
+        // merged over the previous reserve: a full
+        // pipeline publish refreshes the pool, a capped
+        // publish (record*, country move, one dropped
+        // row) only prunes kept keys from it.
+        val excess = if (rawItems.size > items.size) {
+            trimToCap(rawItems, MAX_PER_COUNTRY * 2)
+                .filter { it.config.dedupeKey !in keptKeys }
         } else {
-            // Capped/current-derived publish (real-ping,
-            // record*): never wipe reserves (v0.7.35).
-            reserveItems = reserveItems.filter {
-                it.config.dedupeKey !in keptKeys
-            }
+            emptyList()
         }
-        // Rebuild chain reserve only from a full publish;
-        // capped publishes keep the existing pool.
-        val chainPerCountry = mutableMapOf<String?, Int>()
-        if (rawItems.size > items.size) {
-        chainReserveItems = rawItems.filter { item ->
+        // An empty publish (failed fetch wiping the
+        // catalog) clears both pools: stale reserves
+        // must never resurrect a catalog on backfill.
+        if (items.isEmpty()) {
+            reserveItems = emptyList()
+            chainReserveItems = emptyList()
+        } else {
+            reserveItems = mergeReserveLocked(
+                excess, reserveItems, keptKeys,
+            )
+        }
+        val chainCandidates = rawItems.filter { item ->
             item.config.isUsable &&
                 item.unsupportedReason == null &&
                 (!item.alive || item.serverIp == null) &&
                 !item.groupCountryCode.equals(
                     "IR", ignoreCase = true,
                 )
-        }.filter { item ->
-            val c = item.groupCountryCode
-            val n = chainPerCountry[c] ?: 0
-            if (n >= MAX_PER_COUNTRY) false
-            else { chainPerCountry[c] = n + 1; true }
         }
-        } else {
-            chainReserveItems = chainReserveItems.filter {
-                it.config.dedupeKey !in keptKeys
-            }
+        if (items.isNotEmpty()) {
+            chainReserveItems = mergeReserveLocked(
+                chainCandidates, chainReserveItems, keptKeys,
+            )
         }
         checked = items
         counters = counters.copy(
@@ -721,6 +774,11 @@ object ConfigCatalog {
                         it <= System.currentTimeMillis() + 60_000
                 } ?: 0L
             synchronized(lock) {
+                // Restored catalog starts a fresh pool:
+                // reserves of a wiped in-memory catalog
+                // must not backfill over disk rows.
+                reserveItems = emptyList()
+                chainReserveItems = emptyList()
                 counters = counters.copy(
                     fetchedLines = meta.optInt("fetchedLines"),
                     parsed = meta.optInt("parsed"),
@@ -786,12 +844,13 @@ object ConfigCatalog {
         // already in memory reuses it — no refetch, no
         // alive recheck, no country re-lookup.
         appContext = context.applicationContext
-        if (!forceFetch && checked.isEmpty() &&
-            restoreFromDisk(context)
-        ) {
-            onDone()
-            return false
-        }
+        // Disk restore runs inside the IO job below,
+        // never synchronously here: load() is called on
+        // the main thread (tab entry, country picker)
+        // and parsing the saved catalog there froze the
+        // first frame. The loading flag still flips
+        // synchronously, so callers render "loading",
+        // and the restore publish re-renders the list.
         if (!forceFetch && loaded && checked.isNotEmpty()) {
             DiagLog.log(
                 "config catalog reuse",
@@ -815,7 +874,13 @@ object ConfigCatalog {
         loadJob = scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
-                    loadBlocking(app, forceFetch)
+                    if (!forceFetch && checked.isEmpty() &&
+                        restoreFromDisk(app)
+                    ) {
+                        checked
+                    } else {
+                        loadBlocking(app, forceFetch)
+                    }
                 }
                 if (result.isNotEmpty()) {
                     loaded = true
@@ -926,6 +991,16 @@ object ConfigCatalog {
                     "diagnostics reuse only",
                 )
                 return emptyList()
+            }
+            // New catalog generation (past the restore /
+            // no-fetch early returns, which keep the
+            // current catalog): reserve pools are rebuilt
+            // from this pipeline's publishes; last
+            // refresh's excess must not resurrect as
+            // backfill over a fresh list.
+            synchronized(lock) {
+                reserveItems = emptyList()
+                chainReserveItems = emptyList()
             }
             val cached = if (forceFetch) {
                 null
@@ -1514,7 +1589,18 @@ object ConfigCatalog {
         pingJob = scope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    realPingBlocking(app)
+                    // IR exits can never connect: probing
+                    // them burns batch slots/time for a
+                    // ping nobody may use.
+                    realPingBlocking(
+                        app,
+                        checked.filter {
+                            it.alive &&
+                                !it.groupCountryCode.equals(
+                                    "IR", ignoreCase = true,
+                                )
+                        },
+                    )
                 }
             } catch (t: Throwable) {
                 DiagLog.log("config catalog ping failed", t.toString())
@@ -1560,58 +1646,121 @@ object ConfigCatalog {
         }
         // Backfill (v0.7.31): countries that lost rows to
         // real-ping failures refill from the reserve, and
-        // the refills get one real-ping pass themselves.
-        val reserve = reserveItems
-        if (reserve.isNotEmpty() &&
+        // the refills get a real-ping pass themselves.
+        // Only as many refills as there are empty slots
+        // (the old filter pulled EVERY reserve row of a
+        // country that lost one row — up to 20 probes for
+        // one slot), and repeat while refills themselves
+        // fail, bounded so a dead reserve cannot loop.
+        var rounds = 0
+        while (rounds < 3 &&
             System.currentTimeMillis() < deadlineMs
         ) {
-            val current = snapshot().checked
-            val counts = current.filter { it.alive }
-                .groupingBy { it.groupCountryCode }
-                .eachCount()
-            val refill = reserve.filter {
-                (counts[it.groupCountryCode] ?: 0) <
-                    MAX_PER_COUNTRY
-            }
-            if (refill.isNotEmpty()) {
-                reserveItems = reserve - refill.toSet()
-                mutateChecked(generation) { cur ->
-                    cur + refill
+            rounds++
+            val refill = takeReserveRefill()
+            if (refill.isEmpty()) break
+            mutateChecked(generation) { cur -> cur + refill }
+            // A refill the cap dropped again (endpoint
+            // already kept) lands back in the reserve via
+            // the publish merge; remove it for good or
+            // the next round probes the same row again.
+            val refillKeys = refill.map {
+                it.config.dedupeKey
+            }.toSet()
+            synchronized(lock) {
+                reserveItems = reserveItems.filter {
+                    it.config.dedupeKey !in refillKeys
                 }
-                val refillResults = ConfigChecker
-                    .realDelayBatch(
-                        context, refill,
-                        deadlineMs = deadlineMs,
-                    ) { done, total ->
-                        progressListener?.invoke(
-                            done, total, true,
+            }
+            val refillResults = ConfigChecker
+                .realDelayBatch(
+                    context, refill,
+                    deadlineMs = deadlineMs,
+                ) { done, total ->
+                    progressListener?.invoke(done, total, true)
+                }
+            mutateChecked(generation) { cur ->
+                cur.map { item ->
+                    if (item.config.dedupeKey in refillResults) {
+                        val delay = refillResults[
+                            item.config.dedupeKey]
+                        item.copy(
+                            realDelayMs = delay?.ms,
+                            realDelayAtMs =
+                                delay?.measuredAtMs
+                                    ?: System.currentTimeMillis(),
+                            realDelayFailed = delay == null,
                         )
+                    } else {
+                        item
                     }
+                }
+            }
+        }
+        // Refill rows never went through the load-time
+        // risk fill (only the kept 20 did), so their
+        // cleanliness badge read "?" until the next
+        // refresh. Fill any kept row still missing risk,
+        // budget-capped inside the ping deadline.
+        val unknownRisk = snapshot().checked
+            .filter {
+                it.alive && it.serverIp != null &&
+                    it.ipInfo?.cleanlinessPercent == null
+            }
+            .mapNotNull { item ->
+                item.serverIp?.let { it to item.ipInfo }
+            }.toMap()
+        if (unknownRisk.isNotEmpty() &&
+            System.currentTimeMillis() < deadlineMs
+        ) {
+            val filled = IpInfoLookup.fillRiskBatch(
+                context, unknownRisk,
+                deadlineMs = minOf(
+                    deadlineMs,
+                    System.currentTimeMillis() + 60_000,
+                ),
+            )
+            if (filled.isNotEmpty()) {
                 mutateChecked(generation) { cur ->
                     cur.map { item ->
-                        if (item.config.dedupeKey in
-                            refillResults
-                        ) {
-                            val delay = refillResults[
-                                item.config.dedupeKey]
-                            item.copy(
-                                realDelayMs = delay?.ms,
-                                realDelayAtMs =
-                                    delay?.measuredAtMs
-                                        ?: System
-                                            .currentTimeMillis(),
-                                realDelayFailed =
-                                    delay == null,
-                            )
-                        } else {
-                            item
-                        }
+                        item.copy(
+                            ipInfo = item.serverIp
+                                ?.let { filled[it] }
+                                ?: item.ipInfo,
+                        )
                     }
                 }
             }
         }
         saveToDisk(context)
         return results
+    }
+
+    /** Take exactly the reserve rows needed to bring
+     *  every country back to [MAX_PER_COUNTRY] (best
+     *  ranked first — reserve order is ranked), and
+     *  remove them from the reserve. */
+    private fun takeReserveRefill(): List<CheckedConfig> {
+        val counts = snapshot().checked.filter { it.alive }
+            .groupingBy { it.groupCountryCode }
+            .eachCount()
+        val refill = reserveItems
+            .groupBy { it.groupCountryCode }
+            .flatMap { (code, rows) ->
+                val need = MAX_PER_COUNTRY - (counts[code] ?: 0)
+                if (need > 0) rows.take(need) else emptyList()
+            }
+        if (refill.isNotEmpty()) {
+            val refillKeys = refill.map {
+                it.config.dedupeKey
+            }.toSet()
+            synchronized(lock) {
+                reserveItems = reserveItems.filter {
+                    it.config.dedupeKey !in refillKeys
+                }
+            }
+        }
+        return refill
     }
 
     /** Merge one config's fresh real-delay result. */
@@ -1633,6 +1782,65 @@ object ConfigCatalog {
                     )
                 } else {
                     it
+                }
+            }
+        }
+        // A failed detail test drops the row by the cap;
+        // backfill its slot from the reserve at once so
+        // the country does not sit at 19 until the next
+        // refresh / ping-all. The refill is TCP-alive
+        // and untested; its risk badge is filled async.
+        if (delayMs == null) {
+            val refill = takeReserveRefill()
+            if (refill.isNotEmpty()) {
+                mutateCheckedCurrent { cur -> cur + refill }
+                val refillKeys = refill.map {
+                    it.config.dedupeKey
+                }.toSet()
+                synchronized(lock) {
+                    reserveItems = reserveItems.filter {
+                        it.config.dedupeKey !in refillKeys
+                    }
+                }
+                val ctx = appContext
+                if (ctx != null) {
+                    scope.launch {
+                        val infos = refill
+                            .filter {
+                                it.serverIp != null &&
+                                    it.ipInfo
+                                        ?.cleanlinessPercent ==
+                                        null
+                            }
+                            .mapNotNull { row ->
+                                row.serverIp?.let {
+                                    it to row.ipInfo
+                                }
+                            }.toMap()
+                        if (infos.isEmpty()) return@launch
+                        val filled = withContext(
+                            Dispatchers.IO,
+                        ) {
+                            IpInfoLookup.fillRiskBatch(
+                                ctx, infos,
+                                deadlineMs =
+                                    System.currentTimeMillis() +
+                                        60_000,
+                            )
+                        }
+                        if (filled.isNotEmpty()) {
+                            mutateCheckedCurrent { cur ->
+                                cur.map { row ->
+                                    row.copy(
+                                        ipInfo = row.serverIp
+                                            ?.let { filled[it] }
+                                            ?: row.ipInfo,
+                                    )
+                                }
+                            }
+                            scheduleSaveToDisk()
+                        }
+                    }
                 }
             }
         }

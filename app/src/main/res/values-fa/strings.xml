@@ -4,7 +4,7 @@
     <string name="online_count">آنلاین: %1$d</string>
     <string name="home_globe_exit">خروجی: %1$s</string>
     <string name="settings_presence">تعداد آنلاین</string>
-    <string name="settings_presence_desc">شمارش ناشناس در خانه. شناسه هش‌شده تصادفی هر ۳۰ ثانیه، نگه‌داری ۹۰ ثانیه. خاموش = هیچی فرستاده نمی‌شود.</string>
+    <string name="settings_presence_desc">شمارش ناشناس. هر ۳۰ ثانیه در خانه شناسه هش‌شده؛ سرور IP را می‌بیند و ۹۰ ثانیه نگه می‌دارد. خاموش: هیچی.</string>
     <string name="tagline">وی‌پی‌ان رایگان</string>
 
     <string name="nav_home">خانه</string>
@@ -60,7 +60,7 @@
     <string name="loc_psiphon">سایفون</string>
     <string name="loc_tor">تور</string>
     <string name="settings_mode">حالت اتصال</string>
-    <string name="settings_mode_desc">روی خودکار بگذار</string>
+    <string name="settings_mode_desc">روی خودکار بگذار. وایرگارد / ماسک همان انتقال WARP را اجباری می‌کنند.</string>
     <string name="mode_auto">خودکار</string>
     <string name="mode_wg">وایرگارد</string>
     <string name="mode_masque">ماسک</string>
@@ -74,7 +74,7 @@
     <string name="route_path">مسیر: گوشی ← %1$s ← %2$s</string>
 
     <string name="settings_kill_switch">کیل‌سوییچ</string>
-    <string name="settings_kill_switch_desc">تا وصل شدن تونل ترافیک مسدود است. قفل کامل: Always-on پایین.</string>
+    <string name="settings_kill_switch_desc">هنگام وصل‌شدن یا اتصال دوباره ترافیک مسدود است. قفل کامل: Always-on پایین.</string>
     <string name="notice_kill_switch_blocking">تا بالا آمدن تونل مسدود است. برای مستقیم: قطع اتصال.</string>
     <string name="notice_reconnect_unprotected">در حال اتصال دوباره — تا برگشتن تونل ممکن است ترافیک مستقیم برود.</string>
     <string name="notice_private_dns">DNS خصوصی روشن است و شاید DNS انتخابی را دور بزند. در تنظیمات شبکه خاموشش کن.</string>
@@ -91,13 +91,13 @@
     <string name="dns_purpose_security">امنیتی</string>
     <string name="dns_purpose_encrypted">DNS رمزنگاری‌شده</string>
     <string name="dns_purpose_anon">رمزنگاری‌شده، رزولور IP تو را نمی‌بیند</string>
-    <string name="settings_dns_desc2">بعضی‌ها فقط در حالت فقط-DNS کار می‌کنند. داخل تونل: Cloudflare.</string>
+    <string name="settings_dns_desc2">ایرانی / رمزنگاری‌شده در حالت فقط-DNS کار می‌کنند؛ داخل تونل Cloudflare است.</string>
     <string name="dns_auto">خودکار (سریع‌ترین)</string>
     <string name="dns_ping_test">تست پینگ DNS</string>
     <string name="dns_pinging">در حال تست…</string>
     <string name="dns_only_enable">روشن‌کردن حالت فقط DNS</string>
     <string name="dns_only_disable">خاموش‌کردن حالت فقط DNS</string>
-    <string name="dns_only_desc">مناسب بازی. IP عوض نمی‌شود.</string>
+    <string name="dns_only_desc">فقط DNS عوض می‌شود؛ IP همان می‌ماند.</string>
     <string name="method_dns">فقط DNS</string>
     <string name="notif_dns_connected">DNS وال‌وب روشن است</string>
 
@@ -281,7 +281,7 @@
     <string name="configs_warning_short">سرور عمومی — برای کار حساس مناسب نیست</string>
     <string name="configs_sources_short">منابع و داده IP</string>
     <string name="configs_warning">صاحب سرور معلوم نیست و سایت‌هایی که می‌روی را می‌بیند. برای کار حساس نه. تمیزی IP برآوردی است.</string>
-    <string name="configs_sources">منابع: 0xRadikal، Alirewa، morpheusadam، Mahdi0024، lagzian، mahdibland، free18، 4n0nymou3، V2RayRoot (گیت‌هاب) • داده IP: DB-IP.com (CC BY 4.0)، IP2Location.io، RIPE NCC، ipwho.is، freeipapi.com</string>
+    <string name="configs_sources">منابع: 0xRadikal، Alirewa، morpheusadam، Mahdi0024، lagzian، mahdibland، free18، 4n0nymou3، V2RayRoot + آینه‌ها (گیت‌هاب) • داده IP: DB-IP.com (CC BY 4.0)، IP2Location.io، RIPE NCC، ipwho.is، freeipapi.com</string>
     <string name="configs_refresh">به‌روزرسانی</string>
     <string name="configs_loading">در حال گرفتن کانفیگ‌ها…</string>
     <string name="configs_checking">در حال چک کردن لینک‌ها… %1$d/%2$d</string>
@@ -398,6 +398,7 @@
     <string name="home_country_auto_hint">کشور خودکار — برای انتخاب بزن</string>
     <string name="home_country_pick_hint">برای عوض کردن کشور بزن</string>
     <string name="configs_locating">پیدا کردن کشورها… %1$d دسته، %2$d مانده</string>
+    <string name="configs_finishing">دسته‌بندی و چک IP…</string>
     <string name="vpnbook_title">کشور VPNBook</string>
     <string name="vpnbook_desc">WireGuard و Outline و OpenVPN (آمریکا، کانادا، بریتانیا، آلمان، فرانسه، لهستان). اپراتور ناشناس، آی‌پی و زمان را ثبت می‌کند؛ حساس نه.</string>
     <string name="vpnbook_best_any">بهترین سرور (هر کشوری)</string>
@@ -470,6 +471,7 @@
     <string name="diag_clear_confirm">گزارش اتصال و خطا از این گوشی پاک شود؟</string>
     <string name="action_failed">نشد — دوباره تلاش کن</string>
     <string name="configs_age_label">ذخیره %1$d ساعت پیش — به‌روزرسانی کن</string>
+    <string name="configs_age_label_days">ذخیره %1$d روز پیش — به‌روزرسانی کن</string>
     <string name="diag_binary_present">هسته موجود است — با اتصال ثابت می‌شود</string>
     <string name="diag_tor_connected2">متصل از راه %1$s — خروجی %2$s</string>
     <string name="diag_cached_label">نتیجه ذخیره‌شده — تست تازه نیست</string>
@@ -485,6 +487,7 @@
     <string name="notif_reconnect">اتصال دوباره</string>
     <string name="smart_learning_note">فقط روی همین گوشی — چیزی فرستاده نمی‌شود.</string>
     <string name="tor_transport">انتقال Tor</string>
+    <string name="tor_transport_desc">اول این امتحان می‌شود؛ بقیه جایگزین می‌مانند.</string>
     <string name="tor_transport_auto">خودکار (پیشنهادی)</string>
     <string name="settings_subtitle">ظاهر، اتصال و حریم خصوصی — همه در یک جا</string>
     <string name="settings_appearance">ظاهر برنامه</string>
@@ -509,6 +512,6 @@
     <string name="configs_chain_on">زنجیره‌ای روشن — اول اتر، بعد کانفیگ</string>
     <string name="configs_chain_off">مستقیم — فقط کانفیگ</string>
     <string name="dns_only_busy">اول اتصال فعلی را قطع کن</string>
-    <string name="settings_clear_memory_confirm">سریع‌ترین روش یادگرفته‌شده برای هر شبکه پاک شود؟</string>
+    <string name="settings_clear_memory_confirm">روش‌های یادگرفته‌شده، انتخاب خودکار DNS و حافظه سرورهای ذخیره‌شده پاک شود؟</string>
     <string name="diag_summary">تمام شد: %1$d سالم، %2$d ناموفق</string>
 </resources>

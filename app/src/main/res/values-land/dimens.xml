@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="ww_settings_padding_h">96dp</dimen>
+</resources>

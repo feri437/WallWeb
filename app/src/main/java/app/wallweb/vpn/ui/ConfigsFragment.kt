@@ -92,6 +92,34 @@ class ConfigsFragment : Fragment() {
         }
         return " • $age"
     }
+    /** Search folding: case, Arabic ي/ك/ة typed on
+     *  Persian keyboards, ZWNJ, and Persian/Arabic
+     *  digits all match their canonical forms, so
+     *  «آلمان» / «المان» variants and «de» / «DE» hit
+     *  the same rows. */
+    private fun normalizeSearch(text: String): String {
+        val folded = text.lowercase(java.util.Locale.ROOT)
+            .replace('ي', 'ی')
+            .replace('ك', 'ک')
+            .replace('ة', 'ه')
+            .replace('آ', 'ا')
+            .replace('أ', 'ا')
+            .replace('إ', 'ا')
+            .replace("\u200C", "")
+            .replace("\u200D", "")
+        return buildString(folded.length) {
+            for (ch in folded) {
+                append(
+                    when (ch) {
+                        in '۰'..'۹' -> '0' + (ch - '۰')
+                        in '٠'..'٩' -> '0' + (ch - '٠')
+                        else -> ch
+                    },
+                )
+            }
+        }
+    }
+
     // null = all, "" = unknown-country chip (v0.7.9),
     // otherwise an ISO country code.
     private var selectedCountry: String?
@@ -118,6 +146,16 @@ class ConfigsFragment : Fragment() {
     // Identity tokens so onDestroyView only clears callbacks it set.
     private var myRefresh: (() -> Unit)? = null
     private var myProgress: ((Int, Int, Boolean) -> Unit)? = null
+
+    // Last progress report, kept so render() can show the
+    // right phase line instead of overwriting progress
+    // with the locating line (and vice versa) every
+    // coalesced render — the two texts used to flicker.
+    private var lastProgressText: String = ""
+    private var lastProgressDone: Int = -1
+    private var lastProgressTotal: Int = 0
+    private var lastProgressPing: Boolean = false
+    private var lastProgressPaintMs: Long = 0
 
     private val vpnPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -254,6 +292,10 @@ class ConfigsFragment : Fragment() {
             imm?.hideSoftInputFromWindow(v.windowToken, 0)
             true
         }
+        // Debounced filter render: a full grouping +
+        // DiffUtil pass per keystroke over ~1000 rows
+        // made typing stutter. Clearing stays instant.
+        var searchRender: Runnable? = null
         searchBox.addTextChangedListener(
             object : android.text.TextWatcher {
                 override fun beforeTextChanged(
@@ -264,10 +306,25 @@ class ConfigsFragment : Fragment() {
                 ) {
                     searchQuery = s?.toString().orEmpty()
                     paintSearchClear()
-                    render(view)
-                    // New filter = new list: start at its
-                    // top, not deep in the previous scroll.
-                    list.scrollToPosition(0)
+                    searchRender?.let {
+                        searchBox.removeCallbacks(it)
+                    }
+                    val run = Runnable {
+                        if (!isAdded || this@ConfigsFragment.view !== view) {
+                            return@Runnable
+                        }
+                        render(view)
+                        // New filter = new list: start at
+                        // its top, not deep in the
+                        // previous scroll.
+                        list.scrollToPosition(0)
+                    }
+                    searchRender = run
+                    if (searchQuery.isEmpty()) {
+                        run.run()
+                    } else {
+                        searchBox.postDelayed(run, 150)
+                    }
                 }
                 override fun afterTextChanged(
                     s: android.text.Editable?,
@@ -336,11 +393,32 @@ class ConfigsFragment : Fragment() {
         }
         myRefresh = refresh
         ConfigCatalog.addListener(refresh)
+        val statusView =
+            view.findViewById<TextView>(R.id.configs_status)
         val progress = { done: Int, total: Int, isPing: Boolean ->
-            view.post {
-                if (!isAdded || this.view !== view) return@post
-                view.findViewById<TextView>(R.id.configs_status).text =
-                    getString(
+            // checkAll reports per config (thousands of
+            // calls): posting + findViewById + setText for
+            // each flooded the main thread during load.
+            // Paint at most every 250 ms, plus phase
+            // changes and the final count.
+            val now = System.currentTimeMillis()
+            val phaseChanged = isPing != lastProgressPing ||
+                total != lastProgressTotal
+            if (!phaseChanged && done < total &&
+                now - lastProgressPaintMs < 250
+            ) {
+                lastProgressDone = done
+                Unit
+            } else {
+                lastProgressPaintMs = now
+                lastProgressDone = done
+                lastProgressTotal = total
+                lastProgressPing = isPing
+                view.post {
+                    if (!isAdded || this.view !== view) {
+                        return@post
+                    }
+                    lastProgressText = getString(
                         if (isPing) {
                             R.string.configs_real_ping_running
                         } else {
@@ -348,8 +426,10 @@ class ConfigsFragment : Fragment() {
                         },
                         done, total,
                     )
+                    statusView.text = lastProgressText
+                }
+                Unit
             }
-            Unit
         }
         myProgress = progress
         ConfigCatalog.setProgressListener(progress)
@@ -379,9 +459,10 @@ class ConfigsFragment : Fragment() {
 
     override fun onDestroyView() {
         myRefresh?.let { ConfigCatalog.removeListener(it) }
-        if (myProgress != null) {
-            ConfigCatalog.setProgressListener(null)
-        }
+        // Identity-guarded: a newer fragment may already
+        // own the progress listener by the time this
+        // view is destroyed.
+        myProgress?.let { ConfigCatalog.clearProgressListener(it) }
         myRefresh = null
         myProgress = null
         adapter = null
@@ -545,7 +626,17 @@ class ConfigsFragment : Fragment() {
      */
     private fun realPingAll(view: View) {
         val app = context?.applicationContext ?: appContext ?: return
-        if (checked.none { it.alive }) return
+        // IR-only catalog: nothing pingable (IR exits
+        // are excluded from the batch), button disabled.
+        if (checked.none {
+                it.alive &&
+                    !it.groupCountryCode.equals(
+                        "IR", ignoreCase = true,
+                    )
+            }
+        ) {
+            return
+        }
         val started = ConfigCatalog.realPingAll(app)
         if (!started) {
             Toast.makeText(app, R.string.configs_busy, Toast.LENGTH_SHORT)
@@ -563,7 +654,12 @@ class ConfigsFragment : Fragment() {
             !loading && !pinging
         view.findViewById<Button>(R.id.configs_real_ping).isEnabled =
             !loading && !pinging &&
-                checked.any { it.alive }
+                checked.any {
+                    it.alive &&
+                        !it.groupCountryCode.equals(
+                            "IR", ignoreCase = true,
+                        )
+                }
         // IR rows/chips/counts stay visible (v0.7.2) so
         // the visible count is honest; only Connect is
         // excluded for them (detail dialog + connect()).
@@ -589,15 +685,37 @@ class ConfigsFragment : Fragment() {
         ) {
             selectedCountry = null
         }
+        if (!loading && !pinging) {
+            lastProgressText = ""
+            lastProgressDone = -1
+            lastProgressTotal = 0
+        }
+        // Phase line, one owner at a time: while the
+        // link check / ping batch reports progress, that
+        // count is the line; once checking is done the
+        // country/IP phases (no progress callback) get
+        // the locating/finishing line. The old order let
+        // render() and the progress callback overwrite
+        // each other, flickering between the two texts.
+        val checkInProgress = lastProgressTotal > 0 &&
+            lastProgressDone in 0 until lastProgressTotal
         status.text = when {
+            pinging && lastProgressPing &&
+                lastProgressText.isNotBlank() -> lastProgressText
+            pinging -> getString(
+                R.string.configs_real_ping_running, 0, alive,
+            )
+            loading && checkInProgress &&
+                lastProgressText.isNotBlank() -> lastProgressText
             loading && checked.isEmpty() ->
                 getString(R.string.configs_loading)
-            // Locating countries (v0.7.14): say grouping
-            // is in progress with live counts instead of
-            // a bare progress line over an all-Unknown
-            // list (phone screenshot).
+            // Locating countries (v0.7.14): grouping in
+            // progress with live counts instead of a
+            // frozen "Checking N/N" over the list.
             loading && checked.isNotEmpty() &&
-                checked.any { it.alive && it.groupCountryCode == null } ->
+                checked.any {
+                    it.alive && it.groupCountryCode == null
+                } ->
                 getString(
                     R.string.configs_locating,
                     checked.count {
@@ -607,9 +725,7 @@ class ConfigsFragment : Fragment() {
                         it.alive && it.groupCountryCode == null
                     },
                 )
-            loading || pinging -> status.text.ifBlank {
-                getString(R.string.configs_loading)
-            }
+            loading -> getString(R.string.configs_finishing)
             // Counts stay in the pill; the empty-state row
             // below carries "No configs. Tap Refresh." —
             // the same sentence in both places was noise.
@@ -623,30 +739,24 @@ class ConfigsFragment : Fragment() {
                 val unknown = checked.count {
                     it.alive && it.groupCountryCode == null
                 }
-                // Capped catalog holds alive rows only, so
-                // total == alive and dead == 0: print the
-                // clean line, never "0 dead • 0 unknown".
-                // The long forms stay for any legacy state
-                // that still carries dead rows.
-                val dead = ConfigCatalog.counters.dead
-                when {
-                    dead == 0 && unknown == 0 -> getString(
+                // Capped catalog holds alive rows only:
+                // print the clean line. counters.dead is
+                // the raw pipeline's dead count (kept for
+                // diagnostics) — pairing it with the
+                // capped total printed "320 configs •
+                // 320 alive • 1800 dead" right after a
+                // refresh, then flipped clean after the
+                // next record publish.
+                if (unknown == 0) {
+                    getString(
                         R.string.configs_counter_line_capped,
                         checked.size, countries,
                     )
-                    dead == 0 -> getString(
+                } else {
+                    getString(
                         R.string
                             .configs_counter_line_capped_unknown,
                         checked.size, countries, unknown,
-                    )
-                    unknown > 0 -> getString(
-                        R.string.configs_counter_line,
-                        checked.size, alive, dead, countries,
-                        unknown,
-                    )
-                    else -> getString(
-                        R.string.configs_counter_line_no_unknown,
-                        checked.size, alive, dead, countries,
                     )
                 }
             } + run {
@@ -660,38 +770,77 @@ class ConfigsFragment : Fragment() {
                 } else {
                     0
                 }
-                if (ageH >= 1) {
-                    "\n" + getString(
+                when {
+                    ageH >= 48 -> "\n" + getString(
+                        R.string.configs_age_label_days,
+                        (ageH / 24).toInt(),
+                    )
+                    ageH >= 1 -> "\n" + getString(
                         R.string.configs_age_label,
                         ageH.toInt(),
                     )
-                } else {
-                    ""
+                    else -> ""
                 }
             }
         }
         renderChips(view)
-        val query = searchQuery.trim().lowercase()
+        val query = normalizeSearch(searchQuery.trim())
+        // Country-name matches resolved ONCE per render
+        // over the distinct codes: the old filter called
+        // shortName (Locale display-country lookup) for
+        // every row on every keystroke.
+        val queryCountries: Set<String?> = if (query.isEmpty()) {
+            emptySet()
+        } else {
+            checked.map { it.groupCountryCode }.distinct()
+                .filter { cc ->
+                    if (cc == null) {
+                        normalizeSearch(
+                            getString(
+                                R.string.configs_unknown_country,
+                            ),
+                        ).contains(query) ||
+                            "unknown".contains(query)
+                    } else {
+                        cc.lowercase().contains(query) ||
+                            normalizeSearch(
+                                app.wallweb.vpn.CountryNames
+                                    .shortName(
+                                        cc,
+                                        java.util.Locale("fa"),
+                                    ),
+                            ).contains(query) ||
+                            normalizeSearch(
+                                app.wallweb.vpn.CountryNames
+                                    .shortName(
+                                        cc,
+                                        java.util.Locale.ENGLISH,
+                                    ),
+                            ).contains(query)
+                    }
+                }.toSet()
+        }
         val visible = checked.filter { item ->
-            (query.isEmpty() ||
-                item.config.name.lowercase().contains(query) ||
-                item.config.protocol.lowercase().contains(query) ||
-                (item.groupCountryCode?.lowercase()
-                    ?.contains(query) == true) ||
-                (item.groupCountryCode?.let { cc ->
-                    app.wallweb.vpn.CountryNames.shortName(
-                        cc, java.util.Locale("fa"),
-                    ).lowercase().contains(query) ||
-                        app.wallweb.vpn.CountryNames.shortName(
-                            cc, java.util.Locale.ENGLISH,
-                        ).lowercase().contains(query)
-                } == true) ||
-                item.config.server.lowercase().contains(query)) &&
             item.alive &&
                 (selectedCountry == null ||
                     (selectedCountry == UNKNOWN_COUNTRY &&
                         item.groupCountryCode == null) ||
-                    item.groupCountryCode == selectedCountry)
+                    item.groupCountryCode == selectedCountry) &&
+                (query.isEmpty() ||
+                    item.groupCountryCode in queryCountries ||
+                    normalizeSearch(item.config.name)
+                        .contains(query) ||
+                    normalizeSearch(item.config.protocol)
+                        .contains(query) ||
+                    normalizeSearch(item.config.security)
+                        .contains(query) ||
+                    normalizeSearch(item.config.source)
+                        .contains(query) ||
+                    normalizeSearch(item.config.server)
+                        .contains(query) ||
+                    (item.ipInfo?.city?.let {
+                        normalizeSearch(it).contains(query)
+                    } == true))
         }
         // Group by country: best ping first inside, countries by
         // their best ping; unknown country last.
@@ -736,15 +885,18 @@ class ConfigsFragment : Fragment() {
             rows += ConfigRow.Header("$flag $name", items.size)
             rows += items.map { ConfigRow.Item(it) }
         }
-        if (visible.isEmpty() && !loading && !pinging) {
-            // Empty state row: a blank list under the
-            // counts read as a broken tab, and the sources
-            // footer alone under the chips read as a result.
+        if (visible.isEmpty()) {
+            // Empty state row in EVERY phase: a blank
+            // list under the chips read as a broken/hung
+            // tab — during the first load, during a ping
+            // with a search that matches nothing, and
+            // after a failed refresh alike.
             rows += ConfigRow.Empty(
-                if (checked.isEmpty()) {
-                    R.string.configs_empty
-                } else {
-                    R.string.configs_no_results
+                when {
+                    loading && checked.isEmpty() ->
+                        R.string.configs_loading
+                    checked.isEmpty() -> R.string.configs_empty
+                    else -> R.string.configs_no_results
                 },
             )
         }
@@ -762,6 +914,34 @@ class ConfigsFragment : Fragment() {
         }
     }
 
+    /** Chip highlight: selected gets the tonal pill +
+     *  orange bold label, never color alone. */
+    private fun paintChip(button: Button, code: String?) {
+        val selected = selectedCountry == code
+        button.setBackgroundResource(
+            if (selected) {
+                R.drawable.bg_chip_selected
+            } else {
+                R.drawable.bg_chip
+            },
+        )
+        button.setTypeface(
+            button.typeface,
+            if (selected) {
+                android.graphics.Typeface.BOLD
+            } else {
+                android.graphics.Typeface.NORMAL
+            },
+        )
+        button.setTextColor(
+            ContextCompat.getColor(
+                button.context,
+                if (selected) R.color.ww_orange else R.color.ww_text,
+            ),
+        )
+        button.isSelected = selected
+    }
+
     private fun renderChips(view: View) {
         val container = view.findViewById<LinearLayout>(
             R.id.configs_country_chips,
@@ -774,11 +954,22 @@ class ConfigsFragment : Fragment() {
                     it.value
                 }.thenBy { it.key ?: "ZZ" },
             )
-        val signature = selectedCountry.toString() + "|" +
+        // Signature covers counts only, not the
+        // selection: tapping a chip used to rebuild all
+        // ~56 chip buttons just to move the highlight.
+        // Same counts = repaint the existing chips.
+        val signature =
             countries.joinToString(",") { "${it.key}:${it.value}" }
         if (signature == lastChipSignature &&
             container.childCount > 0
         ) {
+            for (i in 0 until container.childCount) {
+                val button = container.getChildAt(i) as? Button
+                    ?: continue
+                val code = (button.tag as? String)
+                    ?.takeIf { it != CHIP_ALL }
+                paintChip(button, code)
+            }
             return
         }
         lastChipSignature = signature
@@ -796,7 +987,13 @@ class ConfigsFragment : Fragment() {
                 ctx, null, 0, R.style.Widget_WallWeb_Button_Chip,
             ).apply {
                 text = label
+                tag = code ?: CHIP_ALL
                 isAllCaps = false
+                // One line always: a long country name
+                // wrapping made its chip twice as tall as
+                // the row and jumped the whole strip.
+                isSingleLine = true
+                ellipsize = android.text.TextUtils.TruncateAt.END
                 // Programmatic Button inherits the filled
                 // primary style (v0.7.11 audit): orange text
                 // on orange was invisible. Clear tint, use
@@ -806,13 +1003,6 @@ class ConfigsFragment : Fragment() {
                 // (pressed/focused states + pill shape)
                 // instead of a flat tint that killed states.
                 backgroundTintList = null
-                setBackgroundResource(
-                    if (selectedCountry == code) {
-                        R.drawable.bg_chip_selected
-                    } else {
-                        R.drawable.bg_chip
-                    },
-                )
                 val density = resources.displayMetrics.density
                 setPadding(
                     (12 * density).toInt(), 0, (12 * density).toInt(), 0,
@@ -824,23 +1014,8 @@ class ConfigsFragment : Fragment() {
                 ).apply {
                     marginEnd = (8 * density).toInt()
                 }
-                if (selectedCountry == code) {
-                    setTypeface(
-                        typeface, android.graphics.Typeface.BOLD,
-                    )
-                }
                 minHeight = (48 * resources.displayMetrics.density).toInt()
-                setTextColor(
-                    ContextCompat.getColor(
-                        ctx,
-                        if (selectedCountry == code) {
-                            R.color.ww_orange
-                        } else {
-                            R.color.ww_text
-                        },
-                    ),
-                )
-                isSelected = selectedCountry == code
+                paintChip(this, code)
                 setOnClickListener {
                     // Tapping the active country chip again
                     // clears the filter back to All.
@@ -970,12 +1145,26 @@ class ConfigsFragment : Fragment() {
 
         fun renderInfo() {
             val info = currentInfo
-            val flag = info?.countryCode?.let {
+            val flag = (info?.countryCode
+                ?: item.hintCountryCode)?.let {
                 VpnGateCountry.flagEmoji(it)
             } ?: "🌐"
+            // No verified country yet: name the hint
+            // group the row sits in, marked provisional,
+            // instead of a bare "?" under a country header.
             val location = listOfNotNull(
                 info?.countryName, info?.region, info?.city,
-            ).joinToString(", ").ifEmpty { "?" }
+            ).joinToString(", ").ifEmpty {
+                item.hintCountryCode?.let { cc ->
+                    val locale = try {
+                        resources.configuration.locales[0]
+                    } catch (_: Throwable) {
+                        java.util.Locale.getDefault()
+                    }
+                    app.wallweb.vpn.CountryNames
+                        .shortName(cc, locale) + "?"
+                } ?: "?"
+            }
             body.text = buildString {
                 appendLine("${item.config.name}")
                 appendLine(
@@ -996,7 +1185,11 @@ class ConfigsFragment : Fragment() {
                         typeLabel(ctx, info?.typeBadge) + " • " +
                         nativeLabel(ctx, info?.nativeLabel),
                 )
-                appendLine("ASN: ${info?.asn ?: "?"} ${info?.org ?: ""}")
+                appendLine(
+                    "ASN: " + listOfNotNull(
+                        info?.asn, info?.org,
+                    ).joinToString(" ").ifEmpty { "?" },
+                )
                 // Cleanliness % headline (ipin-style),
                 // risk label + score beside it; unknown
                 // stays "?", never a fabricated percent.
@@ -1325,6 +1518,9 @@ class ConfigsFragment : Fragment() {
     companion object {
         /** selectedCountry sentinel for the unknown chip. */
         private const val UNKNOWN_COUNTRY = ""
+
+        /** Chip tag for the All chip (code = null). */
+        private const val CHIP_ALL = "\u0000all"
         private const val KEY_PENDING = "pending_config_key"
         private const val PENDING_TIMEOUT_MS = 10L * 60 * 1000
         private var retainedRestoreKey: String? = null
@@ -1481,7 +1677,11 @@ class ConfigsFragment : Fragment() {
 
         private fun bindItem(view: View, item: CheckedConfig) {
             val ctx = view.context
-            val flag = item.countryCode?.let {
+            // Flag follows the GROUP country (verified,
+            // else name hint): a hint-grouped row under a
+            // 🇩🇪 header used to show 🌐 and no code, as
+            // if it belonged to no country at all.
+            val flag = item.groupCountryCode?.let {
                 VpnGateCountry.flagEmoji(it)
             } ?: "🌐"
             view.findViewById<TextView>(R.id.config_flag).text = flag
@@ -1507,8 +1707,12 @@ class ConfigsFragment : Fragment() {
                     // (v0.7.16); the full country name lives in
                     // the sticky group bar above, so repeating
                     // it per row only crowded the meta line.
-                    if (item.countryCode != null) {
-                        append(item.countryCode)
+                    // Hint-only grouping (no verified IP
+                    // country yet) is marked "DE?" so the
+                    // provisional group never reads as proof.
+                    if (item.groupCountryCode != null) {
+                        append(item.groupCountryCode)
+                        if (item.countryCode == null) append("?")
                         append(" • ")
                     }
                     append(item.config.protocol.uppercase())

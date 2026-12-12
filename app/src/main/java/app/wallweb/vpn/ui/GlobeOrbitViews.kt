@@ -553,7 +553,11 @@ class OrbitRingView @JvmOverloads constructor(
 
     private fun updateAnimator() {
         animator?.cancel(); animator = null
-        if (mode == MODE_IDLE || !isAttachedToWindow) return
+        if (mode == MODE_IDLE || !isAttachedToWindow ||
+            windowVisibility != VISIBLE || !isShown
+        ) {
+            return
+        }
         animator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = if (mode == MODE_CONNECTING) 2600L else 9000L
             repeatCount = ValueAnimator.INFINITE
@@ -578,6 +582,14 @@ class OrbitRingView @JvmOverloads constructor(
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
+        if (visibility != VISIBLE) { animator?.cancel(); animator = null }
+        else updateAnimator()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        // Backgrounded app: the orbit kept animating (and
+        // invalidating) while connected, for nobody.
         if (visibility != VISIBLE) { animator?.cancel(); animator = null }
         else updateAnimator()
     }

@@ -4,7 +4,9 @@
      not tested), then check when selected, a chevron when the tap
      opens countries/settings, or the honest badge when unavailable
      (Psiphon) / toggled (ByeDPI on-off). Sized so the name keeps
-     the width at phone width in FA and EN. -->
+     the width at phone width in FA and EN. Desc wraps fully (no
+     line cap): the VPNBook/VPN Gate trust warnings and the chain
+     country hint ellipsized at 320dp / large font when capped. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     style="@style/Widget.WallWeb.Row"
     android:layout_width="match_parent"
@@ -47,9 +49,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="1dp"
-            android:ellipsize="end"
             android:lineSpacingMultiplier="1.15"
-            android:maxLines="3"
             android:textSize="12sp" />
 
         <TextView
