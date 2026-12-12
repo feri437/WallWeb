@@ -31,6 +31,16 @@ class AetherProcess(private val context: Context) {
     @Volatile
     private var process: Process? = null
 
+    // v0.7.16: processes we stopped on purpose. The old
+    // expected=(process!==proc) check failed because
+    // stop() keeps the reference until exit is confirmed,
+    // so every user disconnect logged "exited
+    // unexpectedly" in the error log.
+    private val intentionalStops =
+        java.util.Collections.newSetFromMap(
+            java.util.WeakHashMap<Process, Boolean>(),
+        )
+
     private val logLock = Any()
     private val recentLog = ArrayDeque<String>()
 
@@ -294,6 +304,7 @@ class AetherProcess(private val context: Context) {
     }
 
     private fun stopProcess(current: Process) {
+        intentionalStops += current
         try {
             current.destroy()
             // Wait for actual exit so the next core can bind the SOCKS
@@ -349,7 +360,8 @@ class AetherProcess(private val context: Context) {
             // stream closed on process exit
         }
         val code = runCatching { proc.exitValue() }.getOrNull()
-        val expected = process !== proc
+        val expected = process !== proc ||
+            intentionalStops.remove(proc)
         if (code != null && process === proc) process = null
         // Normal restart/stop is not an error (v0.7.14):
         // only an exit of the CURRENT process is noted.

@@ -112,7 +112,7 @@ object VpnGateFeed {
     const val FETCH_TIMEOUT_MS = 30_000L
 
     /** Whole ladder bound; attempts are capped inside it. */
-    private const val FETCH_DEADLINE_MS = 25_000L
+    private const val FETCH_DEADLINE_MS = 28_000L
 
     /**
      * Budget reserved for the plain-HTTP fallback (v0.7.3):
@@ -319,9 +319,13 @@ object VpnGateFeed {
 
     private fun fetchLocked(context: Context): FetchOutcome {
         val deadline = System.currentTimeMillis() + FETCH_DEADLINE_MS
-        // HTTPS phase ends early enough that the HTTP
-        // fallback always gets its reserved slice.
-        val httpsDeadline = deadline - HTTP_RESERVE_MS
+        // v0.7.16: plain-HTTP rungs were removed in
+        // v0.7.11, so the 8 s HTTP reserve only starved
+        // the HTTPS attempts. Phone log: every attempt
+        // died at exactly its 4 s slice (watchdog
+        // disconnect = "Socket closed") before the
+        // multi-MB CSV body could arrive.
+        val httpsDeadline = deadline
         var lastError: Throwable? = null
         val ips = try {
             // Resolution must not eat the HTTP reserve.
@@ -368,7 +372,7 @@ object VpnGateFeed {
         }
         // Up to 3 DoH IPs (was 1: a single blocked/filtered edge IP
         // killed the whole direct ladder in the field log).
-        for (ip in ips.take(3)) {
+        for (ip in ips.take(2)) {
             attempts += Triple("https-ip:$ip", false) {
                 fetchByIp(ip, https = true, deadlineMs = it)
             }
@@ -417,7 +421,7 @@ object VpnGateFeed {
                 val sliceDeadline = minOf(
                     phaseDeadline,
                     System.currentTimeMillis() + maxOf(
-                        4_000L,
+                        9_000L,
                         (phaseDeadline -
                             System.currentTimeMillis()) /
                             attemptsLeft,

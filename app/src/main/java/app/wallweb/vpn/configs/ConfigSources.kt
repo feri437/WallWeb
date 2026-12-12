@@ -39,12 +39,20 @@ object ConfigSources {
     private const val CACHE_FILE = "v2ray-configs-cache.txt"
     private const val CACHE_META = "v2ray-configs-meta.txt"
     /**
-     * Merge cap raised 300 -> 400 (v0.6.4): six sources now share
-     * the round-robin, and checking is parallel (24 TCP workers,
-     * 4 s timeout) so 400 stays bounded (~1-2 min worst case,
-     * progressive UI meanwhile); 300 starved the new sources.
+     * Merge cap 400 -> 1500 (v0.7.16, Farham: «همه
+     * لوکیشن‌ها رو می‌خوام»): 400 kept only a slice of
+     * ~3400 parsed and whole countries never surfaced.
+     * Checking/country lookup publish progressively, so
+     * the list is usable long before the tail finishes;
+     * merge diversity caps (per host / per flag-hint
+     * country) keep rare countries from being crowded
+     * out by US/NL/DE volume.
      */
-    const val MAX_CONFIGS = 400
+    const val MAX_CONFIGS = 1500
+    /** Max configs kept per server host in merge. */
+    const val MAX_PER_HOST = 4
+    /** Max configs kept per flag-hint country in pass 1. */
+    const val MAX_PER_HINT_COUNTRY = 90
     private const val FETCH_TIMEOUT_MS = 5_000
     /** Per-source attempt-chain deadline (mirrors+SOCKS+DoH-IP). */
     private const val SOURCE_DEADLINE_MS = 28_000L
@@ -70,7 +78,17 @@ object ConfigSources {
         ConfigSource(
             "morpheusadam",
             "morpheusadam/v2ray-config/main/subs/bundles/iran.txt",
-            sampleCap = 300,
+            sampleCap = 700,
+        ),
+        ConfigSource(
+            "morpheusadam-best",
+            "morpheusadam/v2ray-config/main/subs/bundles/best.txt",
+            sampleCap = 500,
+        ),
+        ConfigSource(
+            "Alirewa-all",
+            "Alirewa/V2ray-Configs/main/config.txt",
+            sampleCap = 700,
         ),
         ConfigSource(
             "Mahdi0024",
@@ -83,8 +101,7 @@ object ConfigSources {
         ConfigSource(
             "0xRadikal-verified",
             "0xRadikal/Free-v2ray-Configs/main/verified/configs_base64.txt",
-            sampleCap = 300,
-            fallbackOnly = true,
+            sampleCap = 700,
         ),
     )
 
@@ -491,15 +508,79 @@ object ConfigSources {
             queue.clear()
             queue.addAll(sorted)
         }
+        // Diversity pass (v0.7.16): per-host and per
+        // flag-hint-country caps in pass 1 so a few
+        // hosts/countries cannot crowd out rare ones;
+        // pass 2 fills any remaining room uncapped.
         val result = mutableListOf<V2RayConfig>()
-        while (result.size < MAX_CONFIGS &&
-            bySource.values.any { it.isNotEmpty() }
-        ) {
-            for (queue in bySource.values) {
-                if (result.size >= MAX_CONFIGS) break
-                if (queue.isNotEmpty()) result += queue.removeFirst()
+        val hostCount = mutableMapOf<String, Int>()
+        val hintCount = mutableMapOf<String, Int>()
+        fun hintCountry(name: String): String? {
+            val cps = name.codePoints().toArray()
+            for (i in 0 until cps.size - 1) {
+                val a = cps[i]; val b = cps[i + 1]
+                if (a in 0x1F1E6..0x1F1FF &&
+                    b in 0x1F1E6..0x1F1FF
+                ) {
+                    return "" +
+                        (a - 0x1F1E6 + 'A'.code).toChar() +
+                        (b - 0x1F1E6 + 'A'.code).toChar()
+                }
             }
+            return null
         }
+        fun tryTake(
+            config: V2RayConfig, capped: Boolean,
+        ): Boolean {
+            val host = config.server.lowercase()
+            val hint = hintCountry(config.name)
+            if (capped) {
+                if ((hostCount[host] ?: 0) >= MAX_PER_HOST) {
+                    return false
+                }
+                if (hint != null &&
+                    (hintCount[hint] ?: 0) >=
+                    MAX_PER_HINT_COUNTRY
+                ) {
+                    return false
+                }
+            }
+            result += config
+            hostCount[host] = (hostCount[host] ?: 0) + 1
+            if (hint != null) {
+                hintCount[hint] = (hintCount[hint] ?: 0) + 1
+            }
+            return true
+        }
+        for (capped in listOf(true, false)) {
+            val deferred = mutableListOf<V2RayConfig>()
+            while (result.size < MAX_CONFIGS &&
+                bySource.values.any { it.isNotEmpty() }
+            ) {
+                for (queue in bySource.values) {
+                    if (result.size >= MAX_CONFIGS) break
+                    if (queue.isEmpty()) continue
+                    val config = queue.removeFirst()
+                    if (!tryTake(config, capped)) {
+                        deferred += config
+                    }
+                }
+            }
+            if (capped) {
+                // Deferred configs re-queue for pass 2.
+                for (config in deferred) {
+                    bySource.getOrPut(config.source) {
+                        ArrayDeque()
+                    }.addLast(config)
+                }
+            }
+            if (result.size >= MAX_CONFIGS) break
+        }
+        DiagLog.log(
+            "config merge diversity",
+            "kept=${result.size} hosts=${hostCount.size} " +
+                "hintCountries=${hintCount.size}",
+        )
         return result
     }
 

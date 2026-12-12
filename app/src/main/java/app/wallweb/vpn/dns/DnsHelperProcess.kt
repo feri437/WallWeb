@@ -120,9 +120,30 @@ object DnsHelperProcess {
         // Drain stderr so a chatty helper never blocks on a
         // full pipe; keep the tail for diagnostics.
         Thread({
+            // v0.7.16: throttle helper stderr — a dead
+            // upstream (dnscrypt 9.9.9.9 timeout in phone
+            // log) repeated per query. Same line at most
+            // once per 5 min, with suppressed count.
+            var lastLine = ""
+            var lastAt = 0L
+            var suppressed = 0
             try {
                 started.errorStream.bufferedReader().forEachLine {
-                    DiagLog.log("dnshelper", it.take(200))
+                    val line = it.take(200)
+                    val now = System.currentTimeMillis()
+                    if (line == lastLine && now - lastAt < 300_000) {
+                        suppressed++
+                    } else {
+                        DiagLog.log(
+                            "dnshelper",
+                            line + if (suppressed > 0) {
+                                " (suppressed $suppressed repeats)"
+                            } else "",
+                        )
+                        lastLine = line
+                        lastAt = now
+                        suppressed = 0
+                    }
                 }
             } catch (_: Throwable) {
             }

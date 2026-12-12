@@ -1520,7 +1520,8 @@ class WallWebVpnService : VpnService() {
                 probed += result
                 DiagLog.log(
                     "route ${candidate.id} result",
-                    "success=${result.success} ping=${result.latencyMs}ms " +
+                    "success=${result.success} ping=" +
+                        "${result.latencyMs.takeIf { it in 0..600_000 } ?: -1}ms " +
                         "connectMs=${result.connectDurationMs} exit=${result.exitCountry}",
                 )
                 results += RouteProbeUi(
@@ -4653,7 +4654,7 @@ class WallWebVpnService : VpnService() {
             val remaining = deadline -
                 System.currentTimeMillis()
             val attempt = TunnelProber.probeOnce(
-                timeoutMs = minOf(7_000L, remaining)
+                timeoutMs = minOf(4_000L, remaining)
                     .coerceAtLeast(500).toInt(),
                 port = Config.XRAY_SOCKS_PORT,
                 latencyAttempts = 2,
@@ -4790,14 +4791,21 @@ class WallWebVpnService : VpnService() {
         // the background; only a thin/empty pool waits.
         fun warmEnough(): Boolean {
             val pool = ConfigCatalog.candidatesFor(country)
+            // v0.7.16 (phone log SG): >=3 for a pinned
+            // country never warmed when only 2 SG configs
+            // were alive, so first connect waited 69 s for
+            // the full pipeline then tried just those 2.
+            // One alive candidate is enough to start; the
+            // load keeps publishing and the try loop below
+            // re-reads the pool between attempts.
             return if (country != null) {
-                pool.size >= 3
+                pool.size >= 1
             } else {
-                pool.size >= 12
+                pool.size >= 6
             }
         }
         if (!warmEnough()) {
-            val waitDeadline = minOf(deadline, startedAt + 45_000)
+            val waitDeadline = minOf(deadline, startedAt + 30_000)
             while (ConfigCatalog.loading &&
                 !ConfigCatalog.loadComplete &&
                 !warmEnough() &&
@@ -4869,13 +4877,25 @@ class WallWebVpnService : VpnService() {
         var hopUp = hopDeferred?.await() != null &&
             aether.isRunning
         var lastFailure: Int? = null
-        val tries = candidates.take(5)
-        for ((index, item) in tries.withIndex()) {
+        // v0.7.16: up to 10 tries, pool re-read between
+        // attempts so candidates published by the still-
+        // running catalog load join the queue (SG had 2
+        // alive at tap time and both proof-failed).
+        val maxTries = 10
+        val triedKeys = mutableSetOf<String>()
+        var attemptCount = 0
+        while (attemptCount < maxTries) {
             if (stale(generation)) break
             if (System.currentTimeMillis() >= deadline) break
+            val item = ConfigCatalog.candidatesFor(country)
+                .firstOrNull { it.config.dedupeKey !in triedKeys }
+                ?: break
+            triedKeys += item.config.dedupeKey
+            val index = attemptCount
+            attemptCount++
             DiagLog.log(
                 "config method trying",
-                "method=${candidate.id} attempt=${index + 1}/${tries.size} " +
+                "method=${candidate.id} attempt=${index + 1}/$maxTries " +
                     "name=${item.config.name} country=${item.countryCode} " +
                     "realPing=${item.realDelayMs} tcpPing=${item.tcpPingMs}",
             )
@@ -4891,7 +4911,7 @@ class WallWebVpnService : VpnService() {
                 // (v0.7.14): a dead head config burned
                 // 25 s on the phone before attempt 2
                 // connected in 2 s.
-                proofBudgetMs = if (index == 0) 12_000 else 18_000,
+                proofBudgetMs = if (index == 0) 8_000 else 10_000,
             )
             hopUp = outcome.hopUp
             val probe = outcome.probe
@@ -4925,7 +4945,7 @@ class WallWebVpnService : VpnService() {
         DiagLog.log(
             "config method failed",
             "method=${candidate.id} country=${country ?: "best"} " +
-                "tries=${tries.size} reason=$lastFailure",
+                "tries=$attemptCount reason=$lastFailure",
         )
         return ProbeResult(
             candidate, success = false,
@@ -5340,6 +5360,9 @@ class WallWebVpnService : VpnService() {
                         hopAlreadyUp = false,
                         deadlineMs = System.currentTimeMillis() +
                             if (chain) 210_000 else 60_000,
+                        // v0.7.16: direct proof capped ~10 s
+                        // (phone log: 25 s per dead config).
+                        proofBudgetMs = if (chain) 12_000 else 10_000,
                     )
                 }
                 val probe = outcome.probe

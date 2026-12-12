@@ -913,11 +913,18 @@ class LocationsFragment : Fragment() {
             add(Row.Header(R.string.loc_group_recommended))
             add(Row.Location(loc("auto")))
             add(Row.Location(loc("warp")))
+            // v0.7.16 (Farham: chain card "not in the
+            // options"): chain/config sat below the fold
+            // in Foreign exit, pushed further down when
+            // AmneziaWG joined Recommended — on the phone
+            // he could not find/select them here at all.
+            // They are primary methods: top of the list,
+            // right under WARP, always visible.
+            add(Row.Location(loc("chain")))
+            add(Row.Location(loc("config")))
             add(Row.Location(loc("amneziawg")))
             add(Row.Header(R.string.loc_group_foreign))
             add(Row.Location(loc("foreign")))
-            add(Row.Location(loc("chain")))
-            add(Row.Location(loc("config")))
             add(Row.Location(loc("vpngate")))
             add(Row.Location(loc("vpnbook")))
             add(Row.Location(loc("tor")))

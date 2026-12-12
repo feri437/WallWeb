@@ -625,8 +625,13 @@ object ConfigCatalog {
                     if (generation != currentGeneration()) {
                         return@launch
                     }
+                    // v0.7.16: proven-dead dns-failed
+                    // hosts (no IP, not alive) never move;
+                    // retrying them each round only
+                    // re-resolved dead names (19 in log).
                     val unknown = checked.filter {
-                        it.countryCode == null
+                        it.countryCode == null &&
+                            (it.serverIp != null || it.alive)
                     }
                     if (unknown.isEmpty()) return@launch
                     if (loadJob?.isActive == true ||

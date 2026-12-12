@@ -27,6 +27,16 @@ class AmneziaWgProcess(private val context: Context) {
     @Volatile
     private var process: Process? = null
 
+    // v0.7.16: processes we stopped on purpose. The old
+    // expected=(process!==proc) check failed because
+    // stop() keeps the reference until exit is confirmed,
+    // so every user disconnect logged "exited
+    // unexpectedly" in the error log.
+    private val intentionalStops =
+        java.util.Collections.newSetFromMap(
+            java.util.WeakHashMap<Process, Boolean>(),
+        )
+
     private val logLock = Any()
     private val recentLog = ArrayDeque<String>()
 
@@ -219,8 +229,11 @@ class AmneziaWgProcess(private val context: Context) {
             appendLine("mtu=1280")
             appendLine("socks_port=${Config.AETHER_SOCKS_PORT}")
             appendLine("dns=$dns")
-            appendLine("first_budget_ms=9000")
-            appendLine("budget_ms=6000")
+            // v0.7.16: phone log spent 9.2+6.2 s on dead
+            // endpoints before the proven one; shorter
+            // budgets + proven-first ordering below.
+            appendLine("first_budget_ms=6000")
+            appendLine("budget_ms=4000")
         }
         val dir = identityDir()
         val configFile = File(dir, "core.conf")
@@ -292,6 +305,7 @@ class AmneziaWgProcess(private val context: Context) {
     }
 
     private fun stopProcess(current: Process) {
+        intentionalStops += current
         try {
             current.destroy()
             if (!current.waitFor(
@@ -326,7 +340,8 @@ class AmneziaWgProcess(private val context: Context) {
         } catch (_: Throwable) {
         }
         val code = runCatching { proc.exitValue() }.getOrNull()
-        val expected = process !== proc
+        val expected = process !== proc ||
+            intentionalStops.remove(proc)
         if (code != null && process === proc) process = null
         Log.i(TAG, "AmneziaWG exited (code=$code expected=$expected)")
         if (!expected) {
@@ -343,9 +358,11 @@ class AmneziaWgProcess(private val context: Context) {
         private const val MAX_ENDPOINTS = 12
 
         private val WELL_KNOWN = listOf(
+            // 4500 first: the endpoint proven on the
+            // phone (SamanTel) after 2408/500 timed out.
+            "188.114.97.1:4500",
             "162.159.192.1:2408",
             "162.159.195.1:500",
-            "188.114.97.1:4500",
             "162.159.192.5:1701",
             "[2606:4700:d0::a29f:c001]:2408",
         )

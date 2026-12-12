@@ -157,9 +157,25 @@ class ConfigsFragment : Fragment() {
         }
         // Catalog callbacks point at the currently visible view;
         // progressive partials re-render grouping/chips live.
+        // Coalesce renders (v0.7.16): progressive country
+        // publishes arrive in bursts; a full chips+rows
+        // rebuild per publish flooded the main thread
+        // and grouping never visibly landed. At most one
+        // render per 400 ms, trailing render guaranteed.
+        var renderScheduled = false
         val refresh = {
             view.post {
-                if (isAdded && this.view === view) render(view)
+                if (isAdded && this.view === view &&
+                    !renderScheduled
+                ) {
+                    renderScheduled = true
+                    view.postDelayed({
+                        renderScheduled = false
+                        if (isAdded && this.view === view) {
+                            render(view)
+                        }
+                    }, 400)
+                }
             }
             Unit
         }
@@ -968,6 +984,16 @@ class ConfigsFragment : Fragment() {
                                 R.string.config_ir_no_connect,
                             ),
                         )
+                        append(" • ")
+                    }
+                    // Explicit location in the row meta
+                    // (v0.7.16): flag alone was not read as
+                    // "location" on the phone.
+                    if (item.countryCode != null) {
+                        append(item.countryCode)
+                        item.ipInfo?.countryName
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { append(" $it") }
                         append(" • ")
                     }
                     append(item.config.protocol.uppercase())

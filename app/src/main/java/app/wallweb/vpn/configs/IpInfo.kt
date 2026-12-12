@@ -1142,7 +1142,7 @@ object IpInfoLookup {
     // Raised 120 -> 400 (v0.7.11): the catalog caps at 400
     // configs, so every missing IP can be offered to the
     // fallback providers; the deadline still bounds time.
-    private const val MAX_FALLBACK_IPS = 400
+    private const val MAX_FALLBACK_IPS = 1600
 
     /** Parallel per-IP country lookup, bounded (24 workers).
      *  [onChunk] receives hits as they land (v0.7.14). */
@@ -1184,7 +1184,13 @@ object IpInfoLookup {
                 }
                 if (hit != null) {
                     out[ip] = hit
-                    onChunk(mapOf(ip to hit))
+                    // v0.7.16: batch publishes (was per-IP:
+                    // 282 full UI renders flooded the main
+                    // thread and the Configs tab stayed on
+                    // the Unknown snapshot on the phone).
+                    if (out.size % 20 == 0) {
+                        onChunk(out.toMap())
+                    }
                 }
             }
             return out
