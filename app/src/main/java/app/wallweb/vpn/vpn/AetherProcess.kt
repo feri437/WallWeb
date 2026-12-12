@@ -646,8 +646,16 @@ object TunnelProber {
         val traceDeadlineMs = minOf(
             deadlineMs, started + timeoutMs,
         )
-        return try {
-            val conn = URL("https://1.1.1.1/cdn-cgi/trace")
+        // v0.7.28: same endpoint fallback as probeOnce —
+        // a filtered 1.1.1.1 used to false-fail working
+        // route tunnels and sink their hosts.
+        for (traceUrl in listOf(
+            "https://1.1.1.1/cdn-cgi/trace",
+            "https://1.0.0.1/cdn-cgi/trace",
+            "https://cloudflare.com/cdn-cgi/trace",
+        )) {
+        try {
+            val conn = URL(traceUrl)
                 .openConnection() as HttpURLConnection
             conn.connectTimeout = minOf(
                 timeoutMs.toLong(), remaining0,
@@ -669,7 +677,7 @@ object TunnelProber {
                 )
             }
             if (body == null) {
-                return TunnelProbe(success = false)
+                continue
             }
             val httpsMs = System.currentTimeMillis() - started
             // Latency measure capped by the TRACE deadline
@@ -692,15 +700,25 @@ object TunnelProber {
                     if (idx > 0) line.substring(0, idx) to line.substring(idx + 1) else null
                 }
                 .toMap()
-            TunnelProbe(
-                success = code == 200,
+            // Require real trace fields: a captive or
+            // intercepting 200 without loc/ip is not
+            // proof of egress.
+            if (code != 200 || fields["loc"].isNullOrBlank() ||
+                fields["ip"].isNullOrBlank()
+            ) {
+                continue
+            }
+            return TunnelProbe(
+                success = true,
                 latencyMs = latency,
                 exitCountry = fields["loc"],
                 warpOn = fields["warp"] == "on" || fields["warp"] == "plus",
             )
         } catch (t: Throwable) {
-            TunnelProbe(success = false)
+            continue
         }
+        }
+        return TunnelProbe(success = false)
     }
 
     /**

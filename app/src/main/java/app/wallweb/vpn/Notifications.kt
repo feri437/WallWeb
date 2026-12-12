@@ -16,7 +16,7 @@ import androidx.core.app.NotificationCompat
  */
 object Notifications {
 
-    private const val CHANNEL_ALERTS = "alerts"
+    private const val CHANNEL_ALERTS = "alerts2"
     private val lastAt = mutableMapOf<String, Long>()
 
     fun alert(
@@ -27,7 +27,6 @@ object Notifications {
             val now = System.currentTimeMillis()
             synchronized(lastAt) {
                 if (now - (lastAt[kind] ?: 0L) < minIntervalMs) return
-                lastAt[kind] = now
             }
             val manager = context.getSystemService(
                 NotificationManager::class.java,
@@ -36,7 +35,7 @@ object Notifications {
                 val channel = NotificationChannel(
                     CHANNEL_ALERTS,
                     context.getString(R.string.notif_alerts_channel),
-                    NotificationManager.IMPORTANCE_LOW,
+                    NotificationManager.IMPORTANCE_DEFAULT,
                 ).apply {
                     description = context.getString(
                         R.string.notif_alerts_desc,
@@ -66,11 +65,16 @@ object Notifications {
                 .setColor(0xFFFF7A00.toInt())
                 .setContentIntent(open)
                 .setAutoCancel(true)
-                .setSilent(true)
+                .setSilent(false)
                 .setOnlyAlertOnce(true)
-                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .build()
+            if (!manager.areNotificationsEnabled()) return
             manager.notify(1000 + (kind.hashCode() and 0x3FF), notif)
+            // Stamp throttle only after a successful
+            // post (v0.7.28): a denied permission used
+            // to suppress the next alert too.
+            synchronized(lastAt) { lastAt[kind] = now }
         } catch (_: Throwable) {
         }
     }

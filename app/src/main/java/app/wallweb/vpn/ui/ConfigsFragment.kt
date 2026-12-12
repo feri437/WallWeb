@@ -489,6 +489,14 @@ class ConfigsFragment : Fragment() {
                 item.config.protocol.lowercase().contains(query) ||
                 (item.groupCountryCode?.lowercase()
                     ?.contains(query) == true) ||
+                (item.groupCountryCode?.let { cc ->
+                    app.wallweb.vpn.CountryNames.shortName(
+                        cc, java.util.Locale("fa"),
+                    ).lowercase().contains(query) ||
+                        app.wallweb.vpn.CountryNames.shortName(
+                            cc, java.util.Locale.ENGLISH,
+                        ).lowercase().contains(query)
+                } == true) ||
                 item.config.server.lowercase().contains(query)) &&
             (showDead || item.alive) &&
                 (selectedCountry == null ||

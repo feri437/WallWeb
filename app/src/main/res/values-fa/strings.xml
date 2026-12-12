@@ -399,7 +399,7 @@
     <string name="diag_stage_fail">%1$s: ناموفق</string>
     <string name="diag_stage_skip">%1$s: رد شد (%2$s)</string>
     <string name="configs_counter_line">%1$d کانفیگ • %2$d زنده • %3$d مرده • %4$d کشور • %5$d نامعلوم</string>
-    <string name="ping_ms">%1$d میلی‌ثانیه</string>
+    <string name="ping_ms">%1$d ms</string>
     <string name="diag_partial_label">ناقص — فقط بخشی از چک‌ها سالم بود</string>
     <string name="diag_method_not_live">آماده است، ولی اینجا زنده تست نشده — با «اتصال» ثابت می‌شود</string>
     <string name="diag_vpnbook_partial">%1$d سرور از داده ذخیره‌شده، یا پروفایل گرفته نشد — قبولی زنده نیست</string>

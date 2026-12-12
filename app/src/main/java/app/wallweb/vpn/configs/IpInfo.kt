@@ -177,9 +177,10 @@ object IpInfoLookup {
 
     private fun cleanCountryCode(value: String?): String? =
         cleanField(value)?.uppercase()
+            ?.let { if (it == "UK") "GB" else it }
             ?.takeIf {
                 it.length == 2 && it.all { c -> c.isLetter() } &&
-                    it != "XX" && it != "EU" && it != "T1"
+                    it !in setOf("XX", "EU", "T1", "ZZ", "A1", "A2")
             }
 
     /**

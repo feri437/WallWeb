@@ -119,7 +119,7 @@ class HomeFragment : Fragment() {
                 val pad = (8 * resources.displayMetrics.density).toInt()
                 setPadding(pad, pad, pad, pad)
                 if (result.winner) setBackgroundResource(R.drawable.bg_card_selected)
-                alpha = 1f
+                alpha = if (result.success) 1f else 0.45f
             }
             val texts = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
@@ -282,14 +282,8 @@ class HomeFragment : Fragment() {
                                 LinearLayout.LayoutParams(
                                     LinearLayout.LayoutParams
                                         .MATCH_PARENT,
-                                    LinearLayout.LayoutParams
-                                        .WRAP_CONTENT,
+                                    maxRowsH,
                                 )
-                            // Cap height via measure override
-                            // is overkill; ScrollView inside
-                            // the sheet scrolls when the
-                            // sheet reaches its max height.
-                            tag = maxRowsH
                         },
                     )
                     content.addView(Button(

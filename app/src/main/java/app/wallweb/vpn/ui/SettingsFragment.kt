@@ -163,7 +163,6 @@ class SettingsFragment : Fragment() {
                         hintAppliesNextConnect()
                         dialog.dismiss()
                     }
-                    .setMessage(R.string.smart_learning_note)
                     .setNegativeButton(android.R.string.cancel, null)
                     .show()
             }

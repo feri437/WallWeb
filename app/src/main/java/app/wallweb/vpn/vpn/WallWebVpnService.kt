@@ -39,6 +39,7 @@ import app.wallweb.vpn.engine.isAether
 import app.wallweb.vpn.engine.isSocksWarp
 import app.wallweb.vpn.amneziawg.AmneziaWgProcess
 import app.wallweb.vpn.engine.isOpenVpn
+import app.wallweb.vpn.engine.isRouteTun
 import app.wallweb.vpn.engine.isXrayConfig
 import app.wallweb.vpn.dns.DnsServices
 import app.wallweb.vpn.openvpn.OpenVpnRoute
@@ -3989,7 +3990,10 @@ class WallWebVpnService : VpnService() {
                     !vpnBookDrift && !torDrift &&
                     !vpnGateDrift
                 ) {
-                    failures = 0
+                    // Skipped/synthetic cycle is not proof:
+                    // it must not reset the failure counter
+                    // or republish stale ping/exit as fresh.
+                    if (!probeSkipped) failures = 0
                     VpnState.updateInfo {
                         it.copy(
                             pingMs = probe.latencyMs,
@@ -4098,7 +4102,14 @@ class WallWebVpnService : VpnService() {
                 // traffic tore down a working chain on the
                 // phone (102 MB moved, tcpOk=280). Dead =
                 // core died or 3 straight failures.
-                val tunnelDead = coreDied || failures >= 3
+                // v0.7.28: Tun2Socks reader death blackholes
+                // app traffic while SOCKS probes still pass —
+                // treat it as core death.
+                val readerDead = tun2Socks != null &&
+                    tun2Socks?.isReaderAlive() != true &&
+                    activeKind?.isRouteTun != true
+                val tunnelDead = coreDied || readerDead ||
+                    failures >= 3
                 // Post-switch grace (v0.7.18): probes through
                 // a just-switched exit are slow while routes
                 // warm up; phone log flagged degraded ~21 s
@@ -6882,8 +6893,18 @@ class WallWebVpnService : VpnService() {
             .setSmallIcon(R.drawable.ic_power)
             .setContentIntent(openIntent)
             .addAction(0, getString(R.string.notif_open), openIntent)
-            .addAction(0, getString(R.string.disconnect), stopIntent)
-        if (!connected) {
+            .addAction(
+                0,
+                getString(
+                    if (connected) R.string.disconnect
+                    else R.string.cancel,
+                ),
+                stopIntent,
+            )
+        // Reconnect only when idle/failed — during an
+        // active attempt it is a confusing dead action
+        // (v0.7.28).
+        if (!connected && !info.reconnecting && !progress) {
             val reconnectIntent = PendingIntent.getService(
                 this, 2,
                 Intent(this, WallWebVpnService::class.java)

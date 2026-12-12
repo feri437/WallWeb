@@ -527,18 +527,9 @@ object ConfigCatalog {
                     "no fetch",
             )
             publish()
-            // Country retry after restore (v0.7.23):
-            // rows restored without a country keep
-            // grouping in the background, no refetch.
-            if (items.any {
-                    it.countryCode == null &&
-                        (it.serverIp != null || it.alive)
-                }
-            ) {
-                scheduleCountryRetry(
-                    context, currentGeneration(),
-                )
-            }
+            // v0.7.28: restore is zero-network —
+            // no country retry on process restart
+            // (manual-refresh-only contract).
             true
         } catch (t: Throwable) {
             DiagLog.log("config catalog disk restore failed", t.toString())

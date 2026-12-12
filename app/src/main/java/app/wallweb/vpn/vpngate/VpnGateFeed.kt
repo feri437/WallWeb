@@ -713,6 +713,33 @@ object VpnGateFeed {
             }
             val cc = parts[6].trim().uppercase()
             if (cc.length != 2 || !cc.all { it.isLetter() }) continue
+            // v0.7.28: decoded profile remote must match
+            // the row IP/hostname — a compromised mirror
+            // cannot pair its own CA+server with a
+            // legitimate-looking row.
+            val profile = try {
+                String(
+                    android.util.Base64.decode(
+                        config, android.util.Base64.DEFAULT,
+                    ),
+                )
+            } catch (_: Throwable) {
+                continue
+            }
+            val remotes = profile.lineSequence()
+                .map { it.trim() }
+                .filter { it.startsWith("remote ") }
+                .mapNotNull {
+                    it.split(Regex("\\s+")).getOrNull(1)
+                }
+                .toList()
+            if (remotes.isEmpty() || remotes.none {
+                    it == parts[1].trim() ||
+                        it.equals(parts[0].trim(), true)
+                }
+            ) {
+                continue
+            }
             fun longAt(index: Int): Long = parts.getOrNull(index)?.toLongOrNull() ?: 0L
             servers.add(
                 VpnGateServer(

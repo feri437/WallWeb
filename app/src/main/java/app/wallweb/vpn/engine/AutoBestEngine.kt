@@ -52,6 +52,12 @@ val CandidateKind.isXrayConfig: Boolean
     get() = this == CandidateKind.XRAY_CONFIG ||
         this == CandidateKind.XRAY_CHAIN
 
+/** Routes that own their TUN (no Tun2Socks hop). */
+val CandidateKind.isRouteTun: Boolean
+    get() = isOpenVpn ||
+        this == CandidateKind.SSTP_VPNGATE ||
+        this == CandidateKind.SOFTETHER_VPNGATE
+
 /** OpenVPN routes that own their TUN (VPN Gate + VPNBook). */
 val CandidateKind.isOpenVpn: Boolean
     get() = this == CandidateKind.OPENVPN_VPNGATE ||

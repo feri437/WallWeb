@@ -278,10 +278,11 @@ object ResolverRacer {
         java.util.Collections.newSetFromMap(
             ConcurrentHashMap<String, Boolean>(),
         )
-    private val activeConns =
-        java.util.Collections.newSetFromMap(
-            ConcurrentHashMap<HttpsURLConnection, Boolean>(),
-        )
+    // v0.7.28: no global connection set — a win in one
+    // race used to disconnect every concurrent race's
+    // DoH connections (64 resolve threads sabotaged
+    // each other) and the set leaked for process life.
+    // Losers are bounded by cancel + HttpBody watchdog.
 
     private fun raceTasks(
         tasks: List<Pair<String, Callable<Result?>>>,
@@ -321,10 +322,6 @@ object ResolverRacer {
             return null
         } finally {
             futures.forEach { it.cancel(true) }
-            // Disconnect losers still holding sockets.
-            activeConns.forEach {
-                try { it.disconnect() } catch (_: Throwable) {}
-            }
         }
     }
 
@@ -634,7 +631,6 @@ object ResolverRacer {
                     )
                     val conn = url.openConnection()
                         as HttpsURLConnection
-                    activeConns.add(conn)
                     // Inactivity caps set before connect
                     // (v0.7.4); total deadline is the
                     // HttpBody watchdog (v0.7.6).
@@ -742,9 +738,6 @@ object ResolverRacer {
             return emptyList<String>() to null
         } finally {
             futures.forEach { it.cancel(true) }
-            activeConns.forEach {
-                try { it.disconnect() } catch (_: Throwable) {}
-            }
         }
     }
 
@@ -970,7 +963,6 @@ object ResolverRacer {
             if (remaining0 < 100) return null
             val url = URL("https://${endpoint.ip}${endpoint.path}")
             val conn = url.openConnection() as HttpsURLConnection
-            activeConns.add(conn)
             // Inactivity caps set before connect
             // (v0.7.4); total deadline is the HttpBody
             // watchdog (v0.7.6): fixed 6 s + 6 s phases
