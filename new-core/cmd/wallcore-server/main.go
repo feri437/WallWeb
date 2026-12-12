@@ -8,6 +8,7 @@ import (
 	"flag"
 	"log"
 	"net"
+	"os"
 
 	"wallweb/new-core/wallcore"
 )
@@ -16,6 +17,7 @@ func main() {
 	listen := flag.String("listen", ":443", "listen address")
 	cert := flag.String("cert", "", "TLS cert file")
 	key := flag.String("key", "", "TLS key file")
+	secret := flag.String("secret-env", "WALLCORE_SECRET", "env var holding shared secret")
 	flag.Parse()
 	var ln net.Listener
 	var err error
@@ -41,6 +43,10 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		go wallcore.ServeConn(wallcore.NewConn(s))
+		go func(s net.Conn) {
+			if err := wallcore.ServerHandshake(s, []byte(os.Getenv(*secret))); err == nil {
+				wallcore.ServeConn(wallcore.NewConn(s))
+			}
+		}(s)
 	}
 }

@@ -1,7 +1,16 @@
-// WallCore — WallWeb's own connection core (AGPL-3.0).
-// Multiplexed frames over one TCP/443 TLS connection: many TCP streams,
-// UDP datagrams (UDP-over-TCP), DNS and keepalive share one camouflaged
-// HTTPS-looking connection, so UDP death in Iran does not kill the tunnel.
+// WallCore — WallWeb's own connection core (AGPL-3.0), original design.
+//
+// Wire format "W1" (designed for WallWeb, not borrowed from any core):
+// every frame is a compact varint header followed by an optional
+// address and payload:
+//
+//	[type:1][flags:1][stream:uvarint][addrLen:uvarint][addr][dataLen:uvarint][data]
+//
+// flags carry a 2-bit priority class (interactive / normal / bulk)
+// so a DNS answer or a chat message is never queued behind a bulk
+// download inside the tunnel — the sender reorders its own queue.
+// Padding imitates the rhythm of an HTTPS session (bursts topped up
+// toward jittered record sizes), not a fixed size table.
 package wallcore
 
 import (
@@ -10,39 +19,48 @@ import (
 	"io"
 	"math/rand"
 	"sync"
+	"time"
 )
 
 type FrameType byte
 
 const (
-	FrameOpen  FrameType = 1 // open TCP stream to Addr
-	FrameData  FrameType = 2 // TCP stream payload
-	FrameClose FrameType = 3 // close stream
-	FrameUDP   FrameType = 4 // UDP datagram to/from Addr
+	FrameOpen  FrameType = 1
+	FrameData  FrameType = 2
+	FrameClose FrameType = 3
+	FrameUDP   FrameType = 4
 	FramePing  FrameType = 5
 	FramePong  FrameType = 6
-	FramePad   FrameType = 7 // padding, discarded (traffic shaping)
+	FramePad   FrameType = 7
+)
+
+const (
+	PriBulk        = 0
+	PriNormal      = 1
+	PriInteractive = 2
 )
 
 const MaxFrame = 64 * 1024
 
 type Frame struct {
-	Type   FrameType
-	Stream uint32
-	Addr   string // host:port for Open/UDP
-	Data   []byte
+	Type     FrameType
+	Priority int
+	Stream   uint32
+	Addr     string
+	Data     []byte
 }
 
-// Wire: [type:1][stream:4][addrLen:2][addr][dataLen:4][data]
 func WriteFrame(w io.Writer, f Frame) error {
 	if len(f.Data) > MaxFrame || len(f.Addr) > 512 {
 		return errors.New("frame too large")
 	}
-	hdr := make([]byte, 7)
+	var hdr [binary.MaxVarintLen64*3 + 2]byte
 	hdr[0] = byte(f.Type)
-	binary.BigEndian.PutUint32(hdr[1:5], f.Stream)
-	binary.BigEndian.PutUint16(hdr[5:7], uint16(len(f.Addr)))
-	if _, err := w.Write(hdr); err != nil {
+	hdr[1] = byte(f.Priority & 3)
+	n := 2
+	n += binary.PutUvarint(hdr[n:], uint64(f.Stream))
+	n += binary.PutUvarint(hdr[n:], uint64(len(f.Addr)))
+	if _, err := w.Write(hdr[:n]); err != nil {
 		return err
 	}
 	if len(f.Addr) > 0 {
@@ -50,9 +68,9 @@ func WriteFrame(w io.Writer, f Frame) error {
 			return err
 		}
 	}
-	var dl [4]byte
-	binary.BigEndian.PutUint32(dl[:], uint32(len(f.Data)))
-	if _, err := w.Write(dl[:]); err != nil {
+	var dl [binary.MaxVarintLen64]byte
+	m := binary.PutUvarint(dl[:], uint64(len(f.Data)))
+	if _, err := w.Write(dl[:m]); err != nil {
 		return err
 	}
 	if len(f.Data) > 0 {
@@ -62,16 +80,32 @@ func WriteFrame(w io.Writer, f Frame) error {
 	return nil
 }
 
+type byteReader struct{ r io.Reader }
+
+func (b byteReader) ReadByte() (byte, error) {
+	var one [1]byte
+	_, err := io.ReadFull(b.r, one[:])
+	return one[0], err
+}
+
 func ReadFrame(r io.Reader) (Frame, error) {
-	hdr := make([]byte, 7)
-	if _, err := io.ReadFull(r, hdr); err != nil {
+	var head [2]byte
+	if _, err := io.ReadFull(r, head[:]); err != nil {
 		return Frame{}, err
 	}
-	f := Frame{Type: FrameType(hdr[0]), Stream: binary.BigEndian.Uint32(hdr[1:5])}
-	al := int(binary.BigEndian.Uint16(hdr[5:7]))
+	br := byteReader{r}
+	stream, err := binary.ReadUvarint(br)
+	if err != nil {
+		return Frame{}, err
+	}
+	al, err := binary.ReadUvarint(br)
+	if err != nil {
+		return Frame{}, err
+	}
 	if al > 512 {
 		return Frame{}, errors.New("addr too large")
 	}
+	f := Frame{Type: FrameType(head[0]), Priority: int(head[1] & 3), Stream: uint32(stream)}
 	if al > 0 {
 		b := make([]byte, al)
 		if _, err := io.ReadFull(r, b); err != nil {
@@ -79,11 +113,10 @@ func ReadFrame(r io.Reader) (Frame, error) {
 		}
 		f.Addr = string(b)
 	}
-	var dl [4]byte
-	if _, err := io.ReadFull(r, dl[:]); err != nil {
+	n, err := binary.ReadUvarint(br)
+	if err != nil {
 		return Frame{}, err
 	}
-	n := int(binary.BigEndian.Uint32(dl[:]))
 	if n > MaxFrame {
 		return Frame{}, errors.New("frame too large")
 	}
@@ -96,46 +129,110 @@ func ReadFrame(r io.Reader) (Frame, error) {
 	return f, nil
 }
 
-// PadToTLSRecord pads small writes toward common TLS record sizes so
-// packet-size fingerprinting sees HTTPS-like lengths, not tunnel frames.
-var tlsSizes = []int{517, 1029, 2049, 4093, 8192, 16384}
-
-func PadLen(payload int, rnd *rand.Rand) int {
-	for _, s := range tlsSizes {
-		if payload < s {
-			// jitter inside the bucket, never exact repeats
-			return s - payload - rnd.Intn(64)
-		}
-	}
-	return 0
+// Rhythm padding: topping up every frame to a fixed table is itself
+// a fingerprint. WallCore tops up only the first frames of a burst
+// toward a jittered HTTPS-like size, then lets the burst run natural.
+type rhythm struct {
+	last time.Time
+	seen int
 }
 
-// Conn is a multiplexed WallCore connection over any stream (TLS/TCP).
+func (r *rhythm) padLen(payload int, rnd *rand.Rand, now time.Time) int {
+	if now.Sub(r.last) > 120*time.Millisecond {
+		r.seen = 0
+	}
+	r.last = now
+	r.seen++
+	if r.seen > 3 || payload >= 4096 {
+		return 0
+	}
+	target := 1024 + rnd.Intn(3072)
+	if payload >= target {
+		return 0
+	}
+	return target - payload
+}
+
+// Conn is a multiplexed WallCore connection. Sends are scheduled by
+// priority class: interactive frames jump ahead of queued bulk.
 type Conn struct {
 	rw     io.ReadWriteCloser
-	wmu    sync.Mutex
 	rnd    *rand.Rand
 	Pad    bool
 	closed chan struct{}
 	once   sync.Once
+
+	mu     sync.Mutex
+	queues [3][]Frame
+	wake   chan struct{}
+	rhythm rhythm
 }
 
 func NewConn(rw io.ReadWriteCloser) *Conn {
-	return &Conn{rw: rw, rnd: rand.New(rand.NewSource(1)), closed: make(chan struct{})}
+	c := &Conn{
+		rw:     rw,
+		rnd:    rand.New(rand.NewSource(time.Now().UnixNano())),
+		closed: make(chan struct{}),
+		wake:   make(chan struct{}, 1),
+	}
+	go c.writer()
+	return c
 }
 
 func (c *Conn) Send(f Frame) error {
-	c.wmu.Lock()
-	defer c.wmu.Unlock()
-	if err := WriteFrame(c.rw, f); err != nil {
-		return err
+	select {
+	case <-c.closed:
+		return errors.New("wallcore: closed")
+	default:
 	}
-	if c.Pad && (f.Type == FrameData || f.Type == FrameUDP) {
-		if n := PadLen(len(f.Data), c.rnd); n > 16 {
-			return WriteFrame(c.rw, Frame{Type: FramePad, Data: make([]byte, n)})
-		}
+	p := f.Priority
+	if p < 0 || p > 2 {
+		p = PriNormal
+	}
+	c.mu.Lock()
+	c.queues[p] = append(c.queues[p], f)
+	c.mu.Unlock()
+	select {
+	case c.wake <- struct{}{}:
+	default:
 	}
 	return nil
+}
+
+func (c *Conn) writer() {
+	for {
+		select {
+		case <-c.closed:
+			return
+		case <-c.wake:
+		}
+		for {
+			c.mu.Lock()
+			var f Frame
+			found := false
+			for p := PriInteractive; p >= PriBulk; p-- {
+				if len(c.queues[p]) > 0 {
+					f = c.queues[p][0]
+					c.queues[p] = c.queues[p][1:]
+					found = true
+					break
+				}
+			}
+			c.mu.Unlock()
+			if !found {
+				break
+			}
+			if err := WriteFrame(c.rw, f); err != nil {
+				c.Close()
+				return
+			}
+			if c.Pad && (f.Type == FrameData || f.Type == FrameUDP) {
+				if n := c.rhythm.padLen(len(f.Data), c.rnd, time.Now()); n > 16 {
+					WriteFrame(c.rw, Frame{Type: FramePad, Data: make([]byte, n)})
+				}
+			}
+		}
+	}
 }
 
 func (c *Conn) Recv() (Frame, error) {

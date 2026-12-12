@@ -122,8 +122,8 @@ func TestWhitelistAndPadding(t *testing.T) {
 		t.Fatal("partial signals must not claim whitelist")
 	}
 	rnd := rand.New(rand.NewSource(7))
-	if PadLen(100, rnd) <= 0 || PadLen(20000, rnd) != 0 {
-		t.Fatal("padding buckets wrong")
+	var rh rhythm
+	if rh.padLen(100, rnd, time.Now()) <= 0 || rh.padLen(20000, rnd, time.Now()) != 0 {
+		t.Fatal("rhythm padding wrong")
 	}
 }
-

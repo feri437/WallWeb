@@ -12,16 +12,16 @@ import (
 type Kind int
 
 const (
-	KindRealityTCP Kind = iota // VLESS+Reality+Vision style, TCP/443
-	KindXHTTP                  // XHTTP / WS+TLS, TCP/443
-	KindMASQUEh2               // MASQUE over HTTP/2, TCP/443
-	KindWallCoreTLS            // this core: multiplex over TLS TCP/443
-	KindSSTP                   // TCP/443
-	KindSoftEther443           // TCP/443
-	KindOpenVPNTCP443          // TCP/443
-	KindMASQUEh3               // QUIC/UDP — bonus only
-	KindWireGuardUDP           // UDP — bonus only
-	KindHysteria2UDP           // UDP — bonus only
+	KindRealityTCP    Kind = iota // VLESS+Reality+Vision style, TCP/443
+	KindXHTTP                     // XHTTP / WS+TLS, TCP/443
+	KindMASQUEh2                  // MASQUE over HTTP/2, TCP/443
+	KindWallCoreTLS               // this core: multiplex over TLS TCP/443
+	KindSSTP                      // TCP/443
+	KindSoftEther443              // TCP/443
+	KindOpenVPNTCP443             // TCP/443
+	KindMASQUEh3                  // QUIC/UDP — bonus only
+	KindWireGuardUDP              // UDP — bonus only
+	KindHysteria2UDP              // UDP — bonus only
 )
 
 func (k Kind) UDP() bool { return k >= KindMASQUEh3 }

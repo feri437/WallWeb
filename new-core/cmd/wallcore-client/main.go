@@ -7,6 +7,7 @@ import (
 	"flag"
 	"log"
 	"net"
+	"os"
 
 	"wallweb/new-core/wallcore"
 )
@@ -16,6 +17,7 @@ func main() {
 	sni := flag.String("sni", "", "TLS SNI (rotation domain)")
 	socks := flag.String("socks", "127.0.0.1:1080", "local SOCKS5 listen")
 	plain := flag.Bool("plain", false, "plain TCP (local testing only)")
+	secret := flag.String("secret-env", "WALLCORE_SECRET", "env var holding shared secret")
 	flag.Parse()
 	var raw net.Conn
 	var err error
@@ -29,6 +31,9 @@ func main() {
 		})
 	}
 	if err != nil {
+		log.Fatal(err)
+	}
+	if err := wallcore.ClientHandshake(raw, []byte(os.Getenv(*secret))); err != nil {
 		log.Fatal(err)
 	}
 	c := wallcore.NewConn(raw)
