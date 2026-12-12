@@ -3,6 +3,20 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+import java.util.Properties
+
+// Release signing (release): a real release key instead of the debug
+// key, so sideloaded builds carry a stable developer identity and
+// updates verify. The keystore + passwords live in
+// release-keystore/ (gitignored, chmod 600, never printed). If the
+// properties file is absent (fresh clone), release is left
+// UNSIGNED (fail closed) rather than silently debug-signed.
+val releaseKeystoreProps = Properties().apply {
+    val f = rootProject.file("release-keystore/keystore.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+val hasReleaseKey = releaseKeystoreProps.getProperty("storeFile") != null
+
 android {
     namespace = "app.wallweb.vpn"
     compileSdk = 35
@@ -12,8 +26,8 @@ android {
         applicationId = "app.wallweb.vpn"
         minSdk = 29 // Aether v2.5.0 Android builds require API 29+
         targetSdk = 35
-        versionCode = 73
-        versionName = "0.7.44"
+        versionCode = 74
+        versionName = "0.7.45"
         // FA/EN only: strip the ~100 library locales
         // (Material/AppCompat/emoji2) from resources.arsc
         // + res/. Other system locales fall back to EN,
@@ -22,9 +36,31 @@ android {
         resourceConfigurations += listOf("en", "fa")
     }
 
+    signingConfigs {
+        if (hasReleaseKey) {
+            create("release") {
+                storeFile = rootProject.file(
+                    "release-keystore/" + releaseKeystoreProps.getProperty("storeFile")
+                )
+                storePassword = releaseKeystoreProps.getProperty("storePassword")
+                keyAlias = releaseKeystoreProps.getProperty("keyAlias")
+                keyPassword = releaseKeystoreProps.getProperty("keyPassword")
+                // v1+v2+v3: installable on every supported Android,
+                // key rotation possible later without breaking updates.
+                enableV1Signing = false // minSdk 29: JAR signing unneeded
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            if (hasReleaseKey) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

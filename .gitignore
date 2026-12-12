@@ -17,3 +17,6 @@ app/src/main/jniLibs/
 
 # Presence server binary (rebuild via presence-server/README.md)
 presence-server/presence
+
+# Release signing key + passwords (NEVER commit)
+release-keystore/
