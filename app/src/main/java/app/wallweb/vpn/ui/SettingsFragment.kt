@@ -348,25 +348,31 @@ class SettingsFragment : Fragment() {
             pingButton.isEnabled = false
             pingButton.setText(R.string.dns_pinging)
             viewLifecycleOwner.lifecycleScope.launch {
-                // Auto-pick by actual DoH transport timing
-                // (v0.7.13), preferring DoH-capable
-                // services: plain-UDP ping ranked resolvers
-                // whose DoH (what the tunnel uses) was dead.
-                // Display ping = DoH ms, else plain ms.
+                // Auto-pick by actual transport timing
+                // (v0.7.13): plain-UDP ping ranked resolvers
+                // whose real transport was dead. Encrypted
+                // services are measured through the helper,
+                // DoH services over DoH; plain-only services
+                // sort after encrypted ones. A service that
+                // does not answer on its real transport
+                // (e.g. helper missing) is never auto-picked.
                 val scored = withContext(Dispatchers.IO) {
                     DnsServices.all.map { service ->
                         async {
-                            val doh = DnsPing.measureDohMs(service)
-                            val plain = if (doh == null) {
-                                DnsPing.measureMs(service.primary)
-                            } else null
+                            val measured =
+                                DnsPing.measureServiceMs(service)
+                            val encrypted =
+                                service.encryptedGroup != null ||
+                                    service.dohUrl != null
                             Triple(
                                 service.id,
-                                doh ?: plain,
-                                // DoH-capable sorts first.
-                                if (doh != null) doh
-                                else (plain ?: Long.MAX_VALUE) +
-                                    100_000,
+                                measured,
+                                if (encrypted) {
+                                    measured ?: Long.MAX_VALUE
+                                } else {
+                                    (measured ?: Long.MAX_VALUE) +
+                                        100_000
+                                },
                             )
                         }
                     }.awaitAll()

@@ -15,6 +15,8 @@ enum class DnsPurpose(@StringRes val labelRes: Int) {
     ANTI_SANCTION(R.string.dns_purpose_anti_sanction),
     ADS(R.string.dns_purpose_ads),
     SECURITY(R.string.dns_purpose_security),
+    ENCRYPTED(R.string.dns_purpose_encrypted),
+    ANON(R.string.dns_purpose_anon),
 }
 
 data class DnsService(
@@ -36,6 +38,17 @@ data class DnsService(
      * never auto-picked; DNS-only/direct mode only.
      */
     val iranOnly: Boolean = false,
+    /**
+     * Encrypted-only service served by the DNS helper
+     * (DoQ / DNSCrypt / anonymized): [EncryptedDns] group
+     * id, or null for legacy DoH/plain services. When set,
+     * DNS-only forwards ONLY through the helper and fails
+     * closed (SERVFAIL) — never plain DNS — and the
+     * in-tunnel resolver falls back to Cloudflare because
+     * the tunnel DNS path cannot speak these transports.
+     * primary/secondary are the TUN route/addDnsServer IPs.
+     */
+    val encryptedGroup: Int? = null,
 )
 
 /**
@@ -77,6 +90,27 @@ object DnsServices {
         DnsService(
             "opendns", "OpenDNS", DnsPurpose.PUBLIC,
             "208.67.222.222", "208.67.220.220", null,
+        ),
+        // Encrypted-only services (helper process). The
+        // resolver still sees the queries (except the
+        // anonymized one, where a relay hides the client
+        // IP from the resolver) and the user's IP does not
+        // change — the purpose label says exactly that.
+        DnsService(
+            "doq", "DNS-over-QUIC", DnsPurpose.ENCRYPTED,
+            "9.9.9.9", "94.140.14.14", null,
+            encryptedGroup = EncryptedDns.GROUP_DOQ,
+        ),
+        DnsService(
+            "dnscrypt", "DNSCrypt", DnsPurpose.ENCRYPTED,
+            "9.9.9.9", "94.140.14.14", null,
+            encryptedGroup = EncryptedDns.GROUP_DNSCRYPT,
+        ),
+        DnsService(
+            "dnscrypt-anon", "Anonymized DNSCrypt",
+            DnsPurpose.ANON,
+            "9.9.9.9", "185.111.188.46", null,
+            encryptedGroup = EncryptedDns.GROUP_ANON,
         ),
         DnsService(
             "electro", "Electro", DnsPurpose.GAMING,
@@ -336,6 +370,47 @@ object DnsPing {
         if (times.isEmpty()) return null
         times.sort()
         return times[times.size / 2]
+    }
+
+    /**
+     * Measure the transport the service actually uses:
+     * encrypted services through the helper, DoH services
+     * over DoH, the rest plain. Auto-pick and diagnostics
+     * must never rank an encrypted service by a plain-UDP
+     * answer it would never use. Median of [samples];
+     * null = unusable. Blocking — IO dispatcher.
+     */
+    fun measureServiceMs(
+        service: DnsService, samples: Int = 2,
+        timeoutMs: Int = 4_000,
+    ): Long? {
+        val group = service.encryptedGroup
+        if (group != null) {
+            if (!DnsHelperProcess.available()) return null
+            val times = mutableListOf<Long>()
+            repeat(samples) {
+                val query = buildQuery("cloudflare.com")
+                val started = System.currentTimeMillis()
+                val result = DnsHelperProcess.query(
+                    group, query, timeoutMs,
+                )
+                val body = result?.first
+                if (body != null &&
+                    DnsResponseCheck.isValid(
+                        query, body, requireComplete = true,
+                    ) && (body[3].toInt() and 0x0F) == 0
+                ) {
+                    times.add(
+                        System.currentTimeMillis() - started,
+                    )
+                }
+            }
+            if (times.isEmpty()) return null
+            times.sort()
+            return times[times.size / 2]
+        }
+        return measureDohMs(service, samples, timeoutMs)
+            ?: measureMs(service.primary, samples, timeoutMs)
     }
 
     private fun buildQuery(hostname: String): ByteArray {

@@ -4794,7 +4794,7 @@ check("713 aether warning fastaccept poll75",
       "warning" in _r713(_B+"vpn/AetherProcess.kt")
       and "fastAccept" in _r713(_B+"vpn/AetherProcess.kt"))
 check("713 auto dns doh timing",
-      "measureDohMs" in _dns713 and "measureDohMs" in _set713)
+      "measureDohMs" in _dns713 and "measureServiceMs" in _set713)
 check("713 diag ip literal direct label",
       "1.1.1.1/cdn-cgi/trace" in _diag713
       and "direct" in _diag713)
@@ -5119,6 +5119,108 @@ check("hy2 wiring parser+builder+checker",
       and "isUdpTransport" in _parser_hy2
       and 'network == "kcp"' not in _checker_hy2
       and _checker_hy2.count("isUdpTransport")>=4)
+# --- DNSCrypt + DoQ encrypted DNS (helper process) ---
+_Bdc = "app/src/main/java/app/wallweb/vpn/"
+def _rdc(rel):
+    return (ROOT / rel).read_text()
+_dnsdc = _rdc(_Bdc + "dns/DnsServices.kt")
+_helpdc = _rdc(_Bdc + "dns/DnsHelperProcess.kt")
+_fwddc = _rdc(_Bdc + "vpn/DnsOnlyForwarder.kt")
+_svcdc = _rdc(_Bdc + "vpn/WallWebVpnService.kt")
+_racerdc = _rdc(_Bdc + "dns/ResolverRacer.kt")
+_setdc = _rdc(_Bdc + "ui/SettingsFragment.kt")
+_diagdc = _rdc(_Bdc + "diag/Diagnostics.kt")
+check("dnscrypt/doq services selectable",
+      '"doq", "DNS-over-QUIC"' in _dnsdc
+      and '"dnscrypt", "DNSCrypt"' in _dnsdc
+      and '"dnscrypt-anon", "Anonymized DNSCrypt"' in _dnsdc
+      and "encryptedGroup = EncryptedDns.GROUP_DOQ" in _dnsdc
+      and "encryptedGroup = EncryptedDns.GROUP_DNSCRYPT" in _dnsdc
+      and "encryptedGroup = EncryptedDns.GROUP_ANON" in _dnsdc)
+check("dnscrypt fail-closed forwarder",
+      "if (encryptedGroup != null) {" in _fwddc
+      and "return queryViaHelper(query, 6_000)" in _fwddc
+      and "valid(queryViaHelper(query, 6_000))" in _fwddc
+      and _fwddc.index("return queryViaHelper")
+          < _fwddc.index("queryViaDoh(", _fwddc.index("resolveUpstream")))
+check("dnscrypt helper missing honest + tunnel fallback",
+      "error_dns_helper_missing" in _svcdc
+      and "DnsHelperProcess.available()" in _svcdc
+      and "it.iranOnly || it.encryptedGroup != null" in _svcdc
+      and "encryptedGroup = service.encryptedGroup" in _svcdc)
+check("dnscrypt auto/diag measure real transport",
+      "measureServiceMs" in _setdc and "measureServiceMs" in _diagdc
+      and "fun measureServiceMs" in _dnsdc
+      and "DnsHelperProcess.query(" in _dnsdc)
+check("doq bootstrap races in racer",
+      "encrypted-bootstrap" in _racerdc
+      and "GROUP_BOOTSTRAP" in _racerdc
+      and "Transport.DOQ" in _racerdc
+      and "Transport.DNSCRYPT" in _racerdc)
+check("dnscrypt helper groups + no plain upstream",
+      "GROUP_BOOTSTRAP = 0" in _helpdc
+      and "doq:9.9.9.9:853:dns.quad9.net" in _helpdc
+      and "doq:94.140.14.14:853:dns.adguard-dns.com" in _helpdc
+      and "+relay:$RELAY_CS_BERLIN" in _helpdc
+      and "plain:" not in _helpdc)
+_endc = _rdc("app/src/main/res/values/strings.xml")
+_fadc = _rdc("app/src/main/res/values-fa/strings.xml")
+check("dnscrypt honest IP labeling fa/en",
+      "does not change your IP" in _endc
+      and "your IP does not change" in _endc
+      and "آی‌پی تو را عوض نمی‌کند" in _fadc
+      and "آی‌پی تو عوض نمی‌شود" in _fadc
+      and "dns_purpose_anon" in _endc and "dns_purpose_anon" in _fadc)
+# python mirror: sdns stamp decode (signed-list values)
+import base64 as _b64dc
+def _stampdc(s):
+    raw = _b64dc.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+    assert raw[0] == 1
+    props = int.from_bytes(raw[1:9], "little")
+    pos = 9
+    fields = []
+    for _ in range(3):
+        n = raw[pos]; pos += 1
+        fields.append(raw[pos:pos + n]); pos += n
+    return props, fields[0].decode(), fields[2].decode()
+check("dnscrypt stamp mirror quad9/adguard/ca",
+      _stampdc("AQMAAAAAAAAADDkuOS45Ljk6ODQ0MyBnyEe4yHWM0SAkVUO-dWdG3zTfHYTAC4xHA2jfgh2GPhkyLmRuc2NyeXB0LWNlcnQucXVhZDkubmV0")
+          == (3, "9.9.9.9:8443", "2.dnscrypt-cert.quad9.net")
+      and _stampdc("AQMAAAAAAAAAETk0LjE0MC4xNC4xNDo1NDQzINErR_JS3PLCu_iZEIbq95zkSV2LFsigxDIuUso_OQhzIjIuZG5zY3J5cHQuZGVmYXVsdC5uczEuYWRndWFyZC5jb20")[1]
+          == "94.140.14.14:5443"
+      and _stampdc("AQcAAAAAAAAAEzE4NS4xMTEuMTg4LjQ2Ojg0NDMgC-tbTwd-08e_JtBJmgsvjAG9i10itE-LBNCwjTflezQiMi5kbnNjcnlwdC1jZXJ0LmRuc2NyeXB0LmNhLTEtaXB2NA")
+          == (7, "185.111.188.46:8443", "2.dnscrypt-cert.dnscrypt.ca-1-ipv4"))
+def _relaydc(s):
+    raw = _b64dc.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+    assert raw[0] == 0x81
+    return raw[2:2 + raw[1]].decode()
+check("anon relay stamp mirror",
+      _relaydc("gREzNy4xMjAuMjE3Ljc1OjQ0Mw") == "37.120.217.75:443"
+      and _relaydc("gRExODUuMTA3LjgwLjg0OjQ0Mw") == "185.107.80.84:443"
+      and _relaydc("gRE3NS4xMTkuMTQ0LjA6ODQ0Mw") == "75.119.144.0:8443")
+# python mirror: anonymized prefix + ISO7816-4 padding
+def _anonprefixdc(ip, port):
+    return (b"\xff" * 8 + b"\x00\x00" + b"\x00" * 10
+            + b"\xff\xff" + bytes(int(x) for x in ip.split("."))
+            + port.to_bytes(2, "big"))
+check("anon prefix mirror",
+      _anonprefixdc("192.0.2.1", 443).hex()
+      == "ffffffffffffffff0000" + "00" * 10 + "ffffc0000201" + "01bb")
+def _unpaddc(plain):
+    i = len(plain)
+    while i > 0 and plain[i - 1] == 0:
+        i -= 1
+    assert i > 0 and plain[i - 1] == 0x80
+    return plain[:i - 1]
+check("dnscrypt padding mirror",
+      _unpaddc(b"dns-msg\x80\x00\x00\x00") == b"dns-msg"
+      and _unpaddc(b"dns-msg\x80") == b"dns-msg")
+# helper source present + build script
+check("dnshelper source + build script",
+      (ROOT / "native/dnshelper/dnscrypt.go").exists()
+      and (ROOT / "native/dnshelper/doq.go").exists()
+      and (ROOT / "tools-build-dnshelper.sh").exists()
+      and "libdnshelper.so" in _rdc("tools-build-dnshelper.sh"))
 
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

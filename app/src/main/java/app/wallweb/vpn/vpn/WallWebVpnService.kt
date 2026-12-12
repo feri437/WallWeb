@@ -227,6 +227,7 @@ class WallWebVpnService : VpnService() {
 
     override fun onCreate() {
         super.onCreate()
+        app.wallweb.vpn.dns.DnsHelperProcess.init(this)
         aether = AetherProcess(this)
         torEngine = TorEngine(applicationContext)
         openVpnRoute = OpenVpnRoute(this) {
@@ -4964,9 +4965,16 @@ class WallWebVpnService : VpnService() {
 
     /** In-tunnel resolver: Iranian anti-sanction DNS only works direct
      *  from Iran, so inside a foreign-exit tunnel it falls back to
-     *  Cloudflare instead of returning unreachable proxy IPs. */
+     *  Cloudflare instead of returning unreachable proxy IPs.
+     *  Encrypted-only services (DoQ/DNSCrypt) fall back too: the
+     *  in-tunnel DNS path speaks DoH/plain to the resolver IP and
+     *  must not silently downgrade an encrypted pick to plain. */
     private fun dnsService() = DnsServices.effective(Prefs.dnsServiceId, Prefs.dnsAutoPickedId)
-        .let { if (it.iranOnly) DnsServices.byId("cloudflare") ?: it else it }
+        .let {
+            if (it.iranOnly || it.encryptedGroup != null) {
+                DnsServices.byId("cloudflare") ?: it
+            } else it
+        }
 
     /** DNS-only mode resolver: the selected service exactly as picked. */
     private fun dnsOnlyService() =
@@ -5048,6 +5056,24 @@ class WallWebVpnService : VpnService() {
         VpnState.clearError()
         VpnState.set(ConnectionState.CONNECTING)
         val service = dnsOnlyService()
+        // Encrypted-only service without the helper binary
+        // (non-arm64 build): fail honestly before any TUN,
+        // never silently downgrade to plain DNS. The
+        // helper itself starts lazily on the probe (IO).
+        if (service.encryptedGroup != null &&
+            !app.wallweb.vpn.dns.DnsHelperProcess.available()
+        ) {
+            DiagLog.log(
+                "dns-only encrypted helper missing",
+                "service=${service.name}",
+            )
+            VpnState.updateInfo {
+                it.copy(errorRes = R.string.error_dns_helper_missing)
+            }
+            VpnState.set(ConnectionState.DISCONNECTED)
+            stopSelf()
+            return
+        }
         // Private DNS (DoT) detection (v0.7.13): Android
         // Private DNS bypasses the chosen resolver for
         // system queries; warn honestly. Well-known
@@ -5080,7 +5106,7 @@ class WallWebVpnService : VpnService() {
             "1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4",
             "9.9.9.9", "149.112.112.112", "94.140.14.14",
             "94.140.15.15", "208.67.222.222",
-            "208.67.220.220",
+            "208.67.220.220", "185.111.188.46",
         ).forEach { ip ->
             try { builder.addRoute(ip, 32) } catch (_: Throwable) {}
         }
@@ -5120,7 +5146,11 @@ class WallWebVpnService : VpnService() {
         }
         tunFd = fd
         val forwarder = try {
-            DnsOnlyForwarder(fd, service.primary, service.secondary, service.dohUrl, service.dohIp ?: service.primary).also { it.start() }
+            DnsOnlyForwarder(
+                fd, service.primary, service.secondary,
+                service.dohUrl, service.dohIp ?: service.primary,
+                encryptedGroup = service.encryptedGroup,
+            ).also { it.start() }
         } catch (t: Throwable) {
             Log.e(TAG, "DNS-only forwarder failed", t)
             CrashLog.record("startDnsOnly forwarder", t)

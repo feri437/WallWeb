@@ -38,6 +38,13 @@ class DnsOnlyForwarder(
     /** IP-literal endpoint for [dohUrl] (no system DNS
      *  lookup of the DoH hostname — core audit P2). */
     private val dohIp: String? = null,
+    /** Encrypted-only service: [app.wallweb.vpn.dns.EncryptedDns]
+     *  group served by the DNS helper. When set, queries go
+     *  ONLY through the helper (DoQ/DNSCrypt/anonymized)
+     *  and fail closed with SERVFAIL — plain DNS and DoH
+     *  are never tried, so a dead helper or filtered
+     *  encrypted transport cannot leak queries. */
+    private val encryptedGroup: Int? = null,
 ) {
     private val running = AtomicBoolean(false)
     private val tunIn = FileInputStream(tunFd.fileDescriptor)
@@ -109,6 +116,9 @@ class DnsOnlyForwarder(
             val answers = ((response[6].toInt() and 0xFF) shl 8) or
                 (response[7].toInt() and 0xFF)
             return rcode == 0 && answers > 0
+        }
+        if (encryptedGroup != null) {
+            return valid(queryViaHelper(query, 6_000))
         }
         return valid(queryViaDoh(query, 4_000)) ||
             valid(queryResolver(resolverPrimary, query, 2_500)) ||
@@ -245,10 +255,26 @@ class DnsOnlyForwarder(
         else min.coerceIn(0, 600)
     }
 
+    /** Encrypted upstream via the helper; validated with
+     *  the same sinkhole/question rules as every path. */
+    private fun queryViaHelper(
+        query: ByteArray, timeoutMs: Int,
+    ): ByteArray? {
+        val group = encryptedGroup ?: return null
+        val body = app.wallweb.vpn.dns.DnsHelperProcess
+            .query(group, query, timeoutMs)?.first ?: return null
+        return body.takeIf { validResponse(query, it) }
+    }
+
     /** Shared upstream resolution (UDP + TCP DNS). */
     private fun resolveUpstream(
         queriedIp: Int, query: ByteArray,
     ): ByteArray? {
+        if (encryptedGroup != null) {
+            // Fail closed: no DoH/plain fallback for an
+            // encrypted-only service, ever.
+            return queryViaHelper(query, 6_000)
+        }
         // Well-known hardcoded resolver IPs routed here
         // are answered from the CHOSEN service, never by
         // querying that resolver directly (v0.7.13).

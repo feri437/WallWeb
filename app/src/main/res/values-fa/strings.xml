@@ -72,13 +72,15 @@
     <string name="dns_purpose_anti_sanction">تحریم‌شکن</string>
     <string name="dns_purpose_ads">ضد تبلیغات</string>
     <string name="dns_purpose_security">امنیتی</string>
-    <string name="settings_dns_desc2">سرویس‌های DNS رایگان. الکتر و شکن فقط در حالت «فقط DNS» کار می‌کنند؛ داخل تونل، Cloudflare استفاده می‌شود</string>
+    <string name="dns_purpose_encrypted">DNS رمزنگاری‌شده</string>
+    <string name="dns_purpose_anon">رمزنگاری‌شده، رزولور IP تو را نمی‌بیند</string>
+    <string name="settings_dns_desc2">سرویس‌های DNS رایگان. الکتر، شکن و سرویس‌های رمزنگاری‌شده (DNS-over-QUIC و DNSCrypt) فقط در حالت «فقط DNS» کار می‌کنند؛ داخل تونل، Cloudflare استفاده می‌شود. حالت فقط DNS آی‌پی تو را عوض نمی‌کند.</string>
     <string name="dns_auto">خودکار (سریع‌ترین)</string>
     <string name="dns_ping_test">تست پینگ</string>
     <string name="dns_pinging">در حال تست…</string>
     <string name="dns_only_enable">فعال‌کردن فقط DNS</string>
     <string name="dns_only_disable">خاموش‌کردن فقط DNS</string>
-    <string name="dns_only_desc">سبک: فقط DNS عوض می‌شود، تونل کامل نیست. برای بازی خوب است.</string>
+    <string name="dns_only_desc">سبک: فقط DNS عوض می‌شود، تونل کامل نیست و آی‌پی تو عوض نمی‌شود. برای بازی خوب است.</string>
     <string name="method_dns">فقط DNS</string>
     <string name="notif_dns_connected">DNS وال‌وب روشن است</string>
 
@@ -333,6 +335,7 @@
     <string name="method_status_age_days">%1$d روز پیش</string>
     <string name="vpngate_list_ping">پینگ فهرست %1$d میلی‌ثانیه</string>
     <string name="config_udp_real_ping">UDP — پینگ واقعی مشخص می‌کند</string>
+    <string name="error_dns_helper_missing">DNS رمزنگاری‌شده به هسته کمکی نیاز دارد که در این نسخه نیست. در تنظیمات یک سرویس DNS دیگر انتخاب کن.</string>
     <string name="error_dns_only_failed">حالت فقط DNS به سرویس DNS نرسید. اینترنت را چک کن یا در تنظیمات یک سرویس DNS دیگر انتخاب کن.</string>
     <string name="loc_chain">پروکسی زنجیره‌ای</string>
     <string name="loc_chain_desc">اول اتر ماسک، بعد کانفیگ — خروجی کشور کانفیگ است. برای انتخاب کشور بزن</string>
