@@ -359,10 +359,13 @@ class ConfigsFragment : Fragment() {
         // rotated out of the (finished) catalog — reset to
         // All instead of an empty list under a chip that no
         // longer exists. Not during load: partials may not
-        // have published that country yet.
+        // have published that country yet. Honors showDead
+        // (v0.7.10): with dead rows shown, a country whose
+        // configs all died still has visible rows, so the
+        // selection must not reset away from them.
         if (!loading && selectedCountry != null &&
             checked.none {
-                it.alive &&
+                (showDead || it.alive) &&
                     (if (selectedCountry == UNKNOWN_COUNTRY) {
                         it.countryCode == null
                     } else {

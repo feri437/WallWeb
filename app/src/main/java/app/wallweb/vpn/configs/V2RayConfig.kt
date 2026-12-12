@@ -109,6 +109,13 @@ data class V2RayConfig(
             if (!isValidServerHost(server)) {
                 return "invalid server host"
             }
+            if (isNonPublicServerHost(server)) {
+                // Loopback/private/link-local/localhost
+                // server (v0.7.10): a public config must
+                // never point Xray at the phone or the LAN
+                // behind it. Legit public hosts/IPs pass.
+                return "non-public server host"
+            }
             when (network) {
                 "quic", "http", "h2" -> return "removed transport: $network"
                 "tcp", "raw", "ws", "websocket", "grpc", "httpupgrade",
@@ -276,6 +283,145 @@ data class V2RayConfig(
                         it.isLetterOrDigit() || it == '-' || it == '_'
                     }
             }
+        }
+
+        /**
+         * Non-public server host (v0.7.10): loopback,
+         * private, link-local, CGNAT/shared, multicast,
+         * reserved/documentation IPs, IPv4-mapped forms of
+         * those, localhost / *.localhost / *.local names,
+         * and inet_aton-style numeric forms (127.1,
+         * 2130706433, 0x7f000001) that some resolvers read
+         * as loopback. Ordinary public hostnames and IPs —
+         * including 172.15/172.32, 192.169, 100.63/100.128,
+         * 169.253 and public IPv6 — are NOT rejected.
+         * Assumes isValidServerHost already passed.
+         */
+        fun isNonPublicServerHost(host: String): Boolean {
+            val h = host.trim().lowercase().removeSuffix(".")
+            if (h == "localhost" || h.endsWith(".localhost") ||
+                h.endsWith(".local")
+            ) {
+                return true
+            }
+            if (h.contains(":")) {
+                val groups = expandIpv6(h) ?: return true
+                // :: (unspecified) and ::1 (loopback).
+                if (groups.all { it == 0 }) return true
+                if (groups.dropLast(1).all { it == 0 } &&
+                    groups.last() == 1
+                ) {
+                    return true
+                }
+                // IPv4-mapped/compatible ::ffff:a.b.c.d and
+                // ::a.b.c.d: judge the embedded IPv4.
+                if (groups.take(5).all { it == 0 } &&
+                    (groups[5] == 0xffff || groups[5] == 0)
+                ) {
+                    return isNonPublicIpv4(
+                        groups[6] shr 8, groups[6] and 0xff,
+                        groups[7] shr 8, groups[7] and 0xff,
+                    )
+                }
+                val first = groups[0]
+                return when {
+                    // fc00::/7 unique-local (fc/fd).
+                    first and 0xfe00 == 0xfc00 -> true
+                    // fe80::/10 link-local (fe80..febf).
+                    first and 0xffc0 == 0xfe80 -> true
+                    // fec0::/10 deprecated site-local.
+                    first and 0xffc0 == 0xfec0 -> true
+                    // 100::/64 discard-only.
+                    first == 0x0100 &&
+                        groups.subList(1, 4).all { it == 0 } -> true
+                    // 64:ff9b:1::/48 local-use NAT64.
+                    first == 0x0064 && groups[1] == 0xff9b &&
+                        groups[2] == 0x0001 -> true
+                    // ff00::/8 multicast.
+                    first and 0xff00 == 0xff00 -> true
+                    // 2001:db8::/32 documentation.
+                    first == 0x2001 && groups[1] == 0x0db8 -> true
+                    // 64:ff9b::/96 NAT64 embedding a
+                    // non-public IPv4.
+                    first == 0x0064 && groups[1] == 0xff9b &&
+                        groups.subList(2, 6).all { it == 0 } ->
+                        isNonPublicIpv4(
+                            groups[6] shr 8, groups[6] and 0xff,
+                            groups[7] shr 8, groups[7] and 0xff,
+                        )
+                    else -> false
+                }
+            }
+            if (h.matches(Regex("""\d{1,3}(\.\d{1,3}){3}"""))) {
+                val o = h.split(".").map { it.toInt() }
+                return isNonPublicIpv4(o[0], o[1], o[2], o[3])
+            }
+            // Numeric forms that are not a strict dotted
+            // quad (127.1, 2130706433, 0x7f000001): never a
+            // legit public hostname (all-numeric TLD), and
+            // inet_aton-style resolvers read them as IPs.
+            if (h.all { it.isDigit() || it == '.' } ||
+                h.matches(Regex("""0x[0-9a-f]+"""))
+            ) {
+                return true
+            }
+            return false
+        }
+
+        private fun isNonPublicIpv4(
+            a: Int, b: Int, c: Int, d: Int,
+        ): Boolean = when {
+            a == 0 -> true // 0.0.0.0/8 "this network"
+            a == 10 -> true // private
+            a == 127 -> true // loopback /8
+            a == 100 && b in 64..127 -> true // CGNAT /10
+            a == 169 && b == 254 -> true // link-local
+            a == 172 && b in 16..31 -> true // private /12
+            a == 192 && b == 168 -> true // private
+            a == 192 && b == 0 && c == 0 -> true // IETF special
+            a == 192 && b == 0 && c == 2 -> true // TEST-NET-1
+            a == 198 && b in 18..19 -> true // benchmarking
+            a == 198 && b == 51 && c == 100 -> true // TEST-NET-2
+            a == 203 && b == 0 && c == 113 -> true // TEST-NET-3
+            a >= 224 -> true // multicast + reserved + broadcast
+            else -> false
+        }
+
+        /** Expand a valid IPv6 literal to 8 hextet values. */
+        private fun expandIpv6(host: String): List<Int>? {
+            var addr = host.lowercase()
+            if (addr.contains('.')) {
+                val cut = addr.lastIndexOf(':')
+                if (cut < 0) return null
+                val octets = addr.substring(cut + 1).split(".")
+                    .map { it.toIntOrNull() ?: return null }
+                if (octets.size != 4 ||
+                    octets.any { it !in 0..255 }
+                ) {
+                    return null
+                }
+                addr = addr.substring(0, cut + 1) +
+                    ((octets[0] shl 8) or octets[1]).toString(16) +
+                    ":" +
+                    ((octets[2] shl 8) or octets[3]).toString(16)
+            }
+            val halves = addr.split("::")
+            if (halves.size > 2) return null
+            fun part(s: String): List<Int>? = if (s.isEmpty()) {
+                emptyList()
+            } else {
+                s.split(":").map {
+                    it.toIntOrNull(16) ?: return null
+                }
+            }
+            val head = part(halves[0]) ?: return null
+            if (halves.size == 1) {
+                return head.takeIf { it.size == 8 }
+            }
+            val tail = part(halves[1]) ?: return null
+            val missing = 8 - head.size - tail.size
+            if (missing < 1) return null
+            return head + List(missing) { 0 } + tail
         }
 
         /**

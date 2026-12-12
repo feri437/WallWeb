@@ -897,9 +897,9 @@ check("26 dead strings gone",
 
 # version bump
 _gradle63 = _read("app/build.gradle.kts")
-check("version 0.7.9 code 38",
-      'versionName = "0.7.9"' in _gradle63
-      and "versionCode = 38" in _gradle63)
+check("version 0.7.10 code 39",
+      'versionName = "0.7.10"' in _gradle63
+      and "versionCode = 39" in _gradle63)
 
 
 # --- v0.6.4 chain/config first-class + country P0 + VPNBook
@@ -1631,7 +1631,7 @@ check("67 P3 private-ip literal dead reason",
 # Parity: no new strings this round; EN=FA keys+placeholders
 # already asserted above, version asserted at 0.7.8/37.
 check("67 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.9") == 1)
+      _read("app/build.gradle.kts").count("0.7.10") == 1)
 
 
 # --- v0.6.8 night pass5 fix round
@@ -1757,8 +1757,8 @@ check("68 doc prefix exact db8/0db8 only",
 # Parity: no new strings this round; EN=FA keys+placeholders
 # already asserted above, version asserted at 0.7.8/37.
 check("68 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.9") == 1
-      and "versionCode = 38" in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.7.10") == 1
+      and "versionCode = 39" in _read("app/build.gradle.kts"))
 
 
 # --- v0.6.9 night pass6 fix round
@@ -1954,8 +1954,8 @@ check("69 P3 proof probes deadline-capped",
 # Parity: no new strings this round; EN=FA keys+placeholders
 # already asserted above, version asserted at 0.7.8/37.
 check("69 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.9") == 1
-      and "versionCode = 38" in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.7.10") == 1
+      and "versionCode = 39" in _read("app/build.gradle.kts"))
 
 
 # --- v0.7.0 night pass7 fix round
@@ -2060,10 +2060,10 @@ check("70 P3 ipinfo sanitize + header first-non-null/Locale",
 
 # Parity: no new strings this round (diag_partial_label
 # reused); EN=FA keys+placeholders asserted above.
-check("70 parity no new string keys, version 0.7.9/38",
-      _read("app/build.gradle.kts").count("0.7.9") == 1
-      and "versionCode = 38" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.9"' in _read("app/build.gradle.kts"))
+check("70 parity no new string keys, version 0.7.10/39",
+      _read("app/build.gradle.kts").count("0.7.10") == 1
+      and "versionCode = 39" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.10"' in _read("app/build.gradle.kts"))
 
 # --- v0.7.1 night pass8 fix round
 _cat71 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigCatalog.kt")
@@ -2196,10 +2196,10 @@ check("71 diag atomic snapshot, no torn catalog reads",
 
 # Parity: no new strings this round (diag_partial_label
 # reused); EN=FA keys+placeholders asserted above.
-check("71 parity no new string keys, version 0.7.9/38",
-      _read("app/build.gradle.kts").count("0.7.9") == 1
-      and "versionCode = 38" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.9"' in _read("app/build.gradle.kts"))
+check("71 parity no new string keys, version 0.7.10/39",
+      _read("app/build.gradle.kts").count("0.7.10") == 1
+      and "versionCode = 39" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.10"' in _read("app/build.gradle.kts"))
 
 # --- v0.7.2 night pass9 fix round
 _loc72 = _read("app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt")
@@ -2309,13 +2309,13 @@ check("72 P3 diag methods all-skipped SKIP, mixed partial",
       and '"skipped=$skipCount"' in _diag72)
 
 # Parity: one new string key both locales (EN=FA keys +
-# placeholders asserted above); version 0.7.9/38.
-check("72 parity new IR string + version 0.7.9/38",
+# placeholders asserted above); version 0.7.10/39.
+check("72 parity new IR string + version 0.7.10/39",
       _en72.count('name="config_ir_no_connect"') == 1
       and _fa72.count('name="config_ir_no_connect"') == 1
-      and _read("app/build.gradle.kts").count("0.7.9") == 1
-      and "versionCode = 38" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.9"' in _read("app/build.gradle.kts"))
+      and _read("app/build.gradle.kts").count("0.7.10") == 1
+      and "versionCode = 39" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.10"' in _read("app/build.gradle.kts"))
 
 # --- v0.7.3 night pass11+12 fix round
 _home73 = _read("app/src/main/java/app/wallweb/vpn/ui/HomeFragment.kt")
@@ -2583,15 +2583,15 @@ check("73 P3 detail real-delay failure recorded",
           < _cfg73.index("R.string.config_real_delay_failed"))
 
 # Parity: two new string keys both locales (EN=FA keys +
-# placeholders asserted above); version 0.7.9/38.
-check("73 parity new strings + version 0.7.9/38",
+# placeholders asserted above); version 0.7.10/39.
+check("73 parity new strings + version 0.7.10/39",
       _en73.count('name="diag_skip_connecting"') == 1
       and _fa73.count('name="diag_skip_connecting"') == 1
       and _en73.count('name="country_picker_incomplete"') == 1
       and _fa73.count('name="country_picker_incomplete"') == 1
-      and _read("app/build.gradle.kts").count("0.7.9") == 1
-      and "versionCode = 38" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.9"'
+      and _read("app/build.gradle.kts").count("0.7.10") == 1
+      and "versionCode = 39" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.10"'
           in _read("app/build.gradle.kts"))
 
 
@@ -2795,11 +2795,11 @@ check("74 P3 traffic gen recheck + warp/bye snapshot",
           in _svc74)
 
 # Parity: no new string keys this round (EN=FA keys
-# + placeholders asserted above); version 0.7.9/38.
-check("74 parity no new strings, version 0.7.9/38",
-      _read("app/build.gradle.kts").count("0.7.9") == 1
-      and "versionCode = 38" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.9"'
+# + placeholders asserted above); version 0.7.10/39.
+check("74 parity no new strings, version 0.7.10/39",
+      _read("app/build.gradle.kts").count("0.7.10") == 1
+      and "versionCode = 39" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.10"'
           in _read("app/build.gradle.kts"))
 
 
@@ -3034,15 +3034,15 @@ check("75 P3 diag vpnbook shared deadline",
       and "deadlineMs = vpnBookDeadlineMs" in _diag75)
 
 # Parity: two new string keys both locales, same
-# placeholder; version 0.7.9/38.
-check("75 parity new strings + version 0.7.9/38",
+# placeholder; version 0.7.10/39.
+check("75 parity new strings + version 0.7.10/39",
       _en75.count('name="diag_vpngate_partial"') == 1
       and _fa75.count('name="diag_vpngate_partial"') == 1
       and _en75.count('name="vpngate_partial_list"') == 1
       and _fa75.count('name="vpngate_partial_list"') == 1
-      and _read("app/build.gradle.kts").count("0.7.9") == 1
-      and "versionCode = 38" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.9"'
+      and _read("app/build.gradle.kts").count("0.7.10") == 1
+      and "versionCode = 39" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.10"'
           in _read("app/build.gradle.kts"))
 
 
@@ -3208,8 +3208,8 @@ check("76 P3 locations fromCache label",
       and "R.string.vpngate_cached_list" in _loc76)
 
 # Parity: three new string keys both locales, same
-# placeholders; version 0.7.9/38.
-check("76 parity new strings + version 0.7.9/38",
+# placeholders; version 0.7.10/39.
+check("76 parity new strings + version 0.7.10/39",
       all(_en76.count(f'name="{k}"') == 1
           and _fa76.count(f'name="{k}"') == 1
           for k in ("config_real_delay_untested",
@@ -3219,9 +3219,9 @@ check("76 parity new strings + version 0.7.9/38",
           'name="vpngate_cached_list"')[1].split("</string>")[0]
       and "%1$d" in _fa76.split(
           'name="vpngate_cached_list"')[1].split("</string>")[0]
-      and _read("app/build.gradle.kts").count("0.7.9") == 1
-      and "versionCode = 38" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.9"'
+      and _read("app/build.gradle.kts").count("0.7.10") == 1
+      and "versionCode = 39" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.10"'
           in _read("app/build.gradle.kts"))
 
 
@@ -3561,12 +3561,12 @@ check("77 P3 aether recentLog cleared start",
       "synchronized(logLock) { recentLog.clear() }" in _start77)
 
 # Parity: no new string keys this round (notice reused);
-# version 0.7.9/38.
-check("77 parity no new strings, version 0.7.9/38",
+# version 0.7.10/39.
+check("77 parity no new strings, version 0.7.10/39",
       en == fa and en_ph == fa_ph
-      and _read("app/build.gradle.kts").count("0.7.9") == 1
-      and "versionCode = 38" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.9"' in _read("app/build.gradle.kts"))
+      and _read("app/build.gradle.kts").count("0.7.10") == 1
+      and "versionCode = 39" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.10"' in _read("app/build.gradle.kts"))
 
 
 
@@ -3899,10 +3899,11 @@ check("78 21P3-14 choose route zombie not sticky",
       and "stopSelf()" in _choose78
       and _choose78.count("START_NOT_STICKY") == 1
       # v0.7.9: valid pick is STICKY (pass23 P3-4);
-      # zombie remains the only NOT_STICKY above.
+      # v0.7.10: zombie is NOT_STICKY only when
+      # DISCONNECTED, STICKY while connecting/connected.
       and "deferred.complete(chosen)" in _choose78
       and _choose78.index("deferred.complete(chosen)") <
-          _choose78.index("return START_STICKY"))
+          _choose78.rindex("return START_STICKY"))
 
 # 21-P3-15 ByeDPI probe budget threaded + cancel between.
 def _bye_split78(remaining, urls=2):
@@ -3922,13 +3923,13 @@ check("78 21P3-15 byedpi probe budget deadline split",
       and "remaining / (TEST_URLS.size - index)" in _byedpi78)
 
 # Parity: one new string key (log_truncated_note) EN+FA;
-# version 0.7.9/38.
-check("78 parity new string + version 0.7.9/38",
+# version 0.7.10/39.
+check("78 parity new string + version 0.7.10/39",
       en == fa and en_ph == fa_ph
       and "log_truncated_note" in en
-      and _read("app/build.gradle.kts").count("0.7.9") == 1
-      and "versionCode = 38" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.9"' in _read("app/build.gradle.kts"))
+      and _read("app/build.gradle.kts").count("0.7.10") == 1
+      and "versionCode = 39" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.10"' in _read("app/build.gradle.kts"))
 
 
 # --- v0.7.9 audit pass23+24 fix round
@@ -3998,7 +3999,7 @@ _choose79 = _choose79[:_choose79.index("ACTION_START_CONFIG")]
 check("79 23P3-4 ask valid pick sticky zombie not",
       _choose79.count("START_NOT_STICKY") == 1
       and _choose79.index("deferred.complete(chosen)") <
-          _choose79.index("return START_STICKY")
+          _choose79.rindex("return START_STICKY")
       and "stopSelf()" in _choose79)
 
 # 23-P3-5 diag PT token + PtController failure cleanup.
@@ -4079,7 +4080,10 @@ check("79 24 diag byedpi refresh winner more partial",
       and "cachedWinner = winner" in _diag79
       and ".take(8)" in _diag79
       and "budgetMs = 45_000" in _diag79
-      and "val partial = strategies.size < refreshed.size" in _diag79)
+      # v0.7.10: partial from actual tried vs refreshed.
+      and "triedRefreshed < refreshedSet.size" in _diag79
+      and "val partial = strategies.size < refreshed.size"
+          not in _diag79)
 
 # 24 diag staged SKIP lines + endpoint additions + budget.
 check("79 24 diag staged lines endpoints budget",
@@ -4114,17 +4118,257 @@ check("79 24 updatechecker empty not uptodate",
       'Result.Failed("no releases")' in _upd79
       and "chosen ?: return@withContext Result.UpToDate" not in _upd79)
 
-# Parity: 8 new diag strings EN+FA; version 0.7.9/38.
+# Parity: 8 new diag strings EN+FA; version 0.7.10/39.
 _new79 = ["diag_tor_builtin", "diag_foreign_routes",
           "diag_foreign_connected", "diag_foreign_skip",
           "diag_dns_only", "diag_dns_only_connected",
           "diag_dns_only_skip", "diag_psiphon"]
-check("79 parity new strings + version 0.7.9/38",
+check("79 parity new strings + version 0.7.10/39",
       en == fa and en_ph == fa_ph
       and all(k in en for k in _new79)
-      and _read("app/build.gradle.kts").count("0.7.9") == 1
-      and "versionCode = 38" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.9"' in _read("app/build.gradle.kts"))
+      and _read("app/build.gradle.kts").count("0.7.10") == 1
+      and "versionCode = 39" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.10"' in _read("app/build.gradle.kts"))
+
+
+# --- v0.7.10 audit fix round (P2-1..P3-6)
+_svc710 = _read("app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt")
+_diag710 = _read("app/src/main/java/app/wallweb/vpn/diag/Diagnostics.kt")
+_pt710 = _read("app/src/main/java/app/wallweb/vpn/tor/PtController.kt")
+_bye710 = _read("app/src/main/java/app/wallweb/vpn/byedpi/ByeDpiProcess.kt")
+_cfg710 = _read("app/src/main/java/app/wallweb/vpn/ui/ConfigsFragment.kt")
+_v2ray710 = _read(
+    "app/src/main/java/app/wallweb/vpn/configs/V2RayConfig.kt")
+
+# P2-1 PtController failure cleanup must not kill a
+# pre-existing transport: prior token captured inside the
+# lock; stop/remove only when there was none.
+def _pt_fail710(prior, outcome):
+    active = {"obfs4": prior} if prior else {}
+    stopped = []
+    if outcome == "fail" and prior is None:
+        stopped.append("obfs4")
+        active.pop("obfs4", None)
+    return active, stopped
+_pt_start710 = _pt710[_pt710.index("fun startWithToken"):]
+_pt_start710 = _pt_start710[:_pt_start710.index("fun port(")]
+check("710 P2-1 pt failure cleanup preserves prior transport",
+      _pt_fail710(7, "fail") == ({"obfs4": 7}, [])
+      and _pt_fail710(None, "fail") == ({}, ["obfs4"])
+      and "val priorToken = activeTokens[transport]"
+          in _pt_start710
+      # capture is inside synchronized(tokenLock), before try
+      and _pt_start710.index("synchronized(tokenLock)")
+          < _pt_start710.index("val priorToken")
+          < _pt_start710.index("ctrl.start(transport")
+      # both failure sites (port<=0 and catch) are guarded
+      and _pt_start710.count("if (priorToken == null)") == 2
+      and _pt_start710.count("ctrl.stop(transport)") == 2
+      and _pt_start710.count(
+          "activeTokens.remove(transport)") == 2)
+
+# P2-2 Zombie CHOOSE_ROUTE: NOT_STICKY only when
+# DISCONNECTED; CONNECTING/CONNECTED keep START_STICKY.
+def _zombie710(state):
+    return "NOT_STICKY" if state == "DISCONNECTED" else "STICKY"
+_choose710 = _svc710[_svc710.index("ACTION_CHOOSE_ROUTE ->"):]
+_choose710 = _choose710[:_choose710.index("ACTION_START_CONFIG")]
+_zombie710_src = _choose710[
+    _choose710.index("deferred == null"):
+    _choose710.index("deferred.complete(chosen)")]
+check("710 P2-2 zombie choose sticky while connecting/connected",
+      _zombie710("DISCONNECTED") == "NOT_STICKY"
+      and _zombie710("CONNECTING") == "STICKY"
+      and _zombie710("CONNECTED") == "STICKY"
+      and _zombie710_src.count("return START_NOT_STICKY") == 1
+      and _zombie710_src.count("return START_STICKY") == 1
+      # NOT_STICKY sits inside the DISCONNECTED branch,
+      # before the fall-through STICKY return
+      and _zombie710_src.index("ConnectionState.DISCONNECTED")
+          < _zombie710_src.index("stopSelf()")
+          < _zombie710_src.index("return START_NOT_STICKY")
+          < _zombie710_src.index("return START_STICKY"))
+
+# P3-3 Diag ByeDPI partial from ACTUAL attempts vs
+# refreshed: budget expiry (between/mid-test) and a forced
+# winner pushing a refreshed strategy out of take(8).
+def _bye_partial710(refreshed, winner, tried, budget_expired,
+                    errored=False):
+    if errored or budget_expired:
+        return True
+    refreshed_set = set(refreshed)
+    tried_refreshed = sum(1 for t in tried if t in refreshed_set)
+    return tried_refreshed < len(refreshed_set)
+_ref710 = [f"s{i}" for i in range(8)]
+check("710 P3-3 byedpi partial actual attempts budget winner-drop",
+      # budget cut after 2 of 5 planned == refreshed
+      _bye_partial710(_ref710[:5], None, _ref710[:2], True)
+      # budget expired mid-test on the last strategy
+      and _bye_partial710(_ref710[:5], None, _ref710[:5], True)
+      # forced winner not in refreshed drops s7 from take(8):
+      # planned sizes match (8 == 8) yet s7 never tried
+      and _bye_partial710(_ref710, "winner",
+                          ["winner"] + _ref710[:7], False)
+      # all refreshed actually tried, no expiry: proven FAIL
+      and not _bye_partial710(_ref710, None, _ref710, False)
+      and not _bye_partial710(_ref710, "s0", _ref710, False)
+      # winner-only, nothing refreshed: proven FAIL
+      and not _bye_partial710([], "winner", ["winner"], False)
+      # probe errored: partial, not proven FAIL
+      and _bye_partial710(_ref710, None, [], False, errored=True)
+      and "fun probeDetailed(" in _bye710
+      and "data class ProbeOutcome(" in _bye710
+      and "triedStrategies" in _bye710
+      and "budgetExpired" in _bye710
+      and "ByeDpiProcess.probeDetailed(" in _diag710
+      and "outcome.budgetExpired" in _diag710
+      and "triedRefreshed < refreshedSet.size" in _diag710
+      and "val partial = strategies.size < refreshed.size"
+          not in _diag710)
+
+# P3-4 Diag foreign PASS includes method_xray (direct
+# V2Ray config connect), reusing the existing string.
+_foreign710 = _diag710[_diag710.index("val foreignMethods"):]
+_foreign710 = _foreign710[:_foreign710.index("foreignConnected")]
+check("710 P3-4 diag foreign pass includes method_xray",
+      "R.string.method_xray" in _foreign710
+      and "R.string.method_config_direct" in _foreign710
+      and "method_xray" in en and "method_xray" in fa)
+
+# P3-5a Diag endpoints: budget-skipped hosts force
+# SKIP/partial, never a majority PASS (nor proven FAIL).
+def _endpoints710(ok, total, skipped):
+    if skipped > 0:
+        return "SKIP"
+    if ok * 2 > total:
+        return "PASS"
+    if ok > 0:
+        return "SKIP"
+    return "FAIL"
+check("710 P3-5a endpoints budget-skip forces skip partial",
+      _endpoints710(5, 9, 4) == "SKIP"   # majority tested ok
+      and _endpoints710(8, 9, 1) == "SKIP"
+      and _endpoints710(0, 9, 3) == "SKIP"
+      and _endpoints710(5, 9, 0) == "PASS"
+      and _endpoints710(4, 9, 0) == "SKIP"
+      and _endpoints710(0, 9, 0) == "FAIL"
+      and "endpointsBudgetSkipped" in _diag710
+      and "endpointsBudgetSkipped > 0" in _diag710
+      and "budgetSkipped=$endpointsBudgetSkipped" in _diag710)
+
+# P3-5b Configs chip reset honors showDead: dead rows of
+# the selected country keep the selection when shown.
+def _chip_reset710(rows, selected, show_dead, loading=False):
+    # rows: (alive, countryCode); selected None=all, ""=unknown
+    if loading or selected is None:
+        return False
+    def matches(code):
+        return code is None if selected == "" else code == selected
+    return not any((show_dead or alive) and matches(code)
+                   for alive, code in rows)
+check("710 P3-5b configs chip reset honors showDead",
+      # all dead in DE: reset only when dead are hidden
+      _chip_reset710([(False, "DE")], "DE", False)
+      and not _chip_reset710([(False, "DE")], "DE", True)
+      # alive present: never reset
+      and not _chip_reset710([(True, "DE")], "DE", False)
+      # vanished entirely: reset either way
+      and _chip_reset710([(True, "NL")], "DE", True)
+      # unknown-country chip, dead unknowns + showDead
+      and not _chip_reset710([(False, None)], "", True)
+      and _chip_reset710([(False, None)], "", False)
+      # not during load
+      and not _chip_reset710([], "DE", False, loading=True)
+      and "(showDead || it.alive)" in _cfg710)
+
+# P3-6 Reject loopback/private/link-local/localhost config
+# server hosts; legit public hosts/IPs still pass.
+def _non_public710(host):
+    h = host.strip().lower().rstrip(".")
+    if h == "localhost" or h.endswith(".localhost") \
+            or h.endswith(".local"):
+        return True
+    if ":" in h:
+        g = list(ipaddress.IPv6Address(h).packed)
+        groups = [(g[i] << 8) | g[i + 1] for i in range(0, 16, 2)]
+        if all(x == 0 for x in groups):
+            return True
+        if groups[:7] == [0] * 7 and groups[7] == 1:
+            return True
+        if groups[:5] == [0] * 5 and groups[5] in (0, 0xFFFF):
+            return _non_public710(".".join(
+                str(x) for x in g[12:16]))
+        first = groups[0]
+        if first & 0xFE00 == 0xFC00:
+            return True
+        if first & 0xFFC0 in (0xFE80, 0xFEC0):
+            return True
+        if first & 0xFF00 == 0xFF00:
+            return True
+        if first == 0x2001 and groups[1] == 0x0DB8:
+            return True
+        if first == 0x0100 and groups[1:4] == [0, 0, 0]:
+            return True
+        if first == 0x0064 and groups[1] == 0xFF9B:
+            if groups[2] == 1:
+                return True
+            if groups[2:6] == [0, 0, 0, 0]:
+                return _non_public710(".".join(
+                    str(x) for x in g[12:16]))
+        return False
+    if re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", h):
+        a, b, c, _d = (int(x) for x in h.split("."))
+        return (a in (0, 10, 127) or a >= 224
+                or (a == 100 and 64 <= b <= 127)
+                or (a == 169 and b == 254)
+                or (a == 172 and 16 <= b <= 31)
+                or (a == 192 and b == 168)
+                or (a == 192 and b == 0 and c in (0, 2))
+                or (a == 198 and b in (18, 19))
+                or (a == 198 and b == 51 and c == 100)
+                or (a == 203 and b == 0 and c == 113))
+    if all(ch.isdigit() or ch == "." for ch in h) \
+            or re.fullmatch(r"0x[0-9a-f]+", h):
+        return True
+    return False
+_reject710 = [
+    "127.0.0.1", "127.5.0.9", "10.0.0.1", "172.16.0.1",
+    "172.31.255.1", "192.168.1.1", "169.254.1.1",
+    "0.0.0.0", "100.64.0.1", "100.127.0.1", "224.0.0.1",
+    "255.255.255.255", "192.0.2.1", "198.18.0.1",
+    "localhost", "foo.localhost", "router.local",
+    "nas.local.", "::1", "::", "fe80::1", "febf::1",
+    "fc00::1", "fd12:3456::1", "ff02::1", "2001:db8::1",
+    "::ffff:127.0.0.1", "::ffff:7f00:1", "::ffff:10.0.0.1",
+    "::127.0.0.1", "64:ff9b::a9fe:101", "64:ff9b:1::1",
+    "127.1", "2130706433", "0x7f000001",
+]
+_accept710 = [
+    "1.1.1.1", "8.8.8.8", "172.15.0.1", "172.32.0.1",
+    "192.169.0.1", "192.167.0.1", "100.63.0.1",
+    "100.128.0.1", "169.253.0.1", "169.255.0.1",
+    "11.0.0.1", "128.0.0.1", "223.255.255.1",
+    "example.com", "cdn.example.co.uk", "localhost.example.com",
+    "local.example.com", "example.local.com",
+    "2606:4700:4700::1111", "2001:4860:4860::8888",
+    "::ffff:1.1.1.1", "64:ff9b::101:101",
+]
+check("710 P3-6 non-public server host rejected public kept",
+      all(_non_public710(h) for h in _reject710)
+      and not any(_non_public710(h) for h in _accept710)
+      and "fun isNonPublicServerHost(" in _v2ray710
+      and 'return "non-public server host"' in _v2ray710
+      and "isNonPublicServerHost(server)" in _v2ray710)
+
+# Parity: no new string keys this round (method_xray and
+# diag_partial_label already exist EN+FA); version 0.7.10/39.
+check("710 parity no new strings + version 0.7.10/39",
+      en == fa and en_ph == fa_ph
+      and "method_xray" in en and "diag_partial_label" in en
+      and _read("app/build.gradle.kts").count("0.7.10") == 1
+      and "versionCode = 39" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.10"'
+          in _read("app/build.gradle.kts"))
 
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

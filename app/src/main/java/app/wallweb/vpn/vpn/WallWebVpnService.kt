@@ -428,9 +428,13 @@ class WallWebVpnService : VpnService() {
                         // death, stale sheet). Returning
                         // START_STICKY left an idle service
                         // Android kept resurrecting. Stop
-                        // when nothing is connected or
-                        // connecting; never sticky for a
-                        // choice action.
+                        // (NOT_STICKY) only when nothing is
+                        // connected or connecting. While
+                        // CONNECTING/CONNECTED this stray
+                        // action must not downgrade the live
+                        // session to NOT_STICKY (v0.7.10):
+                        // process death mid-session would
+                        // then not restore the tunnel.
                         if (VpnState.state.value ==
                             ConnectionState.DISCONNECTED
                         ) {
@@ -439,8 +443,9 @@ class WallWebVpnService : VpnService() {
                                     "choice, stopping zombie",
                             )
                             stopSelf()
+                            return START_NOT_STICKY
                         }
-                        return START_NOT_STICKY
+                        return START_STICKY
                     }
                     deferred.complete(chosen)
                     // Valid pick (v0.7.9): a real session

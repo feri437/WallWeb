@@ -476,8 +476,8 @@ object Diagnostics {
             val strategies = (
                 listOfNotNull(winner) + refreshed
                 ).distinct().take(8)
-            val probed = try {
-                ByeDpiProcess.probe(
+            val outcome = try {
+                ByeDpiProcess.probeDetailed(
                     app, strategies, cachedWinner = winner,
                     budgetMs = 45_000,
                 )
@@ -487,27 +487,40 @@ object Diagnostics {
                 DiagLog.log("ByeDPI probe failed", t.toString())
                 null
             }
-            if (probed != null) {
-                try { probed.first.stop() } catch (_: Throwable) {}
+            val probedProcess = outcome?.process
+            val probedStrategy = outcome?.strategy
+            if (probedProcess != null && probedStrategy != null) {
+                try { probedProcess.stop() } catch (_: Throwable) {}
                 // Remember the winner for Connect too.
                 Prefs.rememberByeDpiBest(
                     NetworkIdentity.snapshot(app).key,
-                    probed.second,
+                    probedStrategy,
                 )
                 onStep(
                     DiagStep(
                         R.string.diag_byedpi, DiagStep.Status.PASS,
                         detail = app.getString(R.string.diag_byedpi_ok),
-                        techDetail = "strategy=${probed.second} " +
-                            "tried=${strategies.size}/" +
+                        techDetail = "strategy=$probedStrategy " +
+                            "tried=" +
+                            "${outcome?.triedStrategies?.size ?: 0}/" +
                             "${refreshed.size} winner=$winner",
                     )
                 )
             } else {
-                // Honest partial (v0.7.9): untried
-                // strategies remain, so this is not a
-                // proven FAIL of ByeDPI on this network.
-                val partial = strategies.size < refreshed.size
+                // Honest partial (v0.7.9, actual attempts
+                // v0.7.10): partial when the probe errored,
+                // the budget cut it short (between or
+                // mid-test), or refreshed strategies were
+                // never actually tried — including one a
+                // forced cached winner pushed out of the
+                // take(8) set, where planned sizes matched
+                // and the old size compare said FAIL.
+                val refreshedSet = refreshed.distinct().toSet()
+                val triedRefreshed = outcome?.triedStrategies
+                    ?.count { it in refreshedSet } ?: 0
+                val partial = outcome == null ||
+                    outcome.budgetExpired ||
+                    triedRefreshed < refreshedSet.size
                 onStep(
                     DiagStep(
                         R.string.diag_byedpi,
@@ -525,8 +538,11 @@ object Diagnostics {
                         } else {
                             ""
                         },
-                        techDetail = "tried ${strategies.size}/" +
+                        techDetail = "tried " +
+                            "${outcome?.triedStrategies?.size ?: 0}/" +
                             "${refreshed.size} strategies " +
+                            "budgetExpired=" +
+                            "${outcome?.budgetExpired} " +
                             "winner=$winner",
                     )
                 )
@@ -1089,6 +1105,7 @@ object Diagnostics {
         )
         val endpointLines = mutableListOf<String>()
         var endpointsOk = 0
+        var endpointsBudgetSkipped = 0
         // Sane budget (v0.7.9): 9 hosts x 3 stages must
         // not run unbounded; past the deadline remaining
         // hosts are honest SKIP lines, not silent drops.
@@ -1099,6 +1116,7 @@ object Diagnostics {
             if (System.currentTimeMillis() >
                 endpointDeadlineMs
             ) {
+                endpointsBudgetSkipped++
                 endpointLines += app.getString(
                     R.string.diag_stage_skip, host, "budget",
                 )
@@ -1125,6 +1143,13 @@ object Diagnostics {
             DiagStep(
                 R.string.diag_endpoints,
                 when {
+                    // Budget-skipped hosts (v0.7.10) force
+                    // SKIP/partial: untested hosts are not a
+                    // proven FAIL, and a majority of the
+                    // TESTED hosts must not PASS the step
+                    // while the rest never ran.
+                    endpointsBudgetSkipped > 0 ->
+                        DiagStep.Status.SKIP
                     // PASS requires a majority (v0.6.5); fewer
                     // is partial, not a pass.
                     endpointsOk * 2 > endpointHosts.size ->
@@ -1133,12 +1158,15 @@ object Diagnostics {
                     else -> DiagStep.Status.FAIL
                 },
                 detail = endpointLines.joinToString("\n") +
-                    if (endpointsOk in 1..endpointHosts.size / 2) {
+                    if (endpointsBudgetSkipped > 0 ||
+                        endpointsOk in 1..endpointHosts.size / 2
+                    ) {
                         "\n" + app.getString(R.string.diag_partial_label)
                     } else {
                         ""
                     },
-                techDetail = "ok=$endpointsOk/${endpointHosts.size}",
+                techDetail = "ok=$endpointsOk/${endpointHosts.size} " +
+                    "budgetSkipped=$endpointsBudgetSkipped",
             ),
         )
 
@@ -1327,6 +1355,10 @@ object Diagnostics {
                 R.string.method_sstp, R.string.method_tor,
                 R.string.method_config_chain,
                 R.string.method_config_direct,
+                // Direct V2Ray config connect reports
+                // method_xray (v0.7.10): without it a live
+                // foreign-exit config session read SKIP.
+                R.string.method_xray,
             )
             val foreignConnected = connectedNow() &&
                 info.methodNameRes in foreignMethods

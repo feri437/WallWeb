@@ -105,7 +105,14 @@ object PtController {
         // — nobody could ever stopIfCurrent it. Stopping in
         // a catch outside the lock could instead kill a
         // newer session's same-name transport.
+        // But only clean up when NO token was active before
+        // this call (v0.7.10): if a pre-existing transport
+        // was already running (its token captured here,
+        // inside the lock), a failed re-start must not stop
+        // it or drop its token — that session still owns it
+        // and its stopIfCurrent must keep working.
         return synchronized(tokenLock) {
+            val priorToken = activeTokens[transport]
             try {
             if (transport == IPtProxy.Snowflake && snowflakeLine != null) {
                 val params = parseBridgeParams(snowflakeLine)
@@ -122,8 +129,10 @@ object PtController {
             val port = ctrl.port(transport).toInt()
             DiagLog.log("pt started", "transport=$transport port=$port")
             if (port <= 0) {
-                try { ctrl.stop(transport) } catch (_: Throwable) {}
-                activeTokens.remove(transport)
+                if (priorToken == null) {
+                    try { ctrl.stop(transport) } catch (_: Throwable) {}
+                    activeTokens.remove(transport)
+                }
                 0 to 0L
             } else {
                 val token = ++nextToken
@@ -131,8 +140,10 @@ object PtController {
                 port to token
             }
             } catch (t: Throwable) {
-                try { ctrl.stop(transport) } catch (_: Throwable) {}
-                activeTokens.remove(transport)
+                if (priorToken == null) {
+                    try { ctrl.stop(transport) } catch (_: Throwable) {}
+                    activeTokens.remove(transport)
+                }
                 Log.e(TAG, "PT start failed: $transport", t)
                 DiagLog.log("pt start failed", "transport=$transport error=$t")
                 0 to 0L

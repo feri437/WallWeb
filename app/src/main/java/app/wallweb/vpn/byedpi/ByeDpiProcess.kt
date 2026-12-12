@@ -98,6 +98,24 @@ class ByeDpiProcess(private val context: Context) {
         )
 
         /**
+         * Detailed probe outcome (v0.7.10): [process]/[strategy]
+         * non-null only on a pass (ciadpi left running);
+         * [triedStrategies] is what was ACTUALLY attempted, in
+         * order, and [budgetExpired] marks a run cut short by
+         * the budget — between strategies or mid-test on the
+         * last one. Diagnostics needs both to tell a proven
+         * FAIL from a partial: the planned list size alone
+         * misses budget expiry and a forced winner pushing a
+         * refreshed strategy out of the tried set.
+         */
+        data class ProbeOutcome(
+            val process: ByeDpiProcess?,
+            val strategy: String?,
+            val triedStrategies: List<String>,
+            val budgetExpired: Boolean,
+        )
+
+        /**
          * Probe strategies in order (cached winner first when given).
          * Returns the first strategy passing all tests, or null.
          * Blocking — call on IO dispatcher. Leaves ciadpi running with the
@@ -111,6 +129,23 @@ class ByeDpiProcess(private val context: Context) {
             budgetMs: Long = 60_000,
             cancelled: java.util.concurrent.atomic.AtomicBoolean? = null,
         ): Pair<ByeDpiProcess, String>? {
+            val outcome = probeDetailed(
+                context, strategies, cachedWinner,
+                onProgress, budgetMs, cancelled,
+            )
+            val process = outcome.process ?: return null
+            val strategy = outcome.strategy ?: return null
+            return process to strategy
+        }
+
+        fun probeDetailed(
+            context: Context,
+            strategies: List<String>,
+            cachedWinner: String?,
+            onProgress: (Int, Int) -> Unit = { _, _ -> },
+            budgetMs: Long = 60_000,
+            cancelled: java.util.concurrent.atomic.AtomicBoolean? = null,
+        ): ProbeOutcome {
             val deadline = System.currentTimeMillis() + budgetMs
             val ordered = if (cachedWinner != null && cachedWinner in strategies) {
                 listOf(cachedWinner) + (strategies - cachedWinner)
@@ -118,17 +153,30 @@ class ByeDpiProcess(private val context: Context) {
                 strategies
             }
             val runner = ByeDpiProcess(context)
+            val tried = mutableListOf<String>()
+            var budgetExpired = false
             ordered.forEachIndexed { index, strategy ->
                 // Bounded: 10 strategies x ~24 s worst case must not
                 // block the Aether ladder for minutes (v0.3.8 audit).
                 if (cancelled?.get() == true ||
                     System.currentTimeMillis() > deadline
                 ) {
+                    if (cancelled?.get() != true) {
+                        budgetExpired = true
+                    }
                     runner.stop()
-                    return null
+                    return ProbeOutcome(
+                        null, null, tried.toList(), budgetExpired,
+                    )
                 }
                 onProgress(index + 1, ordered.size)
-                if (!runner.start(strategy)) return@forEachIndexed
+                tried += strategy
+                if (!runner.start(strategy)) {
+                    if (System.currentTimeMillis() >= deadline) {
+                        budgetExpired = true
+                    }
+                    return@forEachIndexed
+                }
                 val token = runner.processToken
                 // Deadline + cancellation threaded into the
                 // per-strategy probes (v0.7.8): each probe
@@ -140,11 +188,26 @@ class ByeDpiProcess(private val context: Context) {
                     runner.processToken === token
                 ) {
                     Log.i(TAG, "strategy ${index + 1}/${ordered.size} passed")
-                    return runner to strategy
+                    return ProbeOutcome(
+                        runner, strategy, tried.toList(),
+                        budgetExpired = false,
+                    )
+                }
+                // A failure landing at/past the deadline may
+                // be a truncated test, not a proven fail of
+                // this strategy (v0.7.10) — even on the last
+                // strategy, where no next iteration would
+                // notice the expiry.
+                if (cancelled?.get() != true &&
+                    System.currentTimeMillis() >= deadline
+                ) {
+                    budgetExpired = true
                 }
                 runner.stop()
             }
-            return null
+            return ProbeOutcome(
+                null, null, tried.toList(), budgetExpired,
+            )
         }
 
         private fun testThroughSocks(
