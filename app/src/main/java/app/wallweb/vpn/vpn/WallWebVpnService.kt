@@ -40,6 +40,7 @@ import app.wallweb.vpn.engine.isOpenVpn
 import app.wallweb.vpn.engine.isXrayConfig
 import app.wallweb.vpn.dns.DnsServices
 import app.wallweb.vpn.openvpn.OpenVpnRoute
+import app.wallweb.vpn.softether.SoftEtherRoute
 import app.wallweb.vpn.sstp.SstpRoute
 import app.wallweb.vpn.routing.IranRoutes
 import app.wallweb.vpn.byedpi.ByeDpiProcess
@@ -118,6 +119,7 @@ class WallWebVpnService : VpnService() {
     private lateinit var torEngine: TorEngine
     private lateinit var openVpnRoute: OpenVpnRoute
     private lateinit var sstpRoute: SstpRoute
+    private lateinit var softEtherRoute: SoftEtherRoute
     private lateinit var xrayProcess: XrayProcess
     /** Active public config (config section); reconnect reuses it. */
     @Volatile private var activeConfig: V2RayConfig? = null
@@ -150,6 +152,7 @@ class WallWebVpnService : VpnService() {
      */
     @Volatile private var lastOpenVpnHost: String? = null
     @Volatile private var lastSstpHost: String? = null
+    @Volatile private var lastSoftEtherHost: String? = null
     private var activeNetworkKey: String = "unknown"
     private var activeNetworkLabel: String = "—"
     /**
@@ -234,6 +237,9 @@ class WallWebVpnService : VpnService() {
             listOf(dnsService().primary, dnsService().secondary)
         }
         sstpRoute = SstpRoute(this) {
+            listOf(dnsService().primary, dnsService().secondary)
+        }
+        softEtherRoute = SoftEtherRoute(this) {
             listOf(dnsService().primary, dnsService().secondary)
         }
         xrayProcess = XrayProcess(this)
@@ -809,6 +815,7 @@ class WallWebVpnService : VpnService() {
             (if (::torEngine.isInitialized) torEngine.isBound else false) ||
             (if (::openVpnRoute.isInitialized) openVpnRoute.isRunning else false) ||
             (if (::sstpRoute.isInitialized) sstpRoute.isRunning else false) ||
+            (if (::softEtherRoute.isInitialized) softEtherRoute.isRunning else false) ||
             byeDpi?.isRunning == true
 
     private fun startTunnel(
@@ -1112,6 +1119,9 @@ class WallWebVpnService : VpnService() {
                     openVpnRoute.isConnected
                 winner.candidate.kind == CandidateKind.SSTP_VPNGATE ->
                     sstpRoute.isConnected
+                winner.candidate.kind ==
+                    CandidateKind.SOFTETHER_VPNGATE ->
+                    softEtherRoute.isConnected
                 winner.candidate.kind == CandidateKind.TOR ->
                     establishTunTor()
                 winner.candidate.kind.isXrayConfig ->
@@ -1123,7 +1133,9 @@ class WallWebVpnService : VpnService() {
             }
             if (tunOk && (winner.candidate.kind.isOpenVpn ||
                     winner.candidate.kind ==
-                    CandidateKind.SSTP_VPNGATE)
+                    CandidateKind.SSTP_VPNGATE ||
+                    winner.candidate.kind ==
+                    CandidateKind.SOFTETHER_VPNGATE)
             ) {
                 // Winner TUN replaced the placeholder
                 // interface; drop our placeholder fd.
@@ -1605,6 +1617,9 @@ class WallWebVpnService : VpnService() {
                     openVpnRoute.isConnected
                 choice.candidate.kind == CandidateKind.SSTP_VPNGATE ->
                     sstpRoute.isConnected
+                choice.candidate.kind ==
+                    CandidateKind.SOFTETHER_VPNGATE ->
+                    softEtherRoute.isConnected
                 choice.candidate.kind.isXrayConfig ->
                     choice.candidate.id == lastProbedId &&
                         xrayProcess.isRunning &&
@@ -1815,6 +1830,10 @@ class WallWebVpnService : VpnService() {
             probeVpnBook(candidate, budgetMs, keepConnected, generation)
         CandidateKind.SSTP_VPNGATE ->
             probeSstp(candidate, budgetMs, keepConnected, generation)
+        CandidateKind.SOFTETHER_VPNGATE ->
+            probeSoftEther(
+                candidate, budgetMs, keepConnected, generation,
+            )
         CandidateKind.TOR -> probeTor(candidate, budgetMs, generation)
         CandidateKind.XRAY_CONFIG, CandidateKind.XRAY_CHAIN ->
             probeConfigMethod(candidate, budgetMs, generation)
@@ -2548,6 +2567,267 @@ class WallWebVpnService : VpnService() {
     }
 
     /**
+     * SoftEther (VPN Gate) probe = real connect to the selected
+     * country's servers (failover to the next, bounded by
+     * [budgetMs]), then HTTPS proof through the tunnel with byte
+     * counters moving and a non-IR exit for a foreign server —
+     * same proof bar as OpenVPN/SSTP. Unless [keepConnected],
+     * the session is stopped after measuring. IO dispatcher.
+     */
+    private fun probeSoftEther(
+        candidate: Candidate,
+        budgetMs: Long,
+        keepConnected: Boolean,
+        generation: Int = connectGeneration,
+        excludeHost: String? = null,
+    ): ProbeResult {
+        val blockingWasActive = blockingActive
+        val attemptStartedAt = System.currentTimeMillis()
+        val deadline = attemptStartedAt + budgetMs
+        DiagLog.log(
+            "trying route ${candidate.id}",
+            "budget=${budgetMs}ms " +
+                "country=${sessionVpnGateCountry ?: "any"} " +
+                "keep=$keepConnected",
+        )
+        var servers = VpnGateFeed.cached(this)
+        if (servers.isEmpty()) {
+            servers = try {
+                VpnGateFeed.fetch(this)
+            } catch (t: Throwable) {
+                DiagLog.log("vpngate feed fetch failed", t.toString())
+                emptyList()
+            }
+        } else if (VpnGateFeed.cacheAgeMs(this).let {
+                it < 0 || it > VpnGateFeed.CACHE_STALE_MS
+            }
+        ) {
+            Thread({
+                try { VpnGateFeed.fetch(this) } catch (_: Throwable) {}
+            }, "vpngate-refresh").apply { isDaemon = true }.start()
+        }
+        val countryCode = sessionVpnGateCountry
+        val poolRaw = if (countryCode != null) {
+            VpnGateFeed.countries(servers)
+                .firstOrNull {
+                    it.countryShort.equals(
+                        countryCode, ignoreCase = true,
+                    )
+                }
+                ?.servers ?: emptyList()
+        } else {
+            servers
+        }
+        val pool = if (candidate.foreignExit) {
+            poolRaw.filterNot {
+                it.countryShort.equals("IR", ignoreCase = true)
+            }
+        } else {
+            poolRaw
+        }
+        var lastExitFailureRes: Int? = null
+        if (pool.isEmpty()) {
+            DiagLog.log(
+                "softether: no servers",
+                "country=${countryCode ?: "any"} " +
+                    "feed=${servers.size}",
+            )
+            return ProbeResult(
+                candidate, success = false,
+                failureReasonRes = R.string.probe_fail_timeout,
+                connectDurationMs =
+                    System.currentTimeMillis() - attemptStartedAt,
+            )
+        }
+        val ranked = rankedVpnGatePool(
+            pool, excludeHost, lastSoftEtherHost, preferTcp = false,
+        )
+        // Reachability pre-check before any attempt. Port order
+        // matters: the forwarded OpenVPN TCP port is the proven
+        // SoftEther listener on NAT volunteers, so it goes
+        // first, then the SoftEther defaults 443/992. A plain
+        // TCP accept on 443 does not prove TLS there.
+        val candidates = ranked.take(12)
+        val portsByHost = candidates.associate { srv ->
+            srv.hostName to listOfNotNull(
+                srv.remotePort.takeIf { !srv.usesUdp && it > 0 },
+                SoftEtherRoute.SOFTETHER_PORT,
+                992,
+            ).distinct()
+        }
+        val reachable = tcpReachablePorts(
+            candidates.map {
+                it to (portsByHost[it.hostName] ?: listOf(443))
+            },
+        )
+        DiagLog.log(
+            "softether reachability",
+            "reachable=${reachable.size}/${candidates.size} " +
+                reachable.entries.joinToString(",") {
+                    "${it.key}:${it.value}"
+                },
+        )
+        candidates.filter { it.hostName !in reachable }.forEach {
+            Prefs.recordVpnGateResult(
+                it.hostName, udp = false, ok = false,
+                dead = true, ip = it.ip,
+            )
+        }
+        if (reachable.isEmpty()) {
+            return ProbeResult(
+                candidate, success = false,
+                failureReasonRes = R.string.probe_fail_timeout,
+                connectDurationMs =
+                    System.currentTimeMillis() - attemptStartedAt,
+            )
+        }
+        val attempts = candidates
+            .filter { it.hostName in reachable }
+            .take(OPENVPN_MAX_SERVERS)
+        for ((index, server) in attempts.withIndex()) {
+            if (stale(generation)) break
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining < MIN_ROUTE_BUDGET_MS) break
+            val perServerMs = remaining.coerceIn(
+                MIN_ROUTE_BUDGET_MS, SOFTETHER_PER_SERVER_MS,
+            )
+            val port = reachable[server.hostName]
+                ?: SoftEtherRoute.SOFTETHER_PORT
+            DiagLog.log(
+                "softether trying server",
+                "host=${server.hostName} " +
+                    "country=${server.countryShort} port=$port " +
+                    "attempt=${index + 1}/${attempts.size} " +
+                    "budget=${perServerMs}ms",
+            )
+            val connected = try {
+                softEtherRoute.connect(
+                    server, perServerMs, port,
+                    probeOnly = !keepConnected,
+                )
+            } catch (t: Throwable) {
+                Log.e(TAG, "softether connect threw", t)
+                CrashLog.record("probeSoftEther", t)
+                false
+            }
+            if (connected && !stale(generation)) {
+                val statsBefore = softEtherRoute.stats()
+                var probe = TunnelProber.probeDirect(
+                    timeoutMs = 8_000, deadlineMs = deadline,
+                )
+                var tries = 0
+                fun proofValid(pr: TunnelProbe): Boolean {
+                    val after = softEtherRoute.stats()
+                    val moved =
+                        (after.tunBytesIn -
+                            statsBefore.tunBytesIn) > 0 &&
+                            (after.tunBytesOut -
+                                statsBefore.tunBytesOut) > 0
+                    return pr.success &&
+                        softEtherRoute.isConnected && moved &&
+                        pr.exitCountry != null &&
+                        !(server.countryShort != "IR" &&
+                            pr.exitCountry.equals(
+                                "IR", ignoreCase = true,
+                            )) &&
+                        !(candidate.foreignExit &&
+                            pr.exitCountry.equals(
+                                "IR", ignoreCase = true,
+                            ))
+                }
+                while (!proofValid(probe) && tries < 3 &&
+                    !stale(generation) &&
+                    System.currentTimeMillis() < deadline
+                ) {
+                    Thread.sleep(
+                        minOf(
+                            1_000L,
+                            (deadline -
+                                System.currentTimeMillis())
+                                .coerceAtLeast(0),
+                        ),
+                    )
+                    probe = TunnelProber.probeDirect(
+                        timeoutMs = 8_000, deadlineMs = deadline,
+                    )
+                    tries++
+                }
+                if (proofValid(probe)) {
+                    lastSoftEtherHost = server.hostName
+                    Prefs.recordVpnGateResult(
+                        server.hostName, false, ok = true,
+                        ip = server.ip,
+                    )
+                    DiagLog.log(
+                        "softether connected",
+                        "host=${server.hostName} " +
+                            "ping=${probe.latencyMs}ms " +
+                            "exit=${probe.exitCountry}",
+                    )
+                    if (!keepConnected) {
+                        softEtherRoute.stop()
+                        if (blockingWasActive) {
+                            establishBlockingTun(
+                                "after softether probe",
+                            )
+                        }
+                    }
+                    return ProbeResult(
+                        candidate = candidate,
+                        success = true,
+                        latencyMs = probe.latencyMs,
+                        exitCountry = probe.exitCountry,
+                        connectDurationMs =
+                            System.currentTimeMillis() -
+                                attemptStartedAt,
+                    )
+                }
+                if (probe.success && candidate.foreignExit) {
+                    lastExitFailureRes = if (
+                        probe.exitCountry.equals(
+                            "IR", ignoreCase = true,
+                        )
+                    ) {
+                        R.string.probe_fail_exit_ir
+                    } else if (probe.exitCountry == null) {
+                        R.string.probe_fail_exit_unverified
+                    } else {
+                        lastExitFailureRes
+                    }
+                }
+                val statsAfter = softEtherRoute.stats()
+                DiagLog.log(
+                    "softether connected but HTTPS proof failed",
+                    "host=${server.hostName} " +
+                        "exit=${probe.exitCountry} " +
+                        "connected=${softEtherRoute.isConnected} " +
+                        "tunIn=${(statsAfter.tunBytesIn -
+                            statsBefore.tunBytesIn)
+                            .coerceAtLeast(0)} " +
+                        "tunOut=${(statsAfter.tunBytesOut -
+                            statsBefore.tunBytesOut)
+                            .coerceAtLeast(0)}",
+                )
+            }
+            if (stale(generation)) break
+            Prefs.recordVpnGateResult(
+                server.hostName, false, ok = false,
+                authFailed = softEtherRoute.authFailed,
+                dead = !softEtherRoute.authFailed,
+                ip = server.ip,
+            )
+            softEtherRoute.stop()
+        }
+        return ProbeResult(
+            candidate, success = false,
+            failureReasonRes = lastExitFailureRes
+                ?: R.string.probe_fail_timeout,
+            connectDurationMs =
+                System.currentTimeMillis() - attemptStartedAt,
+        )
+    }
+
+    /**
      * Tor probe = bridge fetch (cached) + PT + bootstrap + HTTPS proof
      * through Tor SOCKS, bounded by [budgetMs]. On success Tor stays
      * running (no TUN yet) until the winner is known. IO dispatcher.
@@ -2616,6 +2896,8 @@ class WallWebVpnService : VpnService() {
                 CandidateKind.OPENVPN_VPNBOOK ->
                     openVpnRoute.stop(waitMs = 3_000)
                 CandidateKind.SSTP_VPNGATE -> sstpRoute.stop()
+                CandidateKind.SOFTETHER_VPNGATE ->
+                    softEtherRoute.stop()
                 CandidateKind.XRAY_CONFIG -> xrayProcess.stop()
                 CandidateKind.XRAY_CHAIN -> {
                     xrayProcess.stop()
@@ -2673,6 +2955,13 @@ class WallWebVpnService : VpnService() {
         try {
             if (winner?.kind != CandidateKind.SSTP_VPNGATE) {
                 sstpRoute.stop()
+            }
+        } catch (_: Throwable) {
+        }
+        if (superseded()) return
+        try {
+            if (winner?.kind != CandidateKind.SOFTETHER_VPNGATE) {
+                softEtherRoute.stop()
             }
         } catch (_: Throwable) {
         }
@@ -3142,6 +3431,8 @@ class WallWebVpnService : VpnService() {
                             openVpnRoute.authFailed ||
                             openVpnRoute.decryptFailed
                     CandidateKind.SSTP_VPNGATE -> !sstpRoute.isRunning
+                    CandidateKind.SOFTETHER_VPNGATE ->
+                        !softEtherRoute.isRunning
                     CandidateKind.XRAY_CONFIG,
                     CandidateKind.XRAY_CHAIN -> !xrayProcess.isRunning ||
                         (activeConfigChain && !aether.isRunning)
@@ -3293,6 +3584,57 @@ class WallWebVpnService : VpnService() {
                         continue
                     }
                     if (cancelled.get() || generation != connectGeneration) break
+                }
+                if (active != null &&
+                    active.kind == CandidateKind.SOFTETHER_VPNGATE &&
+                    tunnelDead
+                ) {
+                    // Same in-place next-server recovery as SSTP.
+                    val deadHost = lastSoftEtherHost
+                    DiagLog.log(
+                        "softether session died, trying next " +
+                            "servers in place",
+                        "deadHost=$deadHost " +
+                            "lastEvent=${softEtherRoute.lastEvent}",
+                    )
+                    val recovered = withContext(Dispatchers.IO) {
+                        probeSoftEther(
+                            active, active.budgetMs,
+                            keepConnected = true,
+                            generation = generation,
+                            excludeHost = deadHost,
+                        )
+                    }
+                    if (generation != connectGeneration) break
+                    if (recovered.success && !cancelled.get()) {
+                        lastSwitchAtMs = System.currentTimeMillis()
+                        failures = 0
+                        badSamples = 0
+                        VpnState.updateInfo {
+                            it.copy(
+                                pingMs = recovered.latencyMs,
+                                exitCountry = recovered.exitCountry
+                                    ?: it.exitCountry,
+                                noticeRes =
+                                    R.string
+                                        .notice_quality_switched,
+                                reconnecting = false,
+                                connectedSinceMs =
+                                    System.currentTimeMillis(),
+                            )
+                        }
+                        DiagLog.log(
+                            "softether recovered on next server",
+                            "host=$lastSoftEtherHost " +
+                                "ping=${recovered.latencyMs}ms",
+                        )
+                        continue
+                    }
+                    if (cancelled.get() ||
+                        generation != connectGeneration
+                    ) {
+                        break
+                    }
                 }
                 if (active != null &&
                     active.kind == CandidateKind.OPENVPN_VPNBOOK &&
@@ -3607,6 +3949,11 @@ class WallWebVpnService : VpnService() {
                 val stats = sstpRoute.stats()
                 stats.tunBytesIn to stats.tunBytesOut
             }
+            activeCandidate?.kind ==
+                CandidateKind.SOFTETHER_VPNGATE -> {
+                val stats = softEtherRoute.stats()
+                stats.tunBytesIn to stats.tunBytesOut
+            }
             else -> tun2Socks?.let {
                 it.bytesUp.get() to it.bytesDown.get()
             }
@@ -3885,6 +4232,8 @@ class WallWebVpnService : VpnService() {
         val openVpnToStop =
             if (::openVpnRoute.isInitialized) openVpnRoute else null
         val sstpToStop = if (::sstpRoute.isInitialized) sstpRoute else null
+        val softEtherToStop =
+            if (::softEtherRoute.isInitialized) softEtherRoute else null
         val xrayToStop =
             if (::xrayProcess.isInitialized) xrayProcess else null
         if (::aether.isInitialized) aether.stopAsync()
@@ -3900,6 +4249,11 @@ class WallWebVpnService : VpnService() {
                 }
                 if (connectGeneration == teardownGen) {
                     try { sstpToStop?.stop() } catch (_: Throwable) {}
+                }
+                if (connectGeneration == teardownGen) {
+                    try {
+                        softEtherToStop?.stop()
+                    } catch (_: Throwable) {}
                 }
                 if (connectGeneration == teardownGen) {
                     try { xrayToStop?.stop() } catch (_: Throwable) {}
@@ -5292,6 +5646,7 @@ class WallWebVpnService : VpnService() {
             try { if (::torEngine.isInitialized) torEngine.stop() } catch (_: Throwable) {}
             try { if (::openVpnRoute.isInitialized) openVpnRoute.stop(waitMs = 3_000) } catch (_: Throwable) {}
             try { if (::sstpRoute.isInitialized) sstpRoute.stop() } catch (_: Throwable) {}
+            try { if (::softEtherRoute.isInitialized) softEtherRoute.stop() } catch (_: Throwable) {}
             try { if (::xrayProcess.isInitialized) xrayProcess.stop() } catch (_: Throwable) {}
             try { bye?.stop() } catch (_: Throwable) {}
         }, "wallweb-ondestroy").apply { isDaemon = true }.start()
@@ -5555,6 +5910,8 @@ class WallWebVpnService : VpnService() {
         private const val OPENVPN_MAX_SERVERS = 8
         private const val OPENVPN_PER_SERVER_MS = 15_000L
         private const val SSTP_PER_SERVER_MS = 15_000L
+        // SoftEther adds DHCP + ARP inside the tunnel.
+        private const val SOFTETHER_PER_SERVER_MS = 20_000L
         private const val SWITCH_WAIT_MS = 6_000L
         /** Total in-place Aether failover cap (v0.7.7). */
         private const val FAILOVER_TOTAL_MS = 120_000L

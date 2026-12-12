@@ -585,6 +585,23 @@ object Prefs {
         }
     }
 
+    // SoftEther certificate pins: same TOFU policy as SSTP,
+    // separate namespace (same volunteer, own first-seen proof).
+    fun softEtherCertPin(host: String): String? = try {
+        prefs.getString("softether_cert_$host", null)
+    } catch (_: Throwable) {
+        null
+    }
+
+    fun pinSoftEtherCert(host: String, fingerprint: String) {
+        try {
+            prefs.edit()
+                .putString("softether_cert_$host", fingerprint)
+                .apply()
+        } catch (_: Throwable) {
+        }
+    }
+
     fun clearConnectionMemory() {
         synchronized(memoryLock) {
         cachedHistoryRaw = null
@@ -593,7 +610,7 @@ object Prefs {
         editor.remove(KEY_HISTORY).remove(KEY_FAILURES)
             .remove("vpngate_servers").remove("dns_auto_picked")
         prefs.all.keys
-            .filter { it.startsWith("best:") || it.startsWith("byedpi_best_") || it.startsWith("sstp_cert_") }
+            .filter { it.startsWith("best:") || it.startsWith("byedpi_best_") || it.startsWith("sstp_cert_") || it.startsWith("softether_cert_") }
             .forEach { editor.remove(it) }
         editor.apply()
         }

@@ -1,0 +1,14 @@
+SoftEther SSL-VPN route (app.wallweb.vpn.softether)
+
+The SoftEther client in this app is an original WallWeb
+implementation of the SoftEther SSL-VPN protocol (PACK handshake,
+hashed-password login, Ethernet framing, DHCP/ARP over the L2
+tunnel), written for this app. No SoftEtherVPN source code and no
+third-party SoftEther client code is included.
+
+SoftEther VPN is a project of the University of Tsukuba, Japan,
+distributed under the Apache License 2.0:
+https://github.com/SoftEtherVPN/SoftEtherVPN_Stable
+
+VPN Gate volunteer servers are operated by volunteers; see
+https://www.vpngate.net/ for the service terms.
