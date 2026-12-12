@@ -101,7 +101,7 @@ object DiagLog {
         var out = text
         out = out.replace(
             Regex(
-                "(?i)\\b(vless|vmess|trojan|ss|hysteria2|hy2)://" +
+                "(?i)\\b(vless|vmess|trojan|ss|hysteria2|hy2|socks5?|http)://" +
                     "[^\\s\"']+",
             ),
             "\$1://[redacted]",
@@ -124,6 +124,22 @@ object DiagLog {
         out = out.replace(
             Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"),
             "[email]",
+        )
+        // Quoted JSON keys, bare key=, Bearer (v0.7.25)
+        out = out.replace(
+            Regex(
+                "(?i)\"(password|privateKey|token|secret)\"" +
+                    "\\s*:\\s*\"[^\"]*\"",
+            ),
+            "\"$1\": \"[redacted]\"",
+        )
+        out = out.replace(
+            Regex("(?i)\\bkey\\s*=\\s*[A-Za-z0-9+/=]{20,}"),
+            "key=[redacted]",
+        )
+        out = out.replace(
+            Regex("(?i)Bearer\\s+[A-Za-z0-9._-]+"),
+            "Bearer [redacted]",
         )
         return out
     }
@@ -148,8 +164,7 @@ object DiagLog {
         out = out.replace(
             Regex(
                 "(?i)\\b(?:[a-z0-9-]+\\.)+" +
-                    "(?:com|net|org|io|dev|app|me|info|xyz|online|" +
-                    "site|cloud|host|pro|ir|de|nl|fr|uk|us|jp|sg)\\b",
+                    "[a-z]{2,24}\\b",
             ),
             "[host]",
         )

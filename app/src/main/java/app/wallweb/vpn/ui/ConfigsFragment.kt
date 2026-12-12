@@ -504,7 +504,7 @@ class ConfigsFragment : Fragment() {
             compareBy<String?> { if (it == null) 1 else 0 }
                 .thenBy { code ->
                     grouped[code]?.minOfOrNull {
-                        it.tcpPingMs ?: Long.MAX_VALUE
+                        it.realDelayMs ?: it.tcpPingMs ?: Long.MAX_VALUE
                     } ?: Long.MAX_VALUE
                 }
                 .thenBy { it ?: "ZZ" },
@@ -1098,7 +1098,8 @@ class ConfigsFragment : Fragment() {
                     if (item.config.security != "none") {
                         append(" • ${item.config.security.uppercase()}")
                     }
-                    append(" • ${item.config.server}:${item.config.port}")
+                    // v0.7.25 Tartarus: server IP/host hidden in rows;
+                    // detail dialog is the heavy-on-tap place.
                     if (!city.isNullOrEmpty()) append(" • $city")
                     append(" • ${item.config.source}")
                 }
@@ -1135,13 +1136,13 @@ class ConfigsFragment : Fragment() {
             when {
                 item.realDelayMs != null -> {
                     pingView.text = ctx.getString(
-                        R.string.ping_ms, item.realDelayMs.toInt(),
+                        R.string.ping_real_ms, item.realDelayMs.toInt(),
                     )
                     pingView.setTextColor(
                         ContextCompat.getColor(
                             ctx,
                             when {
-                                item.realDelayMs < 300 ->
+                                item.realDelayMs < 230 ->
                                     R.color.ww_green
                                 item.realDelayMs < 800 ->
                                     R.color.ww_orange
@@ -1158,13 +1159,13 @@ class ConfigsFragment : Fragment() {
                 }
                 item.tcpPingMs != null -> {
                     pingView.text = ctx.getString(
-                        R.string.ping_ms, item.tcpPingMs.toInt(),
+                        R.string.ping_tcp_ms, item.tcpPingMs.toInt(),
                     )
                     pingView.setTextColor(
                         ContextCompat.getColor(
                             ctx,
                             when {
-                                item.tcpPingMs < 300 ->
+                                item.tcpPingMs < 230 ->
                                     R.color.ww_green
                                 item.tcpPingMs < 800 ->
                                     R.color.ww_orange

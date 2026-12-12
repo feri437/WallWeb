@@ -3,6 +3,7 @@ package app.wallweb.vpn.configs
 import android.content.Context
 import app.wallweb.vpn.ConnectionState
 import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.R
 import app.wallweb.vpn.VpnState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -68,6 +69,13 @@ object ConfigCatalog {
         val bestRealPingMs: Long?
             get() = items.mapNotNull { it.realDelayMs }.minOrNull()
         val aliveCount: Int get() = items.count { it.alive }
+        /** Verified-country rows only (v0.7.25): picker
+         *  counts must match what pinned connect can use;
+         *  hint-only rows are provisional grouping. */
+        val verifiedCount: Int
+            get() = items.count {
+                it.alive && it.countryCode != null
+            }
     }
 
     /**
@@ -283,7 +291,8 @@ object ConfigCatalog {
     ) {
         val ctx = context ?: return
         try {
-            val items = checked
+            val snap = snapshot()
+            val items = snap.checked
             if (items.isEmpty()) return
             // Shrink guard (v0.7.23): a partial publish
             // (deadline-cut load, half-restored list) must
@@ -307,20 +316,23 @@ object ConfigCatalog {
                     return
                 }
             }
-            val savedAt = System.currentTimeMillis()
+            // fetchedAt semantics (v0.7.25): age must not
+            // reset on a debounced save after one ping.
+            val savedAt = snap.counters.savedAtMs
+                .takeIf { it > 0 } ?: System.currentTimeMillis()
             val failuresJson = org.json.JSONObject()
-            for ((k, v) in counters.sourceFailures) {
+            for ((k, v) in snap.counters.sourceFailures) {
                 failuresJson.put(k, v)
             }
             val meta = org.json.JSONObject()
                 .put("version", ConfigSources.CATALOG_VERSION)
                 .put("savedAtMs", savedAt)
-                .put("fetchedLines", counters.fetchedLines)
-                .put("parsed", counters.parsed)
-                .put("fromCache", counters.fromCache)
-                .put("truncated", counters.truncated)
+                .put("fetchedLines", snap.counters.fetchedLines)
+                .put("parsed", snap.counters.parsed)
+                .put("fromCache", snap.counters.fromCache)
+                .put("truncated", snap.counters.truncated)
                 .put("sourceFailures", failuresJson)
-                .put("complete", loadComplete)
+                .put("complete", snap.loadComplete)
             val sb = StringBuilder()
             sb.append(meta.toString()).append("\n")
             for (item in items) {
@@ -747,7 +759,11 @@ object ConfigCatalog {
                         (fresh.failures.size > 2 ||
                             fresh.configs.size < 1000) &&
                         fresh.failures.isNotEmpty(),
-                    savedAtMs = System.currentTimeMillis(),
+                    savedAtMs = if (fresh.fromCache) {
+                        counters.savedAtMs
+                    } else {
+                        System.currentTimeMillis()
+                    },
                 )
                 if (fresh.configs.isEmpty()) {
                     // Publish the empty result (v0.7.1):
@@ -913,6 +929,19 @@ object ConfigCatalog {
             // failures keep retrying with backoff and rows
             // move into their country group as they resolve.
             saveToDisk(context)
+            if (complete) {
+                app.wallweb.vpn.Notifications.alert(
+                    context, "configs",
+                    context.getString(R.string.app_name),
+                    context.getString(
+                        R.string.notif_configs_refreshed,
+                        current.count { it.alive },
+                        current.mapNotNull {
+                            it.groupCountryCode
+                        }.distinct().size,
+                    ),
+                )
+            }
             if (current.any { it.countryCode == null }) {
                 scheduleCountryRetry(context, generation)
             }
@@ -1412,14 +1441,36 @@ object ConfigCatalog {
                         else -> 3
                     }
                 }.thenBy {
-                    it.realDelayMs ?: Long.MAX_VALUE
-                }.thenBy {
-                    it.tcpPingMs ?: Long.MAX_VALUE
+                    // Smart ranking (v0.7.25): on-device
+                    // success history adjusts effective ping.
+                    (it.realDelayMs ?: it.tcpPingMs ?: 9_999L) +
+                        try {
+                            app.wallweb.vpn.Prefs.configSmartBonus(
+                                it.endpointKey, it.countryCode,
+                                it.config.protocol,
+                            )
+                        } catch (_: Throwable) { 0L }
                 },
             )
         val seenEndpoints = mutableSetOf<String>()
-        return ranked.filter {
+        val deduped = ranked.filter {
             seenEndpoints.add(it.endpointKey)
         }
+        // Diversity (v0.7.25): max 2 per server IP in the
+        // first 10 tries so one blocked provider cannot
+        // burn the whole direct cap.
+        val head = mutableListOf<CheckedConfig>()
+        val tail = mutableListOf<CheckedConfig>()
+        val perIp = mutableMapOf<String, Int>()
+        for (item in deduped) {
+            val ip = item.serverIp ?: item.config.server
+            val n = perIp[ip] ?: 0
+            if (head.size < 10 && n >= 2) {
+                tail += item
+            } else {
+                head += item; perIp[ip] = n + 1
+            }
+        }
+        return head + tail
     }
 }

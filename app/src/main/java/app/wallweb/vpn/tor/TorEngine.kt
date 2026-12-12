@@ -198,7 +198,16 @@ class TorEngine(private val context: Context) {
         cancelled: AtomicBoolean,
         progress: Progress,
     ): TunnelProbe {
-        val attempts = options.take(MAX_TRANSPORT_ATTEMPTS)
+        // Explicit PT choice (v0.7.25): preferred first,
+        // others remain as honest fallback.
+        val pref = try {
+            app.wallweb.vpn.Prefs.torTransport
+        } catch (_: Throwable) { "auto" }
+        val ordered = if (pref == "auto") options else
+            options.sortedByDescending {
+                it.transport.equals(pref, ignoreCase = true)
+            }
+        val attempts = ordered.take(MAX_TRANSPORT_ATTEMPTS)
         for ((index, option) in attempts.withIndex()) {
             if (cancelled.get()) break
             val remaining = deadlineMs - System.currentTimeMillis()

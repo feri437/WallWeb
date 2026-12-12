@@ -38,7 +38,7 @@ class GlobeView @JvmOverloads constructor(
         super.onDraw(canvas)
         val w = width.toFloat(); val h = height.toFloat()
         val cx = w / 2f; val cy = h / 2f
-        val r = min(w, h) * 0.36f
+        val r = min(w, h) * 0.44f
         val orange = ContextCompat.getColor(context, R.color.ww_orange)
 
         // Stars (deterministic, dark theme only).

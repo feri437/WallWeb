@@ -1155,7 +1155,9 @@ object Diagnostics {
                 DiagStep(
                     R.string.diag_configs,
                     when {
-                        returnedAlive > 0 &&
+                        checkedLinks.any {
+                            it.realDelayMs != null
+                        } &&
                             !configsIncomplete &&
                             !catalogStale ->
                             DiagStep.Status.PASS

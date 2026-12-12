@@ -466,7 +466,7 @@ class WallWebVpnService : VpnService() {
                     }
                     // Never leave a frozen speed notification behind.
                     updateReconnectNotification(attempt + 1, backoffsMs.size)
-                    delay(backoff)
+                    delay(backoff + (backoff / 5).let { j -> if (j > 0) kotlin.random.Random.nextLong(j) else 0L })
                     if (userStopped.get() || epoch != reconnectEpoch) return@launch
                     // Internal starts bypass the gate: never start
                     // over a teardown still stopping old cores.
@@ -3596,6 +3596,11 @@ class WallWebVpnService : VpnService() {
         monitorJob = scope.launch {
             var badSamples = 0
             var failures = 0
+            // Quality prediction (v0.7.25): EWMA ping trend;
+            // a steadily rising ping counts as a bad sample
+            // before it crosses the failover threshold.
+            var pingEwma = 0.0
+            var pingTrend = 0.0
             var lastTraceMs = 0L
             var monitorCycle = 0
             // Stable stretch (v0.7.19): after ~1 min of
@@ -3670,12 +3675,11 @@ class WallWebVpnService : VpnService() {
                 if (trafficNow >= 0) {
                     lastTrafficBytes = trafficNow
                 }
-                val probe = if (
-                    (activeKind?.isXrayConfig == true &&
+                val probeSkipped = (activeKind?.isXrayConfig == true &&
                         !xrayTraceDue) ||
                     (trafficFlowing && !traceDue &&
                         failures == 0)
-                ) {
+                val probe = if (probeSkipped) {
                     // Skipped xray cycle (data pass): no
                     // bytes spent; keep last ping, core
                     // death below still gates the session.
@@ -3862,7 +3866,8 @@ class WallWebVpnService : VpnService() {
                     // Hysteresis: very bad ping counts double, good ping
                     // resets, middling ping only decays the counter. Tor
                     // ping is naturally high — only extreme values count.
-                    badSamples = if (activeKind == CandidateKind.TOR) {
+                    badSamples = if (probeSkipped) badSamples
+                    else if (activeKind == CandidateKind.TOR) {
                         when {
                             probe.latencyMs > 3_000 -> badSamples + 1
                             probe.latencyMs < 1_500 -> 0
@@ -3876,9 +3881,30 @@ class WallWebVpnService : VpnService() {
                             else -> (badSamples - 1).coerceAtLeast(0)
                         }
                     }
-                    goodStreak =
-                        if (badSamples == 0) goodStreak + 1 else 0
-                } else {
+                    if (pingEwma == 0.0) {
+                        pingEwma = probe.latencyMs.toDouble()
+                    } else {
+                        val delta = probe.latencyMs - pingEwma
+                        pingTrend = pingTrend * 0.6 + delta * 0.4
+                        pingEwma += delta * 0.3
+                        if (activeKind != CandidateKind.TOR &&
+                            pingTrend > 250 && pingEwma > 700
+                        ) {
+                            badSamples += 1
+                            DiagLog.log(
+                                "quality prediction rising ping",
+                                "ewma=${pingEwma.toInt()} " +
+                                    "trend=${pingTrend.toInt()}",
+                            )
+                        }
+                    }
+                    // Skipped cycle (v0.7.25) must not touch
+                    // streak/bad-sample counters.
+                    if (!probeSkipped) {
+                        goodStreak =
+                            if (badSamples == 0) goodStreak + 1 else 0
+                    }
+                } else if (!probeSkipped) {
                     failures++
                     badSamples++
                     goodStreak = 0
@@ -3946,6 +3972,10 @@ class WallWebVpnService : VpnService() {
                 if (degraded && !tunnelDead && !Prefs.smartAutoSwitch) {
                     // User turned auto-switch off: warn plainly, stay put.
                     VpnState.updateInfo { it.copy(noticeRes = R.string.notice_quality_weak) }
+                    app.wallweb.vpn.Notifications.alert(
+                        this, "degraded", getString(R.string.app_name),
+                        getString(R.string.notif_degraded),
+                    )
                     badSamples = 0
                     continue
                 }
@@ -3970,6 +4000,10 @@ class WallWebVpnService : VpnService() {
                     )
                 }
                 updateReconnectNotification(0, 0)
+                app.wallweb.vpn.Notifications.alert(
+                    this, "failover", getString(R.string.app_name),
+                    getString(R.string.notif_failover),
+                )
                 val active = activeCandidate
                 if (activeByeDpi) {
                     Prefs.recordFailure(
@@ -5391,6 +5425,11 @@ class WallWebVpnService : VpnService() {
                 Prefs.clearProofFailedEndpoints(
                     item.endpointKeys,
                 )
+                Prefs.recordConfigOutcome(
+                    item.endpointKey, probe.exitCountry
+                        ?: item.countryCode,
+                    item.config.protocol, true, probe.latencyMs,
+                )
                 activeConfig = item.config
                 activeConfigChain = chain
                 activeConfigCountry = country
@@ -5429,6 +5468,10 @@ class WallWebVpnService : VpnService() {
                 Prefs.recordProofFailedEndpoints(
                     item.endpointKeys,
                     if (chain) "chain" else "direct",
+                )
+                Prefs.recordConfigOutcome(
+                    item.endpointKey, item.countryCode,
+                    item.config.protocol, false, 0,
                 )
             }
             // Hop died with the config: next try rebuilds it.
@@ -6023,7 +6066,7 @@ class WallWebVpnService : VpnService() {
                         )
                     }
                     updateReconnectNotification(attempt + 1, backoffsMs.size)
-                    delay(backoff)
+                    delay(backoff + (backoff / 5).let { j -> if (j > 0) kotlin.random.Random.nextLong(j) else 0L })
                     if (userStopped.get() || epoch != reconnectEpoch) return@launch
                     var teardownWaitMs = 0L
                     while (teardownInFlight.get() > 0 &&
@@ -6624,6 +6667,19 @@ class WallWebVpnService : VpnService() {
             .setContentIntent(openIntent)
             .addAction(0, getString(R.string.notif_open), openIntent)
             .addAction(0, getString(R.string.disconnect), stopIntent)
+        if (!connected) {
+            val reconnectIntent = PendingIntent.getService(
+                this, 2,
+                Intent(this, WallWebVpnService::class.java)
+                    .setAction(ACTION_START),
+                PendingIntent.FLAG_IMMUTABLE or
+                    PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            builder.addAction(
+                0, getString(R.string.notif_reconnect),
+                reconnectIntent,
+            )
+        }
             .setOngoing(true)
         if (subText != null) builder.setSubText(subText)
         if (bigText != null) {

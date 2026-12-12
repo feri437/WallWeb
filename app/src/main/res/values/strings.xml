@@ -427,4 +427,16 @@
     <string name="diag_tor_connected2">Connected via %1$s — exit %2$s</string>
     <string name="diag_cached_label">Cached result — not a fresh test</string>
     <string name="dns_fallback_cloudflare_notice">Your encrypted DNS pick does not run inside this tunnel — Cloudflare DNS is used inside</string>
+    <string name="ping_real_ms">Real %1$d ms</string>
+    <string name="ping_tcp_ms">TCP %1$d ms</string>
+    <string name="notif_alerts_channel">Connection alerts</string>
+    <string name="notif_alerts_desc">Degraded, failover, update and refresh alerts</string>
+    <string name="notif_degraded">Connection quality dropped</string>
+    <string name="notif_failover">Switched to a better route</string>
+    <string name="notif_update_available">Update available: %1$s</string>
+    <string name="notif_configs_refreshed">Configs refreshed: %1$d alive in %2$d countries</string>
+    <string name="notif_reconnect">Reconnect</string>
+    <string name="smart_learning_note">Smart learning stays on this phone only — no telemetry is sent.</string>
+    <string name="tor_transport">Tor transport</string>
+    <string name="tor_transport_auto">Auto (recommended)</string>
 </resources>

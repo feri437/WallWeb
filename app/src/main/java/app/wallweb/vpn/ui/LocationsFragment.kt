@@ -470,7 +470,17 @@ class LocationsFragment : Fragment() {
                 rowViews[key] = view
                 rowsContainer.addView(view)
             }
-            row(getString(R.string.country_picker_best), null)
+            val smartCc = try {
+                app.wallweb.vpn.Prefs.smartCountrySuggestion()
+            } catch (_: Throwable) { null }
+            row(
+                getString(R.string.country_picker_best) +
+                    (smartCc?.let {
+                        " • " + VpnGateCountry.flagEmoji(it) +
+                            " " + it
+                    } ?: ""),
+                null,
+            )
             // Drop rows whose country vanished (only removals
             // touch the view tree; survivors keep scroll).
             val present = groups.mapNotNull { it.code }.toSet()
@@ -484,6 +494,7 @@ class LocationsFragment : Fragment() {
                 }
             }
             for (group in groups) {
+                if (group.verifiedCount == 0) continue
                 val code = group.code ?: continue
                 // Short common name in the UI language
                 // (v0.7.17): provider names are long
@@ -501,7 +512,7 @@ class LocationsFragment : Fragment() {
                 // row was noise. Singular grammar too.
                 val label = when {
                     group.bestRealPingMs != null &&
-                        group.aliveCount == 1 -> getString(
+                        group.verifiedCount == 1 -> getString(
                         R.string.country_picker_row_one_ping,
                         flag, name,
                         getString(
@@ -511,19 +522,19 @@ class LocationsFragment : Fragment() {
                     )
                     group.bestRealPingMs != null -> getString(
                         R.string.country_picker_row_ping,
-                        flag, name, group.aliveCount,
+                        flag, name, group.verifiedCount,
                         getString(
                             R.string.ping_ms,
                             (group.bestRealPingMs ?: 0L).toInt(),
                         ),
                     )
-                    group.aliveCount == 1 -> getString(
+                    group.verifiedCount == 1 -> getString(
                         R.string.country_picker_row_one,
                         flag, name,
                     )
                     else -> getString(
                         R.string.country_picker_row,
-                        flag, name, group.aliveCount,
+                        flag, name, group.verifiedCount,
                     )
                 }
                 row(label, code)

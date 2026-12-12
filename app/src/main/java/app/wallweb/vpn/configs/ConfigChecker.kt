@@ -923,16 +923,11 @@ object ConfigChecker {
             }
             runChunk(chunk)
         }
-        // Duplicates inherit their endpoint owner's
-        // outcome (omitted owner = omitted duplicate).
-        for ((ownerKey, dupes) in endpointDupes) {
-            if (ownerKey in result) {
-                for (dupe in dupes) {
-                    result[dupe.config.dedupeKey] =
-                        result[ownerKey]
-                }
-            }
-        }
+        // Duplicates do NOT inherit (v0.7.25): endpoint
+        // key excludes credentials, so a bad-uuid sibling
+        // must not earn a green real ping (or a failure)
+        // it never proved. Dupes stay omitted = untested;
+        // endpoint dedupe only saves probe slots.
         val ok = result.values.count { it != null }
         // Dead excludes omitted/untested (v0.6.8): only a
         // recorded null was actually tested and failed.

@@ -368,6 +368,14 @@
                 android:layout_marginTop="10dp"
                 android:text="@string/settings_diagnostics" />
 
+            <Button
+                android:id="@+id/tor_transport_button"
+                style="@style/Widget.WallWeb.Button.Secondary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="@string/tor_transport" />
+
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"

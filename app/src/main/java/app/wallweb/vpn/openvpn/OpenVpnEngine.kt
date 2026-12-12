@@ -383,10 +383,27 @@ class OpenVpnEngine(private val host: Host) {
                 ) {
                     return@filterNot false
                 }
-                val name = t.removePrefix("--")
+                val parts = t.removePrefix("--")
                     .split(Regex("[ \t]+"))
-                    .firstOrNull()?.lowercase() ?: ""
-                name in strip || name !in allowedDirectives
+                val name = parts.firstOrNull()?.lowercase() ?: ""
+                // Value validation (v0.7.25): a feed profile
+                // must not downgrade to plaintext/weak TLS
+                // or flood the log.
+                val value = parts.getOrNull(1)?.lowercase() ?: ""
+                val weakValue = when (name) {
+                    "cipher", "auth", "data-ciphers",
+                    "data-ciphers-fallback", "ncp-ciphers" ->
+                        value.contains("none") ||
+                            value.contains("bf-") ||
+                            value.contains("des")
+                    "tls-version-min" ->
+                        value in setOf("1.0", "1.1", "sslv3")
+                    "verb" -> (value.toIntOrNull() ?: 0) > 3
+                    "reneg-sec" -> value == "0"
+                    else -> false
+                }
+                weakValue || name in strip ||
+                    name !in allowedDirectives
             }
             val insertAt = lines.indexOfFirst {
                 it.trim().startsWith("<ca>") || it.trim().startsWith("<cert>")

@@ -427,4 +427,16 @@
     <string name="diag_tor_connected2">متصل از راه %1$s — خروجی %2$s</string>
     <string name="diag_cached_label">نتیجه ذخیره‌شده — تست تازه نیست</string>
     <string name="dns_fallback_cloudflare_notice">DNS رمزنگاری‌شده‌ای که انتخاب کردی داخل این تونل کار نمی‌کند — داخل تونل DNS کلودفلر استفاده می‌شود</string>
+    <string name="ping_real_ms">واقعی %1$d میلی‌ثانیه</string>
+    <string name="ping_tcp_ms">TCP ‏%1$d میلی‌ثانیه</string>
+    <string name="notif_alerts_channel">هشدارهای اتصال</string>
+    <string name="notif_alerts_desc">هشدار افت کیفیت، جابه‌جایی مسیر، آپدیت و رفرش</string>
+    <string name="notif_degraded">کیفیت اتصال افت کرد</string>
+    <string name="notif_failover">به مسیر بهتر جابه‌جا شد</string>
+    <string name="notif_update_available">آپدیت آماده است: %1$s</string>
+    <string name="notif_configs_refreshed">کانفیگ‌ها تازه شدند: %1$d زنده در %2$d کشور</string>
+    <string name="notif_reconnect">اتصال دوباره</string>
+    <string name="smart_learning_note">یادگیری هوشمند فقط روی همین گوشی می‌ماند و هیچ داده‌ای ارسال نمی‌شود.</string>
+    <string name="tor_transport">روش انتقال Tor</string>
+    <string name="tor_transport_auto">خودکار (پیشنهادی)</string>
 </resources>

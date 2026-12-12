@@ -139,6 +139,35 @@ class SettingsFragment : Fragment() {
             (activity as? app.wallweb.vpn.MainActivity)?.openDiagnostics()
         }
 
+        // Tor PT choice (v0.7.25): preferred transport first,
+        // others stay as fallback; smart note is honest.
+        view.findViewById<Button>(R.id.tor_transport_button)
+            .setOnClickListener {
+                val options = listOf(
+                    "auto" to getString(R.string.tor_transport_auto),
+                    "obfs4" to "obfs4",
+                    "webtunnel" to "WebTunnel",
+                    "snowflake" to "Snowflake",
+                    "dnstt" to "dnstt",
+                )
+                val current = options.indexOfFirst {
+                    it.first == Prefs.torTransport
+                }.coerceAtLeast(0)
+                AlertDialog.Builder(requireContext())
+                    .setTitle(R.string.tor_transport)
+                    .setSingleChoiceItems(
+                        options.map { it.second }.toTypedArray(),
+                        current,
+                    ) { dialog, which ->
+                        Prefs.torTransport = options[which].first
+                        hintAppliesNextConnect()
+                        dialog.dismiss()
+                    }
+                    .setMessage(R.string.smart_learning_note)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show()
+            }
+
         view.findViewById<Button>(R.id.always_on_button).setOnClickListener {
             try {
                 startActivity(Intent("android.net.vpn.SETTINGS"))
@@ -189,6 +218,17 @@ class SettingsFragment : Fragment() {
                     is UpdateChecker.Result.UpdateAvailable -> {
                         updateStatus.text =
                             getString(R.string.update_available, result.latestVersion)
+                        context?.let { ctx ->
+                            app.wallweb.vpn.Notifications.alert(
+                                ctx, "update",
+                                getString(R.string.app_name),
+                                getString(
+                                    R.string.notif_update_available,
+                                    result.latestVersion,
+                                ),
+                                minIntervalMs = 24 * 3600_000L,
+                            )
+                        }
                         val url = result.downloadUrl ?: result.releaseUrl
                         if (url != null) {
                             AlertDialog.Builder(requireContext())

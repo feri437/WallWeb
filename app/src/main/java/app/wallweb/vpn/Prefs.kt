@@ -1031,6 +1031,121 @@ object Prefs {
         }
     }
 
+    // Smart on-device learning (v0.7.25): config outcome
+    // history per endpoint/country/protocol/time bucket.
+    // Stored only in SharedPreferences; no telemetry.
+    // Score is a ranking bonus (lower = better): recent
+    // successes in the same time bucket help most.
+    fun recordConfigOutcome(
+        endpointKey: String, country: String?,
+        protocol: String, success: Boolean, pingMs: Long,
+    ) {
+        synchronized(memoryLock) {
+            try {
+                val now = System.currentTimeMillis()
+                val obj = JSONObject(
+                    prefs.getString(KEY_CONFIG_SMART, null) ?: "{}",
+                )
+                val key = endpointKey
+                val e = obj.optJSONObject(key) ?: JSONObject()
+                val bucket = NetworkIdentity.timeBucket(now)
+                e.put("ok", e.optInt("ok") + if (success) 1 else 0)
+                e.put("bad", e.optInt("bad") + if (success) 0 else 1)
+                e.put("bucket", bucket)
+                e.put("country", country ?: "")
+                e.put("proto", protocol.lowercase())
+                if (success && pingMs > 0) e.put("ping", pingMs)
+                e.put("at", now)
+                obj.put(key, e)
+                val stale = obj.keys().asSequence().filter {
+                    now - (obj.optJSONObject(it)?.optLong("at") ?: 0) >
+                        30L * 24 * 3600 * 1000
+                }.toList()
+                stale.forEach { obj.remove(it) }
+                if (obj.length() > 800) {
+                    obj.keys().asSequence().toList()
+                        .sortedBy {
+                            obj.optJSONObject(it)?.optLong("at") ?: 0
+                        }.take(obj.length() - 800)
+                        .forEach { obj.remove(it) }
+                }
+                prefs.edit().putString(
+                    KEY_CONFIG_SMART, obj.toString(),
+                ).apply()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    /** Ranking bonus ms-equivalent; negative = proven good. */
+    fun configSmartBonus(
+        endpointKey: String, country: String?, protocol: String,
+    ): Long = try {
+        val obj = JSONObject(
+            prefs.getString(KEY_CONFIG_SMART, null) ?: "{}",
+        )
+        val now = System.currentTimeMillis()
+        val bucket = NetworkIdentity.timeBucket(now)
+        var bonus = 0L
+        val e = obj.optJSONObject(endpointKey)
+        if (e != null) {
+            val ageDays = (now - e.optLong("at")) / 86_400_000.0
+            val decay = exp(-ageDays / 7.0)
+            bonus -= (e.optInt("ok") * 120 * decay).toLong()
+            bonus += (e.optInt("bad") * 200 * decay).toLong()
+            if (e.optInt("bucket", -1) == bucket && e.optInt("ok") > 0) {
+                bonus -= 80
+            }
+        }
+        // Country/protocol aggregate from history.
+        var cOk = 0; var cBad = 0
+        obj.keys().forEach { k ->
+            val v = obj.optJSONObject(k) ?: return@forEach
+            if (country != null &&
+                v.optString("country").equals(country, true)
+            ) {
+                cOk += v.optInt("ok"); cBad += v.optInt("bad")
+            }
+            if (v.optString("proto") == protocol.lowercase()) {
+                bonus -= minOf(v.optInt("ok"), 5) * 4L
+            }
+        }
+        bonus -= minOf(cOk, 10) * 12L
+        bonus += minOf(cBad, 10) * 20L
+        bonus.coerceIn(-600, 900)
+    } catch (_: Throwable) {
+        0L
+    }
+
+    /** Best country by past config success + ping, or null. */
+    fun smartCountrySuggestion(): String? = try {
+        val obj = JSONObject(
+            prefs.getString(KEY_CONFIG_SMART, null) ?: "{}",
+        )
+        val agg = mutableMapOf<String, Long>()
+        obj.keys().forEach { k ->
+            val v = obj.optJSONObject(k) ?: return@forEach
+            val c = v.optString("country").uppercase()
+            if (c.length != 2 || c == "IR") return@forEach
+            var s = agg[c] ?: 0L
+            s += v.optInt("ok") * 100L - v.optInt("bad") * 150L
+            val ping = v.optLong("ping", 0)
+            if (ping > 0) s -= ping / 10
+            agg[c] = s
+        }
+        agg.maxByOrNull { it.value }
+            ?.takeIf { it.value > 0 }?.key
+    } catch (_: Throwable) {
+        null
+    }
+
+    /** Tor PT choice: auto|obfs4|webtunnel|snowflake|dnstt. */
+    var torTransport: String
+        get() = prefs.getString("tor_transport", "auto") ?: "auto"
+        set(value) = prefs.edit()
+            .putString("tor_transport", value).apply()
+
+    private const val KEY_CONFIG_SMART = "config_smart_history"
     private const val KEY_PROOF_FAILED = "proof_failed_endpoints"
     private const val PROOF_FAILED_TTL_MS =
         24L * 60 * 60 * 1000

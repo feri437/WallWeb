@@ -125,7 +125,7 @@
 
         <!-- One obvious connect action. Ring pulses while connecting. -->
         <FrameLayout
-            android:layout_width="280dp"
+            android:layout_width="match_parent"
             android:layout_height="240dp"
             android:layout_marginTop="8dp">
 
