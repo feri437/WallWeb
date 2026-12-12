@@ -670,6 +670,10 @@ class TorEngine(private val context: Context) {
             "ClientOnly 1",
             "AvoidDiskWrites 1",
             "DormantClientTimeout 10 minutes",
+            // v0.7.19: default 30 s proactive circuit
+            // building is idle data/battery; 60 s still
+            // keeps a circuit ready for new streams.
+            "NewCircuitPeriod 60",
             "DormantCanceledByStartup 1",
             "SafeLogging 1",
             "Log notice file ${logFile.absolutePath}",

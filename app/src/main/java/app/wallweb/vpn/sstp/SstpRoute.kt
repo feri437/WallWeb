@@ -324,11 +324,13 @@ class SstpRoute(
             lastEvent = "CONNECTED"
             // Dead-peer detection (core audit P2): a 20 s
             // read timeout + SSTP Echo-Request; three
-            // silent rounds (60 s, despite echoes and the
+            // silent rounds (90 s, despite echoes and the
             // service monitor's probes) = dead session.
             // Was soTimeout=0: a silently dead NAT/server
             // left the reader blocked forever.
-            tls.soTimeout = 20_000
+            // 30 s echo cadence (v0.7.19, was 20 s):
+            // three silent rounds = dead at ~90 s.
+            tls.soTimeout = 30_000
             readerThread = Thread({ readerLoop(session, fd, tls, gen) }, "wallweb-sstp-read")
                 .apply { isDaemon = true; start() }
             pumpThread = Thread({ pumpLoop(session, fd, tls, gen) }, "wallweb-sstp-pump")
@@ -494,7 +496,7 @@ class SstpRoute(
                     if (silentRounds >= 3) {
                         DiagLog.log(
                             "sstp dead peer",
-                            "no packet for 60s despite echoes",
+                            "no packet for 90s despite echoes",
                         )
                         break
                     }

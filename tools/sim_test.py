@@ -478,7 +478,7 @@ check("xray ss protocol id is shadowsocks",
       '"shadowsocks"' in _builder and "buildBatch" in _builder)
 _checker = (ROOT / "app/src/main/java/app/wallweb/vpn/configs/ConfigChecker.kt").read_text()
 check("batch real ping + parallel host resolve",
-      "realDelayBatch" in _checker and "newFixedThreadPool(16)" in _checker
+      "realDelayBatch" in _checker and "newFixedThreadPool(32)" in _checker
       and "timedTraceMs" in _checker)
 check("real ping button wired + sort by real delay",
       "configs_real_ping" in _frag and "realPingAll" in _frag
@@ -900,8 +900,8 @@ check("26 dead strings gone",
 # version bump
 _gradle63 = _read("app/build.gradle.kts")
 check("version 0.7.17 code 42",
-      'versionName = "0.7.18"' in _gradle63
-      and "versionCode = 47" in _gradle63)
+      'versionName = "0.7.19"' in _gradle63
+      and "versionCode = 48" in _gradle63)
 
 
 # --- v0.6.4 chain/config first-class + country P0 + VPNBook
@@ -1007,7 +1007,7 @@ check("64 new aggregators sampled + verified fallback",
       and "sampleCap = 700" in _src64
       and "Mahdi0024/ProxyCollector/master/sub/proxies.txt" in _src64
       and "verified/configs_base64.txt" in _src64
-            and "MAX_CONFIGS = 1500" in _src64)
+            and "MAX_CONFIGS = 3000" in _src64)
 check("64 vpnbook runtime fetch, no bundled password",
       "https://www.vpnbook.com/freevpn/openvpn" in _vb64
       and "/api/openvpn?" in _vb64
@@ -1346,8 +1346,8 @@ _head65 = _diverse65(_mix65)[:20]
 check("65 P2 sampling protocol quota (ss not starved)",
       sum(1 for x in _head65 if x[0] == "ss") >= 8
       and "diverseRank" in _src65
-      and "diverseRank(usable).take" in _src65  # usable-first since 77
-      and "diverseRank(queue.toList())" in _src65)
+      and "sampleRank(usable).take" in _src65  # tier sampling since 79
+      and "byProtocol.values" in _src65)
 # P2 diagnostics honesty
 check("65 P2 diag majority/partial, chain skip, vpnbook profile, ip-api http",
       "endpointsOk * 2 > endpointHosts.size" in _diag65
@@ -1631,7 +1631,7 @@ check("67 P3 private-ip literal dead reason",
 # Parity: no new strings this round; EN=FA keys+placeholders
 # already asserted above, version asserted at 0.7.8/37.
 check("67 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.18") == 1)
+      _read("app/build.gradle.kts").count("0.7.19") == 1)
 
 
 # --- v0.6.8 night pass5 fix round
@@ -1757,8 +1757,8 @@ check("68 doc prefix exact db8/0db8 only",
 # Parity: no new strings this round; EN=FA keys+placeholders
 # already asserted above, version asserted at 0.7.8/37.
 check("68 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.18") == 1
-      and "versionCode = 47" in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.7.19") == 1
+      and "versionCode = 48" in _read("app/build.gradle.kts"))
 
 
 # --- v0.6.9 night pass6 fix round
@@ -1954,8 +1954,8 @@ check("69 P3 proof probes deadline-capped",
 # Parity: no new strings this round; EN=FA keys+placeholders
 # already asserted above, version asserted at 0.7.8/37.
 check("69 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.7.18") == 1
-      and "versionCode = 47" in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.7.19") == 1
+      and "versionCode = 48" in _read("app/build.gradle.kts"))
 
 
 # --- v0.7.0 night pass7 fix round
@@ -2060,9 +2060,9 @@ check("70 P3 ipinfo sanitize + header first-non-null/Locale",
 # Parity: no new strings this round (diag_partial_label
 # reused); EN=FA keys+placeholders asserted above.
 check("70 parity no new string keys, version 0.7.17/44",
-      _read("app/build.gradle.kts").count("0.7.18") == 1
-      and "versionCode = 47" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.18"' in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.7.19") == 1
+      and "versionCode = 48" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.19"' in _read("app/build.gradle.kts"))
 
 # --- v0.7.1 night pass8 fix round
 _cat71 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigCatalog.kt")
@@ -2196,9 +2196,9 @@ check("71 diag atomic snapshot, no torn catalog reads",
 # Parity: no new strings this round (diag_partial_label
 # reused); EN=FA keys+placeholders asserted above.
 check("71 parity no new string keys, version 0.7.17/44",
-      _read("app/build.gradle.kts").count("0.7.18") == 1
-      and "versionCode = 47" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.18"' in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.7.19") == 1
+      and "versionCode = 48" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.19"' in _read("app/build.gradle.kts"))
 
 # --- v0.7.2 night pass9 fix round
 _loc72 = _read("app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt")
@@ -2312,9 +2312,9 @@ check("72 P3 diag methods all-skipped SKIP, mixed partial",
 check("72 parity new IR string + version 0.7.17/44",
       _en72.count('name="config_ir_no_connect"') == 1
       and _fa72.count('name="config_ir_no_connect"') == 1
-      and _read("app/build.gradle.kts").count("0.7.18") == 1
-      and "versionCode = 47" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.18"' in _read("app/build.gradle.kts"))
+      and _read("app/build.gradle.kts").count("0.7.19") == 1
+      and "versionCode = 48" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.19"' in _read("app/build.gradle.kts"))
 
 # --- v0.7.3 night pass11+12 fix round
 _home73 = _read("app/src/main/java/app/wallweb/vpn/ui/HomeFragment.kt")
@@ -2586,9 +2586,9 @@ check("73 parity new strings + version 0.7.17/44",
       and _fa73.count('name="diag_skip_connecting"') == 1
       and _en73.count('name="country_picker_incomplete"') == 1
       and _fa73.count('name="country_picker_incomplete"') == 1
-      and _read("app/build.gradle.kts").count("0.7.18") == 1
-      and "versionCode = 47" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.18"'
+      and _read("app/build.gradle.kts").count("0.7.19") == 1
+      and "versionCode = 48" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.19"'
           in _read("app/build.gradle.kts"))
 
 
@@ -2794,9 +2794,9 @@ check("74 P3 traffic gen recheck + warp/bye snapshot",
 # Parity: no new string keys this round (EN=FA keys
 # + placeholders asserted above); version 0.7.17/44.
 check("74 parity no new strings, version 0.7.17/44",
-      _read("app/build.gradle.kts").count("0.7.18") == 1
-      and "versionCode = 47" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.18"'
+      _read("app/build.gradle.kts").count("0.7.19") == 1
+      and "versionCode = 48" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.19"'
           in _read("app/build.gradle.kts"))
 
 
@@ -3037,9 +3037,9 @@ check("75 parity new strings + version 0.7.17/44",
       and _fa75.count('name="diag_vpngate_partial"') == 1
       and _en75.count('name="vpngate_partial_list"') == 1
       and _fa75.count('name="vpngate_partial_list"') == 1
-      and _read("app/build.gradle.kts").count("0.7.18") == 1
-      and "versionCode = 47" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.18"'
+      and _read("app/build.gradle.kts").count("0.7.19") == 1
+      and "versionCode = 48" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.19"'
           in _read("app/build.gradle.kts"))
 
 
@@ -3215,9 +3215,9 @@ check("76 parity new strings + version 0.7.17/44",
           'name="vpngate_cached_list"')[1].split("</string>")[0]
       and "%1$d" in _fa76.split(
           'name="vpngate_cached_list"')[1].split("</string>")[0]
-      and _read("app/build.gradle.kts").count("0.7.18") == 1
-      and "versionCode = 47" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.18"'
+      and _read("app/build.gradle.kts").count("0.7.19") == 1
+      and "versionCode = 48" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.19"'
           in _read("app/build.gradle.kts"))
 
 
@@ -3274,7 +3274,7 @@ _old77 = [c for c in _parsed77[:300] if c[1]]
 _new77 = [c for c in _parsed77 if c[1]][:300]
 check("77 P2 sample cap usable-filter first",
       len(_old77) == 150 and len(_new77) == 300
-      and "diverseRank(usable).take(source.sampleCap)" in _src77
+      and "sampleRank(usable).take(source.sampleCap)" in _src77
       and "diverseRank(parsed)" not in _src77
       and "zero-usable" in _src77)
 
@@ -3505,7 +3505,7 @@ check("77 P3 probeDirect latency deadline split",
       sum(_direct77(12_000)) <= 12_000
       and sum(_direct77(3_000)) <= 3_000
       and "val latencyRemaining = traceDeadlineMs -" in _aether77
-      and "remainingMs / (2 - index)" in _aether77)
+      and "remainingMs / (totalAttempts - index)" in _aether77)
 
 # 17 UDP pending race: re-check datagram inside pending
 # lock; queued-then-flushed or direct, never stranded.
@@ -3560,9 +3560,9 @@ check("77 P3 aether recentLog cleared start",
 # version 0.7.17/44.
 check("77 parity no new strings, version 0.7.17/44",
       en == fa and en_ph == fa_ph
-      and _read("app/build.gradle.kts").count("0.7.18") == 1
-      and "versionCode = 47" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.18"' in _read("app/build.gradle.kts"))
+      and _read("app/build.gradle.kts").count("0.7.19") == 1
+      and "versionCode = 48" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.19"' in _read("app/build.gradle.kts"))
 
 
 
@@ -3923,9 +3923,9 @@ check("78 21P3-15 byedpi probe budget deadline split",
 check("78 parity new string + version 0.7.17/44",
       en == fa and en_ph == fa_ph
       and "log_truncated_note" in en
-      and _read("app/build.gradle.kts").count("0.7.18") == 1
-      and "versionCode = 47" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.18"' in _read("app/build.gradle.kts"))
+      and _read("app/build.gradle.kts").count("0.7.19") == 1
+      and "versionCode = 48" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.19"' in _read("app/build.gradle.kts"))
 
 
 # --- v0.7.9 audit pass23+24 fix round
@@ -4122,9 +4122,9 @@ _new79 = ["diag_tor_builtin", "diag_foreign_routes",
 check("79 parity new strings + version 0.7.17/44",
       en == fa and en_ph == fa_ph
       and all(k in en for k in _new79)
-      and _read("app/build.gradle.kts").count("0.7.18") == 1
-      and "versionCode = 47" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.18"' in _read("app/build.gradle.kts"))
+      and _read("app/build.gradle.kts").count("0.7.19") == 1
+      and "versionCode = 48" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.19"' in _read("app/build.gradle.kts"))
 
 
 # --- v0.7.17 audit fix round (P2-1..P3-6)
@@ -4379,7 +4379,7 @@ check("711 widened country providers + cap 400 + batch retry",
       '"ipwho" to' in _ipinfo711 and '"freeipapi" to' in _ipinfo711
       and '"ip2location" to' in _ipinfo711
       and '"ripe-geoloc" to' in _ipinfo711
-      and "MAX_FALLBACK_IPS = 1600" in _ipinfo711
+      and "MAX_FALLBACK_IPS = 3200" in _ipinfo711
       and "for (attempt in 0..2)" in _ipinfo711
       and "ip country providers" in _ipinfo711)
 check("711 background country retry with backoff",
@@ -4394,8 +4394,8 @@ check("711 diag P3 direct config tab PASS",
       and "methodNameRes in if (chain)" in _diag711)
 check("711 version 0.7.17/44 + string parity",
       en == fa and en_ph == fa_ph
-      and "versionCode = 47" in _read("app/build.gradle.kts")
-      and 'versionName = "0.7.18"' in _read("app/build.gradle.kts"))
+      and "versionCode = 48" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.19"' in _read("app/build.gradle.kts"))
 
 
 # --- v0.7.17 audit fixes (Tor/VPNBook/OpenVPN/SSTP/DNS slice)
@@ -4474,8 +4474,8 @@ _bye712 = _read("app/src/main/java/app/wallweb/vpn/byedpi/ByeDpiProcess.kt")
 _gradle712 = _read("app/build.gradle.kts")
 
 check("712 version 0.7.17 code 42",
-      'versionName = "0.7.18"' in _gradle712
-      and "versionCode = 47" in _gradle712)
+      'versionName = "0.7.19"' in _gradle712
+      and "versionCode = 48" in _gradle712)
 
 # 1. Direct Xray hostname must not fall back to system resolver.
 check("712 direct config resolve-fail is fatal, chain unchanged",
@@ -4598,7 +4598,7 @@ check("712 sstp ipcp rejects VJ/unknown, acks ip/dns",
       and "configFrame(4, id, joinOptions(unknown))" in _sstp712)
 check("712 sstp frame id wrap, dead-peer echo, stop race",
       _sstp712.count("++frameId and 0xFF") == 3
-      and "tls.soTimeout = 20_000" in _sstp712
+      and "tls.soTimeout = 30_000" in _sstp712
       and "MSG_ECHO_REQUEST" in _sstp712
       and "silentRounds >= 3" in _sstp712
       and "generation == gen + 1" in _sstp712)
@@ -4809,8 +4809,8 @@ check("713 fa/en parity + unused removed + timeout used",
       set(_re713.findall(r'name="([^"]+)"',_en713))==set(_re713.findall(r'name="([^"]+)"',_fa713))
       and "error_core_failed" not in _en713
       and "error_connect_timeout" in _svc713)
-check("713 version", _r713("app/build.gradle.kts").count("0.7.18")==1
-      and "versionCode = 47" in _r713("app/build.gradle.kts"))
+check("713 version", _r713("app/build.gradle.kts").count("0.7.19")==1
+      and "versionCode = 48" in _r713("app/build.gradle.kts"))
 # python mirrors
 def _qname(b):
     out=[];i=12
@@ -4864,8 +4864,8 @@ _en714=_r714("app/src/main/res/values/strings.xml"); _fa714=_r714("app/src/main/
 import re as _re714
 check("714 fa/en parity + version",
       set(_re714.findall(r'name="([^"]+)"',_en714))==set(_re714.findall(r'name="([^"]+)"',_fa714))
-      and _r714("app/build.gradle.kts").count("0.7.18")==1
-      and "versionCode = 47" in _r714("app/build.gradle.kts"))
+      and _r714("app/build.gradle.kts").count("0.7.19")==1
+      and "versionCode = 48" in _r714("app/build.gradle.kts"))
 # python mirror: group rebuild after async country completion
 _rows=[("a",None),("b",None),("c","DE")]
 def _groups(rows):
@@ -4878,8 +4878,7 @@ assert set(_groups(_rows).keys())=={"US","GB","DE"}
 check("714 mirror group rebuild after country completion", True)
 
 check("714 home compact location visible",
-      '"176dp"' in _r714("app/src/main/res/layout/fragment_home.xml")
-      and '"30sp"' in _r714("app/src/main/res/layout/fragment_home.xml"))
+      '"@dimen/ww_connect_ring_size"' in _r714("app/src/main/res/layout/fragment_home.xml"))
 check("714 honest xray ping + degraded 3 failures",
       "timedTraceMs(" in _svc714 and "failures >= 3" in _svc714)
 check("714 country retry two rounds",
@@ -5467,7 +5466,7 @@ check("softether monitor direct probe",
 check("softether self-test excluded",
       "winner.candidate.kind !=\n                CandidateKind.SOFTETHER_VPNGATE" in _svc2)
 check("monitor trace cadence data pass",
-      "lastTraceMs >= 120_000" in _svc2 and "monitorCycle % 3" in _svc2)
+      "if (stable) 300_000 else 120_000" in _svc2 and "monitorCycle % 3" in _svc2)
 _aether = _read("app/src/main/java/app/wallweb/vpn/vpn/AetherProcess.kt")
 check("awaitReady poll 350ms", "minOf(350L, left)" in _aether)
 _cat = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigCatalog.kt")
@@ -5520,10 +5519,10 @@ check("76 awg budgets + 4500 first",
       'first_budget_ms=6000' in _awg76 and 'budget_ms=4000' in _awg76
       and _awg76.index('"188.114.97.1:4500"') < _awg76.index('"162.159.192.1:2408"'))
 check("76 all locations cap + sources",
-      "MAX_CONFIGS = 1500" in _src76
+      "MAX_CONFIGS = 3000" in _src76
       and "morpheusadam-best" in _src76 and "Alirewa-all" in _src76
-      and "MAX_PER_HOST = 4" in _src76
-      and "MAX_PER_HINT_COUNTRY = 90" in _src76
+      and "MAX_PER_HOST = 3" in _src76
+      and "MAX_PER_HINT_COUNTRY = 60" in _src76
       and "config merge diversity" in _src76)
 # diversity mirror: per-host cap keeps rare hosts
 def _merge_mirror(items, cap, per_host):
@@ -5550,7 +5549,7 @@ check("76 configs render coalesced + country meta",
       and "append(item.countryCode)" in _cfg76)
 check("76 country publish batched + fallback cap",
       "out.size % 20 == 0" in _ip76
-      and "MAX_FALLBACK_IPS = 1600" in _ip76)
+      and "MAX_FALLBACK_IPS = 3200" in _ip76)
 # async grouping mirror: unknown first render, countries land later
 _rows=[{"cc":None},{"cc":None}]
 def _groups(rows):
@@ -5572,9 +5571,9 @@ _names77=_read("app/src/main/java/app/wallweb/vpn/CountryNames.kt")
 _en77=_read("app/src/main/res/values/strings.xml")
 _fa77=_read("app/src/main/res/values-fa/strings.xml")
 check("77 connect button autosize single line",
-      'app:autoSizeTextType="uniform"' in _home77
-      and 'android:maxLines="1"' in _home77
-      and 'app:autoSizeMinTextSize="13sp"' in _home77)
+      'autoSizeTextType' in _read("app/src/main/res/values/styles.xml")
+      and 'Widget.WallWeb.Button.Connect' in _home77
+      and 'autoSizeMinTextSize' in _read("app/src/main/res/values/styles.xml"))
 check("77 xray ping is https latency not local socks",
       "httpsLatency: Boolean = false" in _aeth77
       and "!fastAccept && !httpsLatency" in _aeth77
@@ -5602,15 +5601,15 @@ check("77 refresh explains disabled",
       and "country_picker_refreshing" in _fa77
       and "R.string.country_picker_refreshing" in _loc77)
 check("77 home compact + footer padding",
-      'android:paddingBottom="36dp"' in _home77
-      and 'android:layout_width="176dp"' in _home77)
+      'android:paddingBottom="24dp"' in _home77
+      and '@dimen/ww_connect_ring_size' in _home77)
 check("77 fa/en string parity",
       _en77.count("<string ") == _fa77.count("<string "))
-check("77 version", 'versionName = "0.7.18"' in _read("app/build.gradle.kts")
-      and "versionCode = 47" in _read("app/build.gradle.kts"))
+check("77 version", 'versionName = "0.7.19"' in _read("app/build.gradle.kts")
+      and "versionCode = 48" in _read("app/build.gradle.kts"))
 
 
-# --- v0.7.18 phone-log fixes
+# --- v0.7.19 phone-log fixes
 _src78 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigSources.kt")
 _cat78 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigCatalog.kt")
 _cfg78 = _read("app/src/main/java/app/wallweb/vpn/ui/ConfigsFragment.kt")
@@ -5647,9 +5646,50 @@ check("78 all 12 protocol cards listed",
            "vpngate","vpnbook","tor","psiphon"])
       and "Row.ByeDpi" in _loc78 and "Row.DnsOnly" in _loc78)
 check("78 fa/en parity", _en78.count("<string ") == _fa78.count("<string "))
-check("78 version", 'versionName = "0.7.18"' in _read("app/build.gradle.kts")
-      and "versionCode = 47" in _read("app/build.gradle.kts"))
+check("78 version", 'versionName = "0.7.19"' in _read("app/build.gradle.kts")
+      and "versionCode = 48" in _read("app/build.gradle.kts"))
 
+
+
+# --- v0.7.19 design system + cores/battery + locations + audit
+import os as _os79
+_styles79 = _read("app/src/main/res/values/styles.xml")
+_dimens79 = _read("app/src/main/res/values/dimens.xml")
+_src79 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigSources.kt")
+_svc79 = _read("app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt")
+_home79 = _read("app/src/main/java/app/wallweb/vpn/ui/HomeFragment.kt")
+_en79 = _read("app/src/main/res/values/strings.xml")
+_fa79 = _read("app/src/main/res/values-fa/strings.xml")
+check("79 design system styles+dimens",
+      "Widget.WallWeb.Button.Primary" in _styles79
+      and "Widget.WallWeb.Button.Secondary" in _styles79
+      and "ww_touch_min" in _dimens79 and "ww_radius_card" in _dimens79
+      and _os79.path.exists("app/src/main/res/drawable/bg_chip.xml")
+      and _os79.path.exists("app/src/main/res/color/btn_primary_tint.xml"))
+check("79 locations cap3000 new sources",
+      "3000" in _src79 and "mahdibland" in _src79
+      and "free18" in _src79 and "4n0nymou3" in _src79
+      and "V2RayRoot" in _src79
+      and "mahdibland" in _en79 and "mahdibland" in _fa79)
+check("79 battery stable stretch",
+      "stable" in _svc79.lower()
+      and ("30_000" in _svc79 or "30s" in _svc79 or "30000" in _svc79))
+check("79 exit route display",
+      "route_path" in _en79 and "route_path" in _fa79
+      and "R.string.route_path" in _home79)
+check("79 chip touch 48dp",
+      "48 * resources.displayMetrics.density" in _read(
+          "app/src/main/java/app/wallweb/vpn/ui/ConfigsFragment.kt"))
+check("79 fa/en parity 400",
+      _en79.count("<string ") == _fa79.count("<string ") == 400)
+check("79 audit docs present",
+      all(_os79.path.exists(f"docs/{d}") for d in [
+          "design-system-2026-12-12.md",
+          "cores-battery-2026-12-12.md",
+          "configs-locations-2026-12-12.md",
+          "audit-zero-to-hundred-2026-12-12.md"]))
+check("79 version", 'versionName = "0.7.19"' in _read("app/build.gradle.kts")
+      and "versionCode = 48" in _read("app/build.gradle.kts"))
 
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

@@ -696,7 +696,10 @@ object ResolverRacer {
                     if (ips.isNotEmpty()) return ips to ttl
                 }
                 if (allDone) break
-                Thread.sleep(5)
+                // 25 ms poll (v0.7.19, was 5 ms busy-poll):
+                // <=20 ms added to a race bounded in
+                // seconds, 5x fewer wakeups meanwhile.
+                Thread.sleep(25)
             }
             return emptyList<String>() to null
         } finally {

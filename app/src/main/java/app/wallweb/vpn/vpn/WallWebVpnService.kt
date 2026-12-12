@@ -109,6 +109,29 @@ class WallWebVpnService : VpnService() {
     )
     private var connectJob: Job? = null
     private var monitorJob: Job? = null
+    // batteryConstrained() is two binder IPCs; the stats
+    // job asked every 1 s (v0.7.19). Cache 30 s — battery
+    // state does not flip faster than that matters.
+    @Volatile private var batteryConstrainedCache = false
+    @Volatile private var batteryConstrainedAtMs = 0L
+
+    private fun batteryConstrainedCached(): Boolean {
+        if (!Prefs.batteryAware) return false
+        val now = System.currentTimeMillis()
+        if (now - batteryConstrainedAtMs < 30_000) {
+            return batteryConstrainedCache
+        }
+        val value = NetworkIdentity.batteryConstrained(this)
+        batteryConstrainedCache = value
+        batteryConstrainedAtMs = now
+        return value
+    }
+
+    private fun screenOff(): Boolean = try {
+        getSystemService(
+            android.os.PowerManager::class.java,
+        )?.isInteractive == false
+    } catch (_: Throwable) { false }
     private var statsJob: Job? = null
     /** Pending gated switch (teardown-then-start), see gateSwitch. */
     private var switchJob: Job? = null
@@ -3402,23 +3425,39 @@ class WallWebVpnService : VpnService() {
             var failures = 0
             var lastTraceMs = 0L
             var monitorCycle = 0
+            // Stable stretch (v0.7.19): after ~1 min of
+            // clean cycles the tunnel has proven itself;
+            // probing it every 10 s forever (each cheap
+            // cycle is a real TCP connect through the
+            // tunnel, Tor/ByeDPI included) burned radio
+            // wakeups + bytes for a ping number. Stable:
+            // 30 s cycle, 300 s full trace, 1 RTT attempt.
+            // Any failure/bad sample resets to fast
+            // cadence, so degraded/dead detection is
+            // only slower while everything is healthy
+            // (worst case ~90 s to declare dead vs ~30 s
+            // before; core-death still checked per cycle).
+            var goodStreak = 0
             while (isActive && !cancelled.get() &&
                 generation == connectGeneration
             ) {
               try {
-                // Battery-aware: monitor half as often on low battery/saver.
-                val constrained = Prefs.batteryAware &&
-                    NetworkIdentity.batteryConstrained(this@WallWebVpnService)
-                val screenOff = try {
-                    getSystemService(
-                        android.os.PowerManager::class.java,
-                    )?.isInteractive == false
-                } catch (_: Throwable) { false }
+                val constrained = batteryConstrainedCached()
+                val isScreenOff = screenOff()
+                val stable = goodStreak >= MONITOR_STABLE_STREAK
                 delay(
-                    (if (constrained) {
-                        MONITOR_INTERVAL_BATTERY_MS
-                    } else MONITOR_INTERVAL_MS) *
-                        if (screenOff) 3 else 1,
+                    when {
+                        constrained && isScreenOff && !stable ->
+                            MONITOR_INTERVAL_BATTERY_MS * 3
+                        constrained && stable ->
+                            MONITOR_INTERVAL_STABLE_MS * 2
+                        constrained -> MONITOR_INTERVAL_BATTERY_MS
+                        isScreenOff && stable ->
+                            MONITOR_INTERVAL_STABLE_MS * 2
+                        isScreenOff -> MONITOR_INTERVAL_STABLE_MS
+                        stable -> MONITOR_INTERVAL_STABLE_MS
+                        else -> MONITOR_INTERVAL_MS
+                    },
                 )
                 if (generation != connectGeneration) break
                 if (VpnState.state.value != ConnectionState.CONNECTED) continue
@@ -3432,7 +3471,9 @@ class WallWebVpnService : VpnService() {
                 // 60 s cadence + xray timedTrace every
                 // 10 s cycle cost ~50 KB/min idle).
                 val traceDue = System.currentTimeMillis() -
-                    lastTraceMs >= 120_000 || failures > 0
+                    lastTraceMs >=
+                    (if (stable) 300_000 else 120_000) ||
+                    failures > 0
                 // Xray cheap cycle is itself a full TLS
                 // trace (SOCKS accept lies, see below),
                 // so run it every 3rd cycle (~30 s)
@@ -3461,7 +3502,8 @@ class WallWebVpnService : VpnService() {
                         val rtt = when (activeKind) {
                             CandidateKind.TOR ->
                                 TunnelProber.measureLatencyMs(
-                                    Config.TOR_SOCKS_PORT, 2,
+                                    Config.TOR_SOCKS_PORT,
+                                    if (stable) 1 else 2,
                                 )
                             CandidateKind.XRAY_CONFIG,
                             CandidateKind.XRAY_CHAIN ->
@@ -3486,13 +3528,16 @@ class WallWebVpnService : VpnService() {
                             CandidateKind.SSTP_VPNGATE,
                             CandidateKind.SOFTETHER_VPNGATE ->
                                 TunnelProber
-                                    .measureDirectLatencyMs()
+                                    .measureDirectLatencyMs(
+                                        attempts =
+                                            if (stable) 1 else 2,
+                                    )
                             else -> TunnelProber.measureLatencyMs(
                                 if (activeByeDpi) {
                                     Config.BYEDPI_SOCKS_PORT
                                 } else {
                                     Config.AETHER_SOCKS_PORT
-                                }, 2,
+                                }, if (stable) 1 else 2,
                             )
                         }
                         TunnelProbe(
@@ -3610,9 +3655,12 @@ class WallWebVpnService : VpnService() {
                             else -> (badSamples - 1).coerceAtLeast(0)
                         }
                     }
+                    goodStreak =
+                        if (badSamples == 0) goodStreak + 1 else 0
                 } else {
                     failures++
                     badSamples++
+                    goodStreak = 0
                 }
                 val coreDied = when (activeKind) {
                     CandidateKind.TOR -> !torEngine.isAlive
@@ -4238,12 +4286,22 @@ class WallWebVpnService : VpnService() {
             var emaUp = 0.0
             var emaDown = 0.0
             var lastAt = System.currentTimeMillis()
+            var lastPublishedUp = -1L
+            var lastPublishedDown = -1L
             while (isActive && !cancelled.get() &&
                 generation == connectGeneration
             ) {
-                val constrained = Prefs.batteryAware &&
-                    NetworkIdentity.batteryConstrained(this@WallWebVpnService)
-                delay(if (constrained) 3_000 else 1_000)
+                // Screen-off nobody reads the speed
+                // (v0.7.19): 5 s cadence instead of 1 s;
+                // totals stay exact (counters, not sums
+                // of samples), only the display lags.
+                delay(
+                    when {
+                        screenOff() -> 5_000
+                        batteryConstrainedCached() -> 3_000
+                        else -> 1_000
+                    },
+                )
                 if (generation != connectGeneration) break
                 try {
                     // OpenVPN: core TUN counters (in=up, out=down).
@@ -4328,13 +4386,25 @@ class WallWebVpnService : VpnService() {
                             val totalUp = sessionBaseUp + up
                             val totalDown =
                                 sessionBaseDown + down
-                            VpnState.updateInfo {
-                                it.copy(
-                                    bytesUp = totalUp,
-                                    bytesDown = totalDown,
-                                    upBps = emaUp.toLong(),
-                                    downBps = emaDown.toLong(),
-                                )
+                            // Idle skip (v0.7.19): publishing
+                            // identical totals+zero speed
+                            // every second woke every
+                            // StateFlow collector (UI
+                            // recompose) for nothing.
+                            if (totalUp != lastPublishedUp ||
+                                totalDown != lastPublishedDown ||
+                                emaUp > 0.0 || emaDown > 0.0
+                            ) {
+                                lastPublishedUp = totalUp
+                                lastPublishedDown = totalDown
+                                VpnState.updateInfo {
+                                    it.copy(
+                                        bytesUp = totalUp,
+                                        bytesDown = totalDown,
+                                        upBps = emaUp.toLong(),
+                                        downBps = emaDown.toLong(),
+                                    )
+                                }
                             }
                             sessionLastUp = up
                             sessionLastDown = down
@@ -5801,7 +5871,10 @@ class WallWebVpnService : VpnService() {
                 generation == connectGeneration &&
                 !userStopped.get()
             ) {
-                delay(30_000)
+                // 60 s idle cadence (v0.7.19, was 30 s);
+                // after a failure confirm in 15 s so a
+                // dead resolver still surfaces in ~75 s.
+                delay(if (failures > 0) 15_000 else 60_000)
                 if (generation != connectGeneration ||
                     VpnState.state.value !=
                     ConnectionState.CONNECTED ||
@@ -6131,6 +6204,11 @@ class WallWebVpnService : VpnService() {
         private const val TUN_MTU = 1400
         private const val MONITOR_INTERVAL_MS = 10_000L
         private const val MONITOR_INTERVAL_BATTERY_MS = 30_000L
+        // v0.7.19 stable stretch: 6 clean cycles (~1 min
+        // at fast cadence) -> 30 s cycle (60 s screen-off
+        // or battery-constrained).
+        private const val MONITOR_INTERVAL_STABLE_MS = 30_000L
+        private const val MONITOR_STABLE_STREAK = 6
         private const val NETWORK_DEBOUNCE_MS = 2_500L
         private const val SWITCH_COOLDOWN_MS = 60_000L
         private const val CHOICE_TIMEOUT_MS = 90_000L

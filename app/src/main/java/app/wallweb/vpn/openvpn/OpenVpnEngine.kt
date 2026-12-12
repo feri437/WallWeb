@@ -357,7 +357,12 @@ class OpenVpnEngine(private val host: Host) {
                         // it is correct either way.
                         "remote-cert-tls server",
                         "redirect-gateway def1",
-                        "ping 10",
+                        // ping 20 (v0.7.19, was 10): half the
+                        // idle keepalive packets; still well
+                        // inside UDP NAT timeouts, ping-
+                        // restart 60 unchanged (a server push
+                        // may override both anyway).
+                        "ping 20",
                         "ping-restart 60",
                         "tun-mtu 1400",
                         "mssfix 1360",
@@ -377,7 +382,12 @@ class OpenVpnEngine(private val host: Host) {
                         "auth SHA1",
                         "data-ciphers AES-128-CBC",
                         "redirect-gateway def1",
-                        "ping 10",
+                        // ping 20 (v0.7.19, was 10): half the
+                        // idle keepalive packets; still well
+                        // inside UDP NAT timeouts, ping-
+                        // restart 60 unchanged (a server push
+                        // may override both anyway).
+                        "ping 20",
                         "ping-restart 60",
                         "tun-mtu 1400",
                         "mssfix 1360",
@@ -393,7 +403,12 @@ class OpenVpnEngine(private val host: Host) {
                         // with SHA1 when AEAD fails.
                         "data-ciphers CHACHA20-POLY1305:AES-256-GCM:AES-128-GCM",
                         "redirect-gateway def1",
-                        "ping 10",
+                        // ping 20 (v0.7.19, was 10): half the
+                        // idle keepalive packets; still well
+                        // inside UDP NAT timeouts, ping-
+                        // restart 60 unchanged (a server push
+                        // may override both anyway).
+                        "ping 20",
                         "ping-restart 60",
                         "tun-mtu 1400",
                         "mssfix 1360",

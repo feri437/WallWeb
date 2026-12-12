@@ -150,6 +150,26 @@ class AetherProcess(private val context: Context) {
                 .redirectErrorStream(true)
             builder.environment()["HOME"] = dir.absolutePath
             builder.environment()["TMPDIR"] = context.cacheDir.absolutePath
+            // Idle data/battery (v0.7.19 cores pass, core
+            // defaults audited in third_party/aether):
+            // h2 PING keepalive 15 s -> 45 s (timeout
+            // 20 -> 30 s; app monitor probes on top, TCP
+            // NAT outlives 45 s), WG persistent keepalive
+            // 5 s -> 25 s (the core's own 3 s dataplane
+            // health probe already holds NAT/rx; that
+            // probe has no env knob — see
+            // docs/cores-battery-2026-12-12.md), WG stale
+            // 10 s -> 30 s (tolerates lost health-probe
+            // replies instead of a reconnect+rescan
+            // storm), exit-loc re-check trace 60 s ->
+            // 300 s (only when an exit policy is set;
+            // app monitor trace catches IR escape at
+            // its own cadence meanwhile).
+            builder.environment()["AETHER_MASQUE_H2_KEEPALIVE_SECS"] = "45"
+            builder.environment()["AETHER_MASQUE_H2_KEEPALIVE_TIMEOUT_SECS"] = "30"
+            builder.environment()["AETHER_WG_KEEPALIVE"] = "25"
+            builder.environment()["AETHER_WG_STALE_SECS"] = "30"
+            builder.environment()["AETHER_EXIT_LOC_SECS"] = "300"
             val started = builder.start()
             try { started.outputStream.close() } catch (_: Throwable) {}
             process = started
@@ -656,18 +676,22 @@ object TunnelProber {
     fun measureDirectLatencyMs(
         timeoutMs: Int = 6_000,
         deadlineMs: Long = Long.MAX_VALUE,
+        // 1 when the session is stable (v0.7.19): the
+        // second connect only de-noised the ping display.
+        attempts: Int = 2,
     ): Long {
         val measureDeadlineMs = minOf(
             deadlineMs,
             System.currentTimeMillis() + timeoutMs,
         )
         var best = Long.MAX_VALUE
-        repeat(2) { index ->
+        val totalAttempts = attempts.coerceAtLeast(1)
+        repeat(totalAttempts) { index ->
             val remainingMs = measureDeadlineMs -
                 System.currentTimeMillis()
             if (remainingMs < 50) return@repeat
             val attemptTimeoutMs = minOf(
-                6_000L, remainingMs / (2 - index),
+                6_000L, remainingMs / (totalAttempts - index),
             ).coerceAtLeast(50).toInt()
             val started = System.currentTimeMillis()
             try {

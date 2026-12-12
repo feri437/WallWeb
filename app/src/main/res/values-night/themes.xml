@@ -25,5 +25,20 @@
         <item name="android:windowLightNavigationBar">false</item>
         <item name="android:windowSplashScreenBackground">@color/ww_bg</item>
         <item name="android:fontFamily">@font/vazirmatn</item>
+        <!-- Design system defaults: every control, including
+             code-created Button(ctx) / dialogs / sheets, inherits
+             the WallWeb styles instead of stock Material. -->
+        <item name="buttonStyle">@style/Widget.WallWeb.Button.Primary</item>
+        <item name="materialButtonStyle">@style/Widget.WallWeb.Button.Primary</item>
+        <item name="checkboxStyle">@style/Widget.WallWeb.CheckBox</item>
+        <item name="radioButtonStyle">@style/Widget.WallWeb.RadioButton</item>
+        <item name="materialSwitchStyle">@style/Widget.WallWeb.Switch</item>
+        <item name="alertDialogTheme">@style/ThemeOverlay.WallWeb.Dialog</item>
+        <item name="android:alertDialogTheme">@style/ThemeOverlay.WallWeb.Dialog</item>
+        <item name="materialAlertDialogTheme">@style/ThemeOverlay.WallWeb.MaterialDialog</item>
+        <item name="bottomSheetDialogTheme">@style/ThemeOverlay.WallWeb.BottomSheet</item>
+        <item name="buttonBarPositiveButtonStyle">@style/Widget.WallWeb.Button.Dialog.Positive</item>
+        <item name="buttonBarNegativeButtonStyle">@style/Widget.WallWeb.Button.Dialog</item>
+        <item name="buttonBarNeutralButtonStyle">@style/Widget.WallWeb.Button.Dialog</item>
     </style>
 </resources>

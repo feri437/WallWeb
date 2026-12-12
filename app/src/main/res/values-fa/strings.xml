@@ -59,6 +59,7 @@
     <string name="loc_amneziawg_desc">وایرگارد استتارشده به همان سرورهای وارپ؛ پشتیبان وقتی ماسک بسته است. خروجی معمولاً مثل وارپ ایران است</string>
     <string name="method_byedpi">ByeDPI</string>
     <string name="current_method">روش اتصال: %1$s</string>
+    <string name="route_path">مسیر: گوشی ← %1$s ← %2$s</string>
 
     <string name="settings_kill_switch">کیل‌سوییچ (مسدود کردن ترافیک هنگام اتصال دوباره)</string>
     <string name="settings_kill_switch_desc">هنگام اتصال دوباره یا جابه‌جایی، ترافیک به‌جای مستقیم رفتن مسدود می‌شود. فقط وقتی خاموشش کن که برنامه‌ای باید در این فاصله آنلاین بماند.</string>
@@ -69,7 +70,7 @@
     <string name="error_tun_failed">تونل وی‌پی‌ان روی این گوشی شروع نشد.</string>
     <string name="notif_connecting">وال‌وب در حال اتصال است…</string>
     <string name="settings_licenses">مجوزهای متن‌باز</string>
-    <string name="licenses_body">وال‌وب رایگان و متن‌باز است (AGPL-3.0).\n\nهسته اتصال: اتر (CluvexStudio) با مجوز AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nحالت سبک: ByeDPI ciadpi (hufrea) با مجوز MIT — https://github.com/hufrea/byedpi\n\nسرورهای داوطلبانه: VPN Gate (دانشگاه تسوکوبا) — https://www.vpngate.net\nهسته OpenVPN3 با مجوز MPL-2.0 و mbedTLS (Apache-2.0)، Asio (Boost-1.0)، fmt (MIT)، lz4 (BSD-2-Clause). کلاینت SSTP اقتباس از Open SSTP Client (KOBAYASHI Ittoku، MIT). کلاینت SoftEther پیاده‌سازی خود وال‌وب از پروتکل SoftEther SSL-VPN است (پروژه SoftEtherVPN، Apache-2.0).\n\nتور (BSD-3-Clause) با tor-android/jtorctl (Guardian Project)؛ انتقال‌های پل با IPtProxy (MIT) — Lyrebird (GPL-3.0)، Snowflake (BSD-3-Clause)، DNSTT. پل‌ها هنگام استفاده از سرویس Moat پروژه تور گرفته می‌شوند و داخل برنامه نیستند.\n\nAndroidX و Kotlin و Material و coroutines با مجوز Apache-2.0.\n\nفونت: وزیرمتن، مجوز SIL Open Font 1.1.\n\nمتن کامل مجوزها داخل برنامه (assets/licenses) هست. سورس وال‌وب: https://github.com/farham4371/wallweb\n\nکمک‌برنامه DNS رمزنگاری‌شده: quic-go (MIT)، golang.org/x/crypto (BSD-3-Clause).\n\nبخش کانفیگ‌ها: هسته Xray (XTLS، MPL-2.0) — https://github.com/XTLS/Xray-core. لیست‌های عمومی کانفیگ هنگام استفاده از 0xRadikal و Alirewa و morpheusadam و Mahdi0024 و lagzian + آینه‌ها (گیت‌هاب) گرفته می‌شوند و داخل برنامه نیستند. داده IP: IP2Location.io، RIPE NCC (RIPEstat)، ip-api.com.\n\nارپ استتاری: AmneziaWG (am</string>
+    <string name="licenses_body">وال‌وب رایگان و متن‌باز است (AGPL-3.0).\n\nهسته اتصال: اتر (CluvexStudio) با مجوز AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nحالت سبک: ByeDPI ciadpi (hufrea) با مجوز MIT — https://github.com/hufrea/byedpi\n\nسرورهای داوطلبانه: VPN Gate (دانشگاه تسوکوبا) — https://www.vpngate.net\nهسته OpenVPN3 با مجوز MPL-2.0 و mbedTLS (Apache-2.0)، Asio (Boost-1.0)، fmt (MIT)، lz4 (BSD-2-Clause). کلاینت SSTP اقتباس از Open SSTP Client (KOBAYASHI Ittoku، MIT). کلاینت SoftEther پیاده‌سازی خود وال‌وب از پروتکل SoftEther SSL-VPN است (پروژه SoftEtherVPN، Apache-2.0).\n\nتور (BSD-3-Clause) با tor-android/jtorctl (Guardian Project)؛ انتقال‌های پل با IPtProxy (MIT) — Lyrebird (GPL-3.0)، Snowflake (BSD-3-Clause)، DNSTT. پل‌ها هنگام استفاده از سرویس Moat پروژه تور گرفته می‌شوند و داخل برنامه نیستند.\n\nAndroidX و Kotlin و Material و coroutines با مجوز Apache-2.0.\n\nفونت: وزیرمتن، مجوز SIL Open Font 1.1.\n\nمتن کامل مجوزها داخل برنامه (assets/licenses) هست. سورس وال‌وب: https://github.com/farham4371/wallweb\n\nکمک‌برنامه DNS رمزنگاری‌شده: quic-go (MIT)، golang.org/x/crypto (BSD-3-Clause).\n\nبخش کانفیگ‌ها: هسته Xray (XTLS، MPL-2.0) — https://github.com/XTLS/Xray-core. لیست‌های عمومی کانفیگ هنگام استفاده از 0xRadikal و Alirewa و morpheusadam و Mahdi0024 و lagzian و mahdibland و free18 و 4n0nymou3 و V2RayRoot + آینه‌ها (گیت‌هاب) گرفته می‌شوند و داخل برنامه نیستند. داده IP: IP2Location.io، RIPE NCC (RIPEstat)، ip-api.com.\n\nارپ استتاری: AmneziaWG (am</string>
 
     <string name="dns_purpose_public">عمومی</string>
     <string name="dns_purpose_gaming">بازی</string>
@@ -259,7 +260,7 @@
     <string name="method_xray">کانفیگ V2Ray</string>
     <string name="configs_title">کانفیگ‌های V2Ray</string>
     <string name="configs_warning">سرورهای عمومی اینترنت‌اند و صاحبشان معلوم نیست؛ می‌بینند به چه سایت‌هایی می‌روی. برای کار حساس مناسب نیست. همه لینک‌ها داخل برنامه چک می‌شوند: پینگ، تأخیر واقعی و تمیزی IP.</string>
-    <string name="configs_sources">منابع: 0xRadikal، Alirewa، morpheusadam، Mahdi0024، lagzian (گیت‌هاب) • داده IP: IP2Location.io، RIPE NCC، ip-api.com</string>
+    <string name="configs_sources">منابع: 0xRadikal، Alirewa، morpheusadam، Mahdi0024، lagzian، mahdibland، free18، 4n0nymou3، V2RayRoot (گیت‌هاب) • داده IP: IP2Location.io، RIPE NCC، ip-api.com</string>
     <string name="configs_refresh">به‌روزرسانی</string>
     <string name="configs_loading">در حال گرفتن کانفیگ‌ها…</string>
     <string name="configs_checking">در حال چک کردن لینک‌ها… %1$d/%2$d</string>

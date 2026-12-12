@@ -20,4 +20,8 @@
     <color name="ww_ring">#55FF7A00</color>
     <color name="ww_gradient_start">#FF9A2E</color>
     <color name="ww_gradient_end">#E65F00</color>
+    <color name="ww_primary_container_pressed">#5E3000</color>
+    <color name="ww_disabled_container">#26262F</color>
+    <color name="ww_on_disabled">#7A756C</color>
+    <color name="ww_outline_strong">#454552</color>
 </resources>

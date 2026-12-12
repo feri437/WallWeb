@@ -1,0 +1,338 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- WallWeb design system (v0.7.19).
+     One shared style per control kind; layouts pick a style and set only
+     id / text / layout params. Orange is an accent: filled orange is
+     reserved for the single primary action per screen (plus the connect
+     hero); everything else is tonal, outlined, or text.
+     All padding/margins use start/end so FA (RTL) and EN (LTR) mirror. -->
+<resources>
+
+    <!-- ============ Text ============ -->
+    <style name="TextAppearance.WallWeb.Display" parent="@android:style/TextAppearance">
+        <item name="android:textSize">30sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textColor">@color/ww_orange</item>
+    </style>
+
+    <style name="TextAppearance.WallWeb.ScreenTitle" parent="@android:style/TextAppearance">
+        <item name="android:textSize">24sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textColor">@color/ww_orange</item>
+    </style>
+
+    <style name="TextAppearance.WallWeb.Subtitle" parent="@android:style/TextAppearance">
+        <item name="android:textSize">17sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textColor">@color/ww_text</item>
+    </style>
+
+    <style name="TextAppearance.WallWeb.SectionTitle" parent="@android:style/TextAppearance">
+        <item name="android:textSize">16sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textColor">@color/ww_text</item>
+    </style>
+
+    <style name="TextAppearance.WallWeb.Header" parent="@android:style/TextAppearance">
+        <item name="android:textSize">15sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textColor">@color/ww_orange</item>
+    </style>
+
+    <style name="TextAppearance.WallWeb.Body" parent="@android:style/TextAppearance">
+        <item name="android:textSize">14sp</item>
+        <item name="android:textColor">@color/ww_text</item>
+    </style>
+
+    <style name="TextAppearance.WallWeb.BodyDim" parent="@android:style/TextAppearance">
+        <item name="android:textSize">13sp</item>
+        <item name="android:textColor">@color/ww_text_dim</item>
+    </style>
+
+    <style name="TextAppearance.WallWeb.Caption" parent="@android:style/TextAppearance">
+        <item name="android:textSize">12sp</item>
+        <item name="android:textColor">@color/ww_text_dim</item>
+    </style>
+
+    <style name="TextAppearance.WallWeb.NavLabel" parent="@android:style/TextAppearance">
+        <item name="android:textSize">12sp</item>
+    </style>
+
+    <style name="TextAppearance.WallWeb.NavLabel.Active" parent="TextAppearance.WallWeb.NavLabel">
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <!-- ============ Buttons ============ -->
+    <!-- Base: 52dp tall, 16dp radius, no all-caps (FA has no case and
+         EN labels read better sentence-case), 2-line wrap instead of
+         truncating long FA labels, icon sits at start with 8dp gap. -->
+    <style name="Widget.WallWeb.Button" parent="Widget.Material3.Button">
+        <item name="android:minHeight">@dimen/ww_button_min_height</item>
+        <item name="android:minWidth">64dp</item>
+        <item name="android:paddingStart">20dp</item>
+        <item name="android:paddingEnd">20dp</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:maxLines">2</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:gravity">center</item>
+        <item name="cornerRadius">@dimen/ww_radius_button</item>
+        <item name="iconPadding">@dimen/ww_space_sm</item>
+        <item name="iconGravity">textStart</item>
+        <item name="rippleColor">@color/ww_ripple</item>
+    </style>
+
+    <!-- The one main action on a screen. Also the theme default, so
+         code-created Button(ctx) matches instead of stock Material. -->
+    <style name="Widget.WallWeb.Button.Primary" parent="Widget.WallWeb.Button">
+        <item name="android:textStyle">bold</item>
+        <item name="backgroundTint">@color/btn_primary_tint</item>
+        <item name="android:textColor">@color/btn_primary_text</item>
+        <item name="iconTint">@color/btn_primary_text</item>
+    </style>
+
+    <!-- Tonal: peach container + dark-brown text. Refresh / real-ping /
+         check-update class actions. -->
+    <style name="Widget.WallWeb.Button.Secondary" parent="Widget.Material3.Button.TonalButton">
+        <item name="android:minHeight">@dimen/ww_button_min_height</item>
+        <item name="android:minWidth">64dp</item>
+        <item name="android:paddingStart">20dp</item>
+        <item name="android:paddingEnd">20dp</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:maxLines">2</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:gravity">center</item>
+        <item name="cornerRadius">@dimen/ww_radius_button</item>
+        <item name="iconPadding">@dimen/ww_space_sm</item>
+        <item name="iconGravity">textStart</item>
+        <item name="backgroundTint">@color/btn_secondary_tint</item>
+        <item name="android:textColor">@color/btn_secondary_text</item>
+        <item name="iconTint">@color/btn_secondary_text</item>
+        <item name="rippleColor">@color/ww_ripple</item>
+    </style>
+
+    <!-- Outlined: quiet actions (clear, licenses, troubleshooting). -->
+    <style name="Widget.WallWeb.Button.Outlined" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="android:minHeight">@dimen/ww_button_min_height</item>
+        <item name="android:minWidth">64dp</item>
+        <item name="android:paddingStart">20dp</item>
+        <item name="android:paddingEnd">20dp</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:maxLines">2</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:gravity">center</item>
+        <item name="cornerRadius">@dimen/ww_radius_button</item>
+        <item name="iconPadding">@dimen/ww_space_sm</item>
+        <item name="iconGravity">textStart</item>
+        <item name="backgroundTint">@color/btn_outlined_tint</item>
+        <item name="strokeColor">@color/btn_outlined_stroke</item>
+        <item name="strokeWidth">@dimen/ww_stroke_hairline</item>
+        <item name="android:textColor">@color/btn_outlined_text</item>
+        <item name="iconTint">@color/btn_outlined_text</item>
+        <item name="rippleColor">@color/ww_ripple</item>
+    </style>
+
+    <!-- Chip: pill, tonal, full 48dp touch height. For the country
+         filter chips and the home suggestion. Selected state is the
+         .Selected variant (orange text + bold on the same container,
+         so selection never relies on color alone). -->
+    <style name="Widget.WallWeb.Button.Chip" parent="Widget.WallWeb.Button.Secondary">
+        <item name="android:minHeight">@dimen/ww_chip_min_height</item>
+        <item name="android:minWidth">0dp</item>
+        <item name="android:paddingStart">16dp</item>
+        <item name="android:paddingEnd">16dp</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:textStyle">normal</item>
+        <item name="cornerRadius">@dimen/ww_radius_pill</item>
+        <item name="backgroundTint">@color/ww_surface_variant</item>
+        <item name="android:textColor">@color/ww_text</item>
+        <item name="iconTint">@color/ww_text</item>
+    </style>
+
+    <style name="Widget.WallWeb.Button.Chip.Selected" parent="Widget.WallWeb.Button.Chip">
+        <item name="android:textStyle">bold</item>
+        <item name="backgroundTint">@color/btn_secondary_tint</item>
+        <item name="android:textColor">@color/ww_orange</item>
+        <item name="iconTint">@color/ww_orange</item>
+        <item name="strokeColor">@color/ww_orange</item>
+        <item name="strokeWidth">@dimen/ww_stroke_selected</item>
+    </style>
+
+    <!-- Connect hero disc. Background drawable is swapped by state in
+         code (disconnected / connecting / connected); each drawable
+         carries its own pressed/focused/disabled states. Autosize
+         keeps long FA labels inside the disc. -->
+    <style name="Widget.WallWeb.Button.Connect" parent="Widget.Material3.Button">
+        <item name="android:background">@drawable/bg_connect_button</item>
+        <item name="backgroundTint">@null</item>
+        <item name="android:paddingStart">10dp</item>
+        <item name="android:paddingEnd">10dp</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="android:textSize">22sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textColor">@color/ww_on_orange</item>
+        <item name="android:maxLines">2</item>
+        <item name="android:gravity">center</item>
+        <item name="android:stateListAnimator">@null</item>
+        <item name="autoSizeTextType">uniform</item>
+        <item name="autoSizeMinTextSize">13sp</item>
+        <item name="autoSizeMaxTextSize">22sp</item>
+        <item name="autoSizeStepGranularity">1sp</item>
+    </style>
+
+    <!-- Dialog buttons: text buttons, positive carries the accent. -->
+    <style name="Widget.WallWeb.Button.Dialog" parent="Widget.Material3.Button.TextButton">
+        <item name="android:minHeight">@dimen/ww_touch_min</item>
+        <item name="android:minWidth">64dp</item>
+        <item name="android:paddingStart">16dp</item>
+        <item name="android:paddingEnd">16dp</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:maxLines">2</item>
+        <item name="cornerRadius">12dp</item>
+        <item name="android:textColor">@color/btn_dialog_text</item>
+        <item name="rippleColor">@color/ww_ripple</item>
+    </style>
+
+    <style name="Widget.WallWeb.Button.Dialog.Positive" parent="Widget.WallWeb.Button.Dialog">
+        <item name="android:textStyle">bold</item>
+        <item name="android:textColor">@color/btn_dialog_positive_text</item>
+    </style>
+
+    <!-- ============ Compound controls ============ -->
+    <style name="Widget.WallWeb.CheckBox" parent="Widget.Material3.CompoundButton.CheckBox">
+        <item name="android:minHeight">@dimen/ww_touch_min</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:textColor">@color/ww_text</item>
+        <item name="android:maxLines">2</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="buttonTint">@color/compound_tint</item>
+    </style>
+
+    <style name="Widget.WallWeb.RadioButton" parent="Widget.Material3.CompoundButton.RadioButton">
+        <item name="android:minHeight">@dimen/ww_touch_min</item>
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:textColor">@color/ww_text</item>
+        <item name="android:maxLines">2</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="buttonTint">@color/compound_tint</item>
+    </style>
+
+    <style name="Widget.WallWeb.Switch" parent="Widget.Material3.CompoundButton.Switch">
+        <item name="android:minHeight">@dimen/ww_touch_min</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:textColor">@color/ww_text</item>
+        <item name="android:maxLines">2</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="thumbTint">@color/switch_thumb_tint</item>
+        <item name="trackTint">@color/switch_track_tint</item>
+        <item name="trackDecorationTint">@color/switch_track_stroke</item>
+    </style>
+
+    <!-- ============ Cards & rows ============ -->
+    <style name="Widget.WallWeb.Card">
+        <item name="android:background">@drawable/bg_card</item>
+        <item name="android:elevation">@dimen/ww_card_elevation</item>
+        <item name="android:padding">@dimen/ww_card_padding</item>
+    </style>
+
+    <!-- Clickable card/row: ripple + focus ring live in the drawable;
+         focusable so keyboard/D-pad and TalkBack see one target. -->
+    <style name="Widget.WallWeb.Card.Clickable" parent="Widget.WallWeb.Card">
+        <item name="android:background">@drawable/bg_card_clickable</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+    </style>
+
+    <style name="Widget.WallWeb.Row" parent="Widget.WallWeb.Card.Clickable">
+        <item name="android:minHeight">@dimen/ww_row_min_height</item>
+        <item name="android:paddingStart">12dp</item>
+        <item name="android:paddingEnd">12dp</item>
+        <item name="android:paddingTop">10dp</item>
+        <item name="android:paddingBottom">10dp</item>
+        <item name="android:gravity">center_vertical</item>
+    </style>
+
+    <!-- Icon-only button (diagnostics back): 48dp target, 24dp glyph,
+         circular ripple/focus background. -->
+    <style name="Widget.WallWeb.IconButton">
+        <item name="android:layout_width">@dimen/ww_icon_button_size</item>
+        <item name="android:layout_height">@dimen/ww_icon_button_size</item>
+        <item name="android:padding">12dp</item>
+        <item name="android:background">@drawable/bg_icon_button</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+        <item name="android:scaleType">centerInside</item>
+    </style>
+
+    <!-- ============ Bottom navigation ============ -->
+    <style name="Widget.WallWeb.BottomNav" parent="Widget.Material3.BottomNavigationView">
+        <item name="android:background">@color/ww_surface</item>
+        <item name="android:elevation">@dimen/ww_nav_elevation</item>
+        <item name="itemIconTint">@color/nav_icon_tint</item>
+        <item name="itemTextColor">@color/nav_text_color</item>
+        <item name="itemActiveIndicatorColor">@color/ww_primary_container</item>
+        <item name="itemRippleColor">@color/ww_ripple</item>
+        <item name="itemIconSize">@dimen/ww_icon_size</item>
+        <item name="itemTextAppearanceActive">@style/TextAppearance.WallWeb.NavLabel.Active</item>
+        <item name="itemTextAppearanceInactive">@style/TextAppearance.WallWeb.NavLabel</item>
+        <item name="labelVisibilityMode">labeled</item>
+    </style>
+
+    <!-- ============ Dialogs & sheets ============ -->
+    <style name="ShapeAppearance.WallWeb.Dialog" parent="ShapeAppearance.Material3.LargeComponent">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">@dimen/ww_radius_dialog</item>
+    </style>
+
+    <style name="ShapeAppearance.WallWeb.Sheet" parent="ShapeAppearance.Material3.LargeComponent">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSizeTopLeft">@dimen/ww_radius_dialog</item>
+        <item name="cornerSizeTopRight">@dimen/ww_radius_dialog</item>
+        <item name="cornerSizeBottomLeft">0dp</item>
+        <item name="cornerSizeBottomRight">0dp</item>
+    </style>
+
+    <!-- AppCompat AlertDialog (what the code builds today). -->
+    <style name="ThemeOverlay.WallWeb.Dialog" parent="ThemeOverlay.AppCompat.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/bg_dialog</item>
+        <item name="android:textColorPrimary">@color/ww_text</item>
+        <item name="android:textColorSecondary">@color/ww_text_dim</item>
+        <item name="colorAccent">@color/ww_orange</item>
+        <item name="buttonBarPositiveButtonStyle">@style/Widget.WallWeb.Button.Dialog.Positive</item>
+        <item name="buttonBarNegativeButtonStyle">@style/Widget.WallWeb.Button.Dialog</item>
+        <item name="buttonBarNeutralButtonStyle">@style/Widget.WallWeb.Button.Dialog</item>
+    </style>
+
+    <!-- MaterialAlertDialog, if/when code migrates to it. -->
+    <style name="ThemeOverlay.WallWeb.MaterialDialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="colorSurfaceContainerHigh">@color/ww_surface</item>
+        <item name="shapeAppearanceLargeComponent">@style/ShapeAppearance.WallWeb.Dialog</item>
+        <item name="buttonBarPositiveButtonStyle">@style/Widget.WallWeb.Button.Dialog.Positive</item>
+        <item name="buttonBarNegativeButtonStyle">@style/Widget.WallWeb.Button.Dialog</item>
+        <item name="buttonBarNeutralButtonStyle">@style/Widget.WallWeb.Button.Dialog</item>
+    </style>
+
+    <style name="Widget.WallWeb.BottomSheet" parent="Widget.Material3.BottomSheet">
+        <item name="backgroundTint">@color/ww_surface</item>
+        <item name="shapeAppearanceOverlay">@style/ShapeAppearance.WallWeb.Sheet</item>
+    </style>
+
+    <style name="ThemeOverlay.WallWeb.BottomSheet" parent="ThemeOverlay.Material3.BottomSheetDialog">
+        <item name="bottomSheetStyle">@style/Widget.WallWeb.BottomSheet</item>
+    </style>
+
+</resources>

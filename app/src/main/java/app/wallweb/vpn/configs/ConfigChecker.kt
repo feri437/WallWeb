@@ -78,7 +78,12 @@ data class CheckedConfig(
 object ConfigChecker {
 
     private const val TCP_TIMEOUT_MS = 4_000
-    private const val PARALLEL = 24
+    // v0.7.19: catalog cap 1500 -> 3000; TCP checks are
+    // endpoint-deduped below (~2650 distinct ip:port of
+    // 3000 in live sim) and run 48-wide so the tail
+    // finishes inside the load deadline. Sockets are
+    // short-lived connects, ~100 B each on the wire.
+    private const val PARALLEL = 48
     private const val BATCH_CHUNK = 20
 
     /**
@@ -99,7 +104,7 @@ object ConfigChecker {
         // v0.6.0 resolved sequentially, so ~15 dead hosts at 6-9 s
         // per race took minutes before any card/country appeared.
         val hosts = configs.map { it.server }.distinct()
-        val resolvePool = Executors.newFixedThreadPool(16)
+        val resolvePool = Executors.newFixedThreadPool(32)
         // Hosts the deadline cut off mid-resolve (v0.6.6):
         // their configs are unchecked/check-deadline, never
         // mislabelled dns-failed/dead.
@@ -151,6 +156,16 @@ object ConfigChecker {
             "config hosts resolved",
             "hosts=${hosts.size} resolved=${hostIps.values.count { it != null }}",
         )
+        // Endpoint ping cache (v0.7.19): configs sharing
+        // ip:port (same server, different uuid/path)
+        // share ONE TCP connect instead of one each —
+        // first thread pings, the rest wait on its
+        // future. Bounded by the same deadline handling
+        // as every other check row.
+        val pingCache = java.util.concurrent.ConcurrentHashMap<
+            String,
+            java.util.concurrent.CompletableFuture<Long?>,
+            >()
         val pool = Executors.newFixedThreadPool(PARALLEL)
         val done = AtomicInteger(0)
         // Late-partial guard (v0.6.9): workers still
@@ -169,7 +184,10 @@ object ConfigChecker {
                     ) {
                         CheckedConfig(config, checked = false)
                     } else {
-                        checkOne(config, hostIps[config.server])
+                        checkOne(
+                            config, hostIps[config.server],
+                            pingCache,
+                        )
                     }
                     partial += checked
                     val doneNow = done.incrementAndGet()
@@ -241,6 +259,10 @@ object ConfigChecker {
     fun checkOne(
         config: V2RayConfig,
         resolvedIp: String? = IpInfoLookup.resolveServerIp(config.server),
+        pingCache: java.util.concurrent.ConcurrentHashMap<
+            String,
+            java.util.concurrent.CompletableFuture<Long?>,
+            >? = null,
     ): CheckedConfig {
         val ip = resolvedIp ?: return CheckedConfig(config)
         if (!config.isUsable) {
@@ -252,16 +274,50 @@ object ConfigChecker {
             // + usable is pingable and real delay decides (audit).
             return CheckedConfig(config, serverIp = ip)
         }
-        val started = System.currentTimeMillis()
-        val ping = try {
-            Socket().use { socket ->
-                socket.connect(
-                    InetSocketAddress(ip, config.port), TCP_TIMEOUT_MS,
-                )
-                System.currentTimeMillis() - started
+        fun tcpPing(): Long? {
+            val started = System.currentTimeMillis()
+            return try {
+                Socket().use { socket ->
+                    socket.connect(
+                        InetSocketAddress(ip, config.port),
+                        TCP_TIMEOUT_MS,
+                    )
+                    System.currentTimeMillis() - started
+                }
+            } catch (_: Throwable) {
+                null
             }
-        } catch (_: Throwable) {
-            null
+        }
+        val ping = if (pingCache == null) {
+            tcpPing()
+        } else {
+            // Wait at most the ping timeout + slack for
+            // the owning thread; on timeout this row is
+            // unreachable-null like a failed connect
+            // (the owner's own row still records truth).
+            // Owner pings on its own pool thread (never
+            // supplyAsync: the common pool is far
+            // narrower than PARALLEL and would serialize
+            // every endpoint ping behind ~cores threads).
+            val mine =
+                java.util.concurrent.CompletableFuture<Long?>()
+            val existing = pingCache.putIfAbsent(
+                "$ip:${config.port}", mine,
+            )
+            if (existing == null) {
+                val own = tcpPing()
+                mine.complete(own)
+                own
+            } else {
+                try {
+                    existing.get(
+                        TCP_TIMEOUT_MS + 2_000L,
+                        TimeUnit.MILLISECONDS,
+                    )
+                } catch (_: Throwable) {
+                    null
+                }
+            }
         }
         return CheckedConfig(config, serverIp = ip, tcpPingMs = ping)
     }

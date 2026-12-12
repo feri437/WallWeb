@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Circular ripple/focus backdrop for 48dp icon buttons. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true">
+        <ripple android:color="@color/ww_ripple">
+            <item>
+                <shape android:shape="oval">
+                    <solid android:color="@color/ww_surface_variant"/>
+                    <stroke android:width="@dimen/ww_stroke_selected" android:color="@color/ww_orange"/>
+                </shape>
+            </item>
+        </ripple>
+    </item>
+    <item>
+        <ripple android:color="@color/ww_ripple">
+            <item>
+                <shape android:shape="oval">
+                    <solid android:color="@android:color/transparent"/>
+                </shape>
+            </item>
+        </ripple>
+    </item>
+</selector>

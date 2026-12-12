@@ -536,7 +536,7 @@ class ConfigsFragment : Fragment() {
                         typeface, android.graphics.Typeface.BOLD,
                     )
                 }
-                minHeight = (40 * resources.displayMetrics.density).toInt()
+                minHeight = (48 * resources.displayMetrics.density).toInt()
                 setTextColor(
                     ContextCompat.getColor(
                         ctx,

@@ -554,7 +554,12 @@ class HomeFragment : Fragment() {
                                 " • " + getString(R.string.ping_ms, it.toInt())
                             } ?: "") +
                                 (exitLabel(info.exitCountry)
-                                    ?.let { " • $it" } ?: "")
+                                    ?.let { " • $it" } ?: "") +
+                                (exitLabel(info.exitCountry)?.let {
+                                    "\n" + getString(
+                                        R.string.route_path, getString(res), it,
+                                    )
+                                } ?: "")
                         } else {
                             methodText.visibility = View.GONE
                         }

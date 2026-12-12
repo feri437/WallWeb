@@ -1,5 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ripple xmlns:android="http://schemas.android.com/apk/res/android"
-    android:color="@color/ww_ripple">
-    <item android:drawable="@drawable/bg_card"/>
-</ripple>
+<!-- Clickable card/row: ripple on press, orange focus ring for
+     keyboard/D-pad, muted when disabled. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_enabled="false">
+        <shape android:shape="rectangle">
+            <corners android:radius="@dimen/ww_radius_card"/>
+            <solid android:color="@color/ww_disabled_container"/>
+            <stroke android:width="@dimen/ww_stroke_hairline" android:color="@color/ww_outline"/>
+        </shape>
+    </item>
+    <item android:state_focused="true">
+        <ripple android:color="@color/ww_ripple">
+            <item>
+                <shape android:shape="rectangle">
+                    <corners android:radius="@dimen/ww_radius_card"/>
+                    <solid android:color="@color/ww_surface"/>
+                    <stroke android:width="@dimen/ww_stroke_selected" android:color="@color/ww_orange"/>
+                </shape>
+            </item>
+        </ripple>
+    </item>
+    <item>
+        <ripple android:color="@color/ww_ripple">
+            <item android:drawable="@drawable/bg_card"/>
+        </ripple>
+    </item>
+</selector>

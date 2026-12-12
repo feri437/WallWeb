@@ -1859,10 +1859,20 @@ class Tun2Socks(
     private fun sweepLoop() {
         while (running.get()) {
             try {
-                // 1 s cadence: this loop also drives RTO
-                // retransmission (below), which a 15 s sweep
-                // could not serve.
-                Thread.sleep(100)
+                // 100 ms only while a flow can need RTO
+                // retransmission or FIN close (v0.7.19:
+                // this loop woke 10x/s forever, iterating
+                // every flow, even with an idle tunnel).
+                // No such flow -> 1 s idle/UDP sweep is
+                // plenty (TCP idle timeout is 300 s).
+                val needFast = tcpFlows.values.any { flow ->
+                    !flow.closed &&
+                        (flow.finSent || flow.finFromClient ||
+                            synchronized(flow.unacked) {
+                                flow.unacked.isNotEmpty()
+                            })
+                }
+                Thread.sleep(if (needFast) 100 else 1_000)
             } catch (_: InterruptedException) {
                 break
             }

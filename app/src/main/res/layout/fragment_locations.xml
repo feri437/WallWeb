@@ -7,24 +7,23 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:orientation="vertical"
-    android:padding="16dp"
-    android:paddingBottom="32dp">
+    android:paddingStart="@dimen/ww_screen_padding"
+    android:paddingEnd="@dimen/ww_screen_padding"
+    android:paddingTop="@dimen/ww_screen_padding"
+    android:paddingBottom="@dimen/ww_screen_padding_bottom">
 
     <TextView
+        style="@style/TextAppearance.WallWeb.ScreenTitle"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="@string/nav_locations"
-        android:textColor="@color/ww_orange"
-        android:textSize="24sp"
-        android:textStyle="bold" />
+        android:text="@string/nav_locations" />
 
     <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
-        android:text="@string/locations_note"
-        android:textColor="@color/ww_text_dim"
-        android:textSize="13sp" />
+        style="@style/TextAppearance.WallWeb.BodyDim"
+        android:text="@string/locations_note" />
 
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/locations_list"
@@ -40,35 +39,30 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="24dp"
         android:text="@string/vpngate_title"
-        android:textColor="@color/ww_text"
-        android:textSize="18sp"
-        android:textStyle="bold" />
+        style="@style/TextAppearance.WallWeb.Subtitle" />
 
     <TextView
         android:id="@+id/vpngate_subtitle"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
-        android:text="@string/vpngate_volunteer"
-        android:textColor="@color/ww_text_dim"
-        android:textSize="12sp" />
+        style="@style/TextAppearance.WallWeb.Caption"
+        android:text="@string/vpngate_volunteer" />
 
     <Button
         android:id="@+id/vpngate_refresh"
-        android:layout_width="wrap_content"
+        style="@style/Widget.WallWeb.Button.Secondary"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:minHeight="48dp"
-        android:text="@string/vpngate_refresh"
-        android:textAllCaps="false" />
+        android:layout_marginTop="10dp"
+        android:text="@string/vpngate_refresh" />
 
     <TextView
         android:id="@+id/vpngate_status"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        style="@style/TextAppearance.WallWeb.Caption"
         android:layout_marginTop="6dp"
-        android:textColor="@color/ww_text_dim"
-        android:textSize="12sp"
         android:visibility="gone" />
 
     <LinearLayout
@@ -83,9 +77,8 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
-        android:text="@string/vpngate_no_smart_routing"
-        android:textColor="@color/ww_text_dim"
-        android:textSize="12sp" />
+        style="@style/TextAppearance.WallWeb.Caption"
+        android:text="@string/vpngate_no_smart_routing" />
 
     <!-- Tor exit country (Auto + curated list) -->
     <TextView
@@ -94,18 +87,15 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="24dp"
         android:text="@string/tor_exit_title"
-        android:textColor="@color/ww_text"
-        android:textSize="18sp"
-        android:textStyle="bold" />
+        style="@style/TextAppearance.WallWeb.Subtitle" />
 
     <TextView
         android:id="@+id/tor_subtitle"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
-        android:text="@string/tor_exit_desc"
-        android:textColor="@color/ww_text_dim"
-        android:textSize="12sp" />
+        style="@style/TextAppearance.WallWeb.Caption"
+        android:text="@string/tor_exit_desc" />
 
     <LinearLayout
         android:id="@+id/tor_exit_list"
@@ -120,18 +110,15 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="24dp"
         android:text="@string/vpnbook_title"
-        android:textColor="@color/ww_text"
-        android:textSize="18sp"
-        android:textStyle="bold" />
+        style="@style/TextAppearance.WallWeb.Subtitle" />
 
     <TextView
         android:id="@+id/vpnbook_subtitle"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
-        android:text="@string/vpnbook_desc"
-        android:textColor="@color/ww_text_dim"
-        android:textSize="12sp" />
+        style="@style/TextAppearance.WallWeb.Caption"
+        android:text="@string/vpnbook_desc" />
 
     <LinearLayout
         android:id="@+id/vpnbook_list"

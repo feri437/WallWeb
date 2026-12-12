@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- WallWeb design tokens (v0.7.19). Single source for sizes/radii;
+     layouts and styles reference these instead of raw dp values. -->
+<resources>
+    <!-- Spacing scale -->
+    <dimen name="ww_space_xs">4dp</dimen>
+    <dimen name="ww_space_sm">8dp</dimen>
+    <dimen name="ww_space_md">12dp</dimen>
+    <dimen name="ww_space_lg">16dp</dimen>
+    <dimen name="ww_space_xl">20dp</dimen>
+    <dimen name="ww_space_xxl">24dp</dimen>
+    <dimen name="ww_screen_padding">16dp</dimen>
+    <dimen name="ww_screen_padding_bottom">32dp</dimen>
+    <dimen name="ww_card_padding">16dp</dimen>
+    <dimen name="ww_card_gap">12dp</dimen>
+
+    <!-- Corner radius tokens -->
+    <dimen name="ww_radius_button">16dp</dimen>
+    <dimen name="ww_radius_card">20dp</dimen>
+    <dimen name="ww_radius_hero">28dp</dimen>
+    <dimen name="ww_radius_dialog">24dp</dimen>
+    <dimen name="ww_radius_pill">999dp</dimen>
+
+    <!-- Touch targets: nothing interactive below 48dp -->
+    <dimen name="ww_touch_min">48dp</dimen>
+    <dimen name="ww_button_min_height">52dp</dimen>
+    <dimen name="ww_chip_min_height">48dp</dimen>
+    <dimen name="ww_row_min_height">56dp</dimen>
+    <dimen name="ww_row_min_height_large">64dp</dimen>
+    <dimen name="ww_icon_size">24dp</dimen>
+    <dimen name="ww_icon_button_size">48dp</dimen>
+    <dimen name="ww_connect_size">148dp</dimen>
+    <dimen name="ww_connect_ring_size">176dp</dimen>
+
+    <!-- Strokes / elevation -->
+    <dimen name="ww_stroke_hairline">1dp</dimen>
+    <dimen name="ww_stroke_selected">2dp</dimen>
+    <dimen name="ww_card_elevation">2dp</dimen>
+    <dimen name="ww_nav_elevation">8dp</dimen>
+</resources>

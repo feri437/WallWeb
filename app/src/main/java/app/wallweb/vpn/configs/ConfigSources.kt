@@ -46,22 +46,39 @@ object ConfigSources {
      * 400-config cache, so all-locations never arrived.
      * Normal manual-refresh rule is untouched.
      */
-    const val CATALOG_VERSION = "v2-cap1500-src8-diversity"
+    const val CATALOG_VERSION = "v3-cap3000-src12-tiermerge"
     /**
-     * Merge cap 400 -> 1500 (v0.7.16, Farham: «همه
-     * لوکیشن‌ها رو می‌خوام»): 400 kept only a slice of
-     * ~3400 parsed and whole countries never surfaced.
-     * Checking/country lookup publish progressively, so
-     * the list is usable long before the tail finishes;
-     * merge diversity caps (per host / per flag-hint
-     * country) keep rare countries from being crowded
-     * out by US/NL/DE volume.
+     * Merge cap 1500 -> 3000 (v0.7.19, Farham:
+     * «لوکیشنا هم کانفیگاشون خیلی کمه»): live measure
+     * 2026-12-12 (docs/configs-locations-2026-12-12.md)
+     * — cap1500 kept 32 flag-hint countries, median 3
+     * per country, KR 1 / TW 0 / IN 0, because the
+     * per-source sample caps (700/500) discarded most
+     * usable configs before merge even ran. Sample
+     * caps raised, 4 sources added, tier merge below;
+     * simulated cap3000 keeps 71 hint countries,
+     * median 6, JP/SG/HK 60 each. Checking publishes
+     * progressively and TCP pings are endpoint-deduped
+     * (ConfigChecker), so the tail never blocks use.
+     * Fetch cost ~3.4 MB per manual refresh (was
+     * ~2.0 MB); load-once/manual-refresh unchanged.
      */
-    const val MAX_CONFIGS = 1500
-    /** Max configs kept per server host in merge. */
-    const val MAX_PER_HOST = 4
-    /** Max configs kept per flag-hint country in pass 1. */
-    const val MAX_PER_HINT_COUNTRY = 90
+    const val MAX_CONFIGS = 3000
+    /** Max configs kept per server host, merge pass 1. */
+    const val MAX_PER_HOST = 3
+    /** Max configs kept per flag-hint country, pass 1. */
+    const val MAX_PER_HINT_COUNTRY = 60
+    /** Pass 2 caps (fill only): host / hint country. */
+    const val MAX_PER_HOST_PASS2 = 4
+    const val MAX_PER_HINT_COUNTRY_PASS2 = 120
+    /**
+     * A flag-hint country with at most this many
+     * configs in the pool is "rare": tier 0 in merge
+     * and sampling, taken before common-flag and
+     * no-flag bulk so JP/KR/TW-class locations get
+     * real counts instead of leftovers.
+     */
+    const val RARE_HINT_MAX = 40
     private const val FETCH_TIMEOUT_MS = 5_000
     /** Per-source attempt-chain deadline (mirrors+SOCKS+DoH-IP). */
     private const val SOURCE_DEADLINE_MS = 28_000L
@@ -71,10 +88,14 @@ object ConfigSources {
     private const val MAX_BODY_BYTES = 2 * 1024 * 1024
 
     // Attribution (also in UI sources line): 0xRadikal (MIT),
-    // Alirewa, lagzian, morpheusadam (MIT, iran bundle sampled
-    // REALITY-first so its 3000 lines/785 KB never delay the
-    // list), Mahdi0024 (87), 0xRadikal verified pool as fallback
-    // only. Research: research-v050-configs.md (2026-12-11).
+    // Alirewa, lagzian, morpheusadam (MIT), Mahdi0024,
+    // mahdibland, free18, 4n0nymou3, V2RayRoot — volunteer
+    // aggregators, operator/license mostly unknown (UI
+    // warning covers this); every entry is validated
+    // in-app. Live-verified 2026-12-12: each URL 200 +
+    // parseable (docs/configs-locations-2026-12-12.md).
+    // Huge bundles are tier-sampled (rare-flag first)
+    // so their MBs never delay the list.
     val sources = listOf(
         ConfigSource(
             "0xRadikal",
@@ -87,17 +108,17 @@ object ConfigSources {
         ConfigSource(
             "morpheusadam",
             "morpheusadam/v2ray-config/main/subs/bundles/iran.txt",
-            sampleCap = 700,
+            sampleCap = 1000,
         ),
         ConfigSource(
             "morpheusadam-best",
             "morpheusadam/v2ray-config/main/subs/bundles/best.txt",
-            sampleCap = 500,
+            sampleCap = 700,
         ),
         ConfigSource(
             "Alirewa-all",
             "Alirewa/V2ray-Configs/main/config.txt",
-            sampleCap = 700,
+            sampleCap = 1000,
         ),
         ConfigSource(
             "Mahdi0024",
@@ -110,7 +131,34 @@ object ConfigSources {
         ConfigSource(
             "0xRadikal-verified",
             "0xRadikal/Free-v2ray-Configs/main/verified/configs_base64.txt",
-            sampleCap = 700,
+            sampleCap = 900,
+        ),
+        // v0.7.19 additions (live 2026-12-12): mahdibland
+        // is Asia-strong (JP/SG/HK flag counts 100/154/118
+        // of 4077 usable, 1.14 MB — tier-sampled to 900);
+        // free18 adds RU/PL/SC, 4n0nymou3 JP/hysteria2,
+        // V2RayRoot vless DE/CA/SG. Rejected after live
+        // probe: roosterkid + mahdibland-eternity (near-
+        // total overlap), MatinGhanbari/Surfboard/Au1rxx
+        // (1.2-1.4 MB each, US-heavy), barry-far/
+        // Epodonios/yebekhe paths 404.
+        ConfigSource(
+            "mahdibland",
+            "mahdibland/V2RayAggregator/master/sub/sub_merge.txt",
+            sampleCap = 900,
+        ),
+        ConfigSource(
+            "free18",
+            "free18/v2ray/main/v.txt",
+        ),
+        ConfigSource(
+            "4n0nymou3",
+            "4n0nymou3/multi-proxy-config-fetcher/main/" +
+                "configs/proxy_configs.txt",
+        ),
+        ConfigSource(
+            "V2RayRoot",
+            "V2RayRoot/V2RayConfig/main/Config/vless.txt",
         ),
     )
 
@@ -501,11 +549,72 @@ object ConfigSources {
     }
 
     /**
-     * Filter unusable first (honest count in log), dedupe, then
-     * interleave round-robin by source up to [MAX_CONFIGS] —
-     * a plain security-rank take(300) starved whole sources
-     * (e.g. the ss collector, security=none, never survived).
-     * Within a source, REALITY/TLS still rank first.
+     * Flag-emoji country hint in a config name, or null.
+     * A hint only — real grouping is by resolved IP —
+     * but it is the only country signal available at
+     * merge time, and ~3/4 of configs carry no flag.
+     */
+    fun hintCountry(name: String): String? {
+        val cps = name.codePoints().toArray()
+        for (i in 0 until cps.size - 1) {
+            val a = cps[i]; val b = cps[i + 1]
+            if (a in 0x1F1E6..0x1F1FF &&
+                b in 0x1F1E6..0x1F1FF
+            ) {
+                return "" +
+                    (a - 0x1F1E6 + 'A'.code).toChar() +
+                    (b - 0x1F1E6 + 'A'.code).toChar()
+            }
+        }
+        return null
+    }
+
+    /**
+     * Merge/sampling tier (v0.7.19): 0 = rare-flag
+     * country (<= [RARE_HINT_MAX] in pool), 1 = common-
+     * flag (hint-capped, so JP/SG/HK reach the cap but
+     * US cannot exceed it), 2 = no flag (bulk fill;
+     * real country comes from IP lookup), 3 = IR-flag
+     * (never a foreign exit, taken last). Before this,
+     * round-robin-by-source + pass-2-uncapped let
+     * no-flag/US volume crowd rare countries out.
+     */
+    private fun hintTier(
+        config: V2RayConfig,
+        hintTotals: Map<String, Int>,
+    ): Int {
+        val hint = hintCountry(config.name) ?: return 2
+        if (hint == "IR") return 3
+        return if ((hintTotals[hint] ?: 0) <= RARE_HINT_MAX) {
+            0
+        } else {
+            1
+        }
+    }
+
+    /**
+     * Per-source sample order: protocol/security
+     * diversity ([diverseRank]) re-sorted stably by
+     * [hintTier], so a huge bundle's sample cap keeps
+     * its rare-country configs instead of only its
+     * head. Stable sort keeps diverseRank order
+     * inside each tier.
+     */
+    fun sampleRank(configs: List<V2RayConfig>): List<V2RayConfig> {
+        val totals = configs.mapNotNull { hintCountry(it.name) }
+            .groupingBy { it }.eachCount()
+        return diverseRank(configs)
+            .sortedBy { hintTier(it, totals) }
+    }
+
+    /**
+     * Filter unusable first (honest count in log),
+     * dedupe, then tier-merge up to [MAX_CONFIGS]
+     * (v0.7.19): global order is (hint tier, per-source
+     * diverseRank index) so every source's head and
+     * every rare country compete before bulk; three
+     * passes with widening per-host / per-hint-country
+     * caps (3/60, then 4/120, then uncapped fill).
      */
     fun merge(all: List<V2RayConfig>): List<V2RayConfig> {
         val usable = all.filter { it.isUsable }
@@ -520,82 +629,48 @@ object ConfigSources {
         }
         val seen = HashSet<String>()
         val deduped = usable.filter { seen.add(it.dedupeKey) }
-        // Group by source in first-seen order, rank inside
-        // group with protocol diversity (SS quota preserved).
-        val bySource = LinkedHashMap<String, ArrayDeque<V2RayConfig>>()
-        for (config in deduped) {
-            bySource.getOrPut(config.source) { ArrayDeque() }
-                .addLast(config)
+        val hintTotals = deduped
+            .mapNotNull { hintCountry(it.name) }
+            .groupingBy { it }.eachCount()
+        // Per-source diverseRank index: rank 0 of every
+        // source sorts before rank 1 of any source.
+        val rank = HashMap<V2RayConfig, Int>()
+        val bySource = deduped.groupBy { it.source }
+        for (group in bySource.values) {
+            diverseRank(group).forEachIndexed { index, config ->
+                rank[config] = index
+            }
         }
-        for (queue in bySource.values) {
-            val sorted = diverseRank(queue.toList())
-            queue.clear()
-            queue.addAll(sorted)
-        }
-        // Diversity pass (v0.7.16): per-host and per
-        // flag-hint-country caps in pass 1 so a few
-        // hosts/countries cannot crowd out rare ones;
-        // pass 2 fills any remaining room uncapped.
+        val ordered = deduped.sortedWith(
+            compareBy<V2RayConfig> { hintTier(it, hintTotals) }
+                .thenBy { rank[it] ?: Int.MAX_VALUE },
+        )
         val result = mutableListOf<V2RayConfig>()
+        val taken = HashSet<V2RayConfig>()
         val hostCount = mutableMapOf<String, Int>()
         val hintCount = mutableMapOf<String, Int>()
-        fun hintCountry(name: String): String? {
-            val cps = name.codePoints().toArray()
-            for (i in 0 until cps.size - 1) {
-                val a = cps[i]; val b = cps[i + 1]
-                if (a in 0x1F1E6..0x1F1FF &&
-                    b in 0x1F1E6..0x1F1FF
-                ) {
-                    return "" +
-                        (a - 0x1F1E6 + 'A'.code).toChar() +
-                        (b - 0x1F1E6 + 'A'.code).toChar()
-                }
-            }
-            return null
-        }
-        fun tryTake(
-            config: V2RayConfig, capped: Boolean,
-        ): Boolean {
-            val host = config.server.lowercase()
-            val hint = hintCountry(config.name)
-            if (capped) {
-                if ((hostCount[host] ?: 0) >= MAX_PER_HOST) {
-                    return false
-                }
+        val passes = listOf(
+            MAX_PER_HOST to MAX_PER_HINT_COUNTRY,
+            MAX_PER_HOST_PASS2 to MAX_PER_HINT_COUNTRY_PASS2,
+            Int.MAX_VALUE to Int.MAX_VALUE,
+        )
+        for ((perHost, perHint) in passes) {
+            for (config in ordered) {
+                if (result.size >= MAX_CONFIGS) break
+                if (config in taken) continue
+                val host = config.server.lowercase()
+                val hint = hintCountry(config.name)
+                if ((hostCount[host] ?: 0) >= perHost) continue
                 if (hint != null &&
-                    (hintCount[hint] ?: 0) >=
-                    MAX_PER_HINT_COUNTRY
+                    (hintCount[hint] ?: 0) >= perHint
                 ) {
-                    return false
+                    continue
                 }
-            }
-            result += config
-            hostCount[host] = (hostCount[host] ?: 0) + 1
-            if (hint != null) {
-                hintCount[hint] = (hintCount[hint] ?: 0) + 1
-            }
-            return true
-        }
-        for (capped in listOf(true, false)) {
-            val deferred = mutableListOf<V2RayConfig>()
-            while (result.size < MAX_CONFIGS &&
-                bySource.values.any { it.isNotEmpty() }
-            ) {
-                for (queue in bySource.values) {
-                    if (result.size >= MAX_CONFIGS) break
-                    if (queue.isEmpty()) continue
-                    val config = queue.removeFirst()
-                    if (!tryTake(config, capped)) {
-                        deferred += config
-                    }
-                }
-            }
-            if (capped) {
-                // Deferred configs re-queue for pass 2.
-                for (config in deferred) {
-                    bySource.getOrPut(config.source) {
-                        ArrayDeque()
-                    }.addLast(config)
+                taken += config
+                result += config
+                hostCount[host] = (hostCount[host] ?: 0) + 1
+                if (hint != null) {
+                    hintCount[hint] = (hintCount[hint] ?: 0) + 1
                 }
             }
             if (result.size >= MAX_CONFIGS) break
@@ -603,7 +678,9 @@ object ConfigSources {
         DiagLog.log(
             "config merge diversity",
             "kept=${result.size} hosts=${hostCount.size} " +
-                "hintCountries=${hintCount.size}",
+                "hintCountries=${hintCount.size} " +
+                "perSource=" + result.groupingBy { it.source }
+                .eachCount(),
         )
         return result
     }
@@ -648,7 +725,7 @@ object ConfigSources {
                 return null
             }
             val sampled = if (usable.size > source.sampleCap) {
-                diverseRank(usable).take(source.sampleCap)
+                sampleRank(usable).take(source.sampleCap)
             } else {
                 usable
             }

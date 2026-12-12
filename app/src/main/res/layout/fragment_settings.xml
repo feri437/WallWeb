@@ -7,34 +7,30 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:padding="20dp"
-    android:paddingBottom="32dp">
+        android:paddingStart="@dimen/ww_screen_padding"
+        android:paddingEnd="@dimen/ww_screen_padding"
+        android:paddingTop="@dimen/ww_screen_padding"
+        android:paddingBottom="@dimen/ww_screen_padding_bottom">
 
         <TextView
+            style="@style/TextAppearance.WallWeb.ScreenTitle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="@string/nav_settings"
-            android:textColor="@color/ww_orange"
-            android:textSize="28sp"
-            android:textStyle="bold" />
+            android:text="@string/nav_settings" />
 
         <!-- Language -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
-            android:background="@drawable/bg_card"
-            android:elevation="2dp"
-            android:orientation="vertical"
-            android:padding="18dp">
+            style="@style/Widget.WallWeb.Card"
+            android:layout_marginTop="16dp"
+            android:orientation="vertical">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/settings_language"
-                android:textColor="@color/ww_text"
-                android:textSize="16sp"
-                android:textStyle="bold" />
+                style="@style/TextAppearance.WallWeb.SectionTitle" />
 
             <RadioGroup
                 android:id="@+id/language_group"
@@ -44,24 +40,21 @@
 
                 <RadioButton
                     android:id="@+id/lang_system"
-                    android:layout_width="wrap_content"
+                    style="@style/Widget.WallWeb.RadioButton"
                     android:layout_height="wrap_content"
-                    android:text="@string/language_system"
-                    android:textColor="@color/ww_text" />
+                    android:text="@string/language_system" />
 
                 <RadioButton
                     android:id="@+id/lang_fa"
-                    android:layout_width="wrap_content"
+                    style="@style/Widget.WallWeb.RadioButton"
                     android:layout_height="wrap_content"
-                    android:text="@string/language_fa"
-                    android:textColor="@color/ww_text" />
+                    android:text="@string/language_fa" />
 
                 <RadioButton
                     android:id="@+id/lang_en"
-                    android:layout_width="wrap_content"
+                    style="@style/Widget.WallWeb.RadioButton"
                     android:layout_height="wrap_content"
-                    android:text="@string/language_en"
-                    android:textColor="@color/ww_text" />
+                    android:text="@string/language_en" />
             </RadioGroup>
         </LinearLayout>
 
@@ -69,27 +62,22 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:background="@drawable/bg_card"
-            android:elevation="2dp"
-            android:orientation="vertical"
-            android:padding="18dp">
+            style="@style/Widget.WallWeb.Card"
+            android:layout_marginTop="@dimen/ww_card_gap"
+            android:orientation="vertical">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/settings_mode"
-                android:textColor="@color/ww_text"
-                android:textSize="16sp"
-                android:textStyle="bold" />
+                style="@style/TextAppearance.WallWeb.SectionTitle" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
                 android:text="@string/settings_mode_desc"
-                android:textColor="@color/ww_text_dim"
-                android:textSize="12sp" />
+                style="@style/TextAppearance.WallWeb.Caption" />
 
             <RadioGroup
                 android:id="@+id/mode_group"
@@ -99,27 +87,21 @@
 
                 <RadioButton
                     android:id="@+id/mode_auto"
-                    android:layout_width="wrap_content"
+                    style="@style/Widget.WallWeb.RadioButton"
                     android:layout_height="wrap_content"
-                    android:minHeight="48dp"
-                    android:text="@string/mode_auto"
-                    android:textColor="@color/ww_text" />
+                    android:text="@string/mode_auto" />
 
                 <RadioButton
                     android:id="@+id/mode_wg"
-                    android:layout_width="wrap_content"
+                    style="@style/Widget.WallWeb.RadioButton"
                     android:layout_height="wrap_content"
-                    android:minHeight="48dp"
-                    android:text="@string/mode_wg"
-                    android:textColor="@color/ww_text" />
+                    android:text="@string/mode_wg" />
 
                 <RadioButton
                     android:id="@+id/mode_masque"
-                    android:layout_width="wrap_content"
+                    style="@style/Widget.WallWeb.RadioButton"
                     android:layout_height="wrap_content"
-                    android:minHeight="48dp"
-                    android:text="@string/mode_masque"
-                    android:textColor="@color/ww_text" />
+                    android:text="@string/mode_masque" />
             </RadioGroup>
         </LinearLayout>
 
@@ -127,124 +109,101 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:background="@drawable/bg_card"
-            android:elevation="2dp"
-            android:orientation="vertical"
-            android:padding="18dp">
+            style="@style/Widget.WallWeb.Card"
+            android:layout_marginTop="@dimen/ww_card_gap"
+            android:orientation="vertical">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/settings_smart"
-                android:textColor="@color/ww_text"
-                android:textSize="16sp"
-                android:textStyle="bold" />
+                style="@style/TextAppearance.WallWeb.SectionTitle" />
 
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
                 android:text="@string/settings_smart_desc"
-                android:textColor="@color/ww_text_dim"
-                android:textSize="12sp" />
+                style="@style/TextAppearance.WallWeb.Caption" />
 
             <com.google.android.material.switchmaterial.SwitchMaterial
                 android:id="@+id/ask_after_test_switch"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:minHeight="48dp"
-                android:text="@string/settings_ask_after_test"
-                android:textColor="@color/ww_text"
-                android:textSize="15sp" />
+            style="@style/Widget.WallWeb.Switch"
+                android:text="@string/settings_ask_after_test" />
 
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/settings_ask_after_test_desc"
-                android:textColor="@color/ww_text_dim"
-                android:textSize="12sp" />
+                style="@style/TextAppearance.WallWeb.Caption" />
 
             <com.google.android.material.switchmaterial.SwitchMaterial
                 android:id="@+id/smart_auto_switch_switch"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:minHeight="48dp"
-                android:text="@string/settings_smart_auto_switch"
-                android:textColor="@color/ww_text"
-                android:textSize="15sp" />
+            style="@style/Widget.WallWeb.Switch"
+                android:text="@string/settings_smart_auto_switch" />
 
             <com.google.android.material.switchmaterial.SwitchMaterial
                 android:id="@+id/smart_network_switch"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:minHeight="48dp"
-                android:text="@string/settings_smart_network"
-                android:textColor="@color/ww_text"
-                android:textSize="15sp" />
+            style="@style/Widget.WallWeb.Switch"
+                android:text="@string/settings_smart_network" />
 
             <com.google.android.material.switchmaterial.SwitchMaterial
                 android:id="@+id/battery_aware_switch"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:minHeight="48dp"
-                android:text="@string/settings_battery_aware"
-                android:textColor="@color/ww_text"
-                android:textSize="15sp" />
+            style="@style/Widget.WallWeb.Switch"
+                android:text="@string/settings_battery_aware" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
                 android:text="@string/settings_memory"
-                android:textColor="@color/ww_text"
-                android:textSize="16sp"
-                android:textStyle="bold" />
+                style="@style/TextAppearance.WallWeb.SectionTitle" />
 
             <TextView
                 android:id="@+id/memory_list_text"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:textColor="@color/ww_text_dim"
-                android:textSize="13sp" />
+                style="@style/TextAppearance.WallWeb.BodyDim" />
 
             <Button
                 android:id="@+id/clear_memory_button"
-                android:layout_width="wrap_content"
+                style="@style/Widget.WallWeb.Button.Outlined"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:minHeight="48dp"
-                android:text="@string/settings_clear_memory"
-                android:textAllCaps="false" />
+                android:text="@string/settings_clear_memory" />
         </LinearLayout>
 
         <!-- Free DNS services: pick, ping-test, auto-fastest, DNS-only mode -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:background="@drawable/bg_card"
-            android:elevation="2dp"
-            android:orientation="vertical"
-            android:padding="18dp">
+            style="@style/Widget.WallWeb.Card"
+            android:layout_marginTop="@dimen/ww_card_gap"
+            android:orientation="vertical">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/settings_dns"
-                android:textColor="@color/ww_text"
-                android:textSize="16sp"
-                android:textStyle="bold" />
+                style="@style/TextAppearance.WallWeb.SectionTitle" />
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
                 android:text="@string/settings_dns_desc2"
-                android:textColor="@color/ww_text_dim"
-                android:textSize="12sp" />
+                style="@style/TextAppearance.WallWeb.Caption" />
 
             <LinearLayout
                 android:id="@+id/dns_list"
@@ -255,29 +214,26 @@
 
             <Button
                 android:id="@+id/dns_ping_button"
-                android:layout_width="wrap_content"
+                style="@style/Widget.WallWeb.Button.Secondary"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:minHeight="48dp"
-                android:text="@string/dns_ping_test"
-                android:textAllCaps="false" />
+                android:text="@string/dns_ping_test" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
                 android:text="@string/dns_only_desc"
-                android:textColor="@color/ww_text_dim"
-                android:textSize="12sp" />
+                style="@style/TextAppearance.WallWeb.Caption" />
 
             <Button
                 android:id="@+id/dns_only_button"
-                android:layout_width="wrap_content"
+                style="@style/Widget.WallWeb.Button.Primary"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:minHeight="48dp"
-                android:text="@string/dns_only_enable"
-                android:textAllCaps="false" />
+                android:text="@string/dns_only_enable" />
         </LinearLayout>
 
 
@@ -285,44 +241,37 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:background="@drawable/bg_card"
-            android:elevation="2dp"
-            android:orientation="vertical"
-            android:padding="18dp">
+            style="@style/Widget.WallWeb.Card"
+            android:layout_marginTop="@dimen/ww_card_gap"
+            android:orientation="vertical">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/settings_update"
-                android:textColor="@color/ww_text"
-                android:textSize="16sp"
-                android:textStyle="bold" />
+                style="@style/TextAppearance.WallWeb.SectionTitle" />
 
             <TextView
                 android:id="@+id/current_version"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:textColor="@color/ww_text_dim"
-                android:textSize="12sp" />
+                style="@style/TextAppearance.WallWeb.Caption" />
 
             <Button
                 android:id="@+id/check_update_button"
-                android:layout_width="wrap_content"
+                style="@style/Widget.WallWeb.Button.Secondary"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:minHeight="48dp"
-                android:text="@string/check_update"
-                android:textAllCaps="false" />
+                android:text="@string/check_update" />
 
             <TextView
                 android:id="@+id/update_status"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:textColor="@color/ww_text_dim"
-                android:textSize="13sp"
+                style="@style/TextAppearance.WallWeb.BodyDim"
                 android:visibility="gone" />
         </LinearLayout>
 
@@ -331,174 +280,145 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:background="@drawable/bg_card"
-            android:elevation="2dp"
-            android:orientation="vertical"
-            android:padding="18dp">
+            style="@style/Widget.WallWeb.Card"
+            android:layout_marginTop="@dimen/ww_card_gap"
+            android:orientation="vertical">
 
             <com.google.android.material.switchmaterial.SwitchMaterial
                 android:id="@+id/smart_routing_switch"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:minHeight="48dp"
-                android:text="@string/settings_smart_routing"
-                android:textColor="@color/ww_text"
-                android:textSize="15sp" />
+            style="@style/Widget.WallWeb.Switch"
+                android:text="@string/settings_smart_routing" />
 
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/settings_smart_routing_desc"
-                android:textColor="@color/ww_text_dim"
-                android:textSize="12sp" />
+                style="@style/TextAppearance.WallWeb.Caption" />
 
             <com.google.android.material.switchmaterial.SwitchMaterial
                 android:id="@+id/kill_switch_switch"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:minHeight="48dp"
-                android:text="@string/settings_kill_switch"
-                android:textColor="@color/ww_text"
-                android:textSize="15sp" />
+            style="@style/Widget.WallWeb.Switch"
+                android:text="@string/settings_kill_switch" />
 
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/settings_kill_switch_desc"
-                android:textColor="@color/ww_text_dim"
-                android:textSize="12sp" />
+                style="@style/TextAppearance.WallWeb.Caption" />
 
             <com.google.android.material.switchmaterial.SwitchMaterial
                 android:id="@+id/byedpi_switch"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:minHeight="48dp"
-                android:text="@string/settings_byedpi"
-                android:textColor="@color/ww_text"
-                android:textSize="15sp" />
+            style="@style/Widget.WallWeb.Switch"
+                android:text="@string/settings_byedpi" />
 
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/settings_byedpi_desc"
-                android:textColor="@color/ww_text_dim"
-                android:textSize="12sp" />
+                style="@style/TextAppearance.WallWeb.Caption" />
         </LinearLayout>
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:background="@drawable/bg_card"
-            android:elevation="2dp"
-            android:orientation="vertical"
-            android:padding="18dp">
+            style="@style/Widget.WallWeb.Card"
+            android:layout_marginTop="@dimen/ww_card_gap"
+            android:orientation="vertical">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/settings_about"
-                android:textColor="@color/ww_text"
-                android:textSize="16sp"
-                android:textStyle="bold" />
+                style="@style/TextAppearance.WallWeb.SectionTitle" />
 
             <TextView
                 android:id="@+id/about_text"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:textColor="@color/ww_text_dim"
-                android:textSize="12sp" />
+                style="@style/TextAppearance.WallWeb.Caption" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
                 android:text="@string/settings_diagnostics"
-                android:textColor="@color/ww_text"
-                android:textSize="16sp"
-                android:textStyle="bold" />
+                style="@style/TextAppearance.WallWeb.SectionTitle" />
 
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
                 android:text="@string/settings_diagnostics_desc"
-                android:textColor="@color/ww_text_dim"
-                android:textSize="12sp" />
+                style="@style/TextAppearance.WallWeb.Caption" />
 
             <Button
                 android:id="@+id/diagnostics_button"
-                android:layout_width="wrap_content"
+                style="@style/Widget.WallWeb.Button.Secondary"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:minHeight="48dp"
-                android:text="@string/settings_diagnostics"
-                android:textAllCaps="false" />
+                android:text="@string/settings_diagnostics" />
 
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="18dp"
-                android:text="@string/settings_always_on"
-                android:textColor="@color/ww_text"
-                android:textSize="15sp"
-                android:textStyle="bold" />
+                style="@style/TextAppearance.WallWeb.SectionTitle"
+                android:text="@string/settings_always_on" />
 
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
                 android:text="@string/settings_always_on_desc"
-                android:textColor="@color/ww_text_dim"
-                android:textSize="12sp" />
+                style="@style/TextAppearance.WallWeb.Caption" />
 
             <Button
                 android:id="@+id/always_on_button"
-                android:layout_width="wrap_content"
+                style="@style/Widget.WallWeb.Button.Outlined"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:minHeight="48dp"
-                android:text="@string/settings_always_on_button"
-                android:textAllCaps="false" />
+                android:text="@string/settings_always_on_button" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
                 android:text="@string/settings_error_log"
-                android:textColor="@color/ww_text"
-                android:textSize="16sp"
-                android:textStyle="bold" />
+                style="@style/TextAppearance.WallWeb.SectionTitle" />
 
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
                 android:text="@string/settings_error_log_desc"
-                android:textColor="@color/ww_text_dim"
-                android:textSize="12sp" />
+                style="@style/TextAppearance.WallWeb.Caption" />
 
             <Button
                 android:id="@+id/error_log_button"
-                android:layout_width="wrap_content"
+                style="@style/Widget.WallWeb.Button.Outlined"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:minHeight="48dp"
-                android:text="@string/settings_error_log"
-                android:textAllCaps="false" />
+                android:text="@string/settings_error_log" />
 
             <Button
                 android:id="@+id/licenses_button"
-                android:layout_width="wrap_content"
+                style="@style/Widget.WallWeb.Button.Outlined"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:minHeight="48dp"
-                android:text="@string/settings_licenses"
-                android:textAllCaps="false" />
+                android:text="@string/settings_licenses" />
         </LinearLayout>
     </LinearLayout>
 </ScrollView>

@@ -331,11 +331,15 @@ class SoftEtherRoute(
             running.set(true)
             isConnected = true
             lastEvent = "CONNECTED"
-            // Dead-peer detection: 5 s read timeout, keepalive
-            // blocks out every ~15 s of send silence, session is
-            // dead after 60 s of receive silence (server sends
-            // its own keepalives well inside that).
-            tls.soTimeout = 5_000
+            // Dead-peer detection: 15 s read timeout
+            // (v0.7.19, was 5 s = 720 idle wakeups/h),
+            // keepalive block at the first wake after
+            // 15 s of send silence (so 15-30 s), session
+            // dead after 60 s of receive silence,
+            // detected at the next wake (<=75 s). DHCP
+            // renew checks ride the same wake; lease/2
+            // margin absorbs 15 s granularity.
+            tls.soTimeout = 15_000
             Thread(
                 { readerLoop(session, fd, tls, gen) },
                 "wallweb-softether-read",

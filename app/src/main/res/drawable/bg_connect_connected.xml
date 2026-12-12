@@ -1,9 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Connected: calm surface disc, green ring; orange steps back. -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_enabled="false">
+        <shape android:shape="oval">
+            <solid android:color="@color/ww_disabled_container"/>
+            <stroke android:width="4dp" android:color="@color/ww_outline_strong"/>
+        </shape>
+    </item>
     <item android:state_pressed="true">
         <shape android:shape="oval">
             <solid android:color="@color/ww_surface_variant"/>
             <stroke android:width="4dp" android:color="@color/ww_green"/>
+        </shape>
+    </item>
+    <item android:state_focused="true">
+        <shape android:shape="oval">
+            <solid android:color="@color/ww_surface"/>
+            <stroke android:width="6dp" android:color="@color/ww_green"/>
         </shape>
     </item>
     <item>

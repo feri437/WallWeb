@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Filter chip background for code-created chips; pair with
+     Widget.WallWeb.Button.Chip (or set minHeight 48dp in code). -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_enabled="false">
+        <shape android:shape="rectangle">
+            <corners android:radius="@dimen/ww_radius_pill"/>
+            <solid android:color="@color/ww_disabled_container"/>
+        </shape>
+    </item>
+    <item android:state_pressed="true">
+        <shape android:shape="rectangle">
+            <corners android:radius="@dimen/ww_radius_pill"/>
+            <solid android:color="@color/ww_surface_container_high"/>
+        </shape>
+    </item>
+    <item android:state_focused="true">
+        <shape android:shape="rectangle">
+            <corners android:radius="@dimen/ww_radius_pill"/>
+            <solid android:color="@color/ww_surface_variant"/>
+            <stroke android:width="@dimen/ww_stroke_selected" android:color="@color/ww_orange"/>
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="@dimen/ww_radius_pill"/>
+            <solid android:color="@color/ww_surface_variant"/>
+            <stroke android:width="@dimen/ww_stroke_hairline" android:color="@color/ww_outline"/>
+        </shape>
+    </item>
+</selector>
