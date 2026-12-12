@@ -513,6 +513,8 @@ class HomeFragment : Fragment() {
         val statPing = view.findViewById<TextView>(R.id.stat_ping)
         val statDown = view.findViewById<TextView>(R.id.stat_down)
         val statUp = view.findViewById<TextView>(R.id.stat_up)
+        val statSession =
+            view.findViewById<TextView>(R.id.stat_session)
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
@@ -551,6 +553,20 @@ class HomeFragment : Fragment() {
                         renderProbeResults()
                         statDown.text = if (connected) formatSpeed(info.downBps) else "—"
                         statUp.text = if (connected) formatSpeed(info.upBps) else "—"
+                        // Session data counter (data pass):
+                        // same counters as the notification,
+                        // every method. DNS-only moves only
+                        // queries, so no byte counter there.
+                        if (connected && !info.dnsOnly) {
+                            statSession.visibility = View.VISIBLE
+                            statSession.text = getString(
+                                R.string.stat_session,
+                                formatBytes(info.bytesDown),
+                                formatBytes(info.bytesUp),
+                            )
+                        } else {
+                            statSession.visibility = View.GONE
+                        }
                         if (info.noticeRes != null) {
                             noticeText.text = if (info.noticeArgRes != null) {
                                 getString(info.noticeRes, getString(info.noticeArgRes))
@@ -709,6 +725,10 @@ class HomeFragment : Fragment() {
             }
         }.joinToString("")
     }
+
+    /** Session bytes, same tiers/digits as [formatSpeed]. */
+    private fun formatBytes(bytes: Long): String =
+        formatSpeed(bytes).removeSuffix("/s")
 
     private fun startRing(ring: View) {
         ring.visibility = View.VISIBLE

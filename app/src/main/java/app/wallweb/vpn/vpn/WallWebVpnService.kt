@@ -1195,8 +1195,14 @@ class WallWebVpnService : VpnService() {
             startForegroundSafe(connected = true)
             startMonitor(candidates + fallbackCandidates)
             startStats()
+            // SoftEther excluded like SSTP/OpenVPN: it
+            // owns its TUN, there is no Tun2Socks
+            // forwarder to self-test (it ran against
+            // the Aether port and could false-notice).
             if (!winner.candidate.kind.isOpenVpn &&
-                winner.candidate.kind != CandidateKind.SSTP_VPNGATE) {
+                winner.candidate.kind != CandidateKind.SSTP_VPNGATE &&
+                winner.candidate.kind !=
+                CandidateKind.SOFTETHER_VPNGATE) {
                 runForwarderSelfTestAsync(
                     proxyPort = when {
                         winner.candidate.kind == CandidateKind.TOR ->
@@ -1473,6 +1479,8 @@ class WallWebVpnService : VpnService() {
                     ) -> 45_000L
                     candidate.kind == CandidateKind.OPENVPN_VPNGATE ||
                         candidate.kind == CandidateKind.SSTP_VPNGATE ||
+                        candidate.kind ==
+                        CandidateKind.SOFTETHER_VPNGATE ||
                         candidate.kind == CandidateKind.OPENVPN_VPNBOOK ->
                         40_000L
                     candidate.kind == CandidateKind.TOR -> 90_000L
@@ -3382,6 +3390,7 @@ class WallWebVpnService : VpnService() {
             var badSamples = 0
             var failures = 0
             var lastTraceMs = 0L
+            var monitorCycle = 0
             while (isActive && !cancelled.get() &&
                 generation == connectGeneration
             ) {
@@ -3406,11 +3415,37 @@ class WallWebVpnService : VpnService() {
                 // Ping via HTTPS through the active tunnel: Aether/Tor via
                 // their SOCKS5, OpenVPN direct (app rides its TUN).
                 // Cheap connect-RTT most cycles; full
-                // trace every 60 s or after a failure
-                // (v0.7.13 speed/battery).
+                // trace every 120 s or after a failure
+                // (data pass: a trace is a full TLS
+                // handshake, ~5-8 KB through a chain;
+                // 60 s cadence + xray timedTrace every
+                // 10 s cycle cost ~50 KB/min idle).
                 val traceDue = System.currentTimeMillis() -
-                    lastTraceMs >= 60_000 || failures > 0
-                val probe = withContext(Dispatchers.IO) {
+                    lastTraceMs >= 120_000 || failures > 0
+                // Xray cheap cycle is itself a full TLS
+                // trace (SOCKS accept lies, see below),
+                // so run it every 3rd cycle (~30 s)
+                // instead of every 10 s; core-death is
+                // still checked every cycle and a
+                // failure re-arms the full trace at once.
+                monitorCycle++
+                val xrayTraceDue = traceDue ||
+                    monitorCycle % 3 == 0
+                val probe = if (
+                    activeKind?.isXrayConfig == true &&
+                    !xrayTraceDue
+                ) {
+                    // Skipped xray cycle (data pass): no
+                    // bytes spent; keep last ping, core
+                    // death below still gates the session.
+                    TunnelProbe(
+                        success = true,
+                        latencyMs = VpnState.info.value.pingMs
+                            ?: 0L,
+                        exitCountry =
+                            VpnState.info.value.exitCountry,
+                    )
+                } else withContext(Dispatchers.IO) {
                     if (!traceDue) {
                         val rtt = when (activeKind) {
                             CandidateKind.TOR ->
@@ -3428,9 +3463,17 @@ class WallWebVpnService : VpnService() {
                                 TunnelProber.timedTraceMs(
                                     Config.XRAY_SOCKS_PORT, 8_000,
                                 ) ?: -1
+                            // SoftEther owns its TUN like
+                            // SSTP (app rides it): direct
+                            // probe. It used to fall into
+                            // the Aether-SOCKS else branch,
+                            // so a healthy SoftEther
+                            // session failed every monitor
+                            // probe and got torn down.
                             CandidateKind.OPENVPN_VPNGATE,
                             CandidateKind.OPENVPN_VPNBOOK,
-                            CandidateKind.SSTP_VPNGATE ->
+                            CandidateKind.SSTP_VPNGATE,
+                            CandidateKind.SOFTETHER_VPNGATE ->
                                 TunnelProber
                                     .measureDirectLatencyMs()
                             else -> TunnelProber.measureLatencyMs(
@@ -3460,7 +3503,9 @@ class WallWebVpnService : VpnService() {
                         )
                         CandidateKind.OPENVPN_VPNGATE,
                         CandidateKind.OPENVPN_VPNBOOK,
-                        CandidateKind.SSTP_VPNGATE -> TunnelProber.probeDirect(
+                        CandidateKind.SSTP_VPNGATE,
+                        CandidateKind.SOFTETHER_VPNGATE ->
+                            TunnelProber.probeDirect(
                             timeoutMs = if (constrained) 6_000 else 10_000,
                         )
                         else -> if (activeByeDpi) TunnelProber.probeOnce(

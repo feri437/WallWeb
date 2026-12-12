@@ -1,7 +1,9 @@
 package app.wallweb.vpn.configs
 
 import android.content.Context
+import app.wallweb.vpn.ConnectionState
 import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.VpnState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -600,6 +602,26 @@ object ConfigCatalog {
                 // names and spammed the log.
                 for (delayMs in listOf(15_000L, 60_000L)) {
                     kotlinx.coroutines.delay(delayMs)
+                    // Data pass: rounds land 15/60 s after
+                    // a load, i.e. usually inside a live
+                    // session, and re-resolve + batch-
+                    // lookup can cost hundreds of KB of
+                    // the user's data for background
+                    // grouping. Defer while CONNECTED
+                    // (re-check each minute, max ~10 min,
+                    // then run anyway so grouping still
+                    // completes without a manual refresh).
+                    var deferrals = 0
+                    while (deferrals < 10 &&
+                        VpnState.state.value ==
+                        ConnectionState.CONNECTED
+                    ) {
+                        kotlinx.coroutines.delay(60_000L)
+                        deferrals++
+                        if (generation != currentGeneration()) {
+                            return@launch
+                        }
+                    }
                     if (generation != currentGeneration()) {
                         return@launch
                     }

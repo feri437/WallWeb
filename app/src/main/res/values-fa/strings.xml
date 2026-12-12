@@ -34,6 +34,7 @@
     <string name="stat_ping">پینگ</string>
     <string name="stat_download">دانلود</string>
     <string name="stat_upload">آپلود</string>
+    <string name="stat_session">این اتصال: ↓ %1$s · ↑ %2$s</string>
     <string name="settings_update">به‌روزرسانی</string>
     <string name="current_version">نسخه فعلی: %1$s</string>
     <string name="check_update">بررسی آپدیت</string>

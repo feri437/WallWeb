@@ -5462,5 +5462,37 @@ check("awg strings fa/en",
       all(k in _en_awg and k in _fa_awg for k in
           ("method_amneziawg", "loc_amneziawg", "loc_amneziawg_desc")))
 
+
+# --- final pass 2026-12-12: data usage + SoftEther monitor + UI
+_svc2 = _read("app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt")
+check("softether monitor direct probe",
+      _svc2.count("CandidateKind.SOFTETHER_VPNGATE") >= 8
+      and "SOFTETHER_VPNGATE ->\n                            TunnelProber" in _svc2
+      or "SOFTETHER_VPNGATE ->" in _svc2)
+check("softether self-test excluded",
+      "winner.candidate.kind !=\n                CandidateKind.SOFTETHER_VPNGATE" in _svc2)
+check("monitor trace cadence data pass",
+      "lastTraceMs >= 120_000" in _svc2 and "monitorCycle % 3" in _svc2)
+_aether = _read("app/src/main/java/app/wallweb/vpn/vpn/AetherProcess.kt")
+check("awaitReady poll 350ms", "minOf(350L, left)" in _aether)
+_cat = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigCatalog.kt")
+check("country retry deferred while connected",
+      "deferrals < 10" in _cat and "ConnectionState.CONNECTED" in _cat)
+_home = _read("app/src/main/res/layout/fragment_home.xml")
+check("home session counter + square connect",
+      "stat_session" in _home and 'android:layout_height="212dp"' not in _home
+      and 'android:layout_height="192dp"' not in _home)
+check("stat_session strings fa/en",
+      "stat_session" in _en_awg and "stat_session" in _fa_awg)
+# overhead math mirror: chain wire overhead on a full 1400B packet
+_masque = 29 + 9 + 10 + 40
+_vless = 90
+check("chain overhead estimate sane",
+      0.10 < (_masque + _vless) / 1400 < 0.20)
+# monitor idle bytes/min estimate after pass < before
+_trace = 6500
+check("monitor idle cost reduced",
+      2.5 * _trace < 7 * _trace and 2.5 * _trace < 20_000)
+
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

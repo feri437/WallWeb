@@ -721,8 +721,14 @@ object TunnelProber {
             if (last.success) return@withContext last
             val left = deadline - System.currentTimeMillis()
             if (left <= 0) break
-            // Cheap readiness poll 75 ms (v0.7.13).
-            delay(minOf(75L, left))
+            // Readiness poll 350 ms (data pass): each
+            // poll is a full HTTPS trace attempt; at
+            // 75 ms a slow scan burned several TLS
+            // handshakes a second for no faster win
+            // (scan itself takes seconds). +~140 ms
+            // average readiness latency, ~5x fewer
+            // probe bytes during connect.
+            delay(minOf(350L, left))
         }
         last
     }
