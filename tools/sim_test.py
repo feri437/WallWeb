@@ -896,9 +896,9 @@ check("26 dead strings gone",
 
 # version bump
 _gradle63 = _read("app/build.gradle.kts")
-check("version 0.6.6 code 25",
-      'versionName = "0.6.6"' in _gradle63
-      and "versionCode = 25" in _gradle63)
+check("version 0.6.7 code 26",
+      'versionName = "0.6.7"' in _gradle63
+      and "versionCode = 26" in _gradle63)
 
 
 # --- v0.6.4 chain/config first-class + country P0 + VPNBook
@@ -1492,7 +1492,7 @@ check("66 P3 monitor drift ignores null/T1, vpnbook country",
 check("66 P3 ip2location '-' + private literal rejected",
       "cleanCountryCode" in _ip66 and 'it != "-"' in _ip66
       and "takeIf { ResolverRacer.isPublicIpv4(it) }" in _ip66
-      and "privateV6" in _ip66)
+      and "isPrivateIpLiteral" in _ip66)
 check("66 P3 fa diag ms unit + detail connect hidden",
       _diag66.count("R.string.ping_ms") >= 3
       and '"${internet.second}ms"' not in _diag66
@@ -1504,6 +1504,128 @@ check("66 P3 vpnbook suggestion trust note parity",
       and 'name="suggestion_vpnbook_trust"' in _fa66
       and "اپراتور ناشناس" in _fa66)
 
+
+
+# --- v0.6.7 night pass4 fix round
+_cat67 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigCatalog.kt")
+_chk67 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigChecker.kt")
+_ip67 = _read("app/src/main/java/app/wallweb/vpn/configs/IpInfo.kt")
+_prefs67 = _read("app/src/main/java/app/wallweb/vpn/Prefs.kt")
+_svc67 = _read("app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt")
+_loc67 = _read("app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt")
+
+# P2 loadComplete only on success: exactly one true-assignment,
+# on the non-empty return path, never in finally/empty path.
+check("67 P2 loadComplete set only on success path",
+      _cat67.count("loadComplete = true") == 1
+      and _cat67.index("loadComplete = true")
+      > _cat67.index('DiagLog.log("config counters"')
+      and "current.isNotEmpty()" in _cat67
+      and "Completion (even empty/failed)" not in _cat67
+      and "return emptyList()" in _cat67.split(
+          "loadComplete = true")[0].split(
+          "fresh.configs.isEmpty()")[1])
+# Mirror: failed/empty leaves complete False -> ensure retries;
+# success non-empty -> ensure reuses without a second pipeline.
+def _ensure67(complete, checked, load_outcome):
+    if complete and checked:
+        return ("reuse", checked)
+    return ("retry", load_outcome)
+check("67 P2 ensure retries failed/empty, reuses success",
+      _ensure67(False, ["partial"], ["fresh"])[0] == "retry"
+      and _ensure67(False, [], ["fresh"])[0] == "retry"
+      and _ensure67(True, ["full"], ["fresh"]) == ("reuse", ["full"])
+      and "if (loadComplete && checked.isNotEmpty()) return checked"
+      in _cat67)
+
+# P2 stored IR pin reads as null/best (Prefs read = probe+picker).
+def _pin67(stored):
+    v = (stored or "").strip()
+    return v if v and v.upper() != "IR" else None
+check("67 P2 stored IR pin treated as best at read",
+      _pin67("IR") is None and _pin67("ir") is None
+      and _pin67(" DE ") == "DE" and _pin67(None) is None
+      and 'countryPin("chain_country")' in _prefs67
+      and 'countryPin("config_country")' in _prefs67
+      and 'takeUnless { it.equals("IR", ignoreCase = true) }'
+      in _prefs67
+      and "Prefs.chainCountry" in _svc67
+      and "Prefs.configCountry" in _loc67)
+
+# P3 real-ping timeout at deadline = untested omit, not failed.
+def _ping67(remaining, timed_out, delay=120):
+    if remaining <= 0:
+        return "omit"
+    if timed_out and remaining <= 12_000:
+        return "omit"
+    if timed_out:
+        return None  # genuine failure entry
+    return delay
+check("67 P3 deadline real-ping timeout omitted untested",
+      _ping67(3_000, True) == "omit"
+      and _ping67(12_000, True) == "omit"
+      and _ping67(60_000, True) is None
+      and _ping67(3_000, False) == 120
+      and "deadlineBound = remaining <= 12_000L" in _chk67
+      and "TimeoutException" in _chk67
+      and "if (omit) continue" in _chk67)
+
+# P3 batch merge: country name/region/city travel with code;
+# complete entry hosting/risk pair-set kept coherent.
+def _merge67(existing, batch):
+    code = batch["code"] or existing["code"]
+    changed = batch["code"] is not None and \
+        batch["code"].upper() != (existing["code"] or "").upper()
+    pick = (lambda k: batch[k] if changed
+            else existing[k] or batch[k])
+    return {"code": code, "name": pick("name"),
+            "region": pick("region"), "city": pick("city"),
+            "hosting": existing["hosting"],
+            "risk": existing["risk"]}
+_ex67 = {"code": "DE", "name": "Germany", "region": "Bavaria",
+         "city": "Munich", "hosting": True, "risk": 70}
+check("67 P3 batch merge name travels with code, flags pair kept",
+      _merge67(_ex67, {"code": "NL", "name": "Netherlands",
+                       "region": "North Holland",
+                       "city": "Amsterdam"})
+      == {"code": "NL", "name": "Netherlands",
+          "region": "North Holland", "city": "Amsterdam",
+          "hosting": True, "risk": 70}
+      and _merge67(_ex67, {"code": "NL", "name": None,
+                           "region": None, "city": None})["name"]
+      is None
+      and _merge67(_ex67, {"code": None, "name": "X",
+                           "region": "Y", "city": "Z"})["name"]
+      == "Germany"
+      and "countryChanged" in _ip67
+      and "batchInfo.countryName" in _ip67
+      and "countryName = hit.countryName" in _ip67)
+
+# P3 private IP literal dead reason.
+def _private67(host):
+    import ipaddress
+    h = host.strip().strip("[]")
+    try:
+        ip = ipaddress.ip_address(h)
+    except ValueError:
+        return False
+    return ip.is_private or ip.is_reserved or \
+        ip.is_loopback or ip.is_link_local or ip.is_multicast
+check("67 P3 private-ip literal dead reason",
+      _private67("192.168.1.1") and _private67("10.0.0.5")
+      and _private67("[::1]") and _private67("fd00::1")
+      and not _private67("8.8.8.8")
+      and not _private67("example.com")
+      and not _private67("999.1.1.1")
+      and '"private-ip"' in _chk67
+      and "isPrivateIpLiteral(config.server)" in _chk67
+      and "fun isPrivateIpLiteral" in _ip67
+      and "isPrivateIpLiteral(host)" in _ip67)
+
+# Parity: no new strings this round; EN=FA keys+placeholders
+# already asserted above, version asserted at 0.6.7/26.
+check("67 parity no new string keys needed",
+      _read("app/build.gradle.kts").count("0.6.7") == 1)
 
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

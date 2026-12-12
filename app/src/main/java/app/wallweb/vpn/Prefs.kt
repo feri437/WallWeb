@@ -623,14 +623,27 @@ object Prefs {
         get() = prefs.getString("tor_exit_country", null)
         set(value) = prefs.edit().putString("tor_exit_country", value).apply()
 
+    /**
+     * Stored chain/config pin at READ (v0.6.7): a legacy IR
+     * pin (picked before IR configs were excluded) reads as
+     * null = best overall, in probeConfigMethod, the country
+     * picker, Home and diagnostics alike — IR can never be a
+     * foreign exit, so honouring it only guaranteed failure.
+     * The stored value is left untouched.
+     */
+    private fun countryPin(key: String): String? =
+        prefs.getString(key, null)?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.takeUnless { it.equals("IR", ignoreCase = true) }
+
     /** Proxy-chain country (ISO), null = best overall (v0.6.4). */
     var chainCountry: String?
-        get() = prefs.getString("chain_country", null)
+        get() = countryPin("chain_country")
         set(value) = prefs.edit().putString("chain_country", value).apply()
 
     /** Direct config-connection country (ISO), null = best. */
     var configCountry: String?
-        get() = prefs.getString("config_country", null)
+        get() = countryPin("config_country")
         set(value) = prefs.edit().putString("config_country", value).apply()
 
     /** VPNBook country (ISO), null = best overall. */

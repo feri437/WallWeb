@@ -58,6 +58,11 @@ data class CheckedConfig(
             alive -> "alive-tcp"
             unsupportedReason != null ->
                 "unsupported:$unsupportedReason"
+            // Private/reserved IP literal (v0.6.7): never a
+            // real exit, and not a DNS failure either.
+            serverIp == null &&
+                IpInfoLookup.isPrivateIpLiteral(config.server) ->
+                "private-ip"
             !checked -> "check-deadline"
             serverIp == null -> "dns-failed"
             realDelayFailed -> "real-ping-failed"
@@ -448,14 +453,33 @@ object ConfigChecker {
                             future.cancel(true)
                             continue
                         }
-                        result[item.config.dedupeKey] = try {
+                        // A get() timeout bounded by the
+                        // deadline (v0.6.7) is untested, not
+                        // failed: omit from result like the
+                        // remaining<=0 cut above. A 12 s
+                        // timeout well before the deadline is
+                        // a genuine real-ping failure (null).
+                        val waitMs = minOf(12_000L, remaining)
+                        val deadlineBound = remaining <= 12_000L
+                        var omit = false
+                        val delay = try {
                             future.get(
-                                minOf(12_000L, remaining),
+                                waitMs,
                                 TimeUnit.MILLISECONDS,
                             )
+                        } catch (
+                            _: java.util.concurrent.TimeoutException
+                        ) {
+                            if (deadlineBound) {
+                                future.cancel(true)
+                                omit = true
+                            }
+                            null
                         } catch (_: Throwable) {
                             null
                         }
+                        if (omit) continue
+                        result[item.config.dedupeKey] = delay
                         done.incrementAndGet()
                         reportProgress()
                     }

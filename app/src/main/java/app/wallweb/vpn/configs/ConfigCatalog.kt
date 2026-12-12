@@ -81,9 +81,11 @@ object ConfigCatalog {
         private set
 
     /**
-     * True only when the latest load ran to COMPLETION
-     * (v0.6.6): partial publishes during a load must not
-     * satisfy connect/picker waits that need the full list.
+     * True only when the latest load SUCCEEDED with a
+     * non-empty list (v0.6.7): partial publishes, an empty
+     * fetch and a thrown pipeline all leave it false, so
+     * ensureLoadedBlocking retries instead of reusing a
+     * partial/stale list as if it were complete.
      */
     @Volatile
     var loadComplete: Boolean = false
@@ -395,16 +397,20 @@ object ConfigCatalog {
                 updateChecked(current, generation)
             }
             DiagLog.log("config counters", counters.logLine())
-            return current
-        } finally {
-            // Completion (even empty/failed) releases
-            // waiters; only the owning generation may set it.
+            // Success path only (v0.6.7): empty return above
+            // and any throw leave loadComplete false, so the
+            // next ensureLoadedBlocking retries the pipeline
+            // instead of accepting partial/stale rows.
             synchronized(lock) {
-                if (generation == loadGeneration) {
+                if (generation == loadGeneration &&
+                    current.isNotEmpty()
+                ) {
                     loadComplete = true
-                    if (checked.isNotEmpty()) loaded = true
+                    loaded = true
                 }
             }
+            return current
+        } finally {
             publish()
         }
     }

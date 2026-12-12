@@ -164,6 +164,31 @@ object IpInfoLookup {
     fun resolveServerIp(server: String): String? =
         resolveServerIp(null, server)
 
+    /**
+     * True for a private/reserved IP LITERAL server (v0.6.7):
+     * valid IPv4 octets that are not public, or a loopback/
+     * ULA/link-local/multicast/unspecified/documentation
+     * IPv6 literal. Hostnames and invalid literals are false
+     * (those stay dns-failed). Single source for both the
+     * resolve rejection and the 'private-ip' dead reason.
+     */
+    fun isPrivateIpLiteral(server: String): Boolean {
+        val host = server.trim().trim('[', ']')
+        if (host.matches(Regex("""\d{1,3}(\.\d{1,3}){3}"""))) {
+            val valid = host.split(".")
+                .all { (it.toIntOrNull() ?: 256) in 0..255 }
+            return valid && !ResolverRacer.isPublicIpv4(host)
+        }
+        if (!host.contains(":")) return false
+        val lower = host.lowercase()
+        return lower == "::" || lower == "::1" ||
+            lower.startsWith("fc") || lower.startsWith("fd") ||
+            lower.startsWith("fe8") || lower.startsWith("fe9") ||
+            lower.startsWith("fea") || lower.startsWith("feb") ||
+            lower.startsWith("ff") ||
+            lower.startsWith("2001:db8")
+    }
+
     fun resolveServerIp(context: Context?, server: String): String? {
         val host = server.trim().trim('[', ']')
         if (host.matches(Regex("""\d{1,3}(\.\d{1,3}){3}"""))) {
@@ -173,16 +198,7 @@ object IpInfoLookup {
             return host.takeIf { ResolverRacer.isPublicIpv4(it) }
         }
         if (host.contains(":")) {
-            // IPv6 literal: reject loopback/ULA/link-local/
-            // multicast/unspecified/documentation ranges.
-            val lower = host.lowercase()
-            val privateV6 = lower == "::" || lower == "::1" ||
-                lower.startsWith("fc") || lower.startsWith("fd") ||
-                lower.startsWith("fe8") || lower.startsWith("fe9") ||
-                lower.startsWith("fea") || lower.startsWith("feb") ||
-                lower.startsWith("ff") ||
-                lower.startsWith("2001:db8")
-            return if (privateV6) null else host
+            return if (isPrivateIpLiteral(host)) null else host
         }
         context?.let { hostCacheRead(it, host) }?.let { return it.second }
         var resolved: String? = null
@@ -509,19 +525,43 @@ object IpInfoLookup {
                         fetchedAtMs = System.currentTimeMillis(),
                     )
                     // Never overwrite a COMPLETE entry with a
-                    // batch partial (v0.6.6): merge the batch
-                    // country/flags into it and keep its
-                    // network range / completeness.
+                    // batch partial (v0.6.6): keep its network
+                    // range / completeness and its coherent
+                    // hosting/proxy/risk/type/native pair-set
+                    // (batch flags would need a risk recompute
+                    // without the open-proxy signal, v0.6.7).
+                    // Only the country travels from the batch,
+                    // and its name/region/city travel WITH the
+                    // code: a changed code must never keep the
+                    // old country's name (NL code + "Germany").
                     val existing = result[ip]
                     val info = if (existing?.complete == true) {
+                        val batchCode = batchInfo.countryCode
+                        val countryChanged = batchCode != null &&
+                            !batchCode.equals(
+                                existing.countryCode,
+                                ignoreCase = true,
+                            )
                         existing.copy(
-                            countryCode = batchInfo.countryCode
+                            countryCode = batchCode
                                 ?: existing.countryCode,
-                            countryName = existing.countryName
-                                ?: batchInfo.countryName,
-                            region = existing.region
-                                ?: batchInfo.region,
-                            city = existing.city ?: batchInfo.city,
+                            countryName = if (countryChanged) {
+                                batchInfo.countryName
+                            } else {
+                                existing.countryName
+                                    ?: batchInfo.countryName
+                            },
+                            region = if (countryChanged) {
+                                batchInfo.region
+                            } else {
+                                existing.region
+                                    ?: batchInfo.region
+                            },
+                            city = if (countryChanged) {
+                                batchInfo.city
+                            } else {
+                                existing.city ?: batchInfo.city
+                            },
                         )
                     } else if (existing != null) {
                         batchInfo.copy(
@@ -694,10 +734,13 @@ object IpInfoLookup {
     ) {
         for ((ip, hit) in found) {
             val existing = result[ip]
+            // Name travels with the fallback code too
+            // (v0.6.7): existing had no country, so its name
+            // (if any) cannot be trusted for the new code.
             val info = existing?.copy(
                 countryCode = hit.code,
-                countryName = existing.countryName ?: hit.countryName,
-                city = existing.city ?: hit.city,
+                countryName = hit.countryName,
+                city = hit.city ?: existing.city,
             ) ?: IpInfo(
                 ip = ip,
                 countryCode = hit.code,
