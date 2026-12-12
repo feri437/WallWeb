@@ -186,6 +186,7 @@ object Diagnostics {
                             setOf(
                                 R.string.method_openvpn,
                                 R.string.method_sstp,
+                                R.string.method_softether,
                                 R.string.method_vpnbook,
                             )
                     (if (viaTunnel) "via-tunnel " else "direct ") +
@@ -356,7 +357,9 @@ object Diagnostics {
                             connectedMethodRes ==
                             R.string.method_vpnbook ||
                             connectedMethodRes ==
-                            R.string.method_sstp)
+                            R.string.method_sstp ||
+                            connectedMethodRes ==
+                            R.string.method_softether)
                     val socksUp = probeDirect ||
                         waitForSocks(probePort, 20_000) {
                             alreadyConnected || aether.isRunning
@@ -674,6 +677,45 @@ object Diagnostics {
                     R.string.diag_sstp, DiagStep.Status.SKIP,
                     detail = app.getString(R.string.diag_sstp_ok),
                     techDetail = "country=${Prefs.vpnGateCountry ?: "any"} port=443 " +
+                        "not live-tested by diagnostics",
+                )
+            },
+        )
+
+        // 7c) SoftEther route (pure Kotlin, always present).
+        //     Same honest SKIP as SSTP unless it is the route
+        //     connected right now with live proof.
+        onStep(
+            DiagStep(
+                R.string.diag_softether,
+                DiagStep.Status.RUNNING,
+            ),
+        )
+        val softEtherConnected = connectedNow() &&
+            VpnState.info.value.methodNameRes ==
+            R.string.method_softether
+        onStep(
+            if (softEtherConnected && liveTunnelProof) {
+                DiagStep(
+                    R.string.diag_softether,
+                    DiagStep.Status.PASS,
+                    detail = app.getString(
+                        R.string.diag_softether_connected,
+                    ),
+                    techDetail = "country=" +
+                        "${Prefs.vpnGateCountry ?: "any"} " +
+                        "hub=VPNGATE",
+                )
+            } else {
+                DiagStep(
+                    R.string.diag_softether,
+                    DiagStep.Status.SKIP,
+                    detail = app.getString(
+                        R.string.diag_softether_ok,
+                    ),
+                    techDetail = "country=" +
+                        "${Prefs.vpnGateCountry ?: "any"} " +
+                        "hub=VPNGATE " +
                         "not live-tested by diagnostics",
                 )
             },
@@ -1405,7 +1447,8 @@ object Diagnostics {
             val info = VpnState.info.value
             val foreignMethods = setOf(
                 R.string.method_openvpn, R.string.method_vpnbook,
-                R.string.method_sstp, R.string.method_tor,
+                R.string.method_sstp, R.string.method_softether,
+                R.string.method_tor,
                 R.string.method_config_chain,
                 R.string.method_config_direct,
                 // Direct V2Ray config connect reports
@@ -1491,11 +1534,12 @@ object Diagnostics {
             )
             methodRes == R.string.method_openvpn ||
                 methodRes == R.string.method_vpnbook ||
-                methodRes == R.string.method_sstp -> onStep(
+                methodRes == R.string.method_sstp ||
+                methodRes == R.string.method_softether -> onStep(
                 DiagStep(
                     R.string.diag_forwarder, DiagStep.Status.SKIP,
                     detail = app.getString(R.string.diag_skip_connected),
-                    techDetail = "OpenVPN/SSTP owns the TUN; tunnel step covers it",
+                    techDetail = "OpenVPN/SSTP/SoftEther owns the TUN; tunnel step covers it",
                 )
             )
             else -> {

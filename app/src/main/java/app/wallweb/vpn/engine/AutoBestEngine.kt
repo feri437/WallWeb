@@ -28,7 +28,7 @@ import app.wallweb.vpn.WarpMode
  * - Failover: tunnel drop or ping >800 ms for 3 samples -> next candidate.
  * - Manual Settings mode (Auto/WireGuard/MASQUE) always restricts the list.
  */
-enum class CandidateKind { MASQUE_H3, MASQUE_H2, WIREGUARD, GOOL_FOREIGN, MIM_FOREIGN, OPENVPN_VPNGATE, SSTP_VPNGATE, TOR, XRAY_CONFIG, XRAY_CHAIN, OPENVPN_VPNBOOK }
+enum class CandidateKind { MASQUE_H3, MASQUE_H2, WIREGUARD, GOOL_FOREIGN, MIM_FOREIGN, OPENVPN_VPNGATE, SSTP_VPNGATE, SOFTETHER_VPNGATE, TOR, XRAY_CONFIG, XRAY_CHAIN, OPENVPN_VPNBOOK }
 
 val CandidateKind.isAether: Boolean
     get() = this == CandidateKind.MASQUE_H3 ||
@@ -46,6 +46,7 @@ val CandidateKind.isXrayConfig: Boolean
 val CandidateKind.isOpenVpn: Boolean
     get() = this == CandidateKind.OPENVPN_VPNGATE ||
         this == CandidateKind.OPENVPN_VPNBOOK
+
 
 data class Candidate(
     val id: String,
@@ -155,6 +156,18 @@ object Candidates {
     )
 
     /**
+     * SoftEther SSL-VPN to the same VPN Gate volunteers: the
+     * network's native protocol (TLS + Ethernet frames, DHCP
+     * lease inside). Third wire shape on the same servers, after
+     * OpenVPN and SSTP; same gating and proof bar.
+     */
+    val softEtherGate = Candidate(
+        "softether_vpngate", CandidateKind.SOFTETHER_VPNGATE,
+        R.string.method_softether,
+        emptyList(), budgetMs = 90_000, foreignExit = true,
+    )
+
+    /**
      * Tor via bridges + pluggable transports (phase 3). Slow by design:
      * last in the Auto ladder, probed only in ask-after-test mode or when
      * every faster route failed (or it is the learned fastest). Explicit
@@ -220,7 +233,7 @@ object Candidates {
         listOf(
             masqueH2, wireGuard, masqueH3, masqueForeign, mimForeign,
             goolForeign, goolClassicForeign, openVpnGate, sstpGate,
-            vpnBook, tor, configDirect, configChain,
+            softEtherGate, vpnBook, tor, configDirect, configChain,
         )
 
     // xrayConfig is never in a ladder (not in [all]) but a
@@ -246,28 +259,31 @@ object Candidates {
     fun forSelection(location: LocationKind, mode: WarpMode): List<Candidate> {
         val foreignOpenVpn = openVpnGate.copy(budgetMs = 60_000)
         val foreignSstp = sstpGate.copy(budgetMs = 60_000)
+        val foreignSoftEther = softEtherGate.copy(budgetMs = 60_000)
         val foreignTor = tor.copy(budgetMs = 180_000)
         return when (location) {
             LocationKind.FOREIGN -> when (mode) {
                 // No VPNBook here (v0.6.5): explicit-only.
                 WarpMode.WIREGUARD -> listOf(
                     goolClassicForeign, foreignOpenVpn, foreignSstp,
-                    foreignTor,
+                    foreignSoftEther, foreignTor,
                 )
                 WarpMode.MASQUE -> listOf(
                     masqueForeign, mimForeign, goolForeign,
-                    foreignOpenVpn, foreignSstp, foreignTor,
+                    foreignOpenVpn, foreignSstp, foreignSoftEther,
+                    foreignTor,
                 )
                 WarpMode.AUTO -> listOf(
                     masqueForeign, mimForeign, goolForeign,
                     goolClassicForeign, foreignOpenVpn, foreignSstp,
-                    foreignTor,
+                    foreignSoftEther, foreignTor,
                 )
             }
             // Explicit route locations ignore the WARP mode setting.
             LocationKind.VPNGATE -> listOf(
                 openVpnGate.copy(foreignExit = false),
                 sstpGate.copy(foreignExit = false),
+                softEtherGate.copy(foreignExit = false),
             )
             LocationKind.TOR -> listOf(tor.copy(foreignExit = false))
             LocationKind.WARP -> when (mode) {
@@ -281,15 +297,16 @@ object Candidates {
             // No VPNBook in Auto either (v0.6.5): explicit-only.
             LocationKind.AUTO -> when (mode) {
                 WarpMode.WIREGUARD -> listOf(
-                    wireGuard, openVpnGate, sstpGate, tor,
+                    wireGuard, openVpnGate, sstpGate, softEtherGate,
+                    tor,
                 )
                 WarpMode.MASQUE -> listOf(
                     masqueH2, masqueH3, masqueForeign,
-                    openVpnGate, sstpGate, tor,
+                    openVpnGate, sstpGate, softEtherGate, tor,
                 )
                 WarpMode.AUTO -> listOf(
                     masqueH2, wireGuard, masqueH3, masqueForeign,
-                    openVpnGate, sstpGate, tor,
+                    openVpnGate, sstpGate, softEtherGate, tor,
                 )
             }
             // Explicit config/chain/VPNBook methods: single route,

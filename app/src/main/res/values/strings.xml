@@ -65,7 +65,7 @@
     <string name="error_tun_failed">Could not start the VPN tunnel on this device.</string>
     <string name="notif_connecting">WallWeb is connecting…</string>
     <string name="settings_licenses">Open-source licenses</string>
-    <string name="licenses_body">WallWeb is free and open source under AGPL-3.0.\n\nConnection core: Aether (CluvexStudio), AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nLight mode: ByeDPI ciadpi (hufrea), MIT — https://github.com/hufrea/byedpi\n\nVolunteer servers: VPN Gate (University of Tsukuba) — https://www.vpngate.net\nOpenVPN3 core (MPL-2.0) with mbedTLS (Apache-2.0), Asio (Boost-1.0), fmt (MIT), lz4 (BSD-2-Clause). SSTP client adapted from Open SSTP Client (KOBAYASHI Ittoku, MIT).\n\nTor (BSD-3-Clause) via tor-android/jtorctl (Guardian Project, BSD-3-Clause); pluggable transports via IPtProxy (MIT) — Lyrebird (GPL-3.0), Snowflake (BSD-3-Clause), DNSTT. Bridges are fetched from the Tor Project Moat service at runtime, never bundled.\n\nAndroidX, Kotlin, Material and coroutines: Apache-2.0.\n\nFont: Vazirmatn, SIL Open Font License 1.1.\n\nFull license texts are included in the app package (assets/licenses). WallWeb source: https://github.com/farham4371/wallweb\n\nConfig section: Xray-core (XTLS, MPL-2.0) — https://github.com/XTLS/Xray-core. Public config lists fetched at runtime from 0xRadikal, Alirewa, morpheusadam, Mahdi0024 and lagzian (GitHub), never bundled. IP data: IP2Location.io, RIPE NCC (RIPEstat), ip-api.com.</string>
+    <string name="licenses_body">WallWeb is free and open source under AGPL-3.0.\n\nConnection core: Aether (CluvexStudio), AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nLight mode: ByeDPI ciadpi (hufrea), MIT — https://github.com/hufrea/byedpi\n\nVolunteer servers: VPN Gate (University of Tsukuba) — https://www.vpngate.net\nOpenVPN3 core (MPL-2.0) with mbedTLS (Apache-2.0), Asio (Boost-1.0), fmt (MIT), lz4 (BSD-2-Clause). SSTP client adapted from Open SSTP Client (KOBAYASHI Ittoku, MIT). SoftEther client is an original WallWeb implementation of the SoftEther SSL-VPN protocol (SoftEtherVPN project, Apache-2.0).\n\nTor (BSD-3-Clause) via tor-android/jtorctl (Guardian Project, BSD-3-Clause); pluggable transports via IPtProxy (MIT) — Lyrebird (GPL-3.0), Snowflake (BSD-3-Clause), DNSTT. Bridges are fetched from the Tor Project Moat service at runtime, never bundled.\n\nAndroidX, Kotlin, Material and coroutines: Apache-2.0.\n\nFont: Vazirmatn, SIL Open Font License 1.1.\n\nFull license texts are included in the app package (assets/licenses). WallWeb source: https://github.com/farham4371/wallweb\n\nConfig section: Xray-core (XTLS, MPL-2.0) — https://github.com/XTLS/Xray-core. Public config lists fetched at runtime from 0xRadikal, Alirewa, morpheusadam, Mahdi0024 and lagzian (GitHub), never bundled. IP data: IP2Location.io, RIPE NCC (RIPEstat), ip-api.com.</string>
 
     <string name="dns_purpose_public">Public</string>
     <string name="dns_purpose_gaming">Gaming</string>
@@ -208,6 +208,7 @@
     <string name="settings_always_on_desc">Android can keep WallWeb always on and block traffic when the VPN is off — the real kill switch. Turn it on in system VPN settings: choose WallWeb, enable Always-on VPN and Block connections without VPN. Note: if reconnecting fails while blocking is on, the phone stays offline until it reconnects.</string>
     <string name="settings_always_on_button">Open VPN settings</string>
     <string name="method_sstp">SSTP — volunteer server</string>
+    <string name="method_softether">SoftEther — volunteer server</string>
     <string name="method_tor">Tor (slow, private)</string>
     <string name="vpngate_best_any">Best server (any country)</string>
     <string name="vpngate_selected">%1$s selected — tap Connect on Home</string>
@@ -229,6 +230,8 @@
     <string name="diag_openvpn_ok">Core present — pick a VPN Gate country and connect to test a server</string>
     <string name="diag_sstp">SSTP (VPN Gate, TLS/443)</string>
     <string name="diag_sstp_ok">Built in, not tested here — pick a VPN Gate country and connect to test a server</string>
+    <string name="diag_softether">SoftEther (VPN Gate, TLS)</string>
+    <string name="diag_softether_ok">Built in, not tested here — pick a VPN Gate country and connect to test a server</string>
     <string name="diag_openvpn_missing">OpenVPN core is not available for this phone.</string>
     <string name="diag_tor_ok">Bridges fetched (%1$s) — pick Tor and connect to test bootstrap</string>
     <string name="diag_tor_cached">Saved bridges ready (%1$s)</string>
@@ -308,6 +311,7 @@
     <string name="diag_already_running">Diagnostics is already running — wait for it to finish</string>
     <string name="diag_budget_exceeded">Diagnostics time budget reached — remaining steps skipped</string>
     <string name="diag_sstp_connected">Connected via SSTP now — the tunnel check above covers it</string>
+    <string name="diag_softether_connected">Connected via SoftEther now — the tunnel check above covers it</string>
     <string name="ip_native_unknown">Native: unknown</string>
     <string name="ip_risk_unknown">Risk: unknown</string>
     <string name="config_already_busy">A connection is already active or connecting — disconnect first, then tap this config</string>

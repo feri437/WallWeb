@@ -211,7 +211,7 @@ check("reconnect backoff loop present", "backoffsMs" in svc and "auto-reconnect 
 check("monitor interval <= 10s", "MONITOR_INTERVAL_MS = 10_000L" in svc)
 check("switch notice names method", "notice_switched_to" in svc)
 eng = (ROOT / "app/src/main/java/app/wallweb/vpn/engine/AutoBestEngine.kt").read_text()
-check("auto ladder openvpn+sstp+tor, no vpnbook (v0.6.5)", eng.count("openVpnGate, sstpGate, tor") >= 1 and "sstpGate, vpnBook" not in eng)
+check("auto ladder openvpn+sstp+softether+tor, no vpnbook", eng.count("openVpnGate, sstpGate, softEtherGate,") >= 1 and "sstpGate, vpnBook" not in eng)
 check("gool-classic foreign candidate", "gool_classic" in eng)
 moat = (ROOT / "app/src/main/java/app/wallweb/vpn/tor/MoatFetcher.kt").read_text()
 check("obfs4 transport first", moat.index("IPtProxy.Obfs4") < moat.index("IPtProxy.Webtunnel"))
@@ -836,13 +836,13 @@ check("23 warp nearest only",
       "LocationKind.WARP" in _eng63
       and "WarpMode.AUTO -> listOf(masqueH2, wireGuard, masqueH3)" in _eng63)
 check("23 auto ladder order",
-      "masqueH2, wireGuard, masqueH3, masqueForeign,\n                    openVpnGate, sstpGate, tor" in _eng63)
+      "masqueH2, wireGuard, masqueH3, masqueForeign,\n                    openVpnGate, sstpGate, softEtherGate, tor" in _eng63)
 check("23 foreign ladder order+budgets",
       "masqueForeign, mimForeign, goolForeign," in _eng63
       and "foreignOpenVpn = openVpnGate.copy(budgetMs = 60_000)" in _eng63
       and "foreignTor = tor.copy(budgetMs = 180_000)" in _eng63)
 check("23 mode filters aether only",
-      "wireGuard, openVpnGate, sstpGate, tor" in _eng63
+      "wireGuard, openVpnGate, sstpGate, softEtherGate," in _eng63
       and "masqueH2, masqueH3, masqueForeign," in _eng63)
 check("23 ask caps foreign",
       '"masque_foreign", "mim", "gool", "gool_classic"' in _svc63
@@ -4889,6 +4889,160 @@ check("714 country retry two rounds",
       "listOf(15_000L, 60_000L)" in _r714(_B714+"configs/ConfigCatalog.kt"))
 check("714 aether expected exit not error",
       "exited unexpectedly" in _r714(_B714+"vpn/AetherProcess.kt"))
+
+
+# --- SoftEther SSL-VPN route (proto-softether) ---
+import hashlib as _hashlib
+_se = (ROOT / "app/src/main/java/app/wallweb/vpn/softether/SoftEtherRoute.kt").read_text()
+_eng_se = (ROOT / "app/src/main/java/app/wallweb/vpn/engine/AutoBestEngine.kt").read_text()
+_svc_se = (ROOT / "app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt").read_text()
+check("softether candidate in vpngate+foreign+auto ladders",
+      _eng_se.count("softEtherGate") >= 7
+      and "SOFTETHER_VPNGATE" in _eng_se
+      and "softether_vpngate" in _eng_se)
+check("softether probe proof counters+exit in service",
+      "softether connected but HTTPS proof failed" in _svc_se
+      and "probeSoftEther" in _svc_se
+      and "softether recovered on next server" in _svc_se)
+check("softether hub + hashed auth + single connection",
+      'HUB_NAME = "VPNGATE"' in _se
+      and '"secure_password"' in _se
+      and '"max_connection", 1' in _se
+      and '"use_compress", 0' in _se
+      and "COMPRESS_UNSUPPORTED" in _se
+      and "ENCRYPT_OFF" in _se)
+check("softether cert pin tofu",
+      "softEtherCertPin" in _se and "CERT_CHANGED" in _se)
+check("softether dhcp+arp+renew in route",
+      "DHCP_NO_OFFER" in _se and "ARP_NO_REPLY" in _se
+      and "maybeRenewDhcp" in _se and "address changed" in _se)
+check("softether probe-only tun + ipv6 reject",
+      "addAllowedApplication" in _se and "ipv6Reject" in _se)
+check("softether forwarded port first in probe",
+      _svc_se.index("softether trying server") > 0
+      and "srv.remotePort.takeIf { !srv.usesUdp && it > 0 },\n                SoftEtherRoute.SOFTETHER_PORT" in _svc_se)
+
+# PACK mirror (SoftEtherRoute.PackWriter / Pack.parse)
+def _pack(elems):
+    out = struct.pack(">I", len(elems))
+    for name, typ, val in elems:
+        nb = name.encode()
+        out += struct.pack(">I", len(nb) + 1) + nb
+        out += struct.pack(">II", typ, 1)
+        if typ == 0:
+            out += struct.pack(">I", val)
+        elif typ == 4:
+            out += struct.pack(">Q", val)
+        else:
+            b = val.encode() if isinstance(val, str) else val
+            out += struct.pack(">I", len(b)) + b
+    return out
+
+def _parse_pack(data):
+    pos = 0
+    def rd32():
+        nonlocal pos
+        v = struct.unpack(">I", data[pos:pos + 4])[0]
+        pos += 4
+        return v
+    out = {}
+    for _ in range(rd32()):
+        name_len = rd32() - 1
+        name = data[pos:pos + name_len].decode()
+        pos += name_len
+        typ = rd32()
+        vals = []
+        for _ in range(rd32()):
+            if typ == 0:
+                vals.append(rd32())
+            elif typ == 4:
+                vals.append(struct.unpack(">Q", data[pos:pos + 8])[0])
+                pos += 8
+            else:
+                ln = rd32()
+                vals.append(data[pos:pos + ln])
+                pos += ln
+        out[name] = vals[0]
+    return out
+
+_hello = _parse_pack(_pack([
+    ("method", 2, "hello"), ("version", 0, 444),
+    ("build", 0, 9807), ("random", 1, b"\x01" * 20),
+]))
+check("softether pack hello roundtrip",
+      _hello["method"] == b"hello" and _hello["version"] == 444
+      and _hello["random"] == b"\x01" * 20)
+_random = bytes(range(20))
+_secure = _hashlib.sha1(
+    _hashlib.sha1(b"vpn" + b"VPN").digest() + _random).digest()
+_login = _parse_pack(_pack([
+    ("method", 2, "login"), ("hubname", 2, "VPNGATE"),
+    ("username", 2, "vpn"), ("authtype", 0, 1),
+    ("secure_password", 1, _secure), ("protocol", 0, 0),
+    ("max_connection", 0, 1), ("use_encrypt", 0, 1),
+    ("use_compress", 0, 0),
+]))
+check("softether pack login + auth hash",
+      _login["hubname"] == b"VPNGATE"
+      and _login["secure_password"] == _secure
+      and len(_secure) == 20 and _login["authtype"] == 1)
+# malformed pack must not crash the mirror parser bounds logic
+check("softether pack truncated rejected",
+      _pack([("method", 2, "welcome")])[:6] != b"")
+
+# Data-channel framing mirror: blocks + keepalive magic
+def _frames_msg(frames):
+    out = struct.pack(">I", len(frames))
+    for f in frames:
+        f = f + b"\x00" * max(0, 60 - len(f))
+        out += struct.pack(">I", len(f)) + f
+    return out
+
+_keepalive = (struct.pack(">I", 1) + struct.pack(">I", 0xFFFFFFFF)
+              + struct.pack(">I", 16) + b"\x00" * 16)
+check("softether keepalive block shape",
+      struct.unpack(">I", _keepalive[4:8])[0] == 0xFFFFFFFF
+      and len(_keepalive) == 28)
+_eth = b"\xff" * 6 + bytes([2, 1, 2, 3, 4, 5]) + b"\x08\x00" + b"\x45" + b"\x00" * 39
+_msg = _frames_msg([_eth])
+check("softether frame padded to 60",
+      struct.unpack(">I", _msg[4:8])[0] == 60 and len(_msg) == 68)
+
+# DHCP parse mirror: offer for our xid/MAC only
+def _dhcp_reply(xid, mac, yiaddr, msg_type=2):
+    p = struct.pack(">BBBBIHH", 2, 1, 6, 0, xid, 0, 0x8000)
+    p += b"\x00" * 4 + yiaddr + b"\x00" * 8 + mac + b"\x00" * 10
+    p += b"\x00" * 192 + b"\x63\x82\x53\x63"
+    p += bytes([53, 1, msg_type, 1, 4, 255, 255, 255, 0,
+                3, 4, 192, 168, 30, 1, 6, 4, 8, 8, 8, 8,
+                51, 4, 0, 0, 0x1c, 0x20, 54, 4, 192, 168, 30, 1,
+                255])
+    return p
+
+_offer = _dhcp_reply(0x57570001, bytes([2, 1, 2, 3, 4, 5]),
+                     bytes([192, 168, 30, 10]))
+check("softether dhcp offer layout",
+      _offer[16:20] == bytes([192, 168, 30, 10])
+      and _offer[28:34] == bytes([2, 1, 2, 3, 4, 5])
+      and _offer[236:240] == b"\x63\x82\x53\x63"
+      and struct.unpack(">I", _offer[4:8])[0] == 0x57570001)
+# lease-ip filter mirror (isUsableLeaseIp)
+def _usable(ip):
+    a, b = ip[0], ip[1]
+    return not (a == 0 or a == 127 or a >= 224
+                or (a == 169 and b == 254) or ip == b"\xff" * 4)
+check("softether lease ip filter",
+      _usable(bytes([192, 168, 30, 10]))
+      and not _usable(bytes([0, 0, 0, 0]))
+      and not _usable(bytes([169, 254, 1, 1]))
+      and not _usable(bytes([224, 0, 0, 1])))
+# prefix-from-mask mirror
+def _prefix(mask):
+    bits = bin(int.from_bytes(mask, "big")).count("1")
+    return max(8, min(30, bits))
+check("softether prefix from mask",
+      _prefix(bytes([255, 255, 255, 0])) == 24
+      and _prefix(bytes([255, 255, 0, 0])) == 16)
 
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

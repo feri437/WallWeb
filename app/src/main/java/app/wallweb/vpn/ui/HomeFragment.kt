@@ -420,7 +420,7 @@ class HomeFragment : Fragment() {
                     targetByeDpi = false
                     targetLocation = "vpnbook"
                 }
-                "openvpn_vpngate", "sstp_vpngate" -> {
+                "openvpn_vpngate", "sstp_vpngate", "softether_vpngate" -> {
                     targetByeDpi = false
                     targetLocation = "vpngate"
                 }
