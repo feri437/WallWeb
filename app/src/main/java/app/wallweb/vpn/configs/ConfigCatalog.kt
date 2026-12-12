@@ -150,18 +150,26 @@ object ConfigCatalog {
      * never overwrite a newer load's partials with a stale
      * snapshot (the old generation=-1 bypass), and a stale
      * generation is dropped instead of clobbering.
+     * [guard] is re-checked INSIDE the same lock (v0.7.0):
+     * a late partial that passed its finished/deadline
+     * check before blocking on the lock must not publish
+     * after the final list landed while it waited — the
+     * pre-lock check alone was a TOCTOU race.
      */
     private fun mutateChecked(
         generation: Int,
+        guard: () -> Boolean = { true },
         transform: (List<CheckedConfig>) -> List<CheckedConfig>,
     ) {
-        synchronized(lock) {
-            if (generation != loadGeneration) {
-                return // stale publish over a newer load
+        val applied = synchronized(lock) {
+            if (generation != loadGeneration || !guard()) {
+                false // stale publish / late partial dropped
+            } else {
+                applyCheckedLocked(transform(checked))
+                true
             }
-            applyCheckedLocked(transform(checked))
         }
-        publish()
+        if (applied) publish()
     }
 
     /**
@@ -304,7 +312,14 @@ object ConfigCatalog {
             } else {
                 ConfigSources.cached(context)
             }
+            // Age-reuse only a COMPLETE cache (v0.7.0): a
+            // cache whose meta says truncated/source-failed
+            // is never reused as fresh, however young its
+            // mtime — the next load refetches instead of
+            // pinning the partial list for up to 3 h.
             val fresh = if (cached != null &&
+                !cached.truncated &&
+                cached.failures.isEmpty() &&
                 ConfigSources.cacheAgeMs(context) <
                 3 * 60 * 60 * 1000L
             ) {
@@ -349,11 +364,14 @@ object ConfigCatalog {
             // Partials publish under the generation, but
             // loadComplete stays false until the pipeline
             // finishes, so connect waits for the full list.
-            // Late-partial guard (v0.6.9): once checkAll
+            // Late-partial guard (v0.7.0): once checkAll
             // returns (final publish below) or the deadline
             // passes, a straggler worker's partial must
             // never overwrite the final list. Generation
-            // alone did not stop same-generation stragglers.
+            // alone did not stop same-generation stragglers,
+            // and the pre-lock check alone was TOCTOU: the
+            // finished/deadline state is re-checked inside
+            // the publish lock via mutateChecked's guard.
             val checkFinished =
                 java.util.concurrent.atomic.AtomicBoolean(false)
             var current: List<CheckedConfig> =
@@ -373,8 +391,17 @@ object ConfigCatalog {
                             return@onPartial
                         }
                         // Keep country info already merged,
-                        // read+written atomically under lock.
-                        mutateChecked(generation) { oldList ->
+                        // read+written atomically under lock;
+                        // guard re-checks finished/deadline
+                        // inside that lock (v0.7.0).
+                        mutateChecked(
+                            generation,
+                            guard = {
+                                !checkFinished.get() &&
+                                    System.currentTimeMillis() <
+                                    deadlineMs
+                            },
+                        ) { oldList ->
                             val known = oldList.associateBy {
                                 it.config.dedupeKey
                             }
@@ -645,7 +672,14 @@ object ConfigCatalog {
             .map { (code, group) ->
                 CountryGroup(
                     code = code,
-                    name = group.firstOrNull()?.ipInfo?.countryName,
+                    // First NON-NULL name (v0.7.0): the
+                    // first row often has a code but no
+                    // name (RIPE fallback) while a later
+                    // row in the same country has one.
+                    name = group.firstNotNullOfOrNull {
+                        it.ipInfo?.countryName
+                            ?.takeIf { name -> name.isNotBlank() }
+                    },
                     items = group.sortedWith(
                         compareBy<CheckedConfig> {
                             when {

@@ -284,8 +284,17 @@ class ConfigsFragment : Fragment() {
                 },
             )
             val flag = code?.let { VpnGateCountry.flagEmoji(it) } ?: "🌐"
-            val name = items.firstOrNull()?.ipInfo?.countryName
-                ?: code ?: getString(R.string.configs_unknown_country)
+            // Header name (v0.7.0): first non-null name in
+            // the group (first row may carry only a code),
+            // then the Locale display name, then the code.
+            val name = items.firstNotNullOfOrNull {
+                it.ipInfo?.countryName
+                    ?.takeIf { name -> name.isNotBlank() }
+            } ?: code?.let {
+                java.util.Locale("", it)
+                    .getDisplayCountry(java.util.Locale.getDefault())
+                    .ifBlank { it }
+            } ?: getString(R.string.configs_unknown_country)
             rows += ConfigRow.Header("$flag $name (${items.size})")
             rows += items.map { ConfigRow.Item(it) }
         }

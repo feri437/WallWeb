@@ -896,9 +896,9 @@ check("26 dead strings gone",
 
 # version bump
 _gradle63 = _read("app/build.gradle.kts")
-check("version 0.6.9 code 28",
-      'versionName = "0.6.9"' in _gradle63
-      and "versionCode = 28" in _gradle63)
+check("version 0.7.0 code 29",
+      'versionName = "0.7.0"' in _gradle63
+      and "versionCode = 29" in _gradle63)
 
 
 # --- v0.6.4 chain/config first-class + country P0 + VPNBook
@@ -1623,9 +1623,9 @@ check("67 P3 private-ip literal dead reason",
       and "isPrivateIpLiteral(host)" in _ip67)
 
 # Parity: no new strings this round; EN=FA keys+placeholders
-# already asserted above, version asserted at 0.6.9/28.
+# already asserted above, version asserted at 0.7.0/29.
 check("67 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.6.9") == 1)
+      _read("app/build.gradle.kts").count("0.7.0") == 1)
 
 
 # --- v0.6.8 night pass5 fix round
@@ -1749,10 +1749,10 @@ check("68 doc prefix exact db8/0db8 only",
       and 'startsWith("2001:db8")' not in _ip68)
 
 # Parity: no new strings this round; EN=FA keys+placeholders
-# already asserted above, version asserted at 0.6.9/28.
+# already asserted above, version asserted at 0.7.0/29.
 check("68 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.6.9") == 1
-      and "versionCode = 28" in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.7.0") == 1
+      and "versionCode = 29" in _read("app/build.gradle.kts"))
 
 
 # --- v0.6.9 night pass6 fix round
@@ -1800,13 +1800,15 @@ check("69 P2 RIPEstat located_resources parse",
 # deadline cut flags truncated.
 def _cache69(truncated, failures, old_mtime):
     incomplete = truncated or bool(failures)
-    return {"mtime": old_mtime if incomplete else "now",
+    # v0.7.0: incomplete stamps epoch, not the old mtime
+    # (a fresh old mtime age-reused the partial list).
+    return {"mtime": 1 if incomplete else "now",
             "meta_truncated": truncated,
             "meta_failures": failures,
             "reuse_complete": not incomplete}
 check("69 P2 truncated fetch keeps cache timestamp+flags",
       _cache69(True, {}, 111) == {
-          "mtime": 111, "meta_truncated": True,
+          "mtime": 1, "meta_truncated": True,
           "meta_failures": {}, "reuse_complete": False}
       and _cache69(False, {"Alirewa": "unreachable"}, 111)
           ["reuse_complete"] is False
@@ -1816,7 +1818,7 @@ check("69 P2 truncated fetch keeps cache timestamp+flags",
       and "readCacheMeta" in _src69
       and "meta.first ||" in _src69
       and "cacheFile.setLastModified(" in _src69
-      and "cachedResult?.fetchedAtMs ?: 1L" in _src69
+      and "cacheFile.setLastModified(1L)" in _src69
       and "val incomplete = truncated || failures.isNotEmpty()"
           in _src69
       and "fresh.failures.isNotEmpty()" in _cat69)
@@ -1938,10 +1940,118 @@ check("69 P3 proof probes deadline-capped",
       and "measureDirectLatencyMs(" in _aether69)
 
 # Parity: no new strings this round; EN=FA keys+placeholders
-# already asserted above, version asserted at 0.6.9/28.
+# already asserted above, version asserted at 0.7.0/29.
 check("69 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("0.6.9") == 1
-      and "versionCode = 28" in _read("app/build.gradle.kts"))
+      _read("app/build.gradle.kts").count("0.7.0") == 1
+      and "versionCode = 29" in _read("app/build.gradle.kts"))
+
+
+# --- v0.7.0 night pass7 fix round
+_cat70 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigCatalog.kt")
+_src70 = _read("app/src/main/java/app/wallweb/vpn/configs/ConfigSources.kt")
+_ip70 = _read("app/src/main/java/app/wallweb/vpn/configs/IpInfo.kt")
+_diag70 = _read("app/src/main/java/app/wallweb/vpn/diag/Diagnostics.kt")
+_cfg70 = _read("app/src/main/java/app/wallweb/vpn/ui/ConfigsFragment.kt")
+_loc70 = _read("app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt")
+
+# 1 incomplete cache bypasses age-reuse: meta truncated/
+# failures refetch even when mtime is young; incomplete
+# write stamps epoch before the meta write.
+def _reuse70(age_ms, truncated, failures):
+    return (not truncated and not failures
+            and age_ms < 3 * 60 * 60 * 1000)
+check("70 P2 incomplete cache bypasses age-reuse",
+      _reuse70(60_000, False, {})
+      and not _reuse70(60_000, True, {})
+      and not _reuse70(60_000, False, {"Alirewa": "unreachable"})
+      and not _reuse70(4 * 60 * 60 * 1000, False, {})
+      and "!cached.truncated" in _cat70
+      and "cached.failures.isEmpty()" in _cat70
+      and _cat70.index("!cached.truncated")
+          < _cat70.index("ConfigSources.cacheAgeMs")
+      and "cacheFile.setLastModified(1L)" in _src70
+      and "cachedResult?.fetchedAtMs" not in _src70
+      and _src70.index("cacheFile.setLastModified(1L)")
+          < _src70.index("CACHE_META),\n                buildString"))
+
+# 2 late partial TOCTOU: finished/deadline re-checked
+# inside the publish lock, not only before blocking on it.
+def _publish70(finished_at_check, finished_in_lock):
+    # Pre-lock check passes, final lands while waiting:
+    # only the in-lock re-check drops the partial.
+    if finished_at_check:
+        return False
+    return not finished_in_lock
+check("70 P2 late partial re-checked inside publish lock",
+      _publish70(False, False)
+      and not _publish70(False, True)
+      and not _publish70(True, False)
+      and "guard: () -> Boolean" in _cat70
+      and "generation != loadGeneration || !guard()" in _cat70
+      and "guard = {" in _cat70
+      and "!checkFinished.get()" in _cat70.split("guard = {")[1]
+      and "if (applied) publish()" in _cat70)
+
+# 3 diagnostics empty+incomplete = SKIP/partial, empty+
+# complete = FAIL; counters fresh (read after load, total/
+# alive from the returned list, re-read per chain step).
+def _diag70fn(returned, alive, incomplete):
+    if returned == 0:
+        return "SKIP" if incomplete else "FAIL"
+    if alive > 0 and not incomplete:
+        return "PASS"
+    return "SKIP" if incomplete else "FAIL"
+check("70 P3 diag empty+incomplete SKIP, counters fresh",
+      _diag70fn(0, 0, True) == "SKIP"
+      and _diag70fn(0, 0, False) == "FAIL"
+      and _diag70fn(10, 3, False) == "PASS"
+      and _diag70fn(10, 0, True) == "SKIP"
+      and "returnedAlive" in _diag70
+      and "checkedLinks.size, returnedAlive" in _diag70
+      and "counters.total, counters.alive" not in _diag70
+      and _diag70.index("val counters = ConfigCatalog.counters")
+          > _diag70.index("ConfigCatalog.loadBlocking")
+      and _diag70.count("val counters = ConfigCatalog.counters") == 2
+      and "returned=0 loadComplete=" in _diag70)
+
+# 4 IpInfo lookup name-without-code sanitized cached+final;
+# group header first non-null name, Locale fallback.
+def _san70(code, name, region, city):
+    code = (code or "").strip().upper()
+    if len(code) != 2 or not code.isalpha():
+        return (None, None, None, None)
+    clean = lambda v: v if v and v.strip() not in ("", "-") else None
+    return (code, clean(name), clean(region), clean(city))
+def _header70(names, code, locale_name):
+    for n in names:
+        if n and n.strip():
+            return n
+    return locale_name or code or "Unknown"
+check("70 P3 ipinfo sanitize + header first-non-null/Locale",
+      _san70(None, "Germany", "Bavaria", "Munich")
+          == (None, None, None, None)
+      and _san70("-", "Germany", None, None)[0] is None
+      and _san70("de", "Germany", "-", "Munich")
+          == ("DE", "Germany", None, "Munich")
+      and _header70([None, "Germany"], "DE", "Deutschland")
+          == "Germany"
+      and _header70([None, None], "DE", "Deutschland")
+          == "Deutschland"
+      and _header70([None], None, None) == "Unknown"
+      and "private fun sanitize(info: IpInfo)" in _ip70
+      and "sanitize(IpInfo.fromJson" in _ip70
+      and "val info = sanitize(IpInfo(" in _ip70
+      and "firstNotNullOfOrNull" in _cat70
+      and "firstNotNullOfOrNull" in _cfg70
+      and "getDisplayCountry" in _cfg70
+      and "group.name ?: Locale" in _loc70)
+
+# Parity: no new strings this round (diag_partial_label
+# reused); EN=FA keys+placeholders asserted above.
+check("70 parity no new string keys, version 0.7.0/29",
+      _read("app/build.gradle.kts").count("0.7.0") == 1
+      and "versionCode = 29" in _read("app/build.gradle.kts")
+      and 'versionName = "0.7.0"' in _read("app/build.gradle.kts"))
 
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

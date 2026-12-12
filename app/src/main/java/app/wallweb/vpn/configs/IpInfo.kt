@@ -155,6 +155,32 @@ object IpInfoLookup {
             ?.takeIf { it.length == 2 && it.all { c -> c.isLetter() } }
 
     /**
+     * No name/region/city without a valid code (v0.7.0):
+     * stale cached entries (and a lookup whose providers
+     * gave a name but no usable code) carried e.g.
+     * "Germany" with countryCode=null, which then showed
+     * as the unknown country's name. Sanitized on cache
+     * read and on the final lookup result alike; a valid
+     * code is normalized to uppercase.
+     */
+    private fun sanitize(info: IpInfo): IpInfo {
+        val code = cleanCountryCode(info.countryCode)
+        return if (code == null) {
+            info.copy(
+                countryCode = null, countryName = null,
+                region = null, city = null,
+            )
+        } else {
+            info.copy(
+                countryCode = code,
+                countryName = cleanField(info.countryName),
+                region = cleanField(info.region),
+                city = cleanField(info.city),
+            )
+        }
+    }
+
+    /**
      * Resolve a config server host to an IPv4, multi-path
      * (v0.6.4 country P0): IP literal = zero DNS; persistent
      * host cache; DoH-IP racer; DNS through an already-up
@@ -352,7 +378,9 @@ object IpInfoLookup {
             return null
         }
         return try {
-            IpInfo.fromJson(JSONObject(file.readText()))
+            // Cached entries sanitized on read (v0.7.0):
+            // no name-without-code leaves the cache.
+            sanitize(IpInfo.fromJson(JSONObject(file.readText())))
         } catch (_: Throwable) {
             null
         }
@@ -449,7 +477,10 @@ object IpInfoLookup {
                 cleanField(ipApi?.optString("city"))
             else -> cachedInfo?.city
         }
-        val info = IpInfo(
+        // Final result sanitized too (v0.7.0): providers
+        // giving a name but no valid code (and no cached
+        // code) must not persist/return name-without-code.
+        val info = sanitize(IpInfo(
             ip = ip,
             countryCode = countryCode,
             countryName = countryName,
@@ -488,7 +519,7 @@ object IpInfoLookup {
                     ?.optString("prefix")?.isNotEmpty() == true ||
                     cachedInfo?.networkRange != null),
             lookupAttempted = true,
-        )
+        ))
         try {
             writeAtomic(cacheFile(context, ip), info.toJson().toString())
         } catch (_: Throwable) {

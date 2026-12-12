@@ -705,10 +705,17 @@ object Diagnostics {
             DiagLog.log("diag config load failed", t.toString())
             emptyList()
         }
+        // Fresh counters snapshot, read AFTER the load
+        // returns (v0.7.0); total/alive below come from
+        // the returned list itself, so a lock-timeout
+        // return can never pair a stale list with a newer
+        // partial's counters (or vice versa).
         val counters = ConfigCatalog.counters
-        // Truncated/incomplete load (v0.6.9) is partial,
-        // never a PASS — and with no alive rows it cannot
-        // prove FAIL either.
+        val returnedAlive = checkedLinks.count { it.alive }
+        // Truncated/incomplete load (v0.7.0) is partial,
+        // never a PASS — and empty+incomplete cannot prove
+        // FAIL either: SKIP/partial, not FAIL. Only an
+        // empty COMPLETE load is a real failure.
         val configsIncomplete = counters.truncated ||
             counters.unchecked > 0 ||
             counters.sourceFailures.isNotEmpty() ||
@@ -716,9 +723,23 @@ object Diagnostics {
         if (checkedLinks.isEmpty()) {
             onStep(
                 DiagStep(
-                    R.string.diag_configs, DiagStep.Status.FAIL,
-                    detail = app.getString(R.string.diag_configs_fail),
-                    techDetail = counters.logLine(),
+                    R.string.diag_configs,
+                    if (configsIncomplete) {
+                        DiagStep.Status.SKIP
+                    } else {
+                        DiagStep.Status.FAIL
+                    },
+                    detail = app.getString(R.string.diag_configs_fail) +
+                        if (configsIncomplete) {
+                            "\n" + app.getString(
+                                R.string.diag_partial_label,
+                            )
+                        } else {
+                            ""
+                        },
+                    techDetail = counters.logLine() +
+                        " returned=0 loadComplete=" +
+                        ConfigCatalog.loadComplete,
                 )
             )
         } else {
@@ -726,7 +747,7 @@ object Diagnostics {
                 DiagStep(
                     R.string.diag_configs,
                     when {
-                        counters.alive > 0 &&
+                        returnedAlive > 0 &&
                             !configsIncomplete ->
                             DiagStep.Status.PASS
                         configsIncomplete ->
@@ -735,7 +756,7 @@ object Diagnostics {
                     },
                     detail = app.getString(
                         R.string.diag_configs_ok,
-                        counters.total, counters.alive,
+                        checkedLinks.size, returnedAlive,
                     ) + if (configsIncomplete) {
                         "\n" + app.getString(
                             R.string.diag_partial_label,
@@ -854,6 +875,10 @@ object Diagnostics {
             } else {
                 Prefs.configCountry
             }
+            // Fresh counters per step (v0.7.0), read before
+            // the candidates they describe — never the 8c
+            // snapshot reused after the risk/endpoint stages.
+            val counters = ConfigCatalog.counters
             val candidates = ConfigCatalog.candidatesFor(country)
             val connectedHere = connectedNow() &&
                 VpnState.info.value.methodNameRes == if (chain) {
@@ -861,7 +886,6 @@ object Diagnostics {
                 } else {
                     R.string.method_config_direct
                 }
-            val counters = ConfigCatalog.counters
             val loadIncomplete = counters.truncated ||
                 counters.unchecked > 0 ||
                 counters.sourceFailures.isNotEmpty() ||

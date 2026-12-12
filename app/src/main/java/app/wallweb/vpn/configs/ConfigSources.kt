@@ -400,13 +400,16 @@ object ConfigSources {
                 truncated = truncated || cachedResult.truncated,
             )
         }
-        // Incomplete fetch (v0.6.9): truncated or any
+        // Incomplete fetch (v0.7.0): truncated or any
         // source failed. Persist the configs + flags so a
-        // cache reuse knows it is incomplete, but do NOT
-        // refresh the cache timestamp — restoring the old
-        // mtime (or epoch when there was no cache) keeps
-        // the age honest, so the next load refetches
-        // instead of reusing a partial list as fresh.
+        // cache reuse knows it is incomplete, but stamp
+        // the cache at epoch — restoring the OLD mtime
+        // (v0.6.9) still age-reused the partial list for
+        // up to 3 h when the previous cache was fresh.
+        // Epoch (set before the meta write, so a meta
+        // failure cannot resurrect freshness either) +
+        // the meta check in the catalog's reuse path make
+        // the next load refetch instead.
         val incomplete = truncated || failures.isNotEmpty()
         try {
             val cacheFile = File(context.filesDir, CACHE_FILE)
@@ -414,6 +417,9 @@ object ConfigSources {
                 cacheFile,
                 merged.joinToString("\n") { "${it.source}\t${it.link}" },
             )
+            if (incomplete) {
+                cacheFile.setLastModified(1L)
+            }
             writeAtomic(
                 File(context.filesDir, CACHE_META),
                 buildString {
@@ -437,11 +443,6 @@ object ConfigSources {
                     }
                 },
             )
-            if (incomplete) {
-                cacheFile.setLastModified(
-                    cachedResult?.fetchedAtMs ?: 1L,
-                )
-            }
         } catch (t: Throwable) {
             Log.w(TAG, "config cache write failed", t)
         }
