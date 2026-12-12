@@ -913,6 +913,7 @@ class LocationsFragment : Fragment() {
             add(Row.Header(R.string.loc_group_recommended))
             add(Row.Location(loc("auto")))
             add(Row.Location(loc("warp")))
+            add(Row.Location(loc("amneziawg")))
             add(Row.Header(R.string.loc_group_foreign))
             add(Row.Location(loc("foreign")))
             add(Row.Location(loc("chain")))

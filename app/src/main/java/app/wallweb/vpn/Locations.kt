@@ -3,7 +3,7 @@ package app.wallweb.vpn
 import androidx.annotation.StringRes
 
 /** Which free route a location uses under the hood. */
-enum class LocationKind { AUTO, WARP, FOREIGN, VPNGATE, TOR, PSIPHON, CHAIN, CONFIG, VPNBOOK }
+enum class LocationKind { AUTO, WARP, AMNEZIAWG, FOREIGN, VPNGATE, TOR, PSIPHON, CHAIN, CONFIG, VPNBOOK }
 
 /** Manual WARP transport choice from Settings. AUTO = auto-best engine. */
 enum class WarpMode { AUTO, WIREGUARD, MASQUE }
@@ -30,6 +30,7 @@ object Locations {
     val all: List<VpnLocation> = listOf(
         VpnLocation("auto", R.drawable.ic_bolt, R.string.loc_auto, R.string.loc_auto_desc, LocationKind.AUTO),
         VpnLocation("warp", R.drawable.ic_cloud, R.string.loc_warp, R.string.loc_warp_desc, LocationKind.WARP),
+        VpnLocation("amneziawg", R.drawable.ic_cloud, R.string.loc_amneziawg, R.string.loc_amneziawg_desc, LocationKind.AMNEZIAWG),
         VpnLocation("foreign", R.drawable.ic_globe, R.string.loc_foreign, R.string.loc_foreign_desc, LocationKind.FOREIGN),
         VpnLocation("vpngate", R.drawable.ic_globe, R.string.loc_vpngate, R.string.loc_vpngate_desc, LocationKind.VPNGATE),
         VpnLocation("tor", R.drawable.ic_shield, R.string.loc_tor, R.string.loc_tor_desc, LocationKind.TOR),

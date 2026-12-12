@@ -19,6 +19,7 @@ import app.wallweb.vpn.dns.DnsServices
 import app.wallweb.vpn.openvpn.OpenVpnRoute
 import app.wallweb.vpn.tor.MoatFetcher
 import app.wallweb.vpn.tor.PtController
+import app.wallweb.vpn.amneziawg.AmneziaWgProcess
 import app.wallweb.vpn.vpn.AetherProcess
 import app.wallweb.vpn.vpn.ForwarderSelfTest
 import app.wallweb.vpn.vpn.TunnelProber
@@ -913,11 +914,14 @@ object Diagnostics {
         } else {
             // Distinct localized method names, same as the
             // connect ladder (audit/Farham methods list).
-            val methodArgs = listOf(
+            // null args = AmneziaWG core (own binary/device,
+            // same SOCKS port + proof).
+            val methodArgs: List<Pair<String, List<String>?>> = listOf(
                 app.getString(R.string.method_masque_h2) to
                     listOf("--masque", "--h2", "--fragment"),
                 app.getString(R.string.method_wg) to
                     listOf("--wg", "--fragment"),
+                app.getString(R.string.method_amneziawg) to null,
                 app.getString(R.string.method_masque_h3) to listOf(
                     "--masque", "--h3", "--fragment", "--enable-ech-grease",
                 ),
@@ -935,9 +939,17 @@ object Diagnostics {
                     continue
                 }
                 val methodAether = AetherProcess(app)
+                val methodAwg =
+                    AmneziaWgProcess(app)
                 var line: String
                 try {
-                    if (!methodAether.start(args)) {
+                    val started = if (args != null) {
+                        methodAether.start(args)
+                    } else {
+                        val device = methodAwg.ensureDevice(20_000)
+                        device != null && methodAwg.start(device)
+                    }
+                    if (!started) {
                         line = app.getString(
                             R.string.diag_method_fail, label,
                         )
@@ -964,7 +976,9 @@ object Diagnostics {
                                 probe = attempt
                                 break
                             }
-                            if (!methodAether.isRunning) break
+                            if (!methodAether.isRunning &&
+                                !methodAwg.isRunning
+                            ) break
                             val delayMs = minOf(
                                 2_000L,
                                 deadline -
@@ -991,6 +1005,7 @@ object Diagnostics {
                         " ($t)"
                 } finally {
                     try { methodAether.stop() } catch (_: Throwable) {}
+                    try { methodAwg.stop() } catch (_: Throwable) {}
                 }
                 lines += line
                 DiagLog.log("diag method", line)

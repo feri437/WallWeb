@@ -36,6 +36,8 @@ import app.wallweb.vpn.engine.Candidate
 import app.wallweb.vpn.engine.CandidateKind
 import app.wallweb.vpn.engine.Candidates
 import app.wallweb.vpn.engine.isAether
+import app.wallweb.vpn.engine.isSocksWarp
+import app.wallweb.vpn.amneziawg.AmneziaWgProcess
 import app.wallweb.vpn.engine.isOpenVpn
 import app.wallweb.vpn.engine.isXrayConfig
 import app.wallweb.vpn.dns.DnsServices
@@ -116,6 +118,7 @@ class WallWebVpnService : VpnService() {
     private val cancelled = AtomicBoolean(false)
 
     private lateinit var aether: AetherProcess
+    private lateinit var amneziaWg: AmneziaWgProcess
     private lateinit var torEngine: TorEngine
     private lateinit var openVpnRoute: OpenVpnRoute
     private lateinit var sstpRoute: SstpRoute
@@ -232,6 +235,7 @@ class WallWebVpnService : VpnService() {
         super.onCreate()
         app.wallweb.vpn.dns.DnsHelperProcess.init(this)
         aether = AetherProcess(this)
+        amneziaWg = AmneziaWgProcess(this)
         torEngine = TorEngine(applicationContext)
         openVpnRoute = OpenVpnRoute(this) {
             listOf(dnsService().primary, dnsService().secondary)
@@ -811,6 +815,11 @@ class WallWebVpnService : VpnService() {
 
     private fun coresRunning(): Boolean =
         (if (::aether.isInitialized) aether.isRunning else false) ||
+            (if (::amneziaWg.isInitialized) {
+                amneziaWg.isRunning
+            } else {
+                false
+            }) ||
             (if (::xrayProcess.isInitialized) xrayProcess.isRunning else false) ||
             (if (::torEngine.isInitialized) torEngine.isBound else false) ||
             (if (::openVpnRoute.isInitialized) openVpnRoute.isRunning else false) ||
@@ -892,7 +901,8 @@ class WallWebVpnService : VpnService() {
             return
         }
         if (!sessionByeDpiEnabled && !aether.binaryFile().exists() &&
-            candidates.all { it.kind.isAether }
+            !amneziaWg.binaryFile().exists() &&
+            candidates.all { it.kind.isSocksWarp }
         ) {
             // No arm64 Aether binary on this device (armv7/x86) and the
             // ladder has no OpenVPN/Tor route to fall back to: say so
@@ -1093,7 +1103,7 @@ class WallWebVpnService : VpnService() {
             val winner = outcome.winner
             if (winner == null) {
                 Log.w(TAG, "no candidate connected")
-                DiagLog.log("all routes failed", "core tail=${aether.logTail().takeLast(3)}")
+                DiagLog.log("all routes failed", "core tail=${aether.logTail().takeLast(3)} awg tail=${amneziaWg.logTail().takeLast(3)}")
                 VpnState.updateInfo {
                     it.copy(
                         errorRes = when (location.kind) {
@@ -1323,12 +1333,12 @@ class WallWebVpnService : VpnService() {
             // learned best itself is non-Aether.
             val ordered = if (askMode ||
                 ranked.firstOrNull()?.id == learnedBestId &&
-                ranked.firstOrNull()?.kind?.isAether == false
+                ranked.firstOrNull()?.kind?.isSocksWarp == false
             ) {
                 ranked
             } else {
-                ranked.filter { it.kind.isAether } +
-                    ranked.filter { !it.kind.isAether }
+                ranked.filter { it.kind.isSocksWarp } +
+                    ranked.filter { !it.kind.isSocksWarp }
             }
             DiagLog.log(
                 "learned route order",
@@ -1354,7 +1364,7 @@ class WallWebVpnService : VpnService() {
                 // ask-after-test mode every method is tested, as asked.
                 // Explicit Tor/VPN Gate locations have a single-candidate
                 // ladder and are never gated.
-                if (!candidate.kind.isAether && ordered.size > 1 &&
+                if (!candidate.kind.isSocksWarp && ordered.size > 1 &&
                     !askMode && anySuccess &&
                     candidate.id != learnedBestId
                 ) {
@@ -1536,8 +1546,10 @@ class WallWebVpnService : VpnService() {
                     // Ask mode: Aether keep only if last route to probe.
                     // OpenVPN probe already disconnected (TUN released).
                     // Tor stays up (no TUN yet) until the winner is known.
-                    if (candidate.kind.isAether && index != ordered.lastIndex) {
-                        aether.stop()
+                    if (candidate.kind.isSocksWarp &&
+                        index != ordered.lastIndex
+                    ) {
+                        stopRoute(candidate)
                     }
                 } else {
                     stopRoute(candidate)
@@ -1626,6 +1638,10 @@ class WallWebVpnService : VpnService() {
                         (choice.candidate.kind !=
                             CandidateKind.XRAY_CHAIN ||
                             aether.isRunning)
+                choice.candidate.kind ==
+                    CandidateKind.AMNEZIAWG ->
+                    choice.candidate.id == lastProbedId &&
+                        amneziaWg.isRunning
                 else -> choice.candidate.id == lastProbedId &&
                     aether.isRunning
             }
@@ -1699,6 +1715,9 @@ class WallWebVpnService : VpnService() {
      * the route failed. Other routes keep single-attempt semantics.
      */
     private suspend fun tryCandidate(candidate: Candidate, budgetMs: Long, generation: Int = connectGeneration): ProbeResult {
+        if (candidate.kind == CandidateKind.AMNEZIAWG) {
+            return tryAmneziaWg(candidate, budgetMs, generation)
+        }
         if (candidate.kind != CandidateKind.MASQUE_H3 || budgetMs < 40_000) {
             return tryCandidateOnce(candidate, budgetMs, generation)
         }
@@ -1736,6 +1755,8 @@ class WallWebVpnService : VpnService() {
                 connectDurationMs = 0,
             )
         }
+        // AmneziaWG must not hold the shared SOCKS port.
+        amneziaWg.stop()
         if (!aether.start(candidate.aetherArgs, candidate.exitLoc, candidate.scanMode)) {
             return ProbeResult(
                 candidate, success = false,
@@ -1814,6 +1835,114 @@ class WallWebVpnService : VpnService() {
             latencyMs = probe.latencyMs,
             exitCountry = probe.exitCountry,
             connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
+        )
+    }
+
+    /**
+     * AmneziaWG probe: ensure the persisted WARP device
+     * (registering on first use, bounded slice of the
+     * budget), start the core, then the same HTTPS proof +
+     * warp=on strictness as Aether routes. The core itself
+     * rotates endpoints and self-proves; this proof through
+     * SOCKS5 is the final gate. IO dispatcher.
+     */
+    private suspend fun tryAmneziaWg(
+        candidate: Candidate,
+        budgetMs: Long,
+        generation: Int = connectGeneration,
+    ): ProbeResult {
+        val attemptStartedAt = System.currentTimeMillis()
+        fun fail(reasonRes: Int) = ProbeResult(
+            candidate, success = false,
+            failureReasonRes = reasonRes,
+            connectDurationMs =
+                System.currentTimeMillis() - attemptStartedAt,
+        )
+        DiagLog.log("trying route ${candidate.id}", "budget=${budgetMs}ms")
+        if (stale(generation)) {
+            return fail(R.string.probe_fail_timeout)
+        }
+        if (!amneziaWg.binaryFile().exists()) {
+            return fail(R.string.probe_fail_core)
+        }
+        // Registration gets at most a third of the budget
+        // (first run only); the core keeps the rest for
+        // endpoint rotation + proof.
+        val device = amneziaWg.ensureDevice(
+            minOf(budgetMs / 3, 30_000L),
+        ) ?: run {
+            DiagLog.log(
+                "route ${candidate.id} failed",
+                "warp device registration failed",
+            )
+            return fail(R.string.probe_fail_core)
+        }
+        if (stale(generation)) {
+            return fail(R.string.probe_fail_timeout)
+        }
+        val remaining = budgetMs -
+            (System.currentTimeMillis() - attemptStartedAt)
+        if (remaining < 5_000) {
+            return fail(R.string.probe_fail_timeout)
+        }
+        // Aether must not hold the shared SOCKS port.
+        aether.stop()
+        if (!amneziaWg.start(device)) {
+            return fail(R.string.probe_fail_core)
+        }
+        val coreToken = amneziaWg.processToken
+        val probe = TunnelProber.awaitReady(
+            remaining,
+            stillAlive = { amneziaWg.isRunning },
+            cancelled,
+        )
+        if (probe.success &&
+            (!amneziaWg.isRunning ||
+                amneziaWg.processToken !== coreToken ||
+                stale(generation))
+        ) {
+            DiagLog.log(
+                "route ${candidate.id} proof rejected",
+                "core identity/running changed after proof",
+            )
+            return fail(R.string.probe_fail_core)
+        }
+        if (!probe.success) {
+            DiagLog.log(
+                "route ${candidate.id} failed",
+                "core tail=${amneziaWg.logTail().takeLast(3)}",
+            )
+            return fail(
+                if (amneziaWg.isRunning) {
+                    R.string.probe_fail_timeout
+                } else {
+                    R.string.probe_fail_core
+                },
+            )
+        }
+        // Same proof strictness as Aether: warp=on or it is
+        // not a WARP exit (stale listener / wrong route).
+        if (!probe.warpOn) {
+            DiagLog.log(
+                "route ${candidate.id} proof rejected",
+                "warpOn=false exit=${probe.exitCountry}",
+            )
+            return fail(R.string.probe_fail_core)
+        }
+        amneziaWg.provenEndpoint()?.let {
+            amneziaWg.rememberEndpoint(it)
+        }
+        DiagLog.log(
+            "route ${candidate.id} connected",
+            "ping=${probe.latencyMs}ms exit=${probe.exitCountry}",
+        )
+        return ProbeResult(
+            candidate = candidate,
+            success = true,
+            latencyMs = probe.latencyMs,
+            exitCountry = probe.exitCountry,
+            connectDurationMs =
+                System.currentTimeMillis() - attemptStartedAt,
         )
     }
 
@@ -2907,6 +3036,7 @@ class WallWebVpnService : VpnService() {
                     torEngine.stop()
                     torProven = false
                 }
+                CandidateKind.AMNEZIAWG -> amneziaWg.stop()
                 else -> aether.stop()
             }
         } catch (_: Throwable) {
@@ -2933,6 +3063,13 @@ class WallWebVpnService : VpnService() {
                 winner?.kind != CandidateKind.XRAY_CHAIN
             ) {
                 aether.stop()
+            }
+        } catch (_: Throwable) {
+        }
+        if (superseded()) return
+        try {
+            if (winner?.kind != CandidateKind.AMNEZIAWG) {
+                amneziaWg.stop()
             }
         } catch (_: Throwable) {
         }
@@ -3436,6 +3573,7 @@ class WallWebVpnService : VpnService() {
                     CandidateKind.XRAY_CONFIG,
                     CandidateKind.XRAY_CHAIN -> !xrayProcess.isRunning ||
                         (activeConfigChain && !aether.isRunning)
+                    CandidateKind.AMNEZIAWG -> !amneziaWg.isRunning
                     else -> if (activeByeDpi) byeDpi?.isRunning != true
                         else !aether.isRunning
                 }
@@ -3706,7 +3844,7 @@ class WallWebVpnService : VpnService() {
                     }
                     break
                 }
-                if (active != null && !active.kind.isAether) {
+                if (active != null && !active.kind.isSocksWarp) {
                     // OpenVPN/Tor own/rebuild their TUN: full reconnect
                     // through the ladder (failing method demoted first).
                     // Explicit Tor/VPN Gate reconnects the same route
@@ -3764,7 +3902,7 @@ class WallWebVpnService : VpnService() {
         // kind MASQUE_H2): a foreign winner must not silently fail
         // over to a nearest/IR-exit route (v0.3.8 audit P0).
         val others = candidates.filter {
-            it != current && it.kind.isAether &&
+            it != current && it.kind.isSocksWarp &&
                 (current?.foreignExit != true || it.foreignExit)
         }
         val rankedIds = Prefs.rankCandidates(
@@ -3788,6 +3926,7 @@ class WallWebVpnService : VpnService() {
                 return@withContext null
             }
             aether.stop()
+            amneziaWg.stop()
             var found: ProbeResult? = null
             for ((index, candidate) in rotated.withIndex()) {
                 if (cancelled.get() || generation != connectGeneration ||
@@ -3819,7 +3958,7 @@ class WallWebVpnService : VpnService() {
                     found = result
                     break
                 }
-                aether.stop()
+                stopRoute(candidate)
                 Prefs.recordFailure(
                     activeNetworkKey, candidate.id, effectiveBucket,
                 )
@@ -3853,7 +3992,7 @@ class WallWebVpnService : VpnService() {
                     noticeRes = R.string.notice_quality_switching,
                     reconnectedNoticeRes = R.string.notice_quality_switched,
                 )
-            } else if (candidates.any { !it.kind.isAether }) {
+            } else if (candidates.any { !it.kind.isSocksWarp }) {
                 // Auto ladder still has OpenVPN/Tor to try.
                 scheduleReconnect(
                     noticeRes = R.string.notice_quality_switching,
@@ -4237,6 +4376,7 @@ class WallWebVpnService : VpnService() {
         val xrayToStop =
             if (::xrayProcess.isInitialized) xrayProcess else null
         if (::aether.isInitialized) aether.stopAsync()
+        if (::amneziaWg.isInitialized) amneziaWg.stopAsync()
         Thread({
             try {
                 if (connectGeneration == teardownGen) {
@@ -5643,6 +5783,7 @@ class WallWebVpnService : VpnService() {
         byeDpi = null
         Thread({
             try { if (::aether.isInitialized) aether.stop() } catch (_: Throwable) {}
+            try { if (::amneziaWg.isInitialized) amneziaWg.stop() } catch (_: Throwable) {}
             try { if (::torEngine.isInitialized) torEngine.stop() } catch (_: Throwable) {}
             try { if (::openVpnRoute.isInitialized) openVpnRoute.stop(waitMs = 3_000) } catch (_: Throwable) {}
             try { if (::sstpRoute.isInitialized) sstpRoute.stop() } catch (_: Throwable) {}

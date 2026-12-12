@@ -73,9 +73,13 @@ class AetherProcess(private val context: Context) {
         // diagnostics / "all routes failed") mixed lines
         // from every previous core and misled the read.
         synchronized(logLock) { recentLog.clear() }
-        if (!app.wallweb.vpn.CorePidFile.reapOrphan(
-                context, "aether", Config.AETHER_SOCKS_PORT,
-                "libaether.so",
+        // Shared port with AmneziaWG: reap either orphan.
+        if (!app.wallweb.vpn.CorePidFile.reapOrphanAny(
+                context, Config.AETHER_SOCKS_PORT,
+                listOf(
+                    "aether" to "libaether.so",
+                    "amneziawg" to "libamneziawg.so",
+                ),
             )
         ) {
             DiagLog.log(

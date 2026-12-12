@@ -28,7 +28,7 @@ import app.wallweb.vpn.WarpMode
  * - Failover: tunnel drop or ping >800 ms for 3 samples -> next candidate.
  * - Manual Settings mode (Auto/WireGuard/MASQUE) always restricts the list.
  */
-enum class CandidateKind { MASQUE_H3, MASQUE_H2, WIREGUARD, GOOL_FOREIGN, MIM_FOREIGN, OPENVPN_VPNGATE, SSTP_VPNGATE, SOFTETHER_VPNGATE, TOR, XRAY_CONFIG, XRAY_CHAIN, OPENVPN_VPNBOOK }
+enum class CandidateKind { MASQUE_H3, MASQUE_H2, WIREGUARD, AMNEZIAWG, GOOL_FOREIGN, MIM_FOREIGN, OPENVPN_VPNGATE, SSTP_VPNGATE, SOFTETHER_VPNGATE, TOR, XRAY_CONFIG, XRAY_CHAIN, OPENVPN_VPNBOOK }
 
 val CandidateKind.isAether: Boolean
     get() = this == CandidateKind.MASQUE_H3 ||
@@ -36,6 +36,16 @@ val CandidateKind.isAether: Boolean
         this == CandidateKind.WIREGUARD ||
         this == CandidateKind.GOOL_FOREIGN ||
         this == CandidateKind.MIM_FOREIGN
+
+/**
+ * SOCKS5 WARP cores on the shared port 1819 (Aether +
+ * AmneziaWG): same TUN/probe/monitor/failover plumbing.
+ * AmneziaWG is obfuscated WireGuard to the same WARP
+ * servers — exit usually IR like WARP, a backup signature
+ * when MASQUE/plain WG are blocked, not a foreign exit.
+ */
+val CandidateKind.isSocksWarp: Boolean
+    get() = isAether || this == CandidateKind.AMNEZIAWG
 
 /** Xray config routes (direct + proxy chain), v0.6.4. */
 val CandidateKind.isXrayConfig: Boolean
@@ -89,6 +99,20 @@ object Candidates {
     val wireGuard = Candidate(
         "wg", CandidateKind.WIREGUARD, R.string.method_wg,
         listOf("--wg", "--fragment"), budgetMs = 90_000,
+    )
+    /**
+     * AmneziaWG-over-WARP: junk-packet-obfuscated WireGuard
+     * to the same Cloudflare WARP servers (own core +
+     * own registered device; S1/S2/H pinned stock, only
+     * Jc/Jmin/Jmax obfuscate). Backup when MASQUE/plain WG
+     * signatures are blocked; exit usually IR like WARP.
+     * Budget covers first-run device registration plus
+     * endpoint rotation.
+     */
+    val amneziaWg = Candidate(
+        "amneziawg", CandidateKind.AMNEZIAWG,
+        R.string.method_amneziawg,
+        emptyList(), budgetMs = 90_000,
     )
     // Foreign-exit routes (Farham 2026-12-11: «سرور خارجی نیاز دارم
     // ایرانی خوب وصل میشه خارجی نه»). Field evidence: QUIC/h3 scans
@@ -231,7 +255,8 @@ object Candidates {
 
     val all: List<Candidate> =
         listOf(
-            masqueH2, wireGuard, masqueH3, masqueForeign, mimForeign,
+            masqueH2, wireGuard, amneziaWg, masqueH3,
+            masqueForeign, mimForeign,
             goolForeign, goolClassicForeign, openVpnGate, sstpGate,
             softEtherGate, vpnBook, tor, configDirect, configChain,
         )
@@ -287,26 +312,35 @@ object Candidates {
             )
             LocationKind.TOR -> listOf(tor.copy(foreignExit = false))
             LocationKind.WARP -> when (mode) {
-                WarpMode.WIREGUARD -> listOf(wireGuard)
+                WarpMode.WIREGUARD -> listOf(wireGuard, amneziaWg)
                 WarpMode.MASQUE -> listOf(masqueH2, masqueH3)
                 // h2 first: QUIC/h3 scans repeatedly find no gateway
                 // on Iranian mobile networks while h2 connects in
-                // seconds (field logs 2026-12-11).
-                WarpMode.AUTO -> listOf(masqueH2, wireGuard, masqueH3)
+                // seconds (field logs 2026-12-11). AmneziaWG
+                // before h3: if MASQUE is blocked, h3 likely is
+                // too, while the junk-obfuscated WG signature
+                // is a genuinely different path.
+                WarpMode.AUTO -> listOf(
+                    masqueH2, wireGuard, amneziaWg, masqueH3,
+                )
             }
+            // Explicit AmneziaWG method: single route, mode
+            // setting does not filter it.
+            LocationKind.AMNEZIAWG -> listOf(amneziaWg)
             // No VPNBook in Auto either (v0.6.5): explicit-only.
             LocationKind.AUTO -> when (mode) {
                 WarpMode.WIREGUARD -> listOf(
-                    wireGuard, openVpnGate, sstpGate, softEtherGate,
-                    tor,
+                    wireGuard, amneziaWg, openVpnGate, sstpGate,
+                    softEtherGate, tor,
                 )
                 WarpMode.MASQUE -> listOf(
                     masqueH2, masqueH3, masqueForeign,
                     openVpnGate, sstpGate, softEtherGate, tor,
                 )
                 WarpMode.AUTO -> listOf(
-                    masqueH2, wireGuard, masqueH3, masqueForeign,
-                    openVpnGate, sstpGate, softEtherGate, tor,
+                    masqueH2, wireGuard, amneziaWg, masqueH3,
+                    masqueForeign, openVpnGate, sstpGate,
+                    softEtherGate, tor,
                 )
             }
             // Explicit config/chain/VPNBook methods: single route,
@@ -332,9 +366,11 @@ object Candidates {
             // primary ladder) failed -> WARP nearest only, with the
             // plain fell-back notice. No re-probing OpenVPN/Tor.
             when (mode) {
-                WarpMode.WIREGUARD -> listOf(wireGuard)
+                WarpMode.WIREGUARD -> listOf(wireGuard, amneziaWg)
                 WarpMode.MASQUE -> listOf(masqueH2, masqueH3)
-                WarpMode.AUTO -> listOf(masqueH2, wireGuard, masqueH3)
+                WarpMode.AUTO -> listOf(
+                    masqueH2, wireGuard, amneziaWg, masqueH3,
+                )
             }
         } else emptyList()
 }
