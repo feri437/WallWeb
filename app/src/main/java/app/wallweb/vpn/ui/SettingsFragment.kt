@@ -244,7 +244,7 @@ class SettingsFragment : Fragment() {
         // may have left invalid: the checked cell/row must
         // be the value actually in effect, not a display
         // fallback over a different stored string.
-        if (Prefs.themeMode !in setOf("system", "light", "dark")) {
+        if (Prefs.themeMode !in setOf("system", "light", "dark", "amoled")) {
             Prefs.themeMode = "system"
         }
         if (Prefs.warpMode !in setOf("auto", "wg", "masque")) {
@@ -297,6 +297,7 @@ class SettingsFragment : Fragment() {
             when (Prefs.themeMode) {
                 "light" -> R.id.theme_light
                 "dark" -> R.id.theme_dark
+                "amoled" -> R.id.theme_amoled
                 else -> R.id.theme_system
             }
         )
@@ -304,6 +305,7 @@ class SettingsFragment : Fragment() {
             val mode = when (checkedId) {
                 R.id.theme_light -> "light"
                 R.id.theme_dark -> "dark"
+                R.id.theme_amoled -> "amoled"
                 else -> "system"
             }
             if (Prefs.themeMode != mode) {

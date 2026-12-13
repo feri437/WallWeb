@@ -536,6 +536,15 @@ object XrayConfigBuilder {
                                 config.verifyPeerCertByName,
                             )
                         }
+                        // cs=/ech= (v1.0.7, Narcic lesson):
+                        // the link author's anti-DPI TLS
+                        // shape, sanitized at parse time.
+                        if (config.cipherSuites.isNotEmpty()) {
+                            put("cipherSuites", config.cipherSuites)
+                        }
+                        if (config.echConfigList.isNotEmpty()) {
+                            put("echConfigList", config.echConfigList)
+                        }
                         // h3 ALPN on a non-QUIC transport (ws/tcp/
                         // grpc/httpupgrade/kcp) breaks the TLS
                         // handshake / config load; only xhttp can
@@ -633,6 +642,23 @@ object XrayConfigBuilder {
             sockopt.put("dialerProxy", dialerProxyTag)
         }
         stream.put("sockopt", sockopt)
+        // fm= TCP fragment finalmask (v1.0.7): canonical
+        // validated JSON from the parser; TCP-family only
+        // (kcp is UDP, a tcp mask there is meaningless).
+        if (network != "kcp" &&
+            config.finalMaskTcp.isNotEmpty()
+        ) {
+            try {
+                stream.put(
+                    "finalmask",
+                    JSONObject().put(
+                        "tcp",
+                        org.json.JSONArray(config.finalMaskTcp),
+                    ),
+                )
+            } catch (_: Throwable) {
+            }
+        }
         return stream
     }
 

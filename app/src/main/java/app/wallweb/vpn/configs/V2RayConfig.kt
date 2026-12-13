@@ -87,6 +87,16 @@ data class V2RayConfig(
      * surfaced verbatim by [unsupportedReason].
      */
     val unsupportedHint: String = "",
+    /** cs= TLS cipherSuites verbatim (sanitized), "" = core default. */
+    val cipherSuites: String = "",
+    /** ech= ECH config list / query form verbatim (sanitized). */
+    val echConfigList: String = "",
+    /**
+     * fm= TCP finalmask, canonical JSON array of validated
+     * fragment masks only (Narcic lesson, v1.0.7); "" = none.
+     * Unknown mask types become unsupportedHint, never dropped.
+     */
+    val finalMaskTcp: String = "",
 ) {
     /**
      * UDP transport (kcp, hysteria2/QUIC): a TCP connect ping
@@ -146,7 +156,10 @@ data class V2RayConfig(
             append(obfsType); append('\u001F')
             append(obfsPassword); append('\u001F')
             append(portHopping); append('\u001F')
-            append(unsupportedHint)
+            append(unsupportedHint); append('\u001F')
+            append(cipherSuites); append('\u001F')
+            append(echConfigList); append('\u001F')
+            append(finalMaskTcp)
         }.also { cachedDedupeKey = it }
 
     /**
@@ -1152,6 +1165,131 @@ object V2RayConfigParser {
             setOf("packet-up", "stream-up", "stream-one") &&
             !path.isNullOrBlank()
 
+    /** cs= cipherSuites: colon/comma suite names only. */
+    private fun cleanCipherSuites(raw: String): String =
+        raw.trim().take(512).takeIf {
+            it.isNotEmpty() &&
+                it.matches(Regex("[A-Za-z0-9_:\\-,. ]+"))
+        } ?: ""
+
+    /** ech= base64 list or name+udp/https query form. */
+    private fun cleanEch(raw: String): String =
+        raw.trim().take(2048).takeIf {
+            it.isNotEmpty() &&
+                it.none { c -> c.isWhitespace() || c.isISOControl() } &&
+                (it.contains("://") ||
+                    it.matches(Regex("[A-Za-z0-9+/=_-]+")))
+        } ?: ""
+
+    /**
+     * fm= finalmask (v1.0.7): accept ONLY tcp fragment masks
+     * with bounded ranges, re-emit canonical JSON. Anything
+     * else (sudoku/custom/noise/udp on a TCP link) is an
+     * unsupportedHint — silently dropping a mask dials a
+     * server that never answers, emitting it verbatim lets
+     * a public link choose arbitrary core behaviour.
+     */
+    private fun parseFinalMaskTcp(
+        raw: String,
+    ): Pair<String, String> {
+        if (raw.isBlank()) return "" to ""
+        return try {
+            val json = JSONObject(raw)
+            val keys = json.keys().asSequence().toList()
+            if (keys.any { it != "tcp" }) {
+                return "" to "finalmask unsupported"
+            }
+            val tcp = json.optJSONArray("tcp")
+                ?: return "" to "finalmask unsupported"
+            if (tcp.length() == 0 || tcp.length() > 4) {
+                return "" to "finalmask unsupported"
+            }
+            fun rangeOk(v: String, max: Int): Boolean {
+                val parts = v.trim().split("-")
+                if (parts.size !in 1..2) return false
+                val nums = parts.map { it.toIntOrNull() ?: return false }
+                return nums.all { it in 0..max } &&
+                    (nums.size == 1 || nums[0] <= nums[1])
+            }
+            fun ranges(
+                arr: org.json.JSONArray?,
+                max: Int,
+            ): org.json.JSONArray? {
+                if (arr == null) return null
+                if (arr.length() == 0 || arr.length() > 8) return null
+                val out = org.json.JSONArray()
+                for (i in 0 until arr.length()) {
+                    val v = when (val o = arr.opt(i)) {
+                        is Number -> o.toInt().toString()
+                        is String -> o.trim()
+                        else -> return null
+                    }
+                    if (!rangeOk(v, max)) return null
+                    out.put(v)
+                }
+                return out
+            }
+            val masks = org.json.JSONArray()
+            for (i in 0 until tcp.length()) {
+                val mask = tcp.optJSONObject(i)
+                    ?: return "" to "finalmask unsupported"
+                if (!mask.optStringOrEmpty("type")
+                        .equals("fragment", true)
+                ) {
+                    return "" to "finalmask unsupported: " +
+                        mask.optStringOrEmpty("type")
+                }
+                val st = mask.optJSONObject("settings") ?: mask
+                val packets = st.optStringOrEmpty("packets")
+                    .trim().lowercase()
+                if (packets.isNotEmpty() &&
+                    packets != "tlshello" &&
+                    !rangeOk(packets, 64)
+                ) {
+                    return "" to "finalmask packets unsupported"
+                }
+                val lengths = ranges(
+                    st.optJSONArray("lengths"), 65535,
+                ) ?: st.optStringOrEmpty("length")
+                    .takeIf { it.isNotEmpty() && rangeOk(it, 65535) }
+                    ?.let { org.json.JSONArray().put(it) }
+                    ?: return "" to "finalmask lengths unsupported"
+                // Core rejects a zero last length.
+                val last = lengths.optString(lengths.length() - 1)
+                if (last.substringBefore("-").toIntOrNull() == 0) {
+                    return "" to "finalmask lengths unsupported"
+                }
+                val delays = ranges(
+                    st.optJSONArray("delays"), 5000,
+                ) ?: st.optStringOrEmpty("delay")
+                    .takeIf { it.isNotEmpty() && rangeOk(it, 5000) }
+                    ?.let { org.json.JSONArray().put(it) }
+                    ?: org.json.JSONArray().put("0")
+                val settings = JSONObject()
+                    .put("lengths", lengths)
+                    .put("delays", delays)
+                if (packets.isNotEmpty()) {
+                    settings.put("packets", packets)
+                }
+                val maxSplit = st.optStringOrEmpty("maxSplit")
+                if (maxSplit.isNotEmpty()) {
+                    if (!rangeOk(maxSplit, 1024)) {
+                        return "" to "finalmask maxSplit unsupported"
+                    }
+                    settings.put("maxSplit", maxSplit)
+                }
+                masks.put(
+                    JSONObject()
+                        .put("type", "fragment")
+                        .put("settings", settings),
+                )
+            }
+            masks.toString() to ""
+        } catch (_: Throwable) {
+            "" to "finalmask malformed"
+        }
+    }
+
     private fun parseVlessLike(
         link: String,
         source: String,
@@ -1178,6 +1316,7 @@ object V2RayConfigParser {
             q["security"] ?: "",
             if (protocol == "trojan") "tls" else "none",
         )
+        val (fmTcp, fmHint) = parseFinalMaskTcp(q["fm"] ?: "")
         return V2RayConfig(
             link = link,
             protocol = protocol,
@@ -1232,6 +1371,12 @@ object V2RayConfigParser {
             packetEncoding = (q["packetencoding"] ?: "").lowercase()
                 .takeIf { it in setOf("none", "xudp", "packet") } ?: "",
             seed = q["seed"] ?: "",
+            unsupportedHint = fmHint,
+            cipherSuites = cleanCipherSuites(
+                q["cs"] ?: q["ciphersuites"] ?: "",
+            ),
+            echConfigList = cleanEch(q["ech"] ?: ""),
+            finalMaskTcp = fmTcp,
         )
     }
 
@@ -1325,6 +1470,18 @@ object V2RayConfigParser {
             packetEncoding = json.optStringOrEmpty("packetEncoding").lowercase()
                 .takeIf { it in setOf("none", "xudp", "packet") } ?: "",
             seed = json.optStringOrEmpty("seed"),
+            cipherSuites = cleanCipherSuites(
+                json.optStringOrEmpty("cs"),
+            ),
+            echConfigList = cleanEch(
+                json.optStringOrEmpty("ech"),
+            ),
+            finalMaskTcp = parseFinalMaskTcp(
+                json.optStringOrEmpty("fm"),
+            ).first,
+            unsupportedHint = parseFinalMaskTcp(
+                json.optStringOrEmpty("fm"),
+            ).second,
         )
     }
 

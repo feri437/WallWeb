@@ -2374,6 +2374,75 @@ object ConfigCatalog {
         return result.isNotEmpty()
     }
 
+    @Volatile private var lastRadarMs: Long = 0L
+
+    /**
+     * Cyber Radar, bounded (v1.0.7, Narcic lesson):
+     * while the app is open on Home and disconnected,
+     * keep the head of the catalog warm with ONE
+     * parallel real-delay batch of at most 16 configs,
+     * at most once per 10 minutes, 20 s deadline.
+     * Never a background loop: Home calls this on
+     * resume only, so screen-off/app-closed = no
+     * probes, no data/battery burn. Connect then
+     * starts from fresh proven rows, not from zero.
+     */
+    fun radarWarm(context: Context): Boolean {
+        val now = System.currentTimeMillis()
+        synchronized(lock) {
+            if (pingJob?.isActive == true ||
+                loadJob?.isActive == true ||
+                now - lastRadarMs < 600_000L
+            ) {
+                return false
+            }
+            val head = checked.filter {
+                it.alive && !it.excludedExit &&
+                    !it.groupCountryCode.equals(
+                        "IR", ignoreCase = true,
+                    ) &&
+                    !it.groupCountryCode.equals(
+                        "RU", ignoreCase = true,
+                    ) &&
+                    !it.groupCountryCode.equals(
+                        "CN", ignoreCase = true,
+                    )
+            }.sortedWith(
+                compareBy<CheckedConfig> {
+                    it.freshRealDelayMs(now) ?: Long.MAX_VALUE
+                }.thenBy { it.tcpPingMs ?: Long.MAX_VALUE },
+            ).take(16)
+            if (head.isEmpty()) return false
+            lastRadarMs = now
+            pinging = true
+            val app = context.applicationContext
+            DiagLog.log(
+                "config radar warm",
+                "head=${head.size} bounded=16/10min",
+            )
+            pingJob = scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        realPingBlocking(
+                            app, head,
+                            deadlineMs = System
+                                .currentTimeMillis() + 20_000,
+                            refill = false,
+                        )
+                    }
+                } catch (t: Throwable) {
+                    DiagLog.log(
+                        "config radar failed", t.toString(),
+                    )
+                } finally {
+                    pinging = false
+                    publish()
+                }
+            }
+            return true
+        }
+    }
+
     /** Real-ping every alive config (v2rayNG style). */
     fun realPingAll(context: Context, onDone: () -> Unit = {}): Boolean {
         synchronized(lock) {
@@ -2508,6 +2577,7 @@ object ConfigCatalog {
         context: Context,
         items: List<CheckedConfig> = checked.filter { it.alive },
         deadlineMs: Long = System.currentTimeMillis() + 240_000,
+        refill: Boolean = true,
     ): Map<String, app.wallweb.vpn.vpn.TunnelProber.RealDelay?> {
         if (items.isEmpty()) return emptyMap()
         // Tag results with the generation they were measured
@@ -2529,7 +2599,7 @@ object ConfigCatalog {
         // one slot), and repeat while refills themselves
         // fail, bounded so a dead reserve cannot loop.
         var rounds = 0
-        while (rounds < 6 &&
+        while (refill && rounds < 6 &&
             System.currentTimeMillis() < deadlineMs &&
             // A load replaced the catalog mid-ping: its
             // reserve is the new generation's, and

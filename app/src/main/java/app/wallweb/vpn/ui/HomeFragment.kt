@@ -154,6 +154,21 @@ class HomeFragment : Fragment() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Bounded radar warm (v1.0.7): Home visible +
+        // disconnected only; catalog caps it to one
+        // 16-config batch per 10 min, 20 s deadline.
+        if (VpnState.state.value ==
+            ConnectionState.DISCONNECTED
+        ) {
+            context?.let {
+                app.wallweb.vpn.configs.ConfigCatalog
+                    .radarWarm(it)
+            }
+        }
+    }
+
     override fun onCreateView(
         inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?,
     ): View = inflater.inflate(R.layout.fragment_home, container, false)

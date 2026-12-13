@@ -53,6 +53,19 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         app.wallweb.vpn.dns.DnsHelperProcess.init(this)
         setContentView(R.layout.activity_main)
+        // AMOLED (v1.0.7): pure-black window/root/nav;
+        // cards keep the dark surface for separation.
+        if (Prefs.themeMode == "amoled") {
+            window.setBackgroundDrawable(
+                android.graphics.drawable.ColorDrawable(
+                    android.graphics.Color.BLACK,
+                ),
+            )
+            findViewById<android.view.View>(R.id.root_layout)
+                ?.setBackgroundColor(android.graphics.Color.BLACK)
+            findViewById<android.view.View>(R.id.bottom_nav)
+                ?.setBackgroundColor(android.graphics.Color.BLACK)
+        }
         // Edge-to-edge (targetSdk 35 / Android 15): keep content clear
         // of status/navigation bars.
         val root = findViewById<android.view.View>(R.id.root_layout)

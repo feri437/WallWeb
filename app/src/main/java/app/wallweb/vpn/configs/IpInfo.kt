@@ -329,14 +329,23 @@ object IpInfoLookup {
                     riskFetchedAtMs = 0L,
                 )
             } else {
-                cleaned.copy(
-                    riskSource = cleaned.riskSource
-                        ?.takeIf {
-                            it == "proxycheck.io" ||
-                                it == "ipquery.io"
-                        },
-                    riskFetchedAtMs = riskAt,
-                )
+                // Exact-score provenance (v1.0.7 fake
+                // check): blended flag-base scores from
+                // v0.7.62-v1.0.3 (the repeated 15) carry
+                // no source site; a number without its
+                // site is not the site's number. Drop
+                // to unknown so the fill refetches the
+                // exact proxycheck/ipquery score.
+                if (cleaned.riskSource == "proxycheck.io" ||
+                    cleaned.riskSource == "ipquery.io"
+                ) {
+                    cleaned.copy(riskFetchedAtMs = riskAt)
+                } else {
+                    cleaned.copy(
+                        riskScore = -1, riskSource = null,
+                        riskFetchedAtMs = 0L,
+                    )
+                }
             }
         }
         return if (code == null) {

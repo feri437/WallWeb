@@ -343,7 +343,7 @@
     <string name="ip_type_label">IP Type</string>
     <string name="ip_native">Likely Native</string>
     <string name="ip_non_native">Likely Non-native</string>
-    <string name="ip_risk_note">Risk: ipquery.io + proxycheck.io signals, not a guarantee.</string>
+    <string name="ip_risk_note">Risk is the exact ipquery.io / proxycheck.io score for that IP.</string>
     <string name="error_config_invalid">This config link is not valid.</string>
     <string name="error_config_failed">Did not connect. Pick another.</string>
     <string name="notice_config_public">Connected via a public server — operator unknown, can see sites you visit.</string>
@@ -532,6 +532,7 @@
     <string name="theme_system">System</string>
     <string name="theme_light">Light</string>
     <string name="theme_dark">Dark</string>
+    <string name="theme_amoled">AMOLED</string>
     <string name="settings_connection">Connection</string>
     <string name="settings_protection">Protection &amp; routing</string>
     <string name="settings_support">Support &amp; about</string>

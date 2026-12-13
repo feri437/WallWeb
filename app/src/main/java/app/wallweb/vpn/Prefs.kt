@@ -135,10 +135,10 @@ object Prefs {
         }
     }
 
-    /** App theme: "system" | "light" | "dark" (Settings). */
+    /** App theme: "system" | "light" | "dark" | "amoled". */
     var themeMode: String
         get() = safeString("theme_mode", "system")
-            ?.takeIf { it in setOf("system", "light", "dark") }
+            ?.takeIf { it in setOf("system", "light", "dark", "amoled") }
             ?: "system"
         set(value) = prefs.edit().putString("theme_mode", value).apply()
 
@@ -151,7 +151,7 @@ object Prefs {
             when (themeMode) {
                 "light" ->
                     androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_NO
-                "dark" ->
+                "dark", "amoled" ->
                     androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES
                 else ->
                     androidx.appcompat.app.AppCompatDelegate

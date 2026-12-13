@@ -199,6 +199,29 @@
                     android:textColor="@color/settings_segment_text"
                     android:textSize="12sp"
                     android:textStyle="bold" />
+
+                <RadioButton
+                    android:id="@+id/theme_amoled"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_settings_segment"
+                    android:button="@null"
+                    android:drawableTop="@drawable/ic_settings_moon"
+                    android:drawablePadding="4dp"
+                    android:ellipsize="end"
+                    android:gravity="center"
+                    android:maxLines="3"
+                    android:minHeight="56dp"
+                    android:paddingStart="4dp"
+                    android:paddingEnd="4dp"
+                    android:paddingTop="8dp"
+                    android:paddingBottom="8dp"
+                    android:text="@string/theme_amoled"
+                    android:textColor="@color/settings_segment_text"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
             </RadioGroup>
             <TextView
                 style="@style/TextAppearance.WallWeb.Caption"

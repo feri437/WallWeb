@@ -2037,14 +2037,27 @@ class ConfigsFragment : Fragment() {
         },
     )
 
-    private fun riskLabel(ctx: Context, info: IpInfo?): String = ctx.getString(
-        when {
-            info == null || info.riskScore < 0 -> R.string.ip_risk_unknown
-            info.riskScore < 34 -> R.string.ip_risk_low
-            info.riskScore <= 66 -> R.string.ip_risk_medium
-            else -> R.string.ip_risk_high
-        },
-    )
+    private fun riskLabel(ctx: Context, info: IpInfo?): String {
+        val base = ctx.getString(
+            when {
+                info == null || info.riskScore < 0 ->
+                    R.string.ip_risk_unknown
+                info.riskScore < 34 -> R.string.ip_risk_low
+                info.riskScore <= 66 -> R.string.ip_risk_medium
+                else -> R.string.ip_risk_high
+            },
+        )
+        // Exact site score: name the site beside the
+        // number so it can be checked there (v1.0.7).
+        val source = info?.riskSource
+        return if (info != null && info.riskScore >= 0 &&
+            source != null
+        ) {
+            "$base ($source)"
+        } else {
+            base
+        }
+    }
 
     /** Chain on/off as the toggle shows it: the
      *  selected location decides, the flag only

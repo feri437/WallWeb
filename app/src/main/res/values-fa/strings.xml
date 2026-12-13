@@ -343,7 +343,7 @@
     <string name="ip_type_label">نوع IP</string>
     <string name="ip_native">احتمالاً بومی</string>
     <string name="ip_non_native">احتمالاً غیربومی</string>
-    <string name="ip_risk_note">ریسک از نشانه‌های ipquery.io و proxycheck.io، نه تضمین.</string>
+    <string name="ip_risk_note">ریسک، عدد دقیق ipquery.io / proxycheck.io برای همان IP است.</string>
     <string name="error_config_invalid">این لینک کانفیگ معتبر نیست.</string>
     <string name="error_config_failed">وصل نشد. یکی دیگر انتخاب کن.</string>
     <string name="notice_config_public">با سرور عمومی وصل شدی — صاحبش معلوم نیست و سایت‌هایی که می‌روی را می‌بیند.</string>
@@ -532,6 +532,7 @@
     <string name="theme_system">سیستم</string>
     <string name="theme_light">روشن</string>
     <string name="theme_dark">تیره</string>
+    <string name="theme_amoled">AMOLED</string>
     <string name="settings_connection">اتصال</string>
     <string name="settings_protection">حفاظت و مسیریابی</string>
     <string name="settings_support">پشتیبانی و درباره</string>
