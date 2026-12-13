@@ -1885,8 +1885,7 @@ class Tun2Socks(
                     it, input, 2, deadlineMs,
                 )
                 val responseLength = ((lenBytes[0].toInt() and 0xFF) shl 8) or (lenBytes[1].toInt() and 0xFF)
-                if (responseLength <= 0 || responseLength > 65535) return null
-                Socks5.readFully(
+                if (responseLength <= 0 || responseLength > 65535) null else Socks5.readFully(
                     it, input, responseLength, deadlineMs,
                 ).takeIf { DnsResponseCheck.isValid(query, it) }
             }
@@ -1978,6 +1977,7 @@ class Tun2Socks(
                         // instead of failing the query.
                     }
                 }
+                null
             } finally {
                 try { association.control.close() } catch (_: Exception) {}
             }
