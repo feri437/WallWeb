@@ -152,7 +152,7 @@ object DiagLog {
         // access_token=/client_secret= through.
         val secretWord =
             "token|secret|auth|key|cookie|psk|ssid|" +
-                "password|passwd|pwd|cert|credential|private"
+                "password|passwd|pwd|cert|credential|private|username"
         // 1) JSON: quoted key, quoted or bare value.
         //    Exact "id" stays redacted too (config ids).
         out = out.replace(
@@ -215,7 +215,7 @@ object DiagLog {
             "\$1=[redacted]",
         )
         out = out.replace(
-            Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"),
+            Regex("[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,255}\\.[A-Za-z]{2,24}"),
             "[email]",
         )
         out = out.replace(
@@ -247,7 +247,7 @@ object DiagLog {
         out = out.replace(IPV6_OR_MAC_REGEX, "[ip6]")
         out = out.replace(
             Regex(
-                "(?i)\\b(?:[a-z0-9-]+\\.)+" +
+                "(?i)\\b(?:[a-z0-9-]{1,63}\\.){1,8}" +
                     "[a-z]{2,24}\\b",
             ),
             "[host]",
@@ -281,6 +281,58 @@ object DiagLog {
             }
         }
         return clip
+    }
+
+    enum class CopyResult { FULL, SHORTENED, FAILED }
+
+    /**
+     * Verified plain-text copy (v1.0.18, Farham: log
+     * copy "completely does not work"). The old path
+     * set a 60 KB EXTRA_IS_SENSITIVE clip and toasted
+     * success unconditionally: sensitive clips are
+     * hidden from keyboard clipboard history on
+     * Android 13/MIUI, and OEMs can silently drop a
+     * large clip, so paste showed nothing. Report
+     * text is already redacted, so copy plain, read
+     * the clip back, and only claim success on a
+     * length match; retry once with a 16 KB tail.
+     * Must be called on the main thread (focus).
+     */
+    fun copyVerified(
+        context: Context,
+        label: String,
+        text: String,
+    ): CopyResult {
+        val clipboard = context.getSystemService(
+            Context.CLIPBOARD_SERVICE,
+        ) as? android.content.ClipboardManager
+            ?: return CopyResult.FAILED
+        fun attempt(payload: String): Boolean {
+            return try {
+                clipboard.setPrimaryClip(
+                    android.content.ClipData.newPlainText(
+                        label, payload,
+                    ),
+                )
+                val back = clipboard.primaryClip
+                    ?.takeIf { it.itemCount > 0 }
+                    ?.getItemAt(0)
+                    ?.coerceToText(context)
+                    ?.toString()
+                back != null &&
+                    back.length == payload.length
+            } catch (_: Throwable) {
+                false
+            }
+        }
+        if (attempt(text)) return CopyResult.FULL
+        val tail = capTail(text, 16_000, "[...]")
+        if (tail.length < text.length &&
+            attempt(tail)
+        ) {
+            return CopyResult.SHORTENED
+        }
+        return CopyResult.FAILED
     }
 
     fun init(context: Context) {

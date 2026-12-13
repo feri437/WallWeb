@@ -580,6 +580,8 @@
     <string name="settings_split_missing">Picked, but not found on this phone</string>
     <string name="settings_split_picked_count">%1$d picked</string>
     <string name="diag_report_copied">Report copied ✓</string>
+    <string name="diag_copying">Copying…</string>
+    <string name="diag_report_copied_short">Newest part of report copied ✓</string>
     <string name="diag_report_subject">WallWeb diagnostic report</string>
     <string name="error_log_subject">WallWeb error log</string>
     <string name="diag_report_warning">Secrets, IPs and hostnames removed. Share only with someone you trust.</string>

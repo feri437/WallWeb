@@ -580,6 +580,8 @@
     <string name="settings_split_missing">انتخاب شده، ولی در این گوشی پیدا نشد</string>
     <string name="settings_split_picked_count">%1$d انتخاب شده</string>
     <string name="diag_report_copied">گزارش کپی شد ✓</string>
+    <string name="diag_copying">در حال کپی…</string>
+    <string name="diag_report_copied_short">جدیدترین بخش گزارش کپی شد ✓</string>
     <string name="diag_report_subject">گزارش عیب‌یابی وال‌وب</string>
     <string name="error_log_subject">گزارش خطای وال‌وب</string>
     <string name="diag_report_warning">رمزها، IPها و نام سرورها حذف شده‌اند. فقط برای فرد مورد اعتماد بفرست.</string>

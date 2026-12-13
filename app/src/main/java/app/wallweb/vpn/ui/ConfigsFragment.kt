@@ -1110,6 +1110,11 @@ class ConfigsFragment : Fragment() {
             "|" + retainedSourcesExpanded +
             "|" + retainedCollapsedContinents.sorted().joinToString(",") +
             "|" + ConfigCatalog.loading +
+            // Ping labels depend on these flags:
+            // without them rows stayed on TCP during
+            // the auto pass / stuck on measuring.
+            "|" + ConfigCatalog.pinging +
+            "|" + ConfigCatalog.firstRealPingActive +
             // Learning stores rank these rows: clear-
             // memory / endpoint rotation / burnt strikes
             // recorded while this tab was away must
@@ -2536,6 +2541,8 @@ class ConfigsFragment : Fragment() {
             (a.alive == b.alive &&
                 a.tcpPingMs == b.tcpPingMs &&
                 a.realDelayMs == b.realDelayMs &&
+                a.realDelayAtMs == b.realDelayAtMs &&
+                a.tcpPingAtMs == b.tcpPingAtMs &&
                 a.realDelayFailed == b.realDelayFailed &&
                 a.throughputKbps == b.throughputKbps &&
                 a.ipInfo === b.ipInfo &&

@@ -334,89 +334,97 @@ class DiagnosticsFragment : Fragment() {
             }
         }
 
-        // Pre-share warning (v0.7.23 H2): report text is
-        // redacted, but the user still confirms before
-        // it leaves the phone (copy or share).
-        fun confirmShare(action: () -> Unit) {
-            if (activeDialog?.isShowing == true) return
-            val ctx = context ?: return
-            trackDialog(
-                androidx.appcompat.app.AlertDialog.Builder(ctx)
-                .setTitle(R.string.diag_share_warning_title)
-                .setMessage(R.string.diag_share_warning)
-                .setPositiveButton(R.string.diag_share_confirm) {
-                    _, _ -> action()
-                }
-                .setNegativeButton(android.R.string.cancel, null)
-                .show(),
-            )
-        }
-        view.findViewById<Button>(R.id.diag_copy_button).setOnClickListener {
+        // One-tap copy/share (v1.0.18): the old
+        // warning-dialog + view-scoped IO + sensitive
+        // 60 KB clip + unconditional toast read as a
+        // dead button on Farham's phone. Report text
+        // is redacted before it leaves; the header
+        // carries the warning. Copy gives instant
+        // feedback, runs on diagScope (leaving the
+        // screen no longer cancels it), and success
+        // is verified by clipboard read-back.
+        val copyButton =
+            view.findViewById<Button>(R.id.diag_copy_button)
+        val shareButton =
+            view.findViewById<Button>(R.id.diag_share_button)
+        var copyBusy = false
+        copyButton.setOnClickListener {
+            if (copyBusy) return@setOnClickListener
             val ctx = context ?: return@setOnClickListener
-            confirmShare {
-                // Build off the main thread (file reads +
-                // redaction froze the tap) and only claim
-                // success when a clipboard actually took
-                // the clip (was: unconditional toast even
-                // with a null clipboard).
-                viewLifecycleOwner.lifecycleScope.launch {
-                    try {
-                        val report = withContext(
-                            Dispatchers.IO,
-                        ) {
-                            DiagLog.fullReport(
-                                ctx.applicationContext,
-                            )
-                        }
-                        val clipboard = ctx.getSystemService(
-                            Context.CLIPBOARD_SERVICE,
-                        ) as? ClipboardManager
-                            ?: throw IllegalStateException(
-                                "no clipboard",
-                            )
-                        clipboard.setPrimaryClip(
-                            DiagLog.sensitiveClip(
-                                getString(
-                                    R.string
-                                        .diag_report_subject,
-                                ),
-                                report,
-                            ),
-                        )
-                        Toast.makeText(
-                            ctx, R.string.diag_report_copied,
-                            Toast.LENGTH_SHORT,
-                        ).show()
+            copyBusy = true
+            copyButton.isEnabled = false
+            val oldLabel = copyButton.text
+            copyButton.text =
+                getString(R.string.diag_copying)
+            val appCtx = ctx.applicationContext
+            val label =
+                getString(R.string.diag_report_subject)
+            diagScope.launch {
+                try {
+                    val report = withContext(
+                        Dispatchers.IO,
+                    ) {
+                        DiagLog.fullReport(appCtx)
+                    }
+                    val result = DiagLog.copyVerified(
+                        ctx, label, report,
+                    )
+                    Toast.makeText(
+                        ctx,
+                        when (result) {
+                            DiagLog.CopyResult.FULL ->
+                                R.string.diag_report_copied
+                            DiagLog.CopyResult.SHORTENED ->
+                                R.string
+                                    .diag_report_copied_short
+                            DiagLog.CopyResult.FAILED ->
+                                R.string.action_failed
+                        },
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    if (result != DiagLog.CopyResult.FAILED) {
                         refreshLog()
-                    } catch (t: Throwable) {
-                        CrashLog.record("diag copy", t)
-                        Toast.makeText(
-                            ctx, R.string.action_failed,
-                            Toast.LENGTH_LONG,
-                        ).show()
+                    }
+                } catch (t: Throwable) {
+                    CrashLog.record("diag copy", t)
+                    Toast.makeText(
+                        ctx, R.string.action_failed,
+                        Toast.LENGTH_LONG,
+                    ).show()
+                } finally {
+                    copyBusy = false
+                    if (this@DiagnosticsFragment.view ===
+                        view
+                    ) {
+                        copyButton.isEnabled = true
+                        copyButton.text = oldLabel
                     }
                 }
             }
         }
-        view.findViewById<Button>(R.id.diag_share_button).setOnClickListener {
+        shareButton.setOnClickListener {
             val ctx = context ?: return@setOnClickListener
-            confirmShare {
-                viewLifecycleOwner.lifecycleScope.launch {
-                  try {
-                    val report = withContext(Dispatchers.IO) {
-                        DiagLog.fullReport(
-                            ctx.applicationContext,
-                        )
+            val appCtx = ctx.applicationContext
+            diagScope.launch {
+                try {
+                    val report = withContext(
+                        Dispatchers.IO,
+                    ) {
+                        DiagLog.fullReport(appCtx)
                     }
-                    val send = Intent(Intent.ACTION_SEND).apply {
+                    val send = Intent(
+                        Intent.ACTION_SEND,
+                    ).apply {
                         type = "text/plain"
                         putExtra(
                             Intent.EXTRA_SUBJECT,
-                            getString(R.string.diag_report_subject),
+                            ctx.getString(
+                                R.string
+                                    .diag_report_subject,
+                            ),
                         )
                         putExtra(
-                            Intent.EXTRA_TEXT,
-                            report,
+                            Intent.EXTRA_TEXT, report,
                         )
                     }
                     ctx.startActivity(
@@ -427,13 +435,12 @@ class DiagnosticsFragment : Fragment() {
                             ),
                         ),
                     )
-                  } catch (t: Throwable) {
+                } catch (t: Throwable) {
                     CrashLog.record("diag share", t)
                     Toast.makeText(
                         ctx, R.string.action_failed,
                         Toast.LENGTH_LONG,
                     ).show()
-                  }
                 }
             }
         }

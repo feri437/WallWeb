@@ -1670,31 +1670,36 @@ class SettingsFragment : Fragment() {
                             R.string.diag_share_confirm,
                         ) { _, _ ->
                     try {
-                        val clipboard = ctx.getSystemService(
-                            android.content.Context.CLIPBOARD_SERVICE
-                        ) as? android.content.ClipboardManager
-                            ?: throw IllegalStateException(
-                                "no clipboard",
-                            )
-                        clipboard.setPrimaryClip(
-                            app.wallweb.vpn.DiagLog.sensitiveClip(
-                                ctx.getString(R.string.error_log_subject),
-                                // Tail-capped (v0.7.8): the
-                                // 256 KB log in one clip /
-                                // EXTRA_TEXT risked
-                                // TransactionTooLarge.
-                                app.wallweb.vpn.DiagLog.capTail(
-                                    app.wallweb.vpn.DiagLog
-                                        .redactForShare(log),
-                                    app.wallweb.vpn.DiagLog
-                                        .SHARE_LOG_BYTES,
-                                    ctx.getString(
-                                        R.string.log_truncated_note,
+                        // Cap BEFORE redact, off main,
+                        // verified plain copy (v1.0.18):
+                        // redacting the full 256 KB log
+                        // on the UI thread froze the tap.
+                        val appCtx = ctx.applicationContext
+                        viewLifecycleOwner.lifecycleScope.launch {
+                            val text = withContext(Dispatchers.IO) {
+                                app.wallweb.vpn.DiagLog.redactForShare(
+                                    app.wallweb.vpn.DiagLog.capTail(
+                                        log,
+                                        app.wallweb.vpn.DiagLog.SHARE_LOG_BYTES,
+                                        appCtx.getString(R.string.log_truncated_note),
                                     ),
-                                ),
+                                )
+                            }
+                            val result = app.wallweb.vpn.DiagLog.copyVerified(
+                                ctx,
+                                ctx.getString(R.string.error_log_subject),
+                                text,
                             )
-                        )
-                        Toast.makeText(ctx, R.string.error_log_copied, Toast.LENGTH_SHORT).show()
+                            Toast.makeText(
+                                ctx,
+                                if (result == app.wallweb.vpn.DiagLog.CopyResult.FAILED) {
+                                    R.string.action_failed
+                                } else {
+                                    R.string.error_log_copied
+                                },
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
                     } catch (t: Throwable) {
                         CrashLog.record("error log copy", t)
                         Toast.makeText(
@@ -1726,13 +1731,14 @@ class SettingsFragment : Fragment() {
                             )
                             putExtra(
                                 Intent.EXTRA_TEXT,
-                                app.wallweb.vpn.DiagLog.capTail(
-                                    app.wallweb.vpn.DiagLog
-                                        .redactForShare(log),
-                                    app.wallweb.vpn.DiagLog
-                                        .SHARE_LOG_BYTES,
-                                    ctx.getString(
-                                        R.string.log_truncated_note,
+                                app.wallweb.vpn.DiagLog.redactForShare(
+                                    app.wallweb.vpn.DiagLog.capTail(
+                                        log,
+                                        app.wallweb.vpn.DiagLog
+                                            .SHARE_LOG_BYTES,
+                                        ctx.getString(
+                                            R.string.log_truncated_note,
+                                        ),
                                     ),
                                 ),
                             )

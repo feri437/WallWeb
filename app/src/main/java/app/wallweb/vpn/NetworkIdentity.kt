@@ -234,13 +234,21 @@ object NetworkIdentity {
                 .maxByOrNull { (_, caps) ->
                     var score = 0
                     if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) score += 4
-                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) score += 2
-                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) score += 2
+                    // Wi-Fi/Ethernet is the physical line
+                    // when validated: it must beat a
+                    // cellular network kept alive by
+                    // "mobile data always active" (the
+                    // +8 data-SIM bonus used to make
+                    // Home show SamanTel on modem Wi-Fi).
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) score += 20
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) score += 20
                     if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) score += 1
                     // Both SIMs can expose a cellular
-                    // network; the data SIM's network is
-                    // the physical line underneath.
-                    if (dataSubId != null &&
+                    // network; among cellular candidates
+                    // the data SIM is the line in use.
+                    if (caps.hasTransport(
+                            NetworkCapabilities.TRANSPORT_CELLULAR,
+                        ) && dataSubId != null &&
                         cellularSubscriptionId(caps) == dataSubId
                     ) {
                         score += 8

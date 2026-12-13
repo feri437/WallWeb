@@ -1,0 +1,1 @@
+Log copy fixed: one-tap, verified clipboard read-back, buttons above the log. Config ping labels, operator on Wi-Fi, widget and touch targets fixed.
