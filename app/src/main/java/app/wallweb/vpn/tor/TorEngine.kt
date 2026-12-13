@@ -224,7 +224,12 @@ class TorEngine(private val context: Context) {
         cancelled: AtomicBoolean,
     ): List<BridgeOption>? {
         val cached = MoatFetcher.cached(context)
-        if (cached != null && cached.isFresh) {
+        // Stale-first (v1.0.8): any cached bridges
+        // start transport 1 now; the refetch-after-
+        // failure path below already covers dead
+        // stale bridges. Waiting up to 45 s for Moat
+        // before the first dial was pure delay.
+        if (cached != null) {
             DiagLog.log(
                 "tor bridges from cache",
                 "ageH=${cached.ageMs / 3_600_000} options=${cached.options.map { it.transport }}",
@@ -1142,10 +1147,10 @@ class TorEngine(private val context: Context) {
         private const val MOAT_FETCH_BUDGET_MS = 45_000L
         // 5: WebTunnel, obfs4, Snowflake, meek_lite, dnstt.
         private const val MAX_TRANSPORT_ATTEMPTS = 5
-        private const val MIN_ATTEMPT_MS = 45_000L
+        private const val MIN_ATTEMPT_MS = 30_000L
         /** Snowflake's bounded calm window in Auto order. */
         private const val SNOWFLAKE_CALM_MS = 60_000L
-        private const val BOOTSTRAP_STALL_MS = 45_000L
+        private const val BOOTSTRAP_STALL_MS = 30_000L
         // assets/geoip size (tor-android 0.4.9.18.1); update on Tor bump.
         private const val GEOIP_SIZE_BYTES = 9_955_331L
         private const val REFETCH_MIN_REMAINING_MS = 60_000L

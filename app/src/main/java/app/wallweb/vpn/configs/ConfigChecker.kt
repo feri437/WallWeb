@@ -1073,7 +1073,83 @@ object ConfigChecker {
                             }
                         })
                     }
-                    for ((item, future) in futures) {
+                    // Early exit (v1.0.8): fast-proof race
+                    // returns ~700 ms after the first
+                    // proven row instead of waiting for
+                    // every dead row's 4.5/6 s cap. The
+                    // grace lets a lower-risk proven row
+                    // landing right behind still count;
+                    // unfinished rows stay omitted
+                    // (untested), never marked failed.
+                    if (fastProof) {
+                        val pending = futures.toMutableList()
+                        var firstSuccessAt = 0L
+                        while (pending.isNotEmpty()) {
+                            val iter = pending.iterator()
+                            while (iter.hasNext()) {
+                                val (item, future) = iter.next()
+                                if (!future.isDone) continue
+                                iter.remove()
+                                val delay = try {
+                                    future.get()
+                                } catch (_: Throwable) {
+                                    null
+                                }
+                                if (delay == null &&
+                                    probeTimeout < probeCapMs
+                                ) {
+                                    continue
+                                }
+                                outcomes += item to delay
+                                if (delay != null &&
+                                    firstSuccessAt == 0L
+                                ) {
+                                    firstSuccessAt =
+                                        System.currentTimeMillis()
+                                }
+                            }
+                            if (pending.isEmpty()) break
+                            if (!xray.isRunning) {
+                                for ((item, future) in pending) {
+                                    future.cancel(true)
+                                    suspect += item
+                                }
+                                pending.clear()
+                                break
+                            }
+                            val now = System.currentTimeMillis()
+                            if (firstSuccessAt > 0 &&
+                                now - firstSuccessAt >= 700
+                            ) {
+                                for ((_, future) in pending) {
+                                    future.cancel(true)
+                                }
+                                DiagLog.log(
+                                    "config proof race early exit",
+                                    "proven=" +
+                                        outcomes.count {
+                                            it.second != null
+                                        } +
+                                        " omitted=${pending.size}",
+                                )
+                                pending.clear()
+                                break
+                            }
+                            if (now >= deadlineMs) {
+                                for ((_, future) in pending) {
+                                    future.cancel(true)
+                                }
+                                pending.clear()
+                                break
+                            }
+                            Thread.sleep(50)
+                        }
+                    }
+                    for ((item, future) in if (fastProof) {
+                        emptyList()
+                    } else {
+                        futures
+                    }) {
                         // isDone first (v0.7.23): a probe
                         // that already finished counts even
                         // if the core died / deadline passed

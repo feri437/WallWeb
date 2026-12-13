@@ -150,6 +150,43 @@ object VpnBookFeed {
         context: Context,
         deadlineMs: Long = System.currentTimeMillis() + 60_000,
     ): VpnBookData? {
+        // Cache-first (v1.0.8): a filtered vpnbook.com
+        // burned ~60 s of sequential fetch ladder
+        // before the cache was even read. Fresh-enough
+        // cache (<6 h) connects now; refresh in the
+        // background. Auth failure already forces a
+        // fresh fetch on the retry path.
+        val cacheFile = File(context.filesDir, CACHE_FILE)
+        if (cacheFile.exists() &&
+            System.currentTimeMillis() -
+            cacheFile.lastModified() < 6 * 3_600_000L
+        ) {
+            cached(context)?.let { data ->
+                if (System.currentTimeMillis() -
+                    cacheFile.lastModified() > 3_600_000L
+                ) {
+                    Thread({
+                        try {
+                            val html = fetchText(
+                                PAGE_URL,
+                                System.currentTimeMillis() +
+                                    30_000,
+                            ) { parsePage(it) != null }
+                            html?.let { parsePage(it) }
+                                ?.let { saveCache(context, it) }
+                        } catch (_: Throwable) {
+                        }
+                    }, "vpnbook-refresh")
+                        .apply { isDaemon = true }.start()
+                }
+                DiagLog.log(
+                    "vpnbook page from cache",
+                    "ageMin=" + (System.currentTimeMillis() -
+                        cacheFile.lastModified()) / 60_000,
+                )
+                return data
+            }
+        }
         val html = fetchText(PAGE_URL, deadlineMs) { parsePage(it) != null }
         val parsed = html?.let { parsePage(it) }
         if (parsed != null) {
@@ -426,6 +463,24 @@ object VpnBookFeed {
             server.ip?.let {
                 append("&ip=")
                 append(URLEncoder.encode(it, "UTF-8"))
+            }
+        }
+        // Cache-first profile (v1.0.8), same reason
+        // as the page: per-attempt network-first
+        // fetches ate the whole route budget.
+        if (cacheFile.exists() &&
+            System.currentTimeMillis() -
+            cacheFile.lastModified() < 6 * 3_600_000L
+        ) {
+            try {
+                return VpnBookProfile(
+                    pinRemote(
+                        cacheFile.readText(), server,
+                        deadlineMs,
+                    ),
+                    fromCache = true,
+                )
+            } catch (_: Throwable) {
             }
         }
         val body = fetchText(

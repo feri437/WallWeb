@@ -181,7 +181,7 @@ object Candidates {
         ),
         // Nearest exit may stay IR, never RU/CN.
         exitLoc = ExitPolicy.AETHER_NEAREST_EXIT_LOC,
-        budgetMs = 75_000,
+        budgetMs = 45_000,
     )
     val masqueH2 = Candidate(
         "masque_h2", CandidateKind.MASQUE_H2, R.string.method_masque_h2,
@@ -201,7 +201,7 @@ object Candidates {
         "wg", CandidateKind.WIREGUARD, R.string.method_wg,
         listOf("--wg", "--fragment"),
         exitLoc = ExitPolicy.AETHER_NEAREST_EXIT_LOC,
-        budgetMs = 90_000,
+        budgetMs = 60_000,
     )
     /**
      * AmneziaWG-over-WARP: junk-packet-obfuscated WireGuard
@@ -215,7 +215,7 @@ object Candidates {
     val amneziaWg = Candidate(
         "amneziawg", CandidateKind.AMNEZIAWG,
         R.string.method_amneziawg,
-        emptyList(), budgetMs = 90_000,
+        emptyList(), budgetMs = 60_000,
     )
     // Foreign-exit routes (Farham 2026-12-11: «سرور خارجی نیاز دارم
     // ایرانی خوب وصل میشه خارجی نه»). Field evidence: QUIC/h3 scans
@@ -228,7 +228,7 @@ object Candidates {
         "mim", CandidateKind.MIM_FOREIGN, R.string.method_mim,
         listOf("--mim", "--h2", "--fragment", "--masque-sni", "auto"),
         exitLoc = ExitPolicy.aetherForeignExitLoc,
-        budgetMs = 90_000, foreignExit = true, scanMode = "verified",
+        budgetMs = 60_000, foreignExit = true, scanMode = "verified",
     )
     val goolForeign = Candidate(
         "gool", CandidateKind.GOOL_FOREIGN, R.string.method_gool,
@@ -241,7 +241,7 @@ object Candidates {
             "--gool", "--h2", "--fragment", "--masque-sni", "auto",
             "--nat64", "auto",
         ), exitLoc = ExitPolicy.aetherForeignExitLoc,
-        budgetMs = 90_000, foreignExit = true, scanMode = "verified",
+        budgetMs = 60_000, foreignExit = true, scanMode = "verified",
     )
     /**
      * Plain MASQUE h2 with a foreign-exit allowlist: the core checks
@@ -254,12 +254,12 @@ object Candidates {
         "masque_foreign", CandidateKind.MASQUE_H2, R.string.method_masque_foreign,
         listOf("--masque", "--h2", "--fragment", "--masque-sni", "auto"),
         exitLoc = "DE,NL,GB,FR,SE,FI,PL,CZ,AT,CH,BE,DK,NO,IE,ES,IT,PT,GR,HU,RO,BG,HR,SK,SI,EE,LV,LT,LU,IS,CA,US,JP,KR,SG,AU",
-        budgetMs = 120_000, foreignExit = true, scanMode = "verified",
+        budgetMs = 75_000, foreignExit = true, scanMode = "verified",
     )
     /** WireGuard-in-WireGuard nested route (WG carrier proven). */
     val goolClassicForeign = Candidate(
         "gool_classic", CandidateKind.GOOL_FOREIGN, R.string.method_gool_classic,
-        listOf("--gool-classic", "--fragment"), exitLoc = ExitPolicy.aetherForeignExitLoc, budgetMs = 90_000,
+        listOf("--gool-classic", "--fragment"), exitLoc = ExitPolicy.aetherForeignExitLoc, budgetMs = 60_000,
         foreignExit = true, scanMode = "verified",
     )
     // NOTE: masqueForeign is a bounded gateway hunt (75 s, verified
@@ -277,7 +277,7 @@ object Candidates {
      */
     val openVpnGate = Candidate(
         "openvpn_vpngate", CandidateKind.OPENVPN_VPNGATE, R.string.method_openvpn,
-        emptyList(), budgetMs = 90_000, foreignExit = true,
+        emptyList(), budgetMs = 60_000, foreignExit = true,
     )
 
     /**
@@ -288,7 +288,7 @@ object Candidates {
      */
     val sstpGate = Candidate(
         "sstp_vpngate", CandidateKind.SSTP_VPNGATE, R.string.method_sstp,
-        emptyList(), budgetMs = 90_000, foreignExit = true,
+        emptyList(), budgetMs = 60_000, foreignExit = true,
     )
 
     /**
@@ -300,7 +300,7 @@ object Candidates {
     val softEtherGate = Candidate(
         "softether_vpngate", CandidateKind.SOFTETHER_VPNGATE,
         R.string.method_softether,
-        emptyList(), budgetMs = 90_000, foreignExit = true,
+        emptyList(), budgetMs = 60_000, foreignExit = true,
     )
 
     /**
@@ -315,7 +315,7 @@ object Candidates {
         // 150 s budget split three ways. Explicit Tor choice deserves
         // real patience per transport; stall-abort (45 s flat) keeps
         // dead bridge sets from eating it all.
-        emptyList(), budgetMs = 300_000, foreignExit = true,
+        emptyList(), budgetMs = 180_000, foreignExit = true,
     )
 
     /**
@@ -342,7 +342,7 @@ object Candidates {
      */
     val configDirect = Candidate(
         "config_direct", CandidateKind.XRAY_CONFIG, R.string.method_config_direct,
-        emptyList(), budgetMs = 240_000, foreignExit = true,
+        emptyList(), budgetMs = 120_000, foreignExit = true,
     )
 
     /**
@@ -357,7 +357,7 @@ object Candidates {
      */
     val configChain = Candidate(
         "config_chain", CandidateKind.XRAY_CHAIN, R.string.method_config_chain,
-        emptyList(), budgetMs = 360_000, foreignExit = true,
+        emptyList(), budgetMs = 180_000, foreignExit = true,
     )
 
     /**
@@ -372,7 +372,7 @@ object Candidates {
      */
     val vpnBook = Candidate(
         "vpnbook", CandidateKind.OPENVPN_VPNBOOK, R.string.method_vpnbook,
-        emptyList(), budgetMs = 120_000, foreignExit = true,
+        emptyList(), budgetMs = 75_000, foreignExit = true,
     )
 
     /**
@@ -412,7 +412,7 @@ object Candidates {
     val warpScan = Candidate(
         "warp_scan", CandidateKind.WARP_SCAN,
         R.string.method_warp_scan,
-        emptyList(), budgetMs = 90_000,
+        emptyList(), budgetMs = 60_000,
     )
 
     /**
@@ -425,7 +425,7 @@ object Candidates {
     val warpInWarp = Candidate(
         "warp_in_warp", CandidateKind.WARP_IN_WARP,
         R.string.method_warp2,
-        emptyList(), budgetMs = 150_000,
+        emptyList(), budgetMs = 90_000,
     )
 
     // TCP-carrier routes first, UDP carriers after, Tor last
@@ -825,7 +825,7 @@ object AutoBestPolicy {
      * immediately in auto mode, so this cap is only reached when
      * everything is failing.
      */
-    const val TOTAL_BUDGET_MS: Long = 240_000
+    const val TOTAL_BUDGET_MS: Long = 150_000
 
     /**
      * Ask-after-test total cap: every method gets its full budget
@@ -838,7 +838,7 @@ object AutoBestPolicy {
      *  connect — a proven picked-country exit wins
      *  immediately, random-exit hunts are short, and
      *  the whole ladder cannot loop for ~7 minutes. */
-    const val TARGET_TOTAL_BUDGET_MS: Long = 300_000
+    const val TARGET_TOTAL_BUDGET_MS: Long = 180_000
 
     /**
      * Outside-Iran primary window: all foreign routes (nested WARP
@@ -848,5 +848,5 @@ object AutoBestPolicy {
      * Learning puts the proven foreign route first, so the common
      * case connects in seconds, not at this cap.
      */
-    const val FOREIGN_PRIMARY_BUDGET_MS: Long = 180_000
+    const val FOREIGN_PRIMARY_BUDGET_MS: Long = 120_000
 }

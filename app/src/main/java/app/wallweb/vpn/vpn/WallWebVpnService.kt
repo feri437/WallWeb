@@ -2024,7 +2024,10 @@ class WallWebVpnService : VpnService() {
                         !sessionAskAfterTest &&
                             !hasChampion -> 10_000L
                         batteryConstrainedCached() -> 25_000L
-                        else -> 60_000L
+                        // v1.0.8: champion screen+confirm
+                        // worst ~20 s; 60 s blocked the
+                        // whole ladder before MASQUE.
+                        else -> 25_000L
                     }
                     DiagLog.log(
                         "ByeDPI probe budget",
@@ -2731,8 +2734,13 @@ class WallWebVpnService : VpnService() {
                 // to the picked country; bootstrap gets
                 // its head start in parallel instead of
                 // after every other method fails.
+                // Tor races in Auto too (v1.0.8): its
+                // bootstrap is the slowest start, so it
+                // gets a parallel head start instead of
+                // starting after every faster method
+                // failed. Ask mode keeps its own test.
                 val raceTor = if (
-                    sessionTargetCountry != null
+                    sessionTargetCountry != null || !askMode
                 ) {
                     ordered.firstOrNull { it.id == "tor" }
                 } else {
@@ -2753,27 +2761,38 @@ class WallWebVpnService : VpnService() {
                             (if (raceTor != null) ",tor" else "") +
                             " askMode=$askMode",
                     )
-                    val raceResults = coroutineScope {
+                    // Detached scope (v1.0.8): coroutineScope
+                    // JOINS cancelled children, and Tor /
+                    // config probes block in IO that ignores
+                    // cancellation — a 5 s winner waited up
+                    // to ~55 s for the Tor loser. Racers run
+                    // detached; on win we cancel + token-stop
+                    // loser cores immediately below.
+                    val raceScope = kotlinx.coroutines.CoroutineScope(
+                        kotlinx.coroutines.SupervisorJob() +
+                            Dispatchers.IO,
+                    )
+                    val raceResults = run {
                         val masqueDeferred =
-                            async(Dispatchers.IO) {
+                            raceScope.async {
                                 probeCandidate(
-                                    raceMasque, 45_000L,
+                                    raceMasque, 30_000L,
                                     generation,
                                     keepConnected = !askMode,
                                 ).copy(fellBack = fellBack)
                             }
                         val configDeferred =
-                            async(Dispatchers.IO) {
+                            raceScope.async {
                                 probeCandidate(
-                                    raceConfig, 45_000L,
+                                    raceConfig, 30_000L,
                                     generation,
                                     keepConnected = !askMode,
                                 ).copy(fellBack = fellBack)
                             }
                         val torDeferred = raceTor?.let { tor ->
-                            async(Dispatchers.IO) {
+                            raceScope.async {
                                 probeCandidate(
-                                    tor, 60_000L,
+                                    tor, 45_000L,
                                     generation,
                                     keepConnected = true,
                                 ).copy(fellBack = fellBack)
@@ -2889,6 +2908,43 @@ class WallWebVpnService : VpnService() {
                             masqueDeferred.cancel()
                             configDeferred.cancel()
                             torDeferred?.cancel()
+                            // Token-stop loser cores NOW
+                            // (v1.0.8), not after a join:
+                            // cancelled blocking probes
+                            // would otherwise keep their
+                            // core (and Tor bootstrap)
+                            // running against the winner.
+                            if (winner != null) {
+                                val winId =
+                                    winner!!.candidate.id
+                                if (!winner!!.candidate.kind
+                                        .isAether
+                                ) {
+                                    aether.stopAsync()
+                                }
+                                if (winId != "config_direct") {
+                                    val xrayToken =
+                                        xrayProcess.sessionToken
+                                    Thread({
+                                        xrayProcess.stopIfCurrent(
+                                            xrayToken,
+                                        )
+                                    }, "race-loser-stop")
+                                        .apply { isDaemon = true }
+                                        .start()
+                                }
+                                if (winId != "tor") {
+                                    val torToken =
+                                        torEngine.sessionToken
+                                    Thread({
+                                        torEngine.stopIfCurrent(
+                                            torToken,
+                                        )
+                                    }, "race-tor-stop")
+                                        .apply { isDaemon = true }
+                                        .start()
+                                }
+                            }
                             done
                         }
                     }
@@ -3283,15 +3339,18 @@ class WallWebVpnService : VpnService() {
                 val alternativesRemain =
                     index <= ordered.lastIndex
                 var cappedBudget = budget
-                if (alternativesRemain &&
-                    candidate.id != learnedBestId
-                ) {
-                    val priorityCap = when (candidate.id) {
-                        Candidates.masqueH2.id -> 30_000L
-                        Candidates.masqueH3.id -> 40_000L
-                        Candidates.wireGuard.id -> 35_000L
+                if (alternativesRemain) {
+                    // v1.0.8 instant caps: proven connects
+                    // land in seconds; a dead route must
+                    // hand over in ~15-30 s, not 30-60.
+                    // Learned best keeps +10 s headroom
+                    // instead of full exemption.
+                    val priorityCap = (when (candidate.id) {
+                        Candidates.masqueH2.id -> 15_000L
+                        Candidates.masqueH3.id -> 20_000L
+                        Candidates.wireGuard.id -> 20_000L
                         Candidates.amneziaWg.id,
-                        Candidates.warpScan.id -> 45_000L
+                        Candidates.warpScan.id -> 25_000L
                         // v1.0.1 instant connect: no route
                         // holds the ladder for minutes.
                         // Foreign/target MASQUE retries
@@ -3299,14 +3358,20 @@ class WallWebVpnService : VpnService() {
                         // proof, no core exit-loc loop);
                         // config proof-race and Gate
                         // volunteers likewise fail fast.
-                        Candidates.masqueForeign.id -> 45_000L
-                        "mim", "gool", "gool_classic" -> 40_000L
-                        "config_direct" -> 45_000L
-                        "config_chain" -> 60_000L
+                        Candidates.masqueForeign.id -> 30_000L
+                        "mim", "gool", "gool_classic" -> 25_000L
+                        "config_direct" -> 30_000L
+                        "config_chain" -> 40_000L
                         "sstp_vpngate", "softether_vpngate",
-                        "openvpn_vpngate" -> 35_000L
-                        "tor" -> 60_000L
+                        "openvpn_vpngate" -> 20_000L
+                        "tor" -> 45_000L
                         else -> Long.MAX_VALUE
+                    }) + if (candidate.id == learnedBestId &&
+                        candidate.id != "tor"
+                    ) {
+                        10_000L
+                    } else {
+                        0L
                     }
                     cappedBudget = minOf(cappedBudget, priorityCap)
                 }
@@ -4042,7 +4107,7 @@ class WallWebVpnService : VpnService() {
             pingCapMs = if (sessionAskAfterTest) {
                 2_500L
             } else {
-                800L
+                300L
             },
             // MASQUE validated-but-exit-unread: short
             // ~6 s proof window, then this attempt
@@ -4291,7 +4356,7 @@ class WallWebVpnService : VpnService() {
             pingCapMs = if (sessionAskAfterTest) {
                 2_500L
             } else {
-                800L
+                300L
             },
         )
         if (probe.success &&
@@ -4906,7 +4971,7 @@ class WallWebVpnService : VpnService() {
                     pingCapMs = if (sessionAskAfterTest) {
                         null
                     } else {
-                        800L
+                        300L
                     },
                 )
                 var tries = 0
@@ -4961,7 +5026,7 @@ class WallWebVpnService : VpnService() {
                         pingCapMs = if (sessionAskAfterTest) {
                             null
                         } else {
-                            800L
+                            300L
                         },
                     )
                     tries++
@@ -5237,7 +5302,7 @@ class WallWebVpnService : VpnService() {
                     pingCapMs = if (sessionAskAfterTest) {
                         null
                     } else {
-                        800L
+                        300L
                     },
                 )
                 var tries = 0
@@ -5280,7 +5345,7 @@ class WallWebVpnService : VpnService() {
                         pingCapMs = if (sessionAskAfterTest) {
                             null
                         } else {
-                            800L
+                            300L
                         },
                     )
                     tries++
@@ -5527,7 +5592,7 @@ class WallWebVpnService : VpnService() {
                     pingCapMs = if (sessionAskAfterTest) {
                         null
                     } else {
-                        800L
+                        300L
                     },
                 )
                 var tries = 0
@@ -5578,7 +5643,7 @@ class WallWebVpnService : VpnService() {
                         pingCapMs = if (sessionAskAfterTest) {
                             null
                         } else {
-                            800L
+                            300L
                         },
                     )
                     tries++
@@ -8580,13 +8645,13 @@ class WallWebVpnService : VpnService() {
         val pingCapMs = if (sessionAskAfterTest) {
             2_500L
         } else {
-            800L
+            300L
         }
         val measureDeadline = minOf(
             deadlineMs,
             System.currentTimeMillis() + pingCapMs,
         )
-        if (measureDeadline - System.currentTimeMillis() >= 500 &&
+        if (measureDeadline - System.currentTimeMillis() >= 250 &&
             !stale(generation)
         ) {
             TunnelProber.measureRealDelayMs(
@@ -9137,7 +9202,10 @@ class WallWebVpnService : VpnService() {
                     candidates.take(16),
                     deadlineMs = minOf(
                         deadline - 20_000,
-                        System.currentTimeMillis() + 5_000,
+                        // v1.0.8: 1.5 s, not 5 — risk
+                        // order must not front-load the
+                        // race; background fill continues.
+                        System.currentTimeMillis() + 1_500,
                     ),
                 )
             }
@@ -9211,8 +9279,10 @@ class WallWebVpnService : VpnService() {
             // here forced 10 sequential 8 s proofs.
             // Effective country: explicit config/chain
             // + country races too, not only target mode.
-            if (effectiveCountry == null ||
-                System.currentTimeMillis() >= deadline - 15_000 ||
+            // Best-any races too (v1.0.8): explicit
+            // direct/chain without a country was pure
+            // sequential dead-row roulette.
+            if (System.currentTimeMillis() >= deadline - 15_000 ||
                 stale(generation)
             ) {
                 return 0
@@ -9307,7 +9377,6 @@ class WallWebVpnService : VpnService() {
         // waves in the try loop race the fresh pool.
         if (!staleCatalog &&
             !catalogRefreshed &&
-            effectiveCountry != null &&
             System.currentTimeMillis() < deadline - 20_000 &&
             !stale(generation)
         ) {
@@ -9618,6 +9687,9 @@ class WallWebVpnService : VpnService() {
             val provenItem = orderedPool.firstOrNull {
                 val proven = raceProven[it.endpointKey]
                 proven != null &&
+                    !ExitPolicy.isExcluded(
+                        proven.exitCountry,
+                    ) &&
                     (country == null ||
                         proven.exitCountry == null ||
                         proven.exitCountry.equals(
@@ -9656,7 +9728,6 @@ class WallWebVpnService : VpnService() {
                 continue
             }
             if (provenItem == null &&
-                effectiveCountry != null &&
                 deadline - System.currentTimeMillis() > 15_000 &&
                 orderedPool.any {
                     it.endpointKey !in raceTested
@@ -9758,7 +9829,7 @@ class WallWebVpnService : VpnService() {
                 // Race-proven rows prove again in
                 // ~1-2 s; a shorter cap fails over
                 // to the next proven row sooner.
-                item.endpointKey in raceProven -> 4_000L
+                item.endpointKey in raceProven -> 2_500L
                 // Untested chain row: 6 s, not 8 (the
                 // race already covers the pool in
                 // parallel; sequential is the tail).
@@ -10519,7 +10590,7 @@ class WallWebVpnService : VpnService() {
                     pingCapMs = if (sessionAskAfterTest) {
                         null
                     } else {
-                        800L
+                        300L
                     },
                 )
                 fun proofValid(p: TunnelProbe): Boolean {
@@ -10565,7 +10636,7 @@ class WallWebVpnService : VpnService() {
                         pingCapMs = if (sessionAskAfterTest) {
                             null
                         } else {
-                            800L
+                            300L
                         },
                     )
                     tries++
@@ -11917,26 +11988,26 @@ class WallWebVpnService : VpnService() {
         private const val MONITOR_STABLE_STREAK = 6
         private const val NETWORK_DEBOUNCE_MS = 2_500L
         private const val SWITCH_COOLDOWN_MS = 60_000L
-        private const val CHOICE_TIMEOUT_MS = 90_000L
+        private const val CHOICE_TIMEOUT_MS = 30_000L
         private const val RESTART_BUDGET_MS = 45_000L
         private const val MIN_ROUTE_BUDGET_MS = 8_000L
         private const val OPENVPN_RECONNECT_GRACE_MS = 90_000L
         private const val OPENVPN_MAX_SERVERS = 8
-        private const val OPENVPN_PER_SERVER_MS = 15_000L
-        private const val SSTP_PER_SERVER_MS = 15_000L
+        private const val OPENVPN_PER_SERVER_MS = 10_000L
+        private const val SSTP_PER_SERVER_MS = 10_000L
         // SoftEther adds DHCP + ARP inside the tunnel.
-        private const val SOFTETHER_PER_SERVER_MS = 20_000L
+        private const val SOFTETHER_PER_SERVER_MS = 12_000L
         // Rank 3: shutdown/whitelist re-probe cadence —
         // one ~4 s probe per 15 min, max ~2 h, instead
         // of ladder attempts burning battery.
         private const val SHUTDOWN_RECHECK_MS = 900_000L
         private const val SHUTDOWN_MAX_RECHECKS = 8
         /** Total in-place Aether failover cap (v0.7.7). */
-        private const val FAILOVER_TOTAL_MS = 90_000L
+        private const val FAILOVER_TOTAL_MS = 60_000L
 
         /** Foreign-exit failover cap (cores audit
          *  PART A): two full foreign budgets. */
-        private const val FAILOVER_FOREIGN_TOTAL_MS = 240_000L
+        private const val FAILOVER_FOREIGN_TOTAL_MS = 120_000L
         /** Recent-failure leash window (see
          *  recentRouteFailures). */
         private const val RECENT_FAIL_WINDOW_MS = 240_000L
