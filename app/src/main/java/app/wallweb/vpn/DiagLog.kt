@@ -122,10 +122,18 @@ object DiagLog {
         var out = text
         out = out.replace(
             Regex(
-                "(?i)\\b(vless|vmess|trojan|ss|ssr|tuic|wireguard|hysteria2|hy2|socks5?|https?)://" +
+                "(?i)\\b(vless|vmess|trojan|ss|ssr|tuic|anytls|shadowtls|ssconf|wireguard|hysteria2|hy2|socks5?|https?)://" +
                     "[^\\s\"']+",
             ),
             "\$1://[redacted]",
+        )
+        // Any other credential-bearing URL scheme.
+        out = out.replace(
+            Regex(
+                "(?i)\\b([a-z][a-z0-9+.-]*)://" +
+                    "[^\\s\"'/@]+@[^\\s\"']+",
+            ),
+            "$1://[redacted]",
         )
         out = out.replace(
             Regex(

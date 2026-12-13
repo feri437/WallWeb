@@ -76,7 +76,10 @@ class MainActivity : AppCompatActivity() {
             val bars = insets.getInsets(
                 androidx.core.view.WindowInsetsCompat.Type.systemBars(),
             )
-            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            // BottomNavigationView applies its own
+            // bottom inset; padding root too doubled it
+            // and shrank Home (audit).
+            v.setPadding(bars.left, bars.top, bars.right, 0)
             insets
         }
 
@@ -180,6 +183,31 @@ class MainActivity : AppCompatActivity() {
         intent.removeExtra(EXTRA_SHORTCUT)
         when (action) {
             SHORTCUT_CONFIGS -> transitionTo(R.id.nav_configs)
+            SHORTCUT_DISCONNECT, SHORTCUT_CONNECT -> {
+                // Exported activity: any app can forge
+                // this extra, static shortcuts cannot
+                // authenticate the caller (audit P1).
+                // Confirm in-app before connect/disconnect.
+                transitionTo(R.id.nav_home)
+                androidx.appcompat.app.AlertDialog.Builder(this)
+                    .setMessage(
+                        if (action == SHORTCUT_CONNECT) {
+                            R.string.ww_shortcut_confirm_connect
+                        } else {
+                            R.string.ww_shortcut_confirm_disconnect
+                        },
+                    )
+                    .setPositiveButton(android.R.string.ok) { _, _ ->
+                        runShortcutAction(action)
+                    }
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show()
+            }
+        }
+    }
+
+    private fun runShortcutAction(action: String) {
+        when (action) {
             SHORTCUT_DISCONNECT -> {
                 if (VpnState.state.value !=
                     ConnectionState.DISCONNECTED

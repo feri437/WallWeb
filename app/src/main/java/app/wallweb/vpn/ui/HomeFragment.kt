@@ -177,6 +177,11 @@ class HomeFragment : Fragment() {
         super.onViewCreated(view, savedInstanceState)
 
         val statusText = view.findViewById<TextView>(R.id.status_text)
+        if (Prefs.themeMode == "amoled") {
+            // Pure black home (audit): gradient bg_home
+            // covered the black root/nav.
+            view.setBackgroundColor(android.graphics.Color.BLACK)
+        }
         val connectButton = view.findViewById<Button>(R.id.connect_button)
         val ring = view.findViewById<View>(R.id.connect_ring)
         val orbit = view.findViewById<OrbitRingView>(R.id.connect_orbit)

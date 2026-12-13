@@ -38,6 +38,11 @@ import kotlinx.coroutines.launch
  */
 class WallWebWidgetProvider : AppWidgetProvider() {
 
+    override fun onDisabled(context: Context) {
+        super.onDisabled(context)
+        cancelObservers()
+    }
+
     override fun onEnabled(context: Context) {
         super.onEnabled(context)
         ensureObservers(context)
@@ -126,6 +131,22 @@ class WallWebWidgetProvider : AppWidgetProvider() {
 
         @Volatile
         private var observerStarted = false
+        private var observerJob: kotlinx.coroutines.Job? = null
+
+        fun cancelObservers() {
+            synchronized(guardLock) {
+                observerJob?.cancel()
+                observerJob = null
+                observerStarted = false
+                lastRenderKey = null
+            }
+        }
+
+        /** Theme/language changed: repaint now. */
+        fun refreshAllPublic(context: Context) {
+            lastRenderKey = null
+            refreshAll(context.applicationContext)
+        }
         private var lastRenderKey: String? = null
 
         /**
@@ -142,7 +163,8 @@ class WallWebWidgetProvider : AppWidgetProvider() {
                 observerStarted = true
             }
             val app = context.applicationContext
-            CoroutineScope(SupervisorJob() + Dispatchers.Main).launch {
+            observerJob =
+                CoroutineScope(SupervisorJob() + Dispatchers.Main).launch {
                 launch { VpnState.info.collect { refreshIfChanged(app) } }
                 VpnState.state.collect { refreshIfChanged(app) }
             }
@@ -183,7 +205,8 @@ class WallWebWidgetProvider : AppWidgetProvider() {
                 info.dnsServiceName,
                 info.pingMs,
                 themeMode(),
-            ).joinToString("|")
+            ).joinToString("|") + "|" +
+                java.util.Locale.getDefault().toLanguageTag()
         }
 
         private fun themeMode(): String = try {

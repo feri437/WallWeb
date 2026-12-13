@@ -170,8 +170,21 @@ data class CheckedConfig(
      * hint as a provisional group so a config is never
      * dumped in Unknown while lookup is pending.
      */
+    /** Proven exit expires after 7 days: a reassigned
+     *  exit must not group/match as the old country
+     *  forever (audit). Invalid/future stamps expire. */
+    val freshProvenExitCountry: String?
+        get() {
+            val age = System.currentTimeMillis() -
+                provenExitAtMs
+            return provenExitCountry?.takeIf {
+                provenExitAtMs > 0 &&
+                    age in -86_400_000L..604_800_000L
+            }
+        }
+
     val groupCountryCode: String?
-        get() = provenExitCountry ?: countryCode
+        get() = freshProvenExitCountry ?: countryCode
             ?: hintCountryCode
 
     /**
@@ -183,8 +196,8 @@ data class CheckedConfig(
      * Hint-only rows never match a pin.
      */
     fun matchesPinnedCountry(country: String): Boolean =
-        if (provenExitCountry != null) {
-            provenExitCountry.equals(country, ignoreCase = true)
+        if (freshProvenExitCountry != null) {
+            freshProvenExitCountry.equals(country, ignoreCase = true)
         } else {
             countryCode.equals(country, ignoreCase = true)
         }
@@ -198,8 +211,8 @@ data class CheckedConfig(
      * grouped, pinged as candidates or connected.
      */
     val excludedExit: Boolean
-        get() = ExitPolicy.isExcluded(provenExitCountry) ||
-            (provenExitCountry == null &&
+        get() = ExitPolicy.isExcluded(freshProvenExitCountry) ||
+            (freshProvenExitCountry == null &&
                 (ExitPolicy.isExcluded(countryCode) ||
                     (countryCode == null &&
                         ExitPolicy.isExcluded(hintCountryCode))))
@@ -762,7 +775,10 @@ object ConfigChecker {
     private fun allocateFreePorts(count: Int): Int? {
         repeat(20) {
             val base = try {
-                ServerSocket(0).use { it.localPort }
+                ServerSocket(
+                    0, 1,
+                    java.net.InetAddress.getByName("127.0.0.1"),
+                ).use { it.localPort }
             } catch (_: Throwable) {
                 return null
             }
@@ -770,7 +786,11 @@ object ConfigChecker {
             val sockets = mutableListOf<ServerSocket>()
             try {
                 for (offset in 0 until count) {
-                    sockets += ServerSocket(base + offset)
+                    sockets += ServerSocket(
+                        base + offset, 1,
+                        java.net.InetAddress
+                            .getByName("127.0.0.1"),
+                    )
                 }
                 return base
             } catch (_: Throwable) {

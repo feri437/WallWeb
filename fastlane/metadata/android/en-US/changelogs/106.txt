@@ -1,0 +1,1 @@
+Expert debug: ask mode always asks, kill-switch probe leak fixed, pinned configs kept, ipin honesty, widget/log/backup fixes.

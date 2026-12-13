@@ -1709,6 +1709,15 @@ object Prefs {
         get() = safeBoolean("kill_switch", true)
         set(value) = prefs.edit().putBoolean("kill_switch", value).apply()
 
+    /** Session snapshot of [killSwitch], set by the VPN
+     *  service at connect so probe TUN builders in the
+     *  volunteer engines honour the same value as the
+     *  placeholder (Settings applies next connect). */
+    @Volatile var sessionKillSwitch: Boolean? = null
+
+    val effectiveKillSwitch: Boolean
+        get() = sessionKillSwitch ?: killSwitch
+
     var smartRouting: Boolean
         get() = safeBoolean("smart_routing", true)
         set(value) = prefs.edit().putBoolean("smart_routing", value).apply()
@@ -1802,6 +1811,14 @@ object Prefs {
     fun pinnedConfigIds(): List<String> = synchronized(memoryLock) {
         readPinnedConfigIdsLocked()
     }
+
+    /** Opaque pin id for a config dedupeKey. */
+    fun pinIdFor(dedupeKey: String): String =
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(dedupeKey.toByteArray(Charsets.UTF_8))
+            .joinToString("") {
+                "%02x".format(it.toInt() and 0xff)
+            }
 
     fun isConfigPinned(id: String): Boolean =
         isPinId(id) && id in pinnedConfigIds()

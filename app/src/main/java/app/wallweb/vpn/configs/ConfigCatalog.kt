@@ -3,6 +3,7 @@ package app.wallweb.vpn.configs
 import android.content.Context
 import app.wallweb.vpn.ConnectionState
 import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.Prefs
 import app.wallweb.vpn.R
 import app.wallweb.vpn.VpnState
 import kotlinx.coroutines.CoroutineScope
@@ -361,10 +362,11 @@ object ConfigCatalog {
             )
         }
         if (out.provenExitCountry == null &&
-            prev.provenExitCountry != null
+            prev.freshProvenExitCountry != null
         ) {
             out = out.copy(
-                provenExitCountry = prev.provenExitCountry,
+                provenExitCountry =
+                    prev.freshProvenExitCountry,
                 provenExitAtMs = prev.provenExitAtMs,
             )
         }
@@ -562,17 +564,17 @@ object ConfigCatalog {
         scope: String? = null,
     ): Map<String, ConfigRanking.Signals> {
         val proofFailed = try {
-            app.wallweb.vpn.Prefs.proofFailedEndpoints()
+            Prefs.proofFailedEndpoints()
         } catch (_: Throwable) {
             emptySet()
         }
         val burnt = try {
-            app.wallweb.vpn.Prefs.burntKeys()
+            Prefs.burntKeys()
         } catch (_: Throwable) {
             emptySet()
         }
         val bonuses = try {
-            app.wallweb.vpn.Prefs.configSmartBonuses(
+            Prefs.configSmartBonuses(
                 items.map {
                     Triple(
                         it.endpointKey,
@@ -585,7 +587,7 @@ object ConfigCatalog {
             items.map { 0L }
         }
         val rotations = try {
-            app.wallweb.vpn.Prefs.endpointRotationPenalties(
+            Prefs.endpointRotationPenalties(
                 items.map { it.reputationKeys },
             )
         } catch (_: Throwable) {
@@ -637,17 +639,37 @@ object ConfigCatalog {
     ): Pair<List<CheckedConfig>, List<CheckedConfig>> {
         // RU/CN exits (ExitPolicy) never publish:
         // a lookup revealing RU/CN drops the row here.
+        // Pinned configs are exempt from cap/dead-row
+        // trimming (audit): a pin that ranks below 20
+        // or temporarily fails must not disappear.
+        val pinnedIds = try {
+            Prefs.pinnedConfigIds().toSet()
+        } catch (_: Throwable) {
+            emptySet()
+        }
+        fun isPinned(item: CheckedConfig): Boolean =
+            pinnedIds.isNotEmpty() &&
+                Prefs.pinIdFor(
+                    item.config.dedupeKey,
+                ) in pinnedIds
+        val pinned = items.filter {
+            !it.excludedExit && isPinned(it)
+        }.distinctBy { it.config.dedupeKey }
+        val pinnedKeys = pinned.map {
+            it.config.dedupeKey
+        }.toSet()
         val keep = items.filter {
             it.alive && !it.realDelayFailed &&
-                !it.excludedExit
+                !it.excludedExit &&
+                it.config.dedupeKey !in pinnedKeys
         }
-        if (keep.isEmpty()) return keep to emptyList()
+        if (keep.isEmpty()) return pinned to emptyList()
         val ranked = keep.sortedWith(
             ConfigRanking.comparator(rankingSignals(keep)),
         )
         val perCountry = mutableMapOf<String?, Int>()
         val seenEndpoints = mutableSetOf<String>()
-        val kept = mutableListOf<CheckedConfig>()
+        val kept = pinned.toMutableList()
         val excess = mutableListOf<CheckedConfig>()
         for (item in ranked) {
             val country = item.groupCountryCode
@@ -1129,7 +1151,13 @@ object ConfigCatalog {
                                     )
                             },
                         provenExitAtMs =
-                            row.optLong("provenExitAtMs"),
+                            row.optLong("provenExitAtMs")
+                                .takeIf {
+                                    val age =
+                                        System.currentTimeMillis() - it
+                                    it > 0 &&
+                                        age in -86_400_000L..604_800_000L
+                                } ?: 0L,
                     )
                 } catch (_: Throwable) {
                     return null
@@ -1256,7 +1284,7 @@ object ConfigCatalog {
                 saveToDisk(context, force = true)
             }
             try {
-                app.wallweb.vpn.Prefs.noteEndpointsSeen(
+                Prefs.noteEndpointsSeen(
                     trimmedItems.flatMap { it.reputationKeys },
                 )
             } catch (_: Throwable) {
@@ -2004,7 +2032,7 @@ object ConfigCatalog {
             // First-seen memory: endpoints appearing in a
             // later refresh are "fresh" for rotation.
             try {
-                app.wallweb.vpn.Prefs.noteEndpointsSeen(
+                Prefs.noteEndpointsSeen(
                     trimmed.flatMap { it.reputationKeys },
                 )
             } catch (_: Throwable) {
@@ -2402,17 +2430,29 @@ object ConfigCatalog {
                 )
         }
         if (!anyAlive) return
+        // Battery profile: leave pending, do not burn
+        // the one automatic pass (audit).
+        if (Prefs.batteryProfile) return
         firstRealPingPending = false
-        firstRealPingDone = true
         DiagLog.log(
             "config first real delay auto",
             "grouped=${checked.count { it.groupCountryCode != null }} " +
                 "alive=${checked.count { it.alive }}",
         )
-        if (!realPingAll(app)) {
-            // A race lost to another ping/load: allow
-            // the next tab entry to retry once.
-            firstRealPingDone = false
+        val started = realPingAll(
+            app, skipFresh = true,
+            onMeasured = { measured ->
+                // Done only when something was actually
+                // measured; an omitted/empty batch leaves
+                // the request pending for next entry.
+                if (measured > 0) {
+                    firstRealPingDone = true
+                } else {
+                    firstRealPingPending = true
+                }
+            },
+        )
+        if (!started) {
             firstRealPingPending = true
         }
     }
@@ -2430,7 +2470,7 @@ object ConfigCatalog {
      */
     fun radarWarm(context: Context): Boolean {
         // Battery profile (v1.0.12): no radar probing.
-        if (app.wallweb.vpn.Prefs.batteryProfile) return false
+        if (Prefs.batteryProfile) return false
         val now = System.currentTimeMillis()
         synchronized(lock) {
             if (pingJob?.isActive == true ||
@@ -2487,7 +2527,12 @@ object ConfigCatalog {
     }
 
     /** Real-ping every alive config (v2rayNG style). */
-    fun realPingAll(context: Context, onDone: () -> Unit = {}): Boolean {
+    fun realPingAll(
+        context: Context,
+        onDone: () -> Unit = {},
+        skipFresh: Boolean = false,
+        onMeasured: (Int) -> Unit = {},
+    ): Boolean {
         synchronized(lock) {
             if (pingJob?.isActive == true ||
                 loadJob?.isActive == true
@@ -2504,15 +2549,31 @@ object ConfigCatalog {
                     // IR exits can never connect: probing
                     // them burns batch slots/time for a
                     // ping nobody may use.
-                    realPingBlocking(
-                        app,
-                        checked.filter {
-                            it.alive && !it.excludedExit &&
-                                !it.groupCountryCode.equals(
-                                    "IR", ignoreCase = true,
-                                )
-                        },
+                    val nowMs = System.currentTimeMillis()
+                    val pinnedIds = try {
+                        Prefs.pinnedConfigIds().toSet()
+                    } catch (_: Throwable) {
+                        emptySet()
+                    }
+                    val targets = checked.filter {
+                        it.alive && !it.excludedExit &&
+                            !it.groupCountryCode.equals(
+                                "IR", ignoreCase = true,
+                            ) &&
+                            (!skipFresh ||
+                                it.realDelayAtMs <= 0 ||
+                                nowMs - it.realDelayAtMs >
+                                600_000L)
+                    }.sortedByDescending {
+                        pinnedIds.isNotEmpty() &&
+                            Prefs.pinIdFor(
+                                it.config.dedupeKey,
+                            ) in pinnedIds
+                    }
+                    val measured = realPingBlocking(
+                        app, targets,
                     )
+                    onMeasured(measured.size)
                 }
             } catch (t: Throwable) {
                 DiagLog.log("config catalog ping failed", t.toString())
@@ -2610,7 +2671,7 @@ object ConfigCatalog {
                         false to item.reputationKeys
                 }
             }
-            app.wallweb.vpn.Prefs.applyBurntOutcomes(burntOps)
+            Prefs.applyBurntOutcomes(burntOps)
         } catch (_: Throwable) {
         }
     }
@@ -2916,11 +2977,11 @@ object ConfigCatalog {
                     throughputKbps <
                     ConfigRanking.USABLE_KBPS)
             ) {
-                app.wallweb.vpn.Prefs.recordBurntStrikes(
+                Prefs.recordBurntStrikes(
                     item.reputationKeys,
                 )
             } else {
-                app.wallweb.vpn.Prefs.clearBurntKeys(
+                Prefs.clearBurntKeys(
                     item.reputationKeys,
                 )
             }

@@ -1249,11 +1249,22 @@ class ConfigsFragment : Fragment() {
                     }
                 }.toSet()
         }
+        val pinnedSnapshotKeys: Set<String> =
+            if (pinnedIds.isEmpty()) {
+                emptySet()
+            } else {
+                snapshot.filter { pinId(it) in pinnedIds }
+                    .map { it.config.dedupeKey }.toSet()
+            }
         val visible = snapshot.filter { item ->
             // RU/CN exits never render (ExitPolicy); the
             // catalog already drops them, this is the
-            // belt to that braces.
-            item.alive && !item.excludedExit &&
+            // belt to that braces. Pinned rows render
+            // even when temporarily dead/failed so the
+            // user can retry them (audit).
+            (item.alive ||
+                item.config.dedupeKey in pinnedSnapshotKeys) &&
+                !item.excludedExit &&
                 (selected == null ||
                     (selected == UNKNOWN_COUNTRY &&
                         item.groupCountryCode == null) ||
@@ -1798,7 +1809,7 @@ class ConfigsFragment : Fragment() {
                     return@setOnClickListener
                 }
                 clipboard.setPrimaryClip(
-                    ClipData.newPlainText("IP", ip),
+                    DiagLog.sensitiveClip("IP", ip),
                 )
                 Toast.makeText(
                     ctx, R.string.ip_copied_for_ipin,
@@ -2400,14 +2411,7 @@ class ConfigsFragment : Fragment() {
          *  embeds credentials — Prefs stores only this
          *  hash). Same link after a refresh = same id. */
         private fun pinId(item: CheckedConfig): String =
-            java.security.MessageDigest.getInstance("SHA-256")
-                .digest(
-                    item.config.dedupeKey
-                        .toByteArray(Charsets.UTF_8),
-                )
-                .joinToString("") {
-                    "%02x".format(it.toInt() and 0xff)
-                }
+            Prefs.pinIdFor(item.config.dedupeKey)
     }
 
     private sealed class ConfigRow {

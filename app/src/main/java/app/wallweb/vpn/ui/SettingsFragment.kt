@@ -286,6 +286,7 @@ class SettingsFragment : Fragment() {
                 else -> LocaleListCompat.getEmptyLocaleList()
             }
             AppCompatDelegate.setApplicationLocales(locales)
+            app.wallweb.vpn.WallWebWidgetProvider.refreshAllPublic(requireContext())
         }
 
         // Theme: system / light / dark, persisted in Prefs and
@@ -311,6 +312,8 @@ class SettingsFragment : Fragment() {
             if (Prefs.themeMode != mode) {
                 Prefs.themeMode = mode
                 Prefs.applyThemeMode()
+                app.wallweb.vpn.WallWebWidgetProvider
+                    .refreshAllPublic(requireContext())
             }
         }
 

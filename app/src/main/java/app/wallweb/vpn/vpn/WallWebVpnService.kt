@@ -757,6 +757,7 @@ class WallWebVpnService : VpnService() {
         sessionByeDpiEnabled = Prefs.byeDpiEnabled
         sessionSmartRouting = Prefs.smartRouting
         sessionKillSwitch = Prefs.killSwitch
+        Prefs.sessionKillSwitch = sessionKillSwitch
         // Split tunneling joins the snapshot: every TUN
         // builder in this session (incl. placeholder and
         // volunteer routes) applies the same split; a
@@ -1234,6 +1235,9 @@ class WallWebVpnService : VpnService() {
                         "auto-reconnect attempt",
                         "attempt=${attempt + 1}/${backoffsMs.size}",
                     )
+                    // Recovery never asks: the sheet would
+                    // strand a screen-off reconnect (audit).
+                    sessionAskAfterTest = false
                     startTunnel(
                         noticeRes = reconnectedNoticeRes,
                         internal = true,
@@ -1642,6 +1646,7 @@ class WallWebVpnService : VpnService() {
                 }
                 sessionByeDpiEnabled = persisted.byeDpiEnabled
                 sessionKillSwitch = Prefs.killSwitch
+        Prefs.sessionKillSwitch = sessionKillSwitch
                 // Split is not in the persisted session;
                 // restore it from prefs like killSwitch.
                 SplitTunnel.captureSession()
@@ -1658,7 +1663,9 @@ class WallWebVpnService : VpnService() {
                 sessionDnsServiceId = Prefs.dnsServiceId
                 sessionDnsAutoPickedId = Prefs.dnsAutoPickedId
                 publishDnsSessionSnapshot()
-                sessionAskAfterTest = Prefs.askAfterTest
+                // Sticky/always-on restore is recovery, not a
+                // fresh user connect: never ask (audit).
+                sessionAskAfterTest = false
                 sessionPrivateDns = privateDnsActive()
                 app.wallweb.vpn.tor.TorEngine.sessionTransport =
                     Prefs.torTransport
@@ -1762,6 +1769,7 @@ class WallWebVpnService : VpnService() {
         // direct under the old snapshot. The starter
         // re-captures the full snapshot right after.
         sessionKillSwitch = Prefs.killSwitch
+        Prefs.sessionKillSwitch = sessionKillSwitch
         // Kill-switch placeholder for the switch gap
         // (never DNS-only predecessors; ByeDPI included
         // since PART B — see scheduleReconnect).
@@ -3659,7 +3667,7 @@ class WallWebVpnService : VpnService() {
             )
             publish()
         }
-        val successes = rankedProbed.filter { it.success }
+        var successes = rankedProbed.filter { it.success }
             .let {
                 if (sessionTargetCountry != null) {
                     it.sortedByLocationBest()
@@ -3667,22 +3675,21 @@ class WallWebVpnService : VpnService() {
                     it.sortedBy { r -> r.latencyMs }
                 }
             }
-        val byeSuccess = results.firstOrNull { it.candidateId == "byedpi" && it.success }
+        var byeSuccess = results.firstOrNull { it.candidateId == "byedpi" && it.success }
         if (successes.isEmpty() && byeSuccess == null) {
             publish()
             return PickOutcome()
         }
 
         // Decide: user pick (ask mode) or fastest (auto).
+        // Ask mode ALWAYS shows the sheet, even with one
+        // success, and never substitutes another method
+        // when the pick fails on restart/re-proof: the
+        // failed row is removed and the user picks again
+        // (Farham: ask = user chooses, never auto-pick).
         var choiceTimedOut = false
-        // Single success = no choice to make (v0.7.23):
-        // the ask sheet used to appear with one tappable
-        // method and burn the choice timeout.
-        val successOptions = successes.size +
-            (if (byeSuccess != null) 1 else 0)
-        val chosenId: String = if (sessionAskAfterTest &&
-            successOptions > 1
-        ) {
+        while (true) {
+        val chosenId: String = if (sessionAskAfterTest) {
             val deferred = CompletableDeferred<String?>()
             choiceDeferred = deferred
             publish(awaiting = true)
@@ -3706,6 +3713,26 @@ class WallWebVpnService : VpnService() {
         }
 
         if (chosenId == "byedpi") {
+            if (sessionAskAfterTest) {
+                val byeInstance = byeDpi
+                val ok = byeInstance?.isRunning == true &&
+                    ByeDpiProcess.judgedProbe(8_000).first
+                if (stale(generation)) return PickOutcome()
+                if (!ok) {
+                    DiagLog.log("byedpi pick re-proof failed", "ask sheet again")
+                    try { byeInstance?.stop() } catch (_: Throwable) {}
+                    if (byeDpi === byeInstance) byeDpi = null
+                    Prefs.recordFailure(activeNetworkKey, "byedpi", sessionLocationId)
+                    val idx = results.indexOfFirst { it.candidateId == "byedpi" }
+                    if (idx >= 0) results[idx] = results[idx].copy(
+                        success = false,
+                        failureReasonRes = R.string.probe_fail_timeout,
+                    )
+                    byeSuccess = null
+                    if (successes.isEmpty()) { publish(); return PickOutcome() }
+                    continue
+                }
+            }
             stopRoutesExcept(null, generation)
             publish(winnerId = "byedpi")
             return PickOutcome(useByeDpi = true, choiceTimedOut = choiceTimedOut)
@@ -3715,11 +3742,15 @@ class WallWebVpnService : VpnService() {
         // it fails, fall to the next tested method in
         // the same order that ranked them (location:
         // next-lowest IP risk; otherwise next-fastest).
-        val orderedChoices = successes.sortedWith(
-            compareBy<ProbeResult> {
-                if (it.candidate.id == chosenId) 0 else 1
-            }.thenBy { successes.indexOf(it) }
-        )
+        val orderedChoices = if (sessionAskAfterTest) {
+            successes.filter { it.candidate.id == chosenId }
+        } else {
+            successes.sortedWith(
+                compareBy<ProbeResult> {
+                    if (it.candidate.id == chosenId) 0 else 1
+                }.thenBy { successes.indexOf(it) }
+            )
+        }
         for (choice in orderedChoices) {
             if (stale(generation)) return PickOutcome()
             publish(winnerId = choice.candidate.id)
@@ -3771,8 +3802,14 @@ class WallWebVpnService : VpnService() {
             // Winner restart within the REMAINING hard
             // budget (v0.7.13): full method budget on top
             // of probing+choice overshot the total.
-            val remainingHard = hardDeadline -
-                System.currentTimeMillis()
+            val remainingHard = if (sessionAskAfterTest) {
+                // Restart clock starts at the pick, not at
+                // probe start: time spent choosing must
+                // not starve the chosen method.
+                Long.MAX_VALUE / 2
+            } else {
+                hardDeadline - System.currentTimeMillis()
+            }
             if (remainingHard < MIN_ROUTE_BUDGET_MS) {
                 DiagLog.log(
                     "winner restart skipped",
@@ -3792,6 +3829,7 @@ class WallWebVpnService : VpnService() {
             ).copy(fellBack = choice.fellBack)
             if (stale(generation)) return PickOutcome()
             if (restarted.success &&
+                !ExitPolicy.isExcluded(restarted.exitCountry) &&
                 (choice.candidate.targetCountry == null ||
                     restarted.exitCountry.equals(
                         choice.candidate.targetCountry,
@@ -3812,8 +3850,28 @@ class WallWebVpnService : VpnService() {
                 if (choice.fellBack) null else pickedCountry,
             )
         }
+        if (sessionAskAfterTest) {
+            // Pick failed: no substitution. Mark it failed
+            // and ask again with what remains.
+            val idx = results.indexOfFirst {
+                it.candidateId == chosenId && it.success
+            }
+            if (idx >= 0) results[idx] = results[idx].copy(
+                success = false,
+                failureReasonRes = R.string.probe_fail_timeout,
+            )
+            successes = successes.filter {
+                it.candidate.id != chosenId
+            }
+            if (successes.isEmpty() && byeSuccess == null) {
+                publish()
+                return PickOutcome(choiceTimedOut = choiceTimedOut)
+            }
+            continue
+        }
         publish()
         return PickOutcome(choiceTimedOut = choiceTimedOut)
+        } // while (true) ask loop
     }
 
     /**
@@ -7774,6 +7832,7 @@ class WallWebVpnService : VpnService() {
                 if (generation != connectGeneration) break
                 // Failover stays in the picked country too.
                 if (result.success &&
+                    !ExitPolicy.isExcluded(result.exitCountry) &&
                     (candidate.targetCountry == null ||
                         result.exitCountry.equals(
                             candidate.targetCountry,
@@ -7822,15 +7881,14 @@ class WallWebVpnService : VpnService() {
                     noticeRes = R.string.notice_quality_switching,
                     reconnectedNoticeRes = R.string.notice_quality_switched,
                 )
-            } else if (candidates.any { !it.kind.isSocksWarp }) {
-                // Auto ladder still has OpenVPN/Tor to try.
+            } else {
+                // Every full-tunnel method gets the bounded
+                // reconnect ladder; explicit WARP-family
+                // used to permanently disconnect here.
                 scheduleReconnect(
                     noticeRes = R.string.notice_quality_switching,
                     reconnectedNoticeRes = R.string.notice_quality_switched,
                 )
-            } else {
-                VpnState.updateInfo { it.copy(errorRes = R.string.error_all_routes_failed) }
-                stopTunnel(userInitiated = false)
             }
             return
         }

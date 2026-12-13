@@ -746,7 +746,7 @@ class VpnServiceOpenVpnHost(
         sawV6LowHalf = false
         sawV6HighHalf = false
         routeLog.clear()
-        if (probeOnly) {
+        if (probeOnly && !app.wallweb.vpn.Prefs.effectiveKillSwitch) {
             try {
                 builder?.addAllowedApplication(service.packageName)
             } catch (e: Exception) {
@@ -754,6 +754,10 @@ class VpnServiceOpenVpnHost(
                 return false
             }
         } else {
+            // Kill switch ON: probe TUN must cover the
+            // session split, else replacing the blocking
+            // placeholder leaks every other app direct
+            // for the whole proof (audit P0).
             // Winner: split tunneling, own package rides
             // the TUN (protect() guards the transport
             // socket, and the app must be able to probe

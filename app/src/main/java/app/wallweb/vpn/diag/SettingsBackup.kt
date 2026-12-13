@@ -25,8 +25,10 @@ import org.json.JSONObject
  * write it back. No tokens, keys, passwords or config
  * links exist in the allowlist at all.
  *
- * Import merges: keys absent from the backup keep their
- * current value; a JSON null clears a country pin.
+ * Export emits every allowlisted key with its
+ * effective value (defaults explicit), so import is a
+ * faithful restore; keys absent from an old backup
+ * keep their current value, JSON null clears a pin.
  * Unknown keys are ignored (counted), known keys with
  * an invalid value are skipped (counted), and nothing
  * is applied until the user confirms the parsed counts.
@@ -175,13 +177,46 @@ object SettingsBackup {
     fun exportJson(context: Context): String {
         val stored = prefs(context).all
         val settings = JSONObject()
+        // Faithful restore (audit): export EVERY
+        // allowlisted key with its effective value —
+        // absent/corrupt stored values export the
+        // default (null for country pins), so import
+        // overwrites non-defaults on the target instead
+        // of merging with them.
+        val defaults: Map<String, Any?> = mapOf(
+            "theme_mode" to "system",
+            "warp_mode" to "auto",
+            "tor_transport" to "auto",
+            "location" to "auto",
+            "dns_service" to "auto",
+            "split_tunnel_mode" to "all",
+            "split_tunnel_bypass_apps" to emptyList<String>(),
+            "split_tunnel_only_apps" to emptyList<String>(),
+            "presence_enabled" to true,
+            "smart_auto_switch" to true,
+            "smart_network_reconnect" to true,
+            "ask_after_test" to false,
+            "battery_aware" to true,
+            "battery_profile" to false,
+            "kill_switch" to true,
+            "smart_routing" to true,
+            "byedpi_enabled" to false,
+            "config_chain_enabled" to false,
+        )
         for (spec in ALLOWLIST) {
-            if (!stored.containsKey(spec.key)) continue
-            val value = spec.validate(stored[spec.key])
-                ?: continue
+            val value = if (stored.containsKey(spec.key)) {
+                spec.validate(stored[spec.key])
+                    ?: defaults[spec.key]
+            } else {
+                defaults[spec.key]
+            }
             settings.put(
                 spec.key,
-                if (value is List<*>) JSONArray(value) else value,
+                when {
+                    value == null -> JSONObject.NULL
+                    value is List<*> -> JSONArray(value)
+                    else -> value
+                },
             )
         }
         return JSONObject()

@@ -26,8 +26,8 @@ android {
         applicationId = "app.wallweb.vpn"
         minSdk = 29 // Aether v2.5.0 Android builds require API 29+
         targetSdk = 35
-        versionCode = 105
-        versionName = "1.0.12"
+        versionCode = 106
+        versionName = "1.0.13"
         // FA/EN only: strip the ~100 library locales
         // (Material/AppCompat/emoji2) from resources.arsc
         // + res/. Other system locales fall back to EN,
@@ -146,3 +146,50 @@ dependencies {
     implementation("com.netzarchitekten:IPtProxy:5.10.0")
     implementation("androidx.localbroadcastmanager:localbroadcastmanager:1.0.0")
 }
+
+// Release inputs gate (audit): a fresh clone missing
+// gitignored native cores or signing props used to
+// build a silently broken/unsigned release APK.
+// assemble/bundle release fail closed instead.
+tasks.register("verifyReleaseInputs") {
+    doLast {
+        val libs = listOf(
+            "libaether.so", "libamneziawg.so",
+            "libbyedpi.so", "libdnshelper.so",
+            "libtor.so", "libwallwebovpn.so",
+            "libxray.so",
+        )
+        val missing = mutableListOf<String>()
+        for (abi in listOf("arm64-v8a", "armeabi-v7a")) {
+            for (lib in libs) {
+                val f = file("src/main/jniLibs/$abi/$lib")
+                if (!f.isFile || f.length() == 0L) {
+                    missing += "$abi/$lib"
+                }
+            }
+        }
+        if (missing.isNotEmpty()) {
+            throw GradleException(
+                "Missing native cores: " +
+                    missing.joinToString(", "),
+            )
+        }
+        val props = listOf(
+            "storeFile", "storePassword",
+            "keyAlias", "keyPassword",
+        )
+        val blank = props.filter {
+            releaseKeystoreProps.getProperty(it)
+                .isNullOrBlank()
+        }
+        if (blank.isNotEmpty()) {
+            throw GradleException(
+                "Release signing incomplete: " +
+                    blank.joinToString(", "),
+            )
+        }
+    }
+}
+tasks.matching {
+    it.name in setOf("assembleRelease", "bundleRelease")
+}.configureEach { dependsOn("verifyReleaseInputs") }

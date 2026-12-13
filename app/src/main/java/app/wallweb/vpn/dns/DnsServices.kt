@@ -13,6 +13,7 @@ enum class DnsPurpose(@StringRes val labelRes: Int) {
     PUBLIC(R.string.dns_purpose_public),
     GAMING(R.string.dns_purpose_gaming),
     ANTI_SANCTION(R.string.dns_purpose_anti_sanction),
+    ANTI_SANCTION_PLAIN(R.string.dns_purpose_anti_sanction_plain),
     ADS(R.string.dns_purpose_ads),
     SECURITY(R.string.dns_purpose_security),
     ENCRYPTED(R.string.dns_purpose_encrypted),
@@ -125,12 +126,12 @@ object DnsServices {
             "https://free.shecan.ir/dns-query", dohIp = "185.51.200.2", iranOnly = true,
         ),
         DnsService(
-            "begzar", "Begzar", DnsPurpose.ANTI_SANCTION,
+            "begzar", "Begzar", DnsPurpose.ANTI_SANCTION_PLAIN,
             "185.55.226.26", "185.55.226.26", null,
             iranOnly = true,
         ),
         DnsService(
-            "403online", "403.online", DnsPurpose.ANTI_SANCTION,
+            "403online", "403.online", DnsPurpose.ANTI_SANCTION_PLAIN,
             "10.202.10.202", "10.202.10.202", null,
             iranOnly = true,
         ),

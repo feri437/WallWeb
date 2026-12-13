@@ -198,6 +198,9 @@ class LocationsFragment : Fragment() {
         vpnBookSectionBuilt = false
         pickerSheet?.dismiss()
         pickerSheet = null
+        // Static target-country sheet: rotation from
+        // Protocols leaked it and blocked later taps.
+        TargetCountryPicker.dismiss()
         pickerSearch = null
         activeDialog?.dismiss()
         activeDialog = null

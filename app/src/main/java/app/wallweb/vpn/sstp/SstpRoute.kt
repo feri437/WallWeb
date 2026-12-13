@@ -495,9 +495,12 @@ class SstpRoute(
                 // path (leak), never "connected".
                 return fail("TUN_FAILED_NO_DNS")
             }
-            if (probeOnly) {
-                // Only our package rides the unproven
-                // volunteer during probe (v0.7.13).
+            if (probeOnly && !app.wallweb.vpn.Prefs.effectiveKillSwitch) {
+                // Kill switch OFF only: our package rides
+                // the unproven volunteer during probe.
+                // Kill switch ON falls through to the
+                // split below so other apps never leak
+                // direct while the placeholder is replaced.
                 try {
                     builder.addAllowedApplication(
                         service.packageName,

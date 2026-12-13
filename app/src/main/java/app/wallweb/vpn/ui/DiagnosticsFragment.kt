@@ -20,7 +20,9 @@ import androidx.core.view.AccessibilityDelegateCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.fragment.app.Fragment
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import android.net.Uri
 import app.wallweb.vpn.CountryNames
 import app.wallweb.vpn.CrashLog
@@ -144,15 +146,31 @@ class DiagnosticsFragment : Fragment() {
                         getString(R.string.diag_log_empty)
                     }
                     if (logText.text != shown) {
-                        logText.text = shown
                         val scroller = view.findViewById<
                             android.widget.ScrollView>(
                             R.id.diag_log_scroll,
                         )
-                        scroller?.post {
-                            scroller.fullScroll(
-                                View.FOCUS_DOWN,
-                            )
+                        // Do not fight reading/selection:
+                        // autoscroll only when already at
+                        // the bottom with no selection.
+                        val child = scroller?.getChildAt(0)
+                        val atBottom = scroller == null ||
+                            child == null ||
+                            scroller.scrollY + scroller.height >=
+                            child.height - 48
+                        val selecting =
+                            logText.selectionStart >= 0 &&
+                                logText.selectionEnd >
+                                logText.selectionStart
+                        if (!selecting) {
+                            logText.text = shown
+                            if (atBottom) {
+                                scroller?.post {
+                                    scroller.fullScroll(
+                                        View.FOCUS_DOWN,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -163,14 +181,18 @@ class DiagnosticsFragment : Fragment() {
         // lines appear while this screen is open, not
         // only on entry / diagnostics finish.
         viewLifecycleOwner.lifecycleScope.launch {
-            while (true) {
-                kotlinx.coroutines.delay(2_000)
-                if (!isAdded ||
-                    this@DiagnosticsFragment.view !== view
-                ) {
-                    break
+            viewLifecycleOwner.repeatOnLifecycle(
+                Lifecycle.State.STARTED,
+            ) {
+                while (true) {
+                    kotlinx.coroutines.delay(2_000)
+                    if (!isAdded ||
+                        this@DiagnosticsFragment.view !== view
+                    ) {
+                        break
+                    }
+                    refreshLog()
                 }
-                refreshLog()
             }
         }
 
@@ -998,7 +1020,7 @@ class DiagnosticsFragment : Fragment() {
                 return@setOnClickListener
             }
             clipboard.setPrimaryClip(
-                ClipData.newPlainText("IP", ip),
+                DiagLog.sensitiveClip("IP", ip),
             )
             Toast.makeText(
                 ctx, R.string.ip_copied_for_ipin,

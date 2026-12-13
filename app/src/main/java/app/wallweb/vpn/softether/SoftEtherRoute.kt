@@ -443,9 +443,9 @@ class SoftEtherRoute(
             if (dnsAdded == 0) {
                 return fail("TUN_FAILED_NO_DNS")
             }
-            if (probeOnly) {
-                // Only our package rides the unproven volunteer
-                // during probe (same as SSTP).
+            if (probeOnly && !app.wallweb.vpn.Prefs.effectiveKillSwitch) {
+                // Kill switch OFF only (same as SSTP);
+                // kill switch ON uses the split below.
                 try {
                     builder.addAllowedApplication(
                         service.packageName,

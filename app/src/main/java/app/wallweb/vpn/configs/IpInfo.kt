@@ -1507,12 +1507,20 @@ object IpInfoLookup {
      * Returns ip -> merged info for every filled/attempted
      * IP. Blocking — IO dispatcher.
      */
+    @Suppress("UNREACHABLE_CODE", "UNUSED_PARAMETER")
     fun fillRiskBatch(
         context: Context,
         infos: Map<String, IpInfo?>,
         deadlineMs: Long,
         onProgress: (Map<String, IpInfo>) -> Unit = {},
     ): Map<String, IpInfo> {
+        // ipin.io-only health: bulk fills can never
+        // produce the ipin score (no official API), so
+        // they only leaked config-server IPs + the
+        // user's source IP to a third party and burned
+        // data/battery (audit). Detail lookup still
+        // fills type/native flags on explicit tap.
+        return emptyMap()
         val now = System.currentTimeMillis()
         val targets = infos.filter { (_, info) ->
             info == null ||

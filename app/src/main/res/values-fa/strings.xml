@@ -90,6 +90,7 @@
     <string name="dns_purpose_public">عمومی</string>
     <string name="dns_purpose_gaming">بازی</string>
     <string name="dns_purpose_anti_sanction">تحریم‌شکن</string>
+    <string name="dns_purpose_anti_sanction_plain">تحریم‌شکن • DNS ساده — اپراتور/رزولور پرسش‌ها را می‌بیند؛ IP عوض نمی‌شود</string>
     <string name="dns_purpose_ads">ضد تبلیغات</string>
     <string name="dns_purpose_security">امنیتی</string>
     <string name="dns_purpose_encrypted">DNS رمزنگاری‌شده</string>
@@ -308,7 +309,7 @@
     <string name="configs_sources_short">منابع و داده IP</string>
     <string name="a11y_expanded">باز شده</string>
     <string name="a11y_collapsed">بسته</string>
-    <string name="configs_warning">صاحب سرور معلوم نیست و سایت‌هایی که می‌روی را می‌بیند. برای کار حساس نه. تمیزی IP برآوردی است.</string>
+    <string name="configs_warning">صاحب سرور معلوم نیست و سایت‌هایی که می‌روی را می‌بیند. برای کار حساس نه. ریسک IP فقط ipin.io است؛ نامعلوم همان نامعلوم می‌ماند.</string>
     <string name="configs_sources">منابع: 0xRadikal، Alirewa، morpheusadam، Mahdi0024، lagzian، mahdibland، free18، 4n0nymou3 + آینه‌ها (گیت‌هاب) • داده IP: DB-IP.com (CC BY 4.0)، IP2Location.io، RIPE NCC، ipwho.is، freeipapi.com</string>
     <string name="configs_refresh">به‌روزرسانی</string>
     <string name="configs_loading">در حال گرفتن کانفیگ‌ها…</string>
@@ -598,6 +599,8 @@
     <string name="ww_shortcut_disconnect_long">قطع اتصال وال‌وب</string>
     <string name="ww_shortcut_configs_short">کانفیگ‌ها</string>
     <string name="ww_shortcut_configs_long">باز کردن کانفیگ‌ها</string>
+    <string name="ww_shortcut_confirm_connect">وال‌وب وصل شود؟</string>
+    <string name="ww_shortcut_confirm_disconnect">وال‌وب قطع شود؟</string>
     <string name="ww_alert_disconnected_title">اتصال قطع شد</string>
     <string name="ww_alert_disconnected_text">وال‌وب ناگهان قطع شد. برای اتصال دوباره بزن.</string>
     <string name="ww_speed_title">تست سرعت</string>
@@ -657,7 +660,7 @@
     <string name="ww_hist_title">تاریخچه و مصرف</string>
     <string name="ww_data_note">فقط اتصال‌های تمام‌شده و شمرده‌شده.</string>
     <string name="ww_data_today">امروز: %1$s (↓%2$s ↑%3$s)</string>
-    <string name="ww_data_total">مجموع: %1$s (↓%2$s ↑%3$s)</string>
+    <string name="ww_data_total">مجموع ۵۰ جلسه آخر: %1$s (↓%2$s ↑%3$s)</string>
     <string name="ww_hist_empty">هنوز اتصال تمام‌شده‌ای نیست.</string>
     <string name="ww_hist_clear">پاک کردن تاریخچه</string>
     <string name="ww_hist_clear_confirm">تاریخچه اتصال و مجموع مصرف پاک شود؟</string>
