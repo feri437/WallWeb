@@ -73,7 +73,7 @@ class GlobeView @JvmOverloads constructor(
         // Never collapse to a thin line when optional home
         // rows appear: the map keeps a readable minimum and
         // the flexible slot grows from there.
-        val minH = (168f * resources.displayMetrics.density).toInt()
+        val minH = (148f * resources.displayMetrics.density).toInt()
         if (measuredHeight < minH) {
             setMeasuredDimension(measuredWidth, minH)
         }
@@ -96,14 +96,20 @@ class GlobeView @JvmOverloads constructor(
         // in the flexible slot (slightly high); on short/landscape
         // slots it fills the height instead. Always wider and
         // taller than the connect disc below it.
-        val cardH = min(h, w * 0.54f)
+        val cardH = min(h, w * 0.50f)
         val cardTop = (h - cardH) * 0.35f
         cardRect.set(0.5f * dp, cardTop, w - 0.5f * dp, cardTop + cardH)
         val radius = 20f * dp
-        mapRect.set(
-            cardRect.left + 8f * dp, cardRect.top + 6f * dp,
-            cardRect.right - 8f * dp, cardRect.bottom - 6f * dp,
-        )
+        // Preserve the lon/lat aspect (355 x 146 degrees):
+        // filling the card stretched continents ~30% tall
+        // and turned Greenland into a diamond.
+        val availW = cardRect.width() - 16f * dp
+        val availH = cardRect.height() - 12f * dp
+        val mapW = min(availW, availH * 2.43f)
+        val mapH = mapW / 2.43f
+        val mapLeft = cardRect.left + (cardRect.width() - mapW) / 2f
+        val mapTop = cardRect.top + (cardRect.height() - mapH) / 2f
+        mapRect.set(mapLeft, mapTop, mapLeft + mapW, mapTop + mapH)
 
         // Soft shadow (light theme), then card fill + border.
         paint.style = Paint.Style.FILL
@@ -361,10 +367,10 @@ class GlobeView @JvmOverloads constructor(
 
     private companion object {
         // Map window: whole world width, poles cropped.
-        const val LON_MIN = -170.0
-        const val LON_MAX = 185.0
-        const val LAT_MAX = 86.0
-        const val LAT_MIN = -60.0
+        const val LON_MIN = -168.0
+        const val LON_MAX = 187.0
+        const val LAT_MAX = 84.0
+        const val LAT_MIN = -62.0
 
         /** Glowing hubs as (lon, lat) pairs: densest over
          *  Europe/Middle East, sparse elsewhere, as in the
@@ -423,8 +429,10 @@ class GlobeView @JvmOverloads constructor(
                 -158.0, 58.0, -162.0, 61.0,
             )),
             Land(pts(
-                -58.0, 64.0, -52.0, 70.0, -45.0, 76.0, -32.0, 83.0,
-                -22.0, 76.0, -30.0, 68.0, -40.0, 60.0, -52.0, 60.0,
+                -45.0, 60.0, -53.0, 64.0, -54.0, 68.0, -56.0, 71.0,
+                -58.0, 76.0, -68.0, 80.0, -60.0, 82.0, -45.0, 83.0,
+                -32.0, 83.0, -22.0, 80.0, -20.0, 76.0, -24.0, 72.0,
+                -30.0, 68.0, -40.0, 63.0,
             )),
             Land(pts(
                 -79.0, 9.0, -72.0, 12.0, -64.0, 10.0, -55.0, 6.0,

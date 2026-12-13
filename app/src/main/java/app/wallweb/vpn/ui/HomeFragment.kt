@@ -1140,6 +1140,7 @@ class HomeFragment : Fragment() {
         val optionalRows = listOf(
             methodText, noticeText, lastUsedText,
             suggestionButton, probeButton, errorText, diagButton,
+            targetButton,
         )
         fun applyHomeSize() {
             if (view.width == 0 || view.height == 0) return
@@ -1163,7 +1164,7 @@ class HomeFragment : Fragment() {
             val sizeKey = buildString {
                 append(view.width).append('x').append(view.height)
                 append('/').append(resources.configuration.fontScale)
-                for (row in optionalRows) {
+                for (row in optionalRows.filterNotNull()) {
                     append('|').append(row.visibility)
                     append(':')
                     val rowText = (row as? TextView)?.text
@@ -1199,7 +1200,7 @@ class HomeFragment : Fragment() {
                 return ((child.measuredHeight + margin) / density)
                     .toInt()
             }
-            val optionalExtra = optionalRows.sumOf { extraDp(it) }
+            val optionalExtra = optionalRows.filterNotNull().sumOf { extraDp(it) }
             val adjusted = effective -
                 (optionalExtra - 60).coerceAtLeast(0)
             // Portrait tiers step the disc down gradually
@@ -1210,9 +1211,9 @@ class HomeFragment : Fragment() {
                 landscape &&
                     (effective < 250f || optionalExtra > 110) -> 3
                 landscape -> 2
-                adjusted >= 610f -> 0
-                adjusted >= 500f -> 1
-                adjusted >= 450f -> 5
+                adjusted >= 660f -> 0
+                adjusted >= 560f -> 1
+                adjusted >= 500f -> 5
                 else -> 4
             }
             if (tier == homeSizeTier) return
@@ -1223,12 +1224,12 @@ class HomeFragment : Fragment() {
             // Label is one line + autosize (style), so
             // Disconnect never wraps at these sizes.
             val (frameDp, buttonDp, ringDp, progressDp) = when (tier) {
-                0 -> listOf(140, 112, 132, 124)
-                1 -> listOf(124, 100, 116, 108)
+                0 -> listOf(124, 104, 116, 108)
+                1 -> listOf(112, 96, 104, 100)
                 2 -> listOf(88, 76, 80, 76)
                 3 -> listOf(80, 70, 74, 70)
-                5 -> listOf(112, 92, 104, 96)
-                else -> listOf(104, 86, 96, 88)
+                5 -> listOf(104, 90, 98, 92)
+                else -> listOf(96, 84, 90, 86)
             }
             fun resize(child: View, sizeDp: Int) {
                 child.layoutParams = child.layoutParams.apply {
@@ -1267,9 +1268,9 @@ class HomeFragment : Fragment() {
                 locationCaption.visibility =
                     if (compact) View.GONE else View.VISIBLE
                 homeTitle.textSize = when {
-                        compact -> 22f
-                        mid -> 24f
-                        else -> 26f
+                        compact -> 20f
+                        mid -> 22f
+                        else -> 24f
                     }
                 statPingLabel.minLines =
                     if (compact || mid) 1 else 2

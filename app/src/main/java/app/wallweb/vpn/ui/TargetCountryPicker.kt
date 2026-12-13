@@ -74,7 +74,7 @@ object TargetCountryPicker {
         }
         content.addView(TextView(ctx).apply {
             setText(R.string.target_country_title)
-            textSize = 19f
+            textSize = 18f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(
                 ContextCompat.getColor(ctx, R.color.ww_text),
@@ -96,7 +96,7 @@ object TargetCountryPicker {
         val search = EditText(ctx).apply {
             hint = ctx.getString(R.string.country_picker_search)
             isSingleLine = true
-            textSize = 14f
+            textSize = 13f
             minHeight = dp(ctx, 48)
             setBackgroundResource(R.drawable.bg_configs_search)
             setPadding(dp(ctx, 14), 0, dp(ctx, 14), 0)
@@ -111,7 +111,7 @@ object TargetCountryPicker {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(ctx, 10) }
+            ).apply { topMargin = dp(ctx, 6) }
         }
         content.addView(search)
         val rows = LinearLayout(ctx).apply {
@@ -127,7 +127,7 @@ object TargetCountryPicker {
                     (ctx.resources.displayMetrics
                         .heightPixels * 0.45).toInt(),
                 ),
-            ).apply { topMargin = dp(ctx, 10) }
+            ).apply { topMargin = dp(ctx, 6) }
         })
         sheet.setContentView(content)
 
@@ -184,7 +184,7 @@ object TargetCountryPicker {
         ): View = TextView(ctx).apply {
             this.text = text
             textSize = 15f
-            minHeight = dp(ctx, 52)
+            minHeight = dp(ctx, 48)
             gravity = android.view.Gravity.CENTER_VERTICAL
             setPadding(dp(ctx, 14), dp(ctx, 8), dp(ctx, 14), dp(ctx, 8))
             setBackgroundResource(
@@ -303,14 +303,14 @@ object TargetCountryPicker {
         ).apply {
             text = label(ctx)
             isAllCaps = false
-            textSize = 14f
-            minHeight = dp(ctx, 52)
+            textSize = 13f
+            minHeight = dp(ctx, 48)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
-                topMargin = dp(ctx, 10)
-                bottomMargin = dp(ctx, 4)
+                topMargin = dp(ctx, 6)
+                bottomMargin = dp(ctx, 0)
             }
             setOnClickListener {
                 show(ctx) {

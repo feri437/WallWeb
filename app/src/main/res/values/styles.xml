@@ -9,25 +9,25 @@
 
     <!-- ============ Text ============ -->
     <style name="TextAppearance.WallWeb.Display" parent="@android:style/TextAppearance">
-        <item name="android:textSize">30sp</item>
+        <item name="android:textSize">27sp</item>
         <item name="android:textStyle">bold</item>
         <item name="android:textColor">@color/ww_orange</item>
     </style>
 
     <style name="TextAppearance.WallWeb.ScreenTitle" parent="@android:style/TextAppearance">
-        <item name="android:textSize">24sp</item>
+        <item name="android:textSize">22sp</item>
         <item name="android:textStyle">bold</item>
         <item name="android:textColor">@color/ww_orange</item>
     </style>
 
     <style name="TextAppearance.WallWeb.Subtitle" parent="@android:style/TextAppearance">
-        <item name="android:textSize">17sp</item>
+        <item name="android:textSize">15sp</item>
         <item name="android:textStyle">bold</item>
         <item name="android:textColor">@color/ww_text</item>
     </style>
 
     <style name="TextAppearance.WallWeb.SectionTitle" parent="@android:style/TextAppearance">
-        <item name="android:textSize">16sp</item>
+        <item name="android:textSize">15sp</item>
         <item name="android:textStyle">bold</item>
         <item name="android:textColor">@color/ww_text</item>
     </style>

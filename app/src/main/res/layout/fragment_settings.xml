@@ -59,7 +59,7 @@
                     android:maxLines="1"
                     android:text="@string/nav_settings"
                     android:textColor="@color/ww_text"
-                    android:textSize="26sp" />
+                    android:textSize="22sp" />
             </LinearLayout>
 
             <TextView
@@ -86,9 +86,9 @@
             android:background="@drawable/bg_settings_card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
+            android:layout_marginTop="8dp"
             android:orientation="vertical"
-            android:padding="12dp">
+            android:padding="11dp">
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -121,7 +121,7 @@
                 style="@style/TextAppearance.WallWeb.Caption"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
+                android:layout_marginTop="11dp"
                 android:text="@string/settings_theme"
                 android:textColor="@color/ww_orange"
                 android:textStyle="bold" />
@@ -144,7 +144,7 @@
                     android:ellipsize="end"
                     android:gravity="center"
                     android:maxLines="3"
-                    android:minHeight="64dp"
+                    android:minHeight="56dp"
                     android:paddingStart="4dp"
                     android:paddingEnd="4dp"
                     android:paddingTop="8dp"
@@ -167,7 +167,7 @@
                     android:ellipsize="end"
                     android:gravity="center"
                     android:maxLines="3"
-                    android:minHeight="64dp"
+                    android:minHeight="56dp"
                     android:paddingStart="4dp"
                     android:paddingEnd="4dp"
                     android:paddingTop="8dp"
@@ -190,7 +190,7 @@
                     android:ellipsize="end"
                     android:gravity="center"
                     android:maxLines="3"
-                    android:minHeight="64dp"
+                    android:minHeight="56dp"
                     android:paddingStart="4dp"
                     android:paddingEnd="4dp"
                     android:paddingTop="8dp"
@@ -204,7 +204,7 @@
                 style="@style/TextAppearance.WallWeb.Caption"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
+                android:layout_marginTop="11dp"
                 android:text="@string/settings_language"
                 android:textColor="@color/ww_orange"
                 android:textStyle="bold" />
@@ -225,7 +225,7 @@
                     android:ellipsize="end"
                     android:gravity="center"
                     android:maxLines="3"
-                    android:minHeight="52dp"
+                    android:minHeight="48dp"
                     android:paddingStart="4dp"
                     android:paddingEnd="4dp"
                     android:paddingTop="8dp"
@@ -246,7 +246,7 @@
                     android:ellipsize="end"
                     android:gravity="center"
                     android:maxLines="3"
-                    android:minHeight="52dp"
+                    android:minHeight="48dp"
                     android:paddingStart="4dp"
                     android:paddingEnd="4dp"
                     android:paddingTop="8dp"
@@ -267,7 +267,7 @@
                     android:ellipsize="end"
                     android:gravity="center"
                     android:maxLines="3"
-                    android:minHeight="52dp"
+                    android:minHeight="48dp"
                     android:paddingStart="4dp"
                     android:paddingEnd="4dp"
                     android:paddingTop="8dp"
@@ -283,9 +283,9 @@
             android:background="@drawable/bg_settings_card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
+            android:layout_marginTop="8dp"
             android:orientation="vertical"
-            android:padding="12dp">
+            android:padding="11dp">
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -326,7 +326,7 @@
                 style="@style/TextAppearance.WallWeb.Caption"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
+                android:layout_marginTop="11dp"
                 android:text="@string/settings_mode"
                 android:textColor="@color/ww_orange"
                 android:textStyle="bold" />
@@ -347,7 +347,7 @@
                     android:ellipsize="end"
                     android:gravity="center"
                     android:maxLines="3"
-                    android:minHeight="52dp"
+                    android:minHeight="48dp"
                     android:paddingStart="4dp"
                     android:paddingEnd="4dp"
                     android:paddingTop="8dp"
@@ -368,7 +368,7 @@
                     android:ellipsize="end"
                     android:gravity="center"
                     android:maxLines="3"
-                    android:minHeight="52dp"
+                    android:minHeight="48dp"
                     android:paddingStart="4dp"
                     android:paddingEnd="4dp"
                     android:paddingTop="8dp"
@@ -389,7 +389,7 @@
                     android:ellipsize="end"
                     android:gravity="center"
                     android:maxLines="3"
-                    android:minHeight="52dp"
+                    android:minHeight="48dp"
                     android:paddingStart="4dp"
                     android:paddingEnd="4dp"
                     android:paddingTop="8dp"
@@ -402,7 +402,7 @@
             <View
                 android:layout_width="match_parent"
                 android:layout_height="1dp"
-                android:layout_marginTop="10dp"
+                android:layout_marginTop="8dp"
                 android:background="@color/ww_outline" />
             <LinearLayout
                 android:id="@+id/tor_transport_button"
@@ -531,9 +531,9 @@
             android:background="@drawable/bg_settings_card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
+            android:layout_marginTop="8dp"
             android:orientation="vertical"
-            android:padding="12dp">
+            android:padding="11dp">
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -587,7 +587,7 @@
                     android:ellipsize="end"
                     android:gravity="center"
                     android:maxLines="3"
-                    android:minHeight="52dp"
+                    android:minHeight="48dp"
                     android:paddingStart="4dp"
                     android:paddingEnd="4dp"
                     android:paddingTop="8dp"
@@ -608,7 +608,7 @@
                     android:ellipsize="end"
                     android:gravity="center"
                     android:maxLines="3"
-                    android:minHeight="52dp"
+                    android:minHeight="48dp"
                     android:paddingStart="4dp"
                     android:paddingEnd="4dp"
                     android:paddingTop="8dp"
@@ -629,7 +629,7 @@
                     android:ellipsize="end"
                     android:gravity="center"
                     android:maxLines="3"
-                    android:minHeight="52dp"
+                    android:minHeight="48dp"
                     android:paddingStart="4dp"
                     android:paddingEnd="4dp"
                     android:paddingTop="8dp"
@@ -643,7 +643,7 @@
                 android:id="@+id/split_summary"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
+                android:layout_marginTop="8dp"
                 android:background="@drawable/bg_settings_inset"
                 android:lineSpacingMultiplier="1.15"
                 android:minHeight="48dp"
@@ -716,9 +716,9 @@
             android:background="@drawable/bg_settings_card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
+            android:layout_marginTop="8dp"
             android:orientation="vertical"
-            android:padding="12dp">
+            android:padding="11dp">
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -980,9 +980,9 @@
             android:background="@drawable/bg_settings_card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
+            android:layout_marginTop="8dp"
             android:orientation="vertical"
-            android:padding="12dp">
+            android:padding="11dp">
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -1226,13 +1226,13 @@
             <View
                 android:layout_width="match_parent"
                 android:layout_height="1dp"
-                android:layout_marginTop="10dp"
+                android:layout_marginTop="8dp"
                 android:background="@color/ww_outline" />
             <TextView
                 style="@style/TextAppearance.WallWeb.Caption"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
+                android:layout_marginTop="8dp"
                 android:text="@string/settings_memory"
                 android:textColor="@color/ww_orange"
                 android:textStyle="bold" />
@@ -1253,7 +1253,7 @@
                 style="@style/Widget.WallWeb.Button.Outlined"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
+                android:layout_marginTop="8dp"
                 android:text="@string/settings_clear_memory"
                 android:textSize="14sp"
                 app:icon="@drawable/ic_settings_trash"
@@ -1264,9 +1264,9 @@
             android:background="@drawable/bg_settings_card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
+            android:layout_marginTop="8dp"
             android:orientation="vertical"
-            android:padding="12dp">
+            android:padding="11dp">
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -1314,7 +1314,7 @@
                 style="@style/Widget.WallWeb.Button.Secondary"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
+                android:layout_marginTop="8dp"
                 android:text="@string/dns_ping_test"
                 android:textSize="14sp"
                 app:icon="@drawable/ic_bolt"
@@ -1322,13 +1322,13 @@
             <View
                 android:layout_width="match_parent"
                 android:layout_height="1dp"
-                android:layout_marginTop="14dp"
+                android:layout_marginTop="11dp"
                 android:background="@color/ww_outline" />
             <TextView
                 style="@style/TextAppearance.WallWeb.Caption"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
+                android:layout_marginTop="8dp"
                 android:lineSpacingMultiplier="1.15"
                 android:text="@string/dns_only_desc" />
             <Button
@@ -1347,9 +1347,9 @@
             android:background="@drawable/bg_settings_card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
+            android:layout_marginTop="8dp"
             android:orientation="vertical"
-            android:padding="12dp">
+            android:padding="11dp">
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -1498,13 +1498,13 @@
             <View
                 android:layout_width="match_parent"
                 android:layout_height="1dp"
-                android:layout_marginTop="10dp"
+                android:layout_marginTop="8dp"
                 android:background="@color/ww_outline" />
             <TextView
                 style="@style/TextAppearance.WallWeb.Caption"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
+                android:layout_marginTop="8dp"
                 android:text="@string/settings_update"
                 android:textColor="@color/ww_orange"
                 android:textStyle="bold" />
@@ -1522,7 +1522,7 @@
                 android:id="@+id/update_status"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
+                android:layout_marginTop="8dp"
                 android:background="@drawable/bg_settings_inset"
                 android:gravity="center"
                 android:minHeight="44dp"
@@ -1536,13 +1536,13 @@
             <View
                 android:layout_width="match_parent"
                 android:layout_height="1dp"
-                android:layout_marginTop="14dp"
+                android:layout_marginTop="11dp"
                 android:background="@color/ww_outline" />
             <TextView
                 style="@style/TextAppearance.WallWeb.Caption"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
+                android:layout_marginTop="8dp"
                 android:text="@string/settings_about"
                 android:textColor="@color/ww_orange"
                 android:textStyle="bold" />

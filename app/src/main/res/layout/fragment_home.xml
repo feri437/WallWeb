@@ -14,10 +14,10 @@
     android:animateLayoutChanges="true"
     android:background="@drawable/bg_home"
     android:orientation="vertical"
-    android:paddingStart="16dp"
-    android:paddingEnd="16dp"
-    android:paddingTop="10dp"
-    android:paddingBottom="10dp">
+    android:paddingStart="14dp"
+    android:paddingEnd="14dp"
+    android:paddingTop="6dp"
+    android:paddingBottom="6dp">
 
     <!-- Header: WallWeb title centered at the very top,
          then tagline/online/operator + status pill row. -->
@@ -31,7 +31,7 @@
                 style="@style/TextAppearance.WallWeb.Display"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:autoSizeMaxTextSize="26sp"
+                android:autoSizeMaxTextSize="24sp"
                 android:autoSizeMinTextSize="19sp"
                 android:autoSizeStepGranularity="1sp"
                 android:autoSizeTextType="uniform"
@@ -39,7 +39,7 @@
                     android:gravity="center"
                     android:textAlignment="center"
                 android:text="@string/app_name"
-                android:textSize="26sp" />
+                android:textSize="24sp" />
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -85,7 +85,7 @@
             android:elevation="@dimen/ww_card_elevation"
             android:gravity="center_vertical"
             android:maxWidth="212dp"
-            android:minHeight="44dp"
+            android:minHeight="40dp"
             android:orientation="horizontal"
             android:paddingStart="12dp"
             android:paddingEnd="12dp"
@@ -127,9 +127,9 @@
         android:id="@+id/home_globe"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="6dp"
         android:layout_weight="1"
-        android:minHeight="168dp"
+        android:minHeight="148dp"
         android:contentDescription="@null" />
 
     <!-- Route only: method + exit appear here once (ping lives
@@ -175,10 +175,10 @@
         style="@style/Widget.WallWeb.Button.Chip"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="6dp"
         android:ellipsize="end"
         android:maxLines="2"
-        android:minHeight="56dp"
+        android:minHeight="48dp"
         android:paddingStart="14dp"
         android:paddingEnd="14dp"
         android:paddingTop="8dp"
@@ -191,8 +191,8 @@
     <FrameLayout
         android:id="@+id/connect_frame"
         android:layout_width="match_parent"
-        android:layout_height="124dp"
-        android:layout_marginTop="8dp">
+        android:layout_height="112dp"
+        android:layout_marginTop="6dp">
 
         <app.wallweb.vpn.ui.OrbitRingView
             android:id="@+id/connect_orbit"
@@ -202,21 +202,21 @@
 
         <View
             android:id="@+id/connect_ring"
-            android:layout_width="132dp"
-            android:layout_height="132dp"
+            android:layout_width="116dp"
+            android:layout_height="116dp"
             android:layout_gravity="center"
             android:background="@drawable/bg_connect_ring"
             android:visibility="invisible" />
 
         <com.google.android.material.progressindicator.CircularProgressIndicator
             android:id="@+id/connect_progress"
-            android:layout_width="124dp"
-            android:layout_height="124dp"
+            android:layout_width="108dp"
+            android:layout_height="108dp"
             android:layout_gravity="center"
             android:indeterminate="true"
             android:visibility="invisible"
             app:indicatorColor="@color/ww_orange"
-            app:indicatorSize="124dp"
+            app:indicatorSize="108dp"
             app:trackColor="@color/ww_outline"
             app:trackThickness="4dp" />
 
@@ -239,17 +239,17 @@
         style="@style/Widget.WallWeb.Card.Clickable"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="6dp"
         android:gravity="center_vertical"
-        android:minHeight="72dp"
+        android:minHeight="64dp"
         android:orientation="horizontal"
-        android:paddingTop="12dp"
-        android:paddingBottom="12dp">
+        android:paddingTop="9dp"
+        android:paddingBottom="9dp">
 
         <ImageView
             android:id="@+id/location_icon"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
             android:background="@drawable/bg_settings_icon_tile"
             android:contentDescription="@null"
             android:padding="8dp" />
@@ -308,12 +308,12 @@
         style="@style/Widget.WallWeb.Card"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="6dp"
         android:animateLayoutChanges="true"
-        android:minHeight="88dp"
+        android:minHeight="74dp"
         android:orientation="vertical"
-        android:paddingTop="12dp"
-        android:paddingBottom="12dp">
+        android:paddingTop="9dp"
+        android:paddingBottom="8dp">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -352,13 +352,13 @@
                     android:ellipsize="end"
                     android:gravity="center"
                     android:maxLines="2"
-                    android:minLines="2"
+                    android:minLines="1"
                     android:text="@string/stat_ping" />
             </LinearLayout>
 
             <View
                 android:layout_width="1dp"
-                android:layout_height="48dp"
+                android:layout_height="40dp"
                 android:layout_gravity="center_vertical"
                 android:background="@color/ww_outline" />
 
@@ -393,13 +393,13 @@
                     android:ellipsize="end"
                     android:gravity="center"
                     android:maxLines="2"
-                    android:minLines="2"
+                    android:minLines="1"
                     android:text="@string/stat_download" />
             </LinearLayout>
 
             <View
                 android:layout_width="1dp"
-                android:layout_height="48dp"
+                android:layout_height="40dp"
                 android:layout_gravity="center_vertical"
                 android:background="@color/ww_outline" />
 
@@ -434,7 +434,7 @@
                     android:ellipsize="end"
                     android:gravity="center"
                     android:maxLines="2"
-                    android:minLines="2"
+                    android:minLines="1"
                     android:text="@string/stat_upload" />
             </LinearLayout>
         </LinearLayout>
@@ -460,10 +460,10 @@
         style="@style/Widget.WallWeb.Button.Chip"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="6dp"
         android:ellipsize="end"
         android:maxLines="2"
-        android:minHeight="56dp"
+        android:minHeight="48dp"
         android:paddingStart="14dp"
         android:paddingEnd="14dp"
         android:text="@string/probe_results_title"
