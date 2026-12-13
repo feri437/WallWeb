@@ -735,6 +735,19 @@ object TunnelProber {
         "https://1.1.1.1/cdn-cgi/trace",
         "https://1.0.0.1/cdn-cgi/trace",
         "https://www.cloudflare.com/cdn-cgi/trace",
+        "https://one.one.one.one/cdn-cgi/trace",
+    )
+
+    // Independent proof oracle (v0.7.62): every route
+    // proved only via Cloudflare trace, so a filtered/
+    // slow CF trace through a working exit rejected the
+    // tunnel (and blacklisted configs). ipwho/country.is
+    // give exit IP + country through the same SOCKS/TUN;
+    // they cannot prove warp=on, so WARP routes keep
+    // trace-only proof.
+    private val FALLBACK_PROOF_ENDPOINTS = listOf(
+        "https://ipwho.is/",
+        "https://api.country.is/",
     )
 
     private fun socksProxy(port: Int = Config.AETHER_SOCKS_PORT): Proxy =
@@ -939,9 +952,9 @@ object TunnelProber {
         // still leaves the rest of the budget to the
         // next one; only a hanging endpoint is capped.
         val shares = if (torExit) {
-            longArrayOf(70, 90, 100)
+            longArrayOf(60, 80, 92, 100)
         } else {
-            longArrayOf(50, 80, 100)
+            longArrayOf(45, 70, 88, 100)
         }
         for ((index, endpoint) in TRACE_ENDPOINTS.withIndex()) {
             val remaining = deadlineMs - System.currentTimeMillis()
@@ -1227,6 +1240,53 @@ object TunnelProber {
     }
 
     /**
+     * Second-oracle proof: exit IP + country from
+     * ipwho.is / country.is through [proxy] (SOCKS) or
+     * pinned to the VPN [network] (direct routes).
+     * Returns loc/ip fields like a trace, warp unknown.
+     * Blocking — IO.
+     */
+    private fun fallbackProof(
+        proxy: Proxy?,
+        deadlineMs: Long,
+        network: Network? = null,
+    ): Map<String, String>? {
+        for ((index, endpoint) in
+            FALLBACK_PROOF_ENDPOINTS.withIndex()) {
+            val remaining = deadlineMs -
+                System.currentTimeMillis()
+            if (remaining < 600) return null
+            val attemptDeadline = if (index == 0) {
+                minOf(
+                    deadlineMs,
+                    System.currentTimeMillis() +
+                        remaining * 3 / 5,
+                )
+            } else {
+                deadlineMs
+            }
+            val hit = traceAttempt(
+                endpoint, proxy, attemptDeadline, network,
+            ) ?: continue
+            val body = hit.second
+            val ip = Regex(
+                "\"ip\"\\s*:\\s*\"([^\"]+)\"",
+            ).find(body)?.groupValues?.get(1)
+            val loc = Regex(
+                "\"(?:country_code|country)\"\\s*:\\s*\"([A-Za-z]{2})\"",
+            ).find(body)?.groupValues?.get(1)?.uppercase()
+            if (!ip.isNullOrBlank() && validExitCountry(loc)) {
+                DiagLog.log(
+                    "proof fallback oracle ok",
+                    "endpoint=$endpoint loc=$loc",
+                )
+                return mapOf("loc" to loc!!, "ip" to ip)
+            }
+        }
+        return null
+    }
+
+    /**
      * Proof + ping through SOCKS [port]. [timeoutMs] is the
      * TOTAL budget (proof + median measure). [fastAccept]
      * returns on proof alone with ping unmeasured — the
@@ -1244,12 +1304,27 @@ object TunnelProber {
     ): TunnelProbe {
         val started = System.currentTimeMillis()
         val deadlineMs = started + timeoutMs
+        // Non-WARP routes reserve the last quarter of
+        // the budget for the second proof oracle.
+        val traceDeadlineMs = if (requireWarp) {
+            deadlineMs
+        } else {
+            started + timeoutMs * 3L / 4
+        }
         val body = proofTrace(
-            socksProxy(port), deadlineMs, started,
-            timeoutMs.toLong(), torExit = allowTorExit,
+            socksProxy(port), traceDeadlineMs, started,
+            (traceDeadlineMs - started).coerceAtLeast(300),
+            torExit = allowTorExit,
             requireWarp = requireWarp, race = raceProof,
-        ) ?: return TunnelProbe(success = false)
-        val fields = parseTrace(body)
+        )
+        val fields = if (body != null) {
+            parseTrace(body)
+        } else if (!requireWarp) {
+            fallbackProof(socksProxy(port), deadlineMs)
+                ?: return TunnelProbe(success = false)
+        } else {
+            return TunnelProbe(success = false)
+        }
         // Strict proof (v0.7.32): a captive/intercepting
         // 200 without loc+ip is not egress proof.
         // Tor exception (v0.7.45 field log): Cloudflare
@@ -1325,14 +1400,17 @@ object TunnelProber {
             return TunnelProbe(success = false)
         }
         var fields: Map<String, String>? = null
+        // Last quarter reserved for the second oracle.
+        val traceOnlyDeadlineMs =
+            started + timeoutMs * 3L / 4
         for ((index, endpoint) in TRACE_ENDPOINTS.withIndex()) {
             val attemptDeadline = if (index == 0) {
                 minOf(
-                    traceDeadlineMs,
+                    traceOnlyDeadlineMs,
                     started + timeoutMs * 3L / 5,
                 )
             } else {
-                traceDeadlineMs
+                traceOnlyDeadlineMs
             }
             val hit = traceAttempt(
                 endpoint, null, attemptDeadline, network,
@@ -1345,7 +1423,9 @@ object TunnelProber {
                 break
             }
         }
-        val trace = fields ?: return TunnelProbe(success = false)
+        val trace = fields
+            ?: fallbackProof(null, traceDeadlineMs, network)
+            ?: return TunnelProbe(success = false)
         val delay = measureRealDelayDirectMs(
             traceDeadlineMs, samples, network,
         )
@@ -1477,9 +1557,21 @@ object TunnelProber {
             if (socksGatedByValidation && validatedAtMs == 0L) {
                 if (validatedSignal() || socksGreetingOk()) {
                     validatedAtMs = System.currentTimeMillis()
-                    deadline = minOf(
-                        hardCap,
-                        validatedAtMs + VALIDATED_PROOF_MS,
+                    // Never SHRINK the deadline to
+                    // validated+12 s (v0.7.62 audit): early
+                    // validation killed routes at ~14 s
+                    // while the core was still rotating
+                    // gateways / proof endpoints were
+                    // transiently filtered. At least 25 s
+                    // of proof rounds, capped by budget;
+                    // late validation still gets the 12 s
+                    // grace past budget (hardCap).
+                    deadline = maxOf(
+                        minOf(deadline, validatedAtMs + 25_000),
+                        minOf(
+                            hardCap,
+                            validatedAtMs + VALIDATED_PROOF_MS,
+                        ),
                     )
                     DiagLog.log(
                         "tunnel validated, proof window",

@@ -326,6 +326,10 @@
     <string name="ip_type_datacenter">Datacenter</string>
     <string name="ip_type_residential">Residential</string>
     <string name="ip_type_mobile">Mobile</string>
+    <string name="ip_type_vpn">VPN</string>
+    <string name="ip_type_proxy">Proxy</string>
+    <string name="ip_type_tor">Tor</string>
+    <string name="ip_type_likely_residential">Likely residential</string>
     <string name="ip_type_unknown">Unknown type</string>
     <string name="ip_risk_low">Low Risk</string>
     <string name="ip_risk_medium">Medium Risk</string>
@@ -339,7 +343,7 @@
     <string name="ip_type_label">IP Type</string>
     <string name="ip_native">Likely Native</string>
     <string name="ip_non_native">Likely Non-native</string>
-    <string name="ip_risk_note">Estimate from public signals, not a guarantee.</string>
+    <string name="ip_risk_note">Risk: ipquery.io + proxycheck.io signals, not a guarantee.</string>
     <string name="error_config_invalid">This config link is not valid.</string>
     <string name="error_config_failed">Did not connect. Pick another.</string>
     <string name="notice_config_public">Connected via a public server — operator unknown, can see sites you visit.</string>
@@ -406,6 +410,7 @@
     <string name="target_country_title">Choose a location</string>
     <string name="target_country_hint">We test every method that can connect from there and use the lowest IP risk.</string>
     <string name="target_country_off">Choose a location</string>
+    <string name="target_country_subtitle">Lowest IP risk in that country</string>
     <string name="target_country_any">Any country — use selected method</string>
     <string name="target_country_on">Connecting from %1$s</string>
     <string name="country_picker_chain_title">Proxy chain country</string>

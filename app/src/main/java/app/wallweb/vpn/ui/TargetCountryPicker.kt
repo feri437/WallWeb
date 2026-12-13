@@ -4,7 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Typeface
 import android.view.View
-import android.widget.Button
+import android.widget.ImageView
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -25,7 +25,7 @@ import java.util.Locale
 /**
  * Target-country picker (Home + Protocols): pick ONE
  * exit country; Connect then tests every method that
- * can exit there and connects the fastest proven one
+ * can exit there and connects the lowest-IP-risk proven one
  * in that country only (Candidates.forCountry).
  * "Off" returns to the normal selected-method connect.
  * Countries with configs come first (count shown);
@@ -183,15 +183,17 @@ object TargetCountryPicker {
             ).show()
         }
 
+        // Chic row (v0.7.62): flag tile, bold name,
+        // code/count pill at the end, check when picked.
+        // The old plain text line read as a settings list.
         fun row(
-            text: String, selected: Boolean,
-            onTap: () -> Unit,
-        ): View = TextView(ctx).apply {
-            this.text = text
-            textSize = 15f
-            minHeight = dp(ctx, 48)
+            flag: String?, name: String, meta: String?,
+            selected: Boolean, onTap: () -> Unit,
+        ): View = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
-            setPadding(dp(ctx, 14), dp(ctx, 8), dp(ctx, 14), dp(ctx, 8))
+            minimumHeight = dp(ctx, 56)
+            setPadding(dp(ctx, 10), dp(ctx, 7), dp(ctx, 12), dp(ctx, 7))
             setBackgroundResource(
                 if (selected) {
                     R.drawable.bg_protocols_country_selected
@@ -199,13 +201,80 @@ object TargetCountryPicker {
                     R.drawable.bg_protocols_country
                 },
             )
-            setTextColor(
-                ContextCompat.getColor(ctx, R.color.ww_text),
-            )
+            isClickable = true
+            isFocusable = true
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(ctx, 6) }
+            contentDescription = name +
+                (meta?.let { " $it" } ?: "")
+            addView(TextView(ctx).apply {
+                text = flag ?: "\uD83C\uDF10"
+                textSize = 19f
+                gravity = android.view.Gravity.CENTER
+                setBackgroundResource(
+                    R.drawable.bg_settings_icon_tile,
+                )
+                layoutParams = LinearLayout.LayoutParams(
+                    dp(ctx, 40), dp(ctx, 40),
+                )
+                importantForAccessibility =
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            })
+            addView(TextView(ctx).apply {
+                text = name
+                textSize = 15f
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                if (selected) {
+                    setTypeface(typeface, Typeface.BOLD)
+                }
+                setTextColor(
+                    ContextCompat.getColor(ctx, R.color.ww_text),
+                )
+                layoutParams = LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
+                ).apply { marginStart = dp(ctx, 12) }
+                importantForAccessibility =
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            })
+            if (meta != null) {
+                addView(TextView(ctx).apply {
+                    text = meta
+                    textSize = 11f
+                    setTypeface(typeface, Typeface.BOLD)
+                    gravity = android.view.Gravity.CENTER
+                    setPadding(
+                        dp(ctx, 8), dp(ctx, 3),
+                        dp(ctx, 8), dp(ctx, 3),
+                    )
+                    setBackgroundResource(
+                        R.drawable.bg_configs_count_pill,
+                    )
+                    setTextColor(
+                        ContextCompat.getColor(
+                            ctx, R.color.ww_orange,
+                        ),
+                    )
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply { marginStart = dp(ctx, 8) }
+                    importantForAccessibility =
+                        View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                })
+            }
+            if (selected) {
+                addView(ImageView(ctx).apply {
+                    setImageResource(R.drawable.ic_check)
+                    layoutParams = LinearLayout.LayoutParams(
+                        dp(ctx, 20), dp(ctx, 20),
+                    ).apply { marginStart = dp(ctx, 8) }
+                    importantForAccessibility =
+                        View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                })
+            }
             setOnClickListener { onTap() }
         }
 
@@ -232,7 +301,9 @@ object TargetCountryPicker {
             val q = query.trim().lowercase()
             if (q.isEmpty()) {
                 rows.addView(row(
+                    null,
                     ctx.getString(R.string.target_country_any),
+                    null,
                     Prefs.targetCountry == null,
                 ) {
                     pick(
@@ -264,16 +335,16 @@ object TargetCountryPicker {
                 }
                 if (++shown > 80) break
                 val count = counts[cc]
-                val text = buildString {
-                    append(VpnGateCountry.flagEmoji(cc))
-                    append("  ").append(name)
-                    append("  ").append(cc)
-                    if (count != null) {
-                        append("  ·  ").append(count)
-                    }
+                val meta = if (count != null) {
+                    "$cc \u00b7 $count"
+                } else {
+                    cc
                 }
+                val text = VpnGateCountry.flagEmoji(cc) +
+                    "  " + name
                 rows.addView(row(
-                    text, Prefs.targetCountry == cc,
+                    VpnGateCountry.flagEmoji(cc), name, meta,
+                    Prefs.targetCountry == cc,
                 ) { pick(cc, text) })
             }
         }
@@ -300,20 +371,108 @@ object TargetCountryPicker {
         }
     }
 
-    /** Full-width button opening the picker. */
-    fun button(ctx: Context, onPicked: () -> Unit): Button =
-        Button(
-            ctx, null, 0,
-            R.style.Widget_WallWeb_Button_Secondary,
-        ).apply {
-            text = label(ctx)
-            setCompoundDrawablesRelativeWithIntrinsicBounds(
-                R.drawable.ic_location, 0, 0, 0,
+    /**
+     * Entry row opening the picker (Home + Protocols).
+     * Chic card (v0.7.62): location icon tile, bold label,
+     * one-line subtitle, chevron — the old Material button
+     * pinned the icon to the far edge with centred text
+     * floating alone. [text] mirrors the label so callers
+     * keep syncing it exactly like the old Button.
+     */
+    class EntryView(ctx: Context) : LinearLayout(ctx) {
+        private val titleView: TextView
+        private val subtitleView: TextView
+
+        var text: CharSequence
+            get() = titleView.text
+            set(value) {
+                if (titleView.text != value) {
+                    titleView.text = value
+                }
+                refreshStyle()
+            }
+
+        init {
+            orientation = HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            minimumHeight = dp(ctx, 56)
+            setPadding(dp(ctx, 10), dp(ctx, 7), dp(ctx, 12), dp(ctx, 7))
+            isClickable = true
+            isFocusable = true
+            addView(ImageView(ctx).apply {
+                setImageResource(R.drawable.ic_location)
+                setBackgroundResource(
+                    R.drawable.bg_settings_icon_tile,
+                )
+                setPadding(
+                    dp(ctx, 8), dp(ctx, 8), dp(ctx, 8), dp(ctx, 8),
+                )
+                layoutParams = LayoutParams(dp(ctx, 38), dp(ctx, 38))
+                importantForAccessibility =
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            })
+            val texts = LinearLayout(ctx).apply {
+                orientation = VERTICAL
+                layoutParams = LayoutParams(
+                    0, LayoutParams.WRAP_CONTENT, 1f,
+                ).apply { marginStart = dp(ctx, 12) }
+                importantForAccessibility =
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            }
+            titleView = TextView(ctx).apply {
+                textSize = 15f
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(
+                    ContextCompat.getColor(ctx, R.color.ww_text),
+                )
+            }
+            subtitleView = TextView(ctx).apply {
+                textSize = 12f
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setTextColor(
+                    ContextCompat.getColor(
+                        ctx, R.color.ww_text_dim,
+                    ),
+                )
+            }
+            texts.addView(titleView)
+            texts.addView(subtitleView)
+            addView(texts)
+            addView(ImageView(ctx).apply {
+                setImageResource(R.drawable.ic_chevron)
+                layoutParams = LayoutParams(dp(ctx, 20), dp(ctx, 20))
+                    .apply { marginStart = dp(ctx, 8) }
+                importantForAccessibility =
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            })
+            refreshStyle()
+        }
+
+        /** Selected country = tonal fill + orange stroke. */
+        fun refreshStyle() {
+            val picked = Prefs.targetCountry != null
+            setBackgroundResource(
+                if (picked) {
+                    R.drawable.bg_protocols_country_selected
+                } else {
+                    R.drawable.bg_card_clickable
+                },
             )
-            compoundDrawablePadding = dp(ctx, 8)
-            isAllCaps = false
-            textSize = 13f
-            minHeight = dp(ctx, 48)
+            subtitleView.text = context.getString(
+                R.string.target_country_subtitle,
+            )
+            contentDescription = titleView.text.toString() +
+                ". " + subtitleView.text
+        }
+    }
+
+    /** Full-width entry row opening the picker. */
+    fun button(ctx: Context, onPicked: () -> Unit): EntryView =
+        EntryView(ctx).apply {
+            text = label(ctx)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,

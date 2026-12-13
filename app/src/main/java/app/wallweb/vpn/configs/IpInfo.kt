@@ -66,7 +66,7 @@ data class IpInfo(
      */
     val cleanlinessPercent: Int?
         get() = riskScore.takeIf { it >= 0 }
-            ?.let { (100 - it).coerceAtMost(95) }
+            ?.let { 100 - it }
 
     /** riskScore -1 = unknown (flag source missing, audit). */
     val riskLabel: String
@@ -254,14 +254,30 @@ object IpInfoLookup {
             nativeLabel = cleanField(info.nativeLabel)
                 ?: "Unknown",
         )
-        return if (code == null) {
+        // Pre-v0.7.62 risk scores were a 35-floor
+        // fabrication; cached/catalog copies must not
+        // keep showing them for 7 days. Drop to unknown
+        // so the real-signal fill refetches.
+        val riskCleaned = if (
+            cleaned.fetchedAtMs in 1 until 1_797_167_007_445L &&
+            cleaned.riskScore >= 0
+        ) {
             cleaned.copy(
+                riskScore = -1,
+                nativeLabel = "Unknown",
+                complete = false, lookupAttempted = false,
+            )
+        } else {
+            cleaned
+        }
+        return if (code == null) {
+            riskCleaned.copy(
                 countryCode = null, countryName = null,
                 region = null, city = null,
                 complete = false, lookupAttempted = false,
             )
         } else {
-            cleaned.copy(
+            riskCleaned.copy(
                 countryCode = code,
                 countryName = cleanField(info.countryName),
                 region = cleanField(info.region),
@@ -769,25 +785,24 @@ object IpInfoLookup {
             DiagLog.log("ip info lookup failed", "ip=$ip")
             return cachedInfo
         }
-        val security = ipApi?.optJSONObject("security")
-        // v0.7.40 live: ipwho dropped security object;
-        // flags from ip2location is_proxy + freeipapi.
-        val free = getJson(
-            "https://free.freeipapi.com/api/v1/json/$ip",
+        // Real risk signals (v0.7.62, live-verified):
+        // ipquery.io flags+score primary, proxycheck.io
+        // v2 real 0-100 risk as enrichment. The old
+        // sources were fake differentiation: ipwho
+        // security is absent keyless, ip2location/
+        // freeipapi is_proxy=false even for Mullvad and
+        // Tor exits, and a maxOf(35,...) floor made
+        // nearly every config risk=35.
+        val signals = fetchRiskSignals(
+            context, ip, Long.MAX_VALUE,
+            allowProxycheck = true,
         )
-        val flagsKnown = security != null ||
-            ip2?.has("is_proxy") == true || free != null
-        val hosting = security?.optBoolean("hosting") == true
-        val proxyFlag = security?.optBoolean("proxy") == true ||
-            security?.optBoolean("vpn") == true ||
-            free?.optBoolean("isProxy") == true
-        val openProxy = ip2?.optBoolean("is_proxy") == true
-        // v0.7.31: not-hosting is NOT proof of residential;
-        // badge stays Unknown without an explicit signal.
-        val typeBadge = when {
-            hosting -> "Data Center"
-            else -> "Unknown"
-        }
+        val flagsKnown = signals != null
+        val hosting = signals?.isDatacenter == true
+        val proxyFlag = signals?.isProxy == true ||
+            signals?.isVpn == true || signals?.isTor == true
+        val typeBadge = signals?.let { typeBadgeOf(it) }
+            ?: "Unknown"
         val org = cleanField(
             ipApi?.optJSONObject("connection")
                 ?.optStringOrEmpty("org"),
@@ -796,6 +811,7 @@ object IpInfoLookup {
                 ?.optStringOrEmpty("isp"),
         )
             ?: cleanField(ip2?.optStringOrEmpty("as"))
+            ?: cleanField(signals?.org)
             ?: cleanField(
                 ripe?.optJSONObject("data")?.optStringOrEmpty("holder"),
             )
@@ -805,9 +821,12 @@ object IpInfoLookup {
             ?: ipApi?.optJSONObject("connection")
                 ?.optLong("asn")?.takeIf { it > 0 }
                 ?.toString()
-        val isProxy = proxyFlag || openProxy
-        val native = !isProxy &&
-            (typeBadge == "Residential" || typeBadge == "Mobile")
+            ?: cleanField(signals?.asn)
+                ?.removePrefix("AS")?.removePrefix("as")
+        val isProxy = proxyFlag
+        val native = signals != null && !isProxy &&
+            (typeBadge == "Likely Residential" ||
+                typeBadge == "Mobile")
         // Name/region/city come from the SAME provider as
         // the code (v0.6.8): per-field fallback mixed an
         // ip2location NL code with an ip-api "Germany" name
@@ -864,17 +883,7 @@ object IpInfoLookup {
                 native -> "Likely Native"
                 else -> "Likely Non-native"
             },
-            riskScore = if (!flagsKnown) -1 else maxOf(
-                if (security == null) 35 else 0,
-                riskScore(
-                proxy = proxyFlag,
-                hosting = hosting,
-                openProxy = openProxy,
-                org = org ?: cachedInfo?.org,
-                residential = typeBadge == "Residential" ||
-                    typeBadge == "Mobile",
-                ),
-            ),
+            riskScore = signals?.let { estimateRisk(it) } ?: -1,
             isProxy = isProxy,
             isHosting = hosting,
             fetchedAtMs = System.currentTimeMillis(),
@@ -904,32 +913,167 @@ object IpInfoLookup {
         return info
     }
 
+    /** Real per-IP risk signals (v0.7.62). */
+    data class RiskSignals(
+        val isVpn: Boolean,
+        val isProxy: Boolean,
+        val isTor: Boolean,
+        val isDatacenter: Boolean,
+        val isMobile: Boolean,
+        /** ipquery.io risk_score 0-100, compressed. */
+        val ipqueryScore: Int?,
+        /** proxycheck.io v2 risk 0-100, when enriched. */
+        val proxycheckRisk: Int?,
+        val org: String?,
+        val asn: String?,
+        val countryCode: String?,
+    )
+
     /**
-     * Transparent local risk estimate (not ipin.io's fraud_score):
-     * proxy/VPN flag and datacenter hosting dominate; residential
-     * non-proxy is cleanest. Documented in the UI detail sheet.
+     * Risk from real signals only (live-verified
+     * 2026-12-13): flag base (Tor 80 / proxy 50 / VPN 40
+     * / datacenter 15) + half the ipquery score, blended
+     * 65/35 with proxycheck's real risk when present.
+     * 8.8.8.8 -> ~5, Mullvad relay -> ~64, Tor -> 100,
+     * clean residential -> 0. No floor, no brand list.
      */
-    fun riskScore(
-        proxy: Boolean,
-        hosting: Boolean,
-        openProxy: Boolean,
-        org: String?,
-        residential: Boolean,
-    ): Int {
-        var score = 5
-        if (proxy) score += 35
-        if (hosting) score += 25
-        if (openProxy) score += 10
-        val orgLower = org?.lowercase().orEmpty()
-        val vpnBrands = listOf(
-            "vpn", "proxy", "hosting", "cloud", "datacenter",
-            "data center", "server", "amazon", "google", "microsoft",
-            "digitalocean", "ovh", "hetzner", "linode", "vultr",
-            "cloudflare", "m247", "datacamp",
+    fun estimateRisk(s: RiskSignals): Int {
+        val flagBase = when {
+            s.isTor -> 80
+            s.isProxy -> 50
+            s.isVpn -> 40
+            s.isDatacenter -> 15
+            else -> 0
+        }
+        val estimate = (flagBase +
+            (s.ipqueryScore ?: 0) / 2).coerceIn(0, 100)
+        val pc = s.proxycheckRisk ?: return estimate
+        return (0.65 * pc + 0.35 * estimate)
+            .toInt().coerceIn(0, 100)
+    }
+
+    fun typeBadgeOf(s: RiskSignals): String = when {
+        s.isTor -> "Tor"
+        s.isVpn -> "VPN"
+        s.isProxy -> "Proxy"
+        s.isDatacenter -> "Data Center"
+        s.isMobile -> "Mobile"
+        else -> "Likely Residential"
+    }
+
+    private val proxycheckLock = Any()
+
+    /**
+     * proxycheck.io v2 keyless quota is 100/day per
+     * querying IP (CGNAT may already have spent it).
+     * Local budget 80/day, persisted; denied = spent
+     * until next UTC day. Never retry-loop.
+     */
+    private fun proxycheckBudgetTake(context: Context): Boolean {
+        synchronized(proxycheckLock) {
+            return try {
+                val file = File(
+                    context.filesDir, "proxycheck-budget.txt",
+                )
+                val today = java.time.LocalDate.now(
+                    java.time.ZoneOffset.UTC,
+                ).toString()
+                var count = 0
+                if (file.exists() && file.length() < 256) {
+                    val parts = file.readText().trim().split("|")
+                    if (parts.size == 2 && parts[0] == today) {
+                        count = parts[1].toIntOrNull() ?: 0
+                    }
+                }
+                if (count >= 80) return false
+                writeAtomic(file, "$today|${count + 1}")
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+    }
+
+    private fun proxycheckMarkSpent(context: Context) {
+        synchronized(proxycheckLock) {
+            try {
+                val today = java.time.LocalDate.now(
+                    java.time.ZoneOffset.UTC,
+                ).toString()
+                writeAtomic(
+                    File(context.filesDir, "proxycheck-budget.txt"),
+                    "$today|999",
+                )
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    /**
+     * ipquery.io (flags + score, keyless HTTPS) always;
+     * proxycheck.io v2 enrichment when [allowProxycheck]
+     * and the daily budget allows. Null = neither
+     * answered; risk stays honestly unknown.
+     */
+    fun fetchRiskSignals(
+        context: Context,
+        ip: String,
+        deadlineMs: Long,
+        allowProxycheck: Boolean,
+    ): RiskSignals? {
+        val iq = getJson(
+            "https://api.ipquery.io/$ip",
+            deadlineMs = deadlineMs,
         )
-        if (vpnBrands.any { orgLower.contains(it) }) score += 15
-        if (residential && !proxy) score -= 20
-        return score.coerceIn(0, 100)
+        val risk = iq?.optJSONObject("risk")
+        var pcRisk: Int? = null
+        var pcType: String? = null
+        if (allowProxycheck &&
+            deadlineMs - System.currentTimeMillis() > 800 &&
+            proxycheckBudgetTake(context)
+        ) {
+            val pc = getJson(
+                "https://proxycheck.io/v2/$ip" +
+                    "?vpn=1&risk=1&asn=1",
+                deadlineMs = deadlineMs,
+            )
+            val status = pc?.optStringOrEmpty("status")
+            if (status == "denied" || status == "error") {
+                proxycheckMarkSpent(context)
+            } else {
+                val entry = pc?.optJSONObject(ip)
+                if (entry != null && entry.has("risk")) {
+                    pcRisk = entry.optInt("risk", -1)
+                        .takeIf { it in 0..100 }
+                    pcType = cleanField(
+                        entry.optStringOrEmpty("type"),
+                    )
+                }
+            }
+        }
+        if (risk == null && pcRisk == null) return null
+        val isp = iq?.optJSONObject("isp")
+        val loc = iq?.optJSONObject("location")
+        return RiskSignals(
+            isVpn = risk?.optBoolean("is_vpn") == true ||
+                pcType.equals("VPN", true),
+            isProxy = risk?.optBoolean("is_proxy") == true ||
+                pcType.equals("PROXY", true) ||
+                pcType.equals("SOCKS", true),
+            isTor = risk?.optBoolean("is_tor") == true ||
+                pcType.equals("TOR", true),
+            isDatacenter =
+                risk?.optBoolean("is_datacenter") == true,
+            isMobile = risk?.optBoolean("is_mobile") == true,
+            ipqueryScore = risk?.optInt("risk_score", -1)
+                ?.takeIf { it in 0..100 },
+            proxycheckRisk = pcRisk,
+            org = cleanField(isp?.optStringOrEmpty("org")),
+            asn = cleanField(isp?.optStringOrEmpty("asn")),
+            countryCode = cleanCountryCode(
+                loc?.optStringOrEmpty("country_code"),
+            ),
+        )
     }
 
     /**
@@ -1273,15 +1417,23 @@ object IpInfoLookup {
                         0..INCOMPLETE_REUSE_MS))
         }.keys.toList()
         if (targets.isEmpty()) return emptyMap()
+        // ipquery fair-use: 6 workers, not 16 (the old
+        // pool also blew freeipapi's burst limit).
         val pool = java.util.concurrent.Executors
-            .newFixedThreadPool(16)
+            .newFixedThreadPool(6)
         val out = mutableMapOf<String, IpInfo>()
         val pending = mutableMapOf<String, IpInfo>()
         try {
-            val futures = targets.map { ip ->
+            val futures = targets.mapIndexed { index, ip ->
                 ip to pool.submit(
                     java.util.concurrent.Callable {
-                        fillRiskOne(context, ip, infos[ip], deadlineMs)
+                        fillRiskOne(
+                            context, ip, infos[ip], deadlineMs,
+                            // proxycheck enrichment for the
+                            // head of the pool only (daily
+                            // budget inside fetchRiskSignals).
+                            allowProxycheck = index < 40,
+                        )
                     },
                 )
             }
@@ -1329,90 +1481,16 @@ object IpInfoLookup {
     private fun fillRiskOne(
         context: Context, ip: String, existing: IpInfo?,
         deadlineMs: Long,
+        allowProxycheck: Boolean = false,
     ): IpInfo? {
-        // One-call-first (phone log: 4/263 filled):
-        // ipwho security is paid/absent, so calling it
-        // first burned a rate-limited request per IP
-        // before the two providers that actually answer
-        // a proxy flag. ip2location is_proxy + AS org is
-        // enough for the estimate; freeipapi is next;
-        // ipwho only as the last fallback.
-        val ip2 = getJson(
-            "https://api.ip2location.io/?ip=$ip",
-            deadlineMs = deadlineMs,
+        val signals = fetchRiskSignals(
+            context, ip, deadlineMs, allowProxycheck,
         )
-        val free = if (ip2?.has("is_proxy") == true) {
-            null
-        } else {
-            getJson(
-                "https://free.freeipapi.com/api/v1/json/$ip",
-                deadlineMs = deadlineMs,
-            )
-        }
-        if (ip2?.has("is_proxy") == true ||
-            free?.has("isProxy") == true
-        ) {
-            val proxy = ip2?.optBoolean("is_proxy") == true ||
-                free?.optBoolean("isProxy") == true
-            val org2 = existing?.org
-                ?: cleanField(ip2?.optStringOrEmpty("as"))
-                ?: cleanField(free?.optStringOrEmpty("isp"))
-                ?: cleanField(free?.optStringOrEmpty("org"))
-            val filled = sanitize((existing ?: IpInfo(
-                ip = ip, countryCode = cleanCountryCode(
-                    ip2?.optStringOrEmpty("country_code")
-                        ?: free?.optStringOrEmpty("countryCode"),
-                ), countryName = null, region = null,
-                city = null,
-                asn = cleanField(
-                    ip2?.optStringOrEmpty("asn"),
-                ),
-                org = org2,
-                typeBadge = "Unknown", networkRange = null,
-                nativeLabel = "Unknown", riskScore = -1,
-                isProxy = proxy, isHosting = false,
-                fetchedAtMs = System.currentTimeMillis(),
-                complete = false, lookupAttempted = true,
-            )).copy(
-                org = org2,
-                asn = existing?.asn ?: cleanField(
-                    ip2?.optStringOrEmpty("asn"),
-                ),
-                riskScore = maxOf(35, riskScore(
-                    // One proxy signal, counted once.
-                    proxy = proxy, hosting = false,
-                    openProxy = false, org = org2,
-                    residential = false,
-                )),
-                isProxy = proxy,
-                nativeLabel = if (proxy) {
-                    "Likely Non-native"
-                } else {
-                    "Unknown"
-                },
-                fetchedAtMs = System.currentTimeMillis(),
-                lookupAttempted = true,
-            ))
-            try {
-                writeAtomic(
-                    cacheFile(context, ip),
-                    filled.toJson().toString(),
-                )
-                memoryPut(filled)
-            } catch (_: Throwable) {
-            }
-            return filled
-        }
-        val json = getJson(
-            "https://ipwho.is/$ip", deadlineMs = deadlineMs,
-        )?.takeIf { it.optBoolean("success", true) }
-        val security = json?.optJSONObject("security")
-        if (json == null || security == null) {
+        if (signals == null) {
             // Honest unknown; remember the attempt so a
-            // refresh within the hour does not refetch
-            // the same flag-less IP. A stale known risk
-            // drops to unknown instead of having its
-            // age laundered by the attempt timestamp.
+            // refresh within 15 min does not refetch the
+            // same IP. A stale known risk drops to
+            // unknown instead of age-laundering.
             val attempted = existing?.copy(
                 riskScore = if (existing.riskScore >= 0 &&
                     System.currentTimeMillis() -
@@ -1435,66 +1513,35 @@ object IpInfoLookup {
             }
             return attempted
         }
-        val hosting = security.optBoolean("hosting")
-        val proxyFlag = security.optBoolean("proxy") ||
-            security.optBoolean("vpn")
-        val org = cleanField(
-            json.optJSONObject("connection")
-                ?.optStringOrEmpty("org"),
-        ) ?: cleanField(
-            json.optJSONObject("connection")
-                ?.optStringOrEmpty("isp"),
-        ) ?: existing?.org
-        val typeBadge = when {
-            hosting -> "Data Center"
-            else -> "Unknown"
-        }
+        val badge = typeBadgeOf(signals)
+        val isProxy = signals.isProxy || signals.isVpn ||
+            signals.isTor
         val info = sanitize(IpInfo(
             ip = ip,
             // Batch/offline country stays authoritative;
-            // ipwho only fills a missing code (and then
-            // its name/region/city travel with it).
+            // ipquery only fills a missing code.
             countryCode = existing?.countryCode
-                ?: cleanCountryCode(
-                    json.optStringOrEmpty("country_code"),
-                ),
-            countryName = existing?.countryName
-                ?: if (existing?.countryCode == null) {
-                    cleanField(json.optStringOrEmpty("country"))
-                } else {
-                    null
-                },
-            region = existing?.region
-                ?: if (existing?.countryCode == null) {
-                    cleanField(json.optStringOrEmpty("region"))
-                } else {
-                    null
-                },
-            city = existing?.city
-                ?: cleanField(json.optStringOrEmpty("city")),
-            asn = existing?.asn ?: json.optJSONObject("connection")
-                ?.optLong("asn")?.takeIf { it > 0 }?.toString(),
-            org = org,
-            typeBadge = typeBadge,
+                ?: signals.countryCode,
+            countryName = existing?.countryName,
+            region = existing?.region,
+            city = existing?.city,
+            asn = existing?.asn
+                ?: cleanField(signals.asn)
+                    ?.removePrefix("AS")?.removePrefix("as"),
+            org = existing?.org ?: signals.org,
+            typeBadge = badge,
             networkRange = existing?.networkRange,
             nativeLabel = if (
-                !proxyFlag && typeBadge == "Residential"
+                !isProxy && (badge == "Likely Residential" ||
+                    badge == "Mobile")
             ) {
                 "Likely Native"
             } else {
                 "Likely Non-native"
             },
-            riskScore = riskScore(
-                proxy = proxyFlag,
-                hosting = hosting,
-                // No ip2location open-proxy flag in the
-                // one-call fill; estimate stays labelled.
-                openProxy = false,
-                org = org,
-                residential = typeBadge == "Residential",
-            ),
-            isProxy = proxyFlag,
-            isHosting = hosting,
+            riskScore = estimateRisk(signals),
+            isProxy = isProxy,
+            isHosting = signals.isDatacenter,
             fetchedAtMs = System.currentTimeMillis(),
             complete = existing?.complete ?: false,
             lookupAttempted = true,

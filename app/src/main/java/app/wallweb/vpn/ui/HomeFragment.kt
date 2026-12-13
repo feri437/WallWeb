@@ -68,7 +68,7 @@ class HomeFragment : Fragment() {
     // Target-country button under the method row: its
     // label must follow picks made elsewhere on this
     // screen (suggestion apply clears target mode).
-    private var targetButton: Button? = null
+    private var targetButton: TargetCountryPicker.EntryView? = null
 
     /** Effective selection, same fallback Protocols hero
      *  and Connect use: a stored method whose core did
@@ -265,7 +265,7 @@ class HomeFragment : Fragment() {
                     getString(R.string.probe_failed) + " — " +
                         getString(result.failureReasonRes ?: R.string.probe_fail_timeout)
                 }
-                maxLines = 2
+                maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
                 textSize = 13f
                 setTextColor(ContextCompat.getColor(ctx, R.color.ww_text_dim))
@@ -323,7 +323,7 @@ class HomeFragment : Fragment() {
                 pingCol.addView(pingValueView)
                 val pingLabelView = TextView(ctx).apply {
                     gravity = android.view.Gravity.END
-                    maxLines = 2
+                    maxLines = 1
                     ellipsize = android.text.TextUtils.TruncateAt.END
                     text = if (live) {
                         getString(R.string.probe_ping_live)
@@ -433,7 +433,7 @@ class HomeFragment : Fragment() {
             }
             val maxRowsH = minOf(
                 (resources.displayMetrics.heightPixels * 0.55).toInt(),
-                (results.size * 80 * resources.displayMetrics.density).toInt(),
+                (results.size * 84 * resources.displayMetrics.density).toInt(),
                 // Landscape: title + note + close must stay
                 // on-screen, rows scroll in what is left.
                 // Reserve scales with font size: at 1.3x the
@@ -447,6 +447,7 @@ class HomeFragment : Fragment() {
             )
             content.addView(
                 android.widget.ScrollView(ctx).apply {
+                    isVerticalScrollBarEnabled = false
                     addView(rowsBox)
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
@@ -603,7 +604,7 @@ class HomeFragment : Fragment() {
                     }
                     val maxRowsH = minOf(
                         (resources.displayMetrics.heightPixels * 0.55).toInt(),
-                        (results.size * 80 * resources.displayMetrics.density).toInt(),
+                        (results.size * 84 * resources.displayMetrics.density).toInt(),
                         (resources.displayMetrics.heightPixels -
                             230 * resources.configuration.fontScale *
                             resources.displayMetrics.density).toInt()
@@ -1178,6 +1179,8 @@ class HomeFragment : Fragment() {
                     append('|').append(row.visibility)
                     append(':')
                     val rowText = (row as? TextView)?.text
+                        ?: (row as?
+                            TargetCountryPicker.EntryView)?.text
                     append(rowText?.length ?: 0)
                     append(':').append(rowText?.hashCode() ?: 0)
                 }
@@ -1212,7 +1215,7 @@ class HomeFragment : Fragment() {
             }
             val optionalExtra = optionalRows.filterNotNull().sumOf { extraDp(it) }
             val adjusted = effective -
-                (optionalExtra - 60).coerceAtLeast(0)
+                (optionalExtra - 30).coerceAtLeast(0)
             // Portrait tiers step the disc down gradually
             // (140/124/112/104 frame): the old 540dp cliff
             // dropped straight to compact, so a medium phone
@@ -1234,12 +1237,12 @@ class HomeFragment : Fragment() {
             // Label is one line + autosize (style), so
             // Disconnect never wraps at these sizes.
             val (frameDp, buttonDp, ringDp, progressDp) = when (tier) {
-                0 -> listOf(124, 104, 116, 108)
-                1 -> listOf(112, 96, 104, 100)
+                0 -> listOf(116, 98, 108, 102)
+                1 -> listOf(104, 90, 98, 92)
                 2 -> listOf(88, 76, 80, 76)
                 3 -> listOf(80, 70, 74, 70)
-                5 -> listOf(104, 90, 98, 92)
-                else -> listOf(96, 84, 90, 86)
+                5 -> listOf(96, 84, 90, 86)
+                else -> listOf(88, 78, 84, 80)
             }
             fun resize(child: View, sizeDp: Int) {
                 child.layoutParams = child.layoutParams.apply {
@@ -1284,7 +1287,7 @@ class HomeFragment : Fragment() {
                     }
                 statPingLabel.minLines =
                     if (compact || mid) 1 else 2
-                sessionReserve = !(compact || mid)
+                sessionReserve = tier == 0
                 syncSessionReserve()
                 val pad = ((when {
                     compact -> 6

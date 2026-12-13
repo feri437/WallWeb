@@ -78,7 +78,7 @@ class GlobeView @JvmOverloads constructor(
         // off-screen. The slot normally gives far more;
         // this floor just keeps the map legible when
         // optional rows squeeze it.
-        val minH = (92f * resources.displayMetrics.density).toInt()
+        val minH = (72f * resources.displayMetrics.density).toInt()
         if (measuredHeight < minH) {
             setMeasuredDimension(measuredWidth, minH)
         }

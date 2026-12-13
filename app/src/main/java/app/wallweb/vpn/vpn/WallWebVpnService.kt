@@ -4092,7 +4092,7 @@ class WallWebVpnService : VpnService() {
                 dropPlaceholderBeforeProof("openvpn")
                 val statsBefore = openVpnRoute.stats()
                 var probe = TunnelProber.probeDirect(
-                    timeoutMs = 8_000, deadlineMs = deadline,
+                    timeoutMs = 6_000, deadlineMs = deadline,
                     context = this,
                 )
                 var tries = 0
@@ -4124,7 +4124,7 @@ class WallWebVpnService : VpnService() {
                                 sessionVpnGateCountry,
                             ))
                 }
-                while (!proofValid(probe) && tries < 3 && !stale(generation) &&
+                while (!proofValid(probe) && tries < 1 && !stale(generation) &&
                     openVpnRoute.isConnected &&
                     !openVpnRoute.decryptFailed && !openVpnRoute.authFailed &&
                     System.currentTimeMillis() < deadline
@@ -4139,7 +4139,7 @@ class WallWebVpnService : VpnService() {
                         ),
                     )
                     probe = TunnelProber.probeDirect(
-                        timeoutMs = 8_000, deadlineMs = deadline,
+                        timeoutMs = 6_000, deadlineMs = deadline,
                         context = this,
                     )
                     tries++
@@ -4390,7 +4390,7 @@ class WallWebVpnService : VpnService() {
                 dropPlaceholderBeforeProof("sstp")
                 val statsBefore = sstpRoute.stats()
                 var probe = TunnelProber.probeDirect(
-                    timeoutMs = 8_000, deadlineMs = deadline,
+                    timeoutMs = 6_000, deadlineMs = deadline,
                     context = this,
                 )
                 var tries = 0
@@ -4411,7 +4411,7 @@ class WallWebVpnService : VpnService() {
                                 sessionVpnGateCountry,
                             ))
                 }
-                while (!proofValid(probe) && tries < 3 && !stale(generation) &&
+                while (!proofValid(probe) && tries < 1 && !stale(generation) &&
                     sstpRoute.isConnected &&
                     System.currentTimeMillis() < deadline
                 ) {
@@ -4425,7 +4425,7 @@ class WallWebVpnService : VpnService() {
                         ),
                     )
                     probe = TunnelProber.probeDirect(
-                        timeoutMs = 8_000, deadlineMs = deadline,
+                        timeoutMs = 6_000, deadlineMs = deadline,
                         context = this,
                     )
                     tries++
@@ -4656,7 +4656,7 @@ class WallWebVpnService : VpnService() {
                 dropPlaceholderBeforeProof("softether")
                 val statsBefore = softEtherRoute.stats()
                 var probe = TunnelProber.probeDirect(
-                    timeoutMs = 8_000, deadlineMs = deadline,
+                    timeoutMs = 6_000, deadlineMs = deadline,
                     context = this,
                 )
                 var tries = 0
@@ -4685,7 +4685,7 @@ class WallWebVpnService : VpnService() {
                                 sessionVpnGateCountry,
                             ))
                 }
-                while (!proofValid(probe) && tries < 3 &&
+                while (!proofValid(probe) && tries < 1 &&
                     !stale(generation) &&
                     softEtherRoute.isConnected &&
                     System.currentTimeMillis() < deadline
@@ -4699,7 +4699,7 @@ class WallWebVpnService : VpnService() {
                         ),
                     )
                     probe = TunnelProber.probeDirect(
-                        timeoutMs = 8_000, deadlineMs = deadline,
+                        timeoutMs = 6_000, deadlineMs = deadline,
                         context = this,
                     )
                     tries++
@@ -7809,9 +7809,11 @@ class WallWebVpnService : VpnService() {
         // though the refresh is already running.
         var refreshPhaseArmed = false
         fun launchConnectRefresh(reason: String): Boolean {
-            if (catalogRefreshed || chainEffective ||
-                stale(generation)
-            ) {
+            // Refresh is catalog-only network work; it
+            // does not touch the Aether hop, so a live
+            // chain hop no longer blocks it (v0.7.62:
+            // stale chain pools never refreshed).
+            if (catalogRefreshed || stale(generation)) {
                 return false
             }
             val remainingMs =
@@ -7855,14 +7857,13 @@ class WallWebVpnService : VpnService() {
                 scope = if (chainEffective) "chain" else "direct",
             ),
         )
-        if (candidates.isEmpty() && !chain &&
+        if (candidates.isEmpty() &&
             !stale(generation) &&
             deadline - System.currentTimeMillis() >= 40_000
         ) {
             // Empty pool is not a verdict when the catalog
             // may simply be old/thin: refresh once, then
-            // judge. (Chain keeps its hop interplay and
-            // fails as before.) Poll the pool while the
+            // judge. Poll the pool while the
             // refresh runs: partial publishes (checked +
             // country-merged rows) are connectable long
             // before the whole pipeline returns, so the
@@ -7879,7 +7880,12 @@ class WallWebVpnService : VpnService() {
                     delay(400)
                     candidates = tcpFirstPool(
                         ConfigCatalog.candidatesFor(
-                            country, scope = "direct",
+                            country,
+                            scope = if (chainEffective) {
+                                "chain"
+                            } else {
+                                "direct"
+                            },
                         ),
                     )
                 }
@@ -7888,7 +7894,12 @@ class WallWebVpnService : VpnService() {
                 ) {
                     candidates = tcpFirstPool(
                         ConfigCatalog.candidatesFor(
-                            country, scope = "direct",
+                            country,
+                            scope = if (chainEffective) {
+                                "chain"
+                            } else {
+                                "direct"
+                            },
                         ),
                     )
                 }
@@ -8556,7 +8567,8 @@ class WallWebVpnService : VpnService() {
             return fail(R.string.probe_fail_core)
         }
         var lastFailure: Int = R.string.probe_fail_timeout
-        for (config in usable.take(3)) {
+        val wgConfigs = usable.take(3)
+        for ((configIndex, config) in wgConfigs.withIndex()) {
             if (stale(generation) ||
                 System.currentTimeMillis() >= deadline - 5_000
             ) {
@@ -8590,8 +8602,15 @@ class WallWebVpnService : VpnService() {
             val coreToken = amneziaWg.processToken
             val remaining = deadline -
                 System.currentTimeMillis()
+            // Per-config cap (v0.7.62): config #1
+            // blackholing ate the whole budget and
+            // configs #2/#3 were unreachable.
+            val perConfigMs = minOf(
+                25_000L,
+                remaining / (wgConfigs.size - configIndex),
+            ).coerceAtLeast(1_000)
             val probe = TunnelProber.awaitReady(
-                remaining.coerceAtLeast(1_000),
+                perConfigMs,
                 stillAlive = { amneziaWg.isRunning },
                 cancelled,
             )
@@ -8959,7 +8978,7 @@ class WallWebVpnService : VpnService() {
                 dropPlaceholderBeforeProof("vpnbook")
                 val statsBefore = openVpnRoute.stats()
                 var probe = TunnelProber.probeDirect(
-                    timeoutMs = 8_000, deadlineMs = deadline,
+                    timeoutMs = 6_000, deadlineMs = deadline,
                     context = this,
                 )
                 fun proofValid(p: TunnelProbe): Boolean {
@@ -8979,7 +8998,7 @@ class WallWebVpnService : VpnService() {
                         )
                 }
                 var tries = 0
-                while (!proofValid(probe) && tries < 3 &&
+                while (!proofValid(probe) && tries < 1 &&
                     !stale(generation) &&
                     openVpnRoute.isConnected &&
                     openVpnRoute.disconnectedSinceMs == 0L &&
@@ -8997,7 +9016,7 @@ class WallWebVpnService : VpnService() {
                         ),
                     )
                     probe = TunnelProber.probeDirect(
-                        timeoutMs = 8_000, deadlineMs = deadline,
+                        timeoutMs = 6_000, deadlineMs = deadline,
                         context = this,
                     )
                     tries++

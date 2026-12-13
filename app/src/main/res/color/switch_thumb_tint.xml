@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Checked thumb is WHITE on the orange track in both
+     themes (v0.7.62): ww_on_orange is near-black in dark
+     theme, which made the active switch read as a black
+     blob half-covering an orange pill. Unchecked thumb is
+     the dim text tone on the quiet track. -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:color="@color/ww_disabled_container" android:state_enabled="false"/>
-    <item android:color="@color/ww_on_orange" android:state_checked="true"/>
-    <item android:color="@color/ww_outline_strong"/>
+    <item android:color="@color/ww_outline_strong" android:state_enabled="false"/>
+    <item android:color="#FFFFFF" android:state_checked="true"/>
+    <item android:color="@color/ww_text_dim"/>
 </selector>

@@ -1993,7 +1993,12 @@ class ConfigsFragment : Fragment() {
 
     private fun typeLabel(ctx: Context, badge: String?): String = ctx.getString(
         when (badge) {
+            "Tor" -> R.string.ip_type_tor
+            "VPN" -> R.string.ip_type_vpn
+            "Proxy" -> R.string.ip_type_proxy
             "Data Center" -> R.string.ip_type_datacenter
+            "Likely Residential" ->
+                R.string.ip_type_likely_residential
             "Residential" -> R.string.ip_type_residential
             "Mobile" -> R.string.ip_type_mobile
             else -> R.string.ip_type_unknown

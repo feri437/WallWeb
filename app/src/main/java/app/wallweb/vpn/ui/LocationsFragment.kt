@@ -83,7 +83,7 @@ class LocationsFragment : Fragment() {
     // Target-country button at the top: label synced in
     // updateSections (a method-card tap clears target
     // mode without touching the button).
-    private var targetButton: Button? = null
+    private var targetButton: TargetCountryPicker.EntryView? = null
 
     // Core presence cannot change within a process, but
     // every row bind stat()ed the native libs again.

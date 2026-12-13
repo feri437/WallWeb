@@ -326,6 +326,10 @@
     <string name="ip_type_datacenter">دیتاسنتر</string>
     <string name="ip_type_residential">خانگی</string>
     <string name="ip_type_mobile">موبایل</string>
+    <string name="ip_type_vpn">VPN</string>
+    <string name="ip_type_proxy">پروکسی</string>
+    <string name="ip_type_tor">Tor</string>
+    <string name="ip_type_likely_residential">احتمالاً خانگی</string>
     <string name="ip_type_unknown">نوع نامعلوم</string>
     <string name="ip_risk_low">کم‌ریسک</string>
     <string name="ip_risk_medium">ریسک متوسط</string>
@@ -339,7 +343,7 @@
     <string name="ip_type_label">نوع IP</string>
     <string name="ip_native">احتمالاً بومی</string>
     <string name="ip_non_native">احتمالاً غیربومی</string>
-    <string name="ip_risk_note">برآورد از نشانه‌های عمومی، نه تضمین.</string>
+    <string name="ip_risk_note">ریسک از نشانه‌های ipquery.io و proxycheck.io، نه تضمین.</string>
     <string name="error_config_invalid">این لینک کانفیگ معتبر نیست.</string>
     <string name="error_config_failed">وصل نشد. یکی دیگر انتخاب کن.</string>
     <string name="notice_config_public">با سرور عمومی وصل شدی — صاحبش معلوم نیست و سایت‌هایی که می‌روی را می‌بیند.</string>
@@ -406,6 +410,7 @@
     <string name="target_country_title">یک موقعیت انتخاب کن</string>
     <string name="target_country_hint">همه روش‌هایی که از آن کشور وصل می‌شوند تست می‌شوند؛ کم‌ریسک‌ترین IP انتخاب می‌شود.</string>
     <string name="target_country_off">یک موقعیت انتخاب کن</string>
+    <string name="target_country_subtitle">کم‌ریسک‌ترین IP آن کشور</string>
     <string name="target_country_any">هر کشوری — روش انتخابی</string>
     <string name="target_country_on">اتصال از %1$s</string>
     <string name="country_picker_chain_title">کشور پروکسی زنجیره‌ای</string>

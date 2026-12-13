@@ -129,7 +129,7 @@
         android:layout_height="0dp"
         android:layout_marginTop="4dp"
         android:layout_weight="1"
-        android:minHeight="92dp"
+        android:minHeight="72dp"
         android:contentDescription="@null" />
 
     <!-- Route only: method + exit appear here once (ping lives
@@ -154,7 +154,7 @@
         android:layout_marginTop="2dp"
         android:ellipsize="end"
         android:gravity="center"
-        android:maxLines="3"
+        android:maxLines="2"
         android:textColor="@color/ww_orange"
         android:visibility="gone" />
 
@@ -310,7 +310,7 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
         android:animateLayoutChanges="true"
-        android:minHeight="64dp"
+        android:minHeight="58dp"
         android:orientation="vertical"
         android:paddingTop="7dp"
         android:paddingBottom="6dp">
@@ -460,10 +460,10 @@
         style="@style/Widget.WallWeb.Button.Chip"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="4dp"
         android:ellipsize="end"
-        android:maxLines="2"
-        android:minHeight="48dp"
+        android:maxLines="1"
+        android:minHeight="44dp"
         android:paddingStart="14dp"
         android:paddingEnd="14dp"
         android:text="@string/probe_results_title"
