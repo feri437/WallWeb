@@ -8056,6 +8056,98 @@ check("auth rank sim loaded vs idle",
           < _rank_auth(120, 5, tcp443=True))
 
 
+# --- MASQUE SNI per operator (Patt channel): Irancell
+# chatgpt.com, MCI grok.com, unknown chatgpt.com first;
+# never auto (rotation can pick www.cloudflare.com,
+# cut on h2/IPv4). Mirror of NetworkIdentity.masqueSniFor
+# + AetherProcess.withMasqueSni.
+def _masque_sni(key, label):
+    raw = f"{key} {label}".lower()
+    tokens = {t for t in re.split(r"[^\w]+", raw, flags=re.UNICODE) if t}
+    if "mci" in tokens or "hamrah" in tokens \
+            or "همراه" in tokens or "hamrah" in raw:
+        return "grok.com"
+    if "irancell" in tokens or "mtn" in tokens \
+            or "ایرانسل" in tokens or "irancell" in raw:
+        return "chatgpt.com"
+    return "chatgpt.com"
+
+
+def _with_sni(args, sni):
+    masque = any(a in args for a in ("--masque", "--mim", "--gool"))
+    if "--masque-sni" not in args:
+        return args + ["--masque-sni", sni] if masque else args
+    i = args.index("--masque-sni")
+    cur = args[i + 1] if i + 1 < len(args) else None
+    if cur is not None and cur != "auto" \
+            and not cur.endswith("cloudflare.com"):
+        return args
+    out = list(args)
+    if i + 1 < len(out):
+        out[i + 1] = sni
+    else:
+        out.append(sni)
+    return out
+
+
+check("sni irancell variants chatgpt",
+      all(_masque_sni(k, l) == "chatgpt.com" for k, l in (
+          ("cell:mtn irancell", "MTN Irancell"),
+          ("cell:irancell", "Irancell"),
+          ("cell:ایرانسل", "ایرانسل"),
+          ("cell:mtn", "MTN"))))
+check("sni mci variants grok",
+      all(_masque_sni(k, l) == "grok.com" for k, l in (
+          ("cell:mci", "MCI"),
+          ("cell:hamrah-e aval", "Hamrah-e Aval"),
+          ("cell:همراه اول", "همراه اول"),
+          ("cell:ir-mci", "IR-MCI"))))
+check("sni unknown/other chatgpt first, never cloudflare",
+      all(_masque_sni(k, l) == "chatgpt.com" for k, l in (
+          ("unknown", "—"), ("none", "—"), ("wifi", "Wi-Fi"),
+          ("ethernet", "Ethernet"),
+          ("cell:rightel", "Rightel"),
+          ("cell:samantel", "SamanTel"),
+          ("cell:?", "?"))))
+check("sni rewrite auto + cloudflare, append, keep pin, wg untouched",
+      _with_sni(["--masque", "--h2", "--masque-sni", "auto"],
+                "grok.com")[-1] == "grok.com"
+      and _with_sni(["--masque", "--h2", "--masque-sni",
+                     "www.cloudflare.com"],
+                    "chatgpt.com")[-1] == "chatgpt.com"
+      and _with_sni(["--mim", "--h2"], "grok.com")
+          == ["--mim", "--h2", "--masque-sni", "grok.com"]
+      and _with_sni(["--masque", "--h3", "--masque-sni",
+                     "example.com"], "grok.com")[-1] == "example.com"
+      and _with_sni(["--wg", "--fragment"], "grok.com")
+          == ["--wg", "--fragment"]
+      and _with_sni(["--gool-classic", "--fragment"], "grok.com")
+          == ["--gool-classic", "--fragment"])
+_ni_sni = _read(
+    "app/src/main/java/app/wallweb/vpn/NetworkIdentity.kt")
+_ap_sni = _read(
+    "app/src/main/java/app/wallweb/vpn/vpn/AetherProcess.kt")
+_en_sni = _read(
+    "app/src/main/java/app/wallweb/vpn/engine/AutoBestEngine.kt")
+_dg_sni = _read(
+    "app/src/main/java/app/wallweb/vpn/diag/Diagnostics.kt")
+check("sni picker + start rewrite + log wired",
+      "fun masqueSniFor" in _ni_sni
+      and '"grok.com"' in _ni_sni
+      and '"chatgpt.com"' in _ni_sni
+      and "NetworkIdentity.snapshot(context)" in _ap_sni
+      and "NetworkIdentity.masqueSni(snapshot)" in _ap_sni
+      and "withMasqueSni(modeArgs, masqueSni)" in _ap_sni
+      and '"masque sni"' in _ap_sni
+      and "sni=$masqueSni" in _ap_sni
+      and "args += effectiveArgs" in _ap_sni)
+check("sni no cloudflare pin anywhere, diag via aether.start",
+      '"--masque-sni", "www.cloudflare.com"' not in _en_sni
+      and '"--masque-sni", "www.cloudflare.com"' not in _dg_sni
+      and '"--masque-sni", "cloudflare.com"' not in _en_sni
+      and _dg_sni.count(".start(args)") >= 2)
+
+
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)
 

@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import app.wallweb.vpn.Config
 import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.NetworkIdentity
 import app.wallweb.vpn.boundedLines
 import app.wallweb.vpn.HttpBody
 import app.wallweb.vpn.CrashLog
@@ -126,8 +127,30 @@ class AetherProcess(private val context: Context) {
             )
             return false
         }
+        // MASQUE SNI per operator (Patt channel): pin
+        // chatgpt.com on Irancell / unknown networks and
+        // grok.com on MCI at every start, from the CURRENT
+        // physical network — candidates and diagnostics
+        // carry "--masque-sni auto" only as a placeholder.
+        // Left as auto, the core's rotation can pick
+        // www.cloudflare.com, cut on h2/IPv4. This one
+        // rewrite covers the service ladder, the chain
+        // hop and both diagnostics probes, and re-picks
+        // after a network switch / failover restart.
+        val snapshot = NetworkIdentity.snapshot(context)
+        val masqueSni = NetworkIdentity.masqueSni(snapshot)
+        val effectiveArgs = withMasqueSni(modeArgs, masqueSni)
+        if (effectiveArgs != modeArgs ||
+            "--masque-sni" in effectiveArgs
+        ) {
+            DiagLog.log(
+                "masque sni",
+                "network=${snapshot.key} label=${snapshot.label} " +
+                    "sni=$masqueSni",
+            )
+        }
         CrashLog.note(
-            "starting Aether ${modeArgs.joinToString(" ")} exitLoc=$exitLoc " +
+            "starting Aether ${effectiveArgs.joinToString(" ")} exitLoc=$exitLoc " +
                 "binary=${binary.length()}B exec=${binary.canExecute()}"
         )
         val dir = identityDir()
@@ -137,14 +160,14 @@ class AetherProcess(private val context: Context) {
         // a carrier mismatch is ignored/overwritten, so masque and
         // wireguard would clobber each other's cache. Keep a per-carrier
         // copy and restore it before start; snapshot on stop.
-        val carrier = carrierOf(modeArgs)
+        val carrier = carrierOf(effectiveArgs)
         lastCarrier = carrier
         lastExitLoc = exitLoc
         restoreLastConn(dir, carrier, exitLoc)
         val args = mutableListOf(
             binary.absolutePath,
         )
-        args += modeArgs
+        args += effectiveArgs
         args += listOf(
             "--bind", "127.0.0.1:${Config.AETHER_SOCKS_PORT}",
             "--config", File(dir, "aether.toml").absolutePath,
@@ -214,7 +237,7 @@ class AetherProcess(private val context: Context) {
         } catch (t: Throwable) {
             // IOException (SELinux/noexec) or Error: show in-app error, no crash.
             Log.e(TAG, "failed to exec Aether", t)
-            CrashLog.record("Aether exec ${modeArgs.joinToString(" ")}", t)
+            CrashLog.record("Aether exec ${effectiveArgs.joinToString(" ")}", t)
             false
         }
     }
@@ -278,6 +301,40 @@ class AetherProcess(private val context: Context) {
             (exitLoc?.let { Integer.toHexString(it.hashCode()) }
                 ?: "any") + ".toml",
     )
+
+    /**
+     * Pin the per-operator MASQUE [sni] into [modeArgs].
+     * Replaces the "auto" placeholder (and any
+     * cloudflare.com value — cut on h2/IPv4, never a
+     * valid pick), appends the flag to a MASQUE/mim/gool
+     * arg set that lacks it, and leaves an explicit
+     * non-Cloudflare pin and non-MASQUE routes
+     * (WireGuard, gool-classic) untouched.
+     */
+    internal fun withMasqueSni(
+        modeArgs: List<String>, sni: String,
+    ): List<String> {
+        val masque = "--masque" in modeArgs ||
+            "--mim" in modeArgs || "--gool" in modeArgs
+        val idx = modeArgs.indexOf("--masque-sni")
+        if (idx < 0) {
+            return if (masque) {
+                modeArgs + listOf("--masque-sni", sni)
+            } else {
+                modeArgs
+            }
+        }
+        val current = modeArgs.getOrNull(idx + 1)
+        if (current != null && current != "auto" &&
+            !current.endsWith("cloudflare.com")
+        ) {
+            return modeArgs
+        }
+        return modeArgs.toMutableList().apply {
+            if (idx + 1 < size) set(idx + 1, sni)
+            else add(sni)
+        }
+    }
 
     // Core lastconn files (vendored source): MASQUE/gool/mim identity
     // is aether-masque.toml -> aether-masque-lastconn.toml; WireGuard

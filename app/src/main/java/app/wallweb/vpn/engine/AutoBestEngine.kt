@@ -163,7 +163,12 @@ object Candidates {
         // Aether 2.5.0: --opener auto = STUN request + QUIC v2 packet
         // ahead of the h3 handshake (Iran cuts unrecognised UDP flows
         // after a dozen packets, lets call-like ones through);
-        // --masque-sni auto rotates Cloudflare SNI names on scan.
+        // --masque-sni auto is a placeholder only:
+        // AetherProcess.start pins the per-operator SNI
+        // (Irancell/unknown chatgpt.com, MCI grok.com;
+        // NetworkIdentity.masqueSni) — left as auto, the
+        // core rotation can pick www.cloudflare.com,
+        // cut on h2/IPv4.
         listOf(
             "--masque", "--h3", "--fragment", "--enable-ech-grease",
             "--opener", "auto", "--masque-sni", "auto",

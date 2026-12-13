@@ -32,6 +32,38 @@ object NetworkIdentity {
         val usable: Boolean get() = key != "none" && hasInternetCapability && !captivePortal
     }
 
+    /**
+     * MASQUE SNI per operator (Patt channel field data):
+     * Irancell passes chatgpt.com, MCI (Hamrah-e Aval)
+     * passes grok.com. Never leave `--masque-sni auto` to
+     * the core: its rotation can pick www.cloudflare.com,
+     * which is cut on h2/IPv4 — a scan that would have
+     * connected dies on the SNI alone. Unknown/other
+     * networks (Wi-Fi, Rightel, SamanTel, ethernet, no
+     * carrier read) start from chatgpt.com, the
+     * Irancell-proven name, instead of rotating.
+     */
+    fun masqueSni(snapshot: Snapshot): String =
+        masqueSniFor(snapshot.key, snapshot.label)
+
+    /** Pure form of [masqueSni] for sim checks. */
+    fun masqueSniFor(key: String, label: String): String {
+        val raw = "$key $label".lowercase()
+        val tokens = raw.split(Regex("[^\\p{L}\\p{N}]+"))
+            .filter { it.isNotEmpty() }.toSet()
+        return when {
+            // MCI first: no overlap with Irancell tokens,
+            // but keep the order explicit.
+            "mci" in tokens || "hamrah" in tokens ||
+                "همراه" in tokens || "hamrah" in raw ->
+                "grok.com"
+            "irancell" in tokens || "mtn" in tokens ||
+                "ایرانسل" in tokens || "irancell" in raw ->
+                "chatgpt.com"
+            else -> "chatgpt.com"
+        }
+    }
+
     fun snapshot(context: Context): Snapshot {
         return try {
             val cm = context.getSystemService(ConnectivityManager::class.java)

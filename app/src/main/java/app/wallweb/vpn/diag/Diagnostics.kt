@@ -304,7 +304,11 @@ object Diagnostics {
                 // step below already orders h2 first).
                 // Already-connected probes the live route
                 // once; a throwaway core tries h2, then h3.
-                // Same flags as the real routes.
+                // Same flags as the real routes; the
+                // "--masque-sni auto" placeholder is pinned
+                // per operator inside AetherProcess.start
+                // (Irancell/unknown chatgpt.com, MCI
+                // grok.com), same as the connect ladder.
                 val argSets: List<List<String>?> =
                     if (alreadyConnected) {
                         listOf(null)
