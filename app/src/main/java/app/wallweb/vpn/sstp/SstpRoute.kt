@@ -245,10 +245,17 @@ class SstpRoute(
             // unprotected transport socket routes into our
             // own TUN/placeholder and loops or leaks.
             if (!service.protect(raw)) {
-                // No fallback: an unprotected socket loops
-                // into our own TUN/placeholder. Service must
-                // keep VPN permission prepared (see report).
-                return fail("PROTECT_FAILED")
+                // Own package is addDisallowedApplication() in
+                // every TUN (placeholder + winner), so our
+                // sockets already bypass the TUN; protect()
+                // returns false on Xiaomi when the app is
+                // excluded (v0.7.46 log: instant PROTECT_FAILED
+                // on every host while kill-switch TUN was up).
+                // Proceeding is safe: traffic cannot loop.
+                DiagLog.log(
+                    "sstp protect false, app-excluded bypass",
+                    "host=${server.hostName}",
+                )
             }
             raw.tcpNoDelay = true
             // Stage cap, never past the per-server deadline:

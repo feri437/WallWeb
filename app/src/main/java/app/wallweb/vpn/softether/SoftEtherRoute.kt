@@ -231,7 +231,13 @@ class SoftEtherRoute(
             socket = raw
             // protect() result checked (PART C audit).
             if (!service.protect(raw)) {
-                return fail("PROTECT_FAILED")
+                // Own package excluded from every TUN, so
+                // bypass is guaranteed; protect() false on
+                // Xiaomi in that state (v0.7.46 log).
+                DiagLog.log(
+                    "softether protect false, app-excluded bypass",
+                    "host=${server.hostName}",
+                )
             }
             raw.tcpNoDelay = true
             raw.connect(
