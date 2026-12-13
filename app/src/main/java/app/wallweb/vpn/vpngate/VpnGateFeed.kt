@@ -77,10 +77,21 @@ data class VpnGateCountry(
     val flag: String get() = flagEmoji(countryShort)
     val bestPingMs: Long get() = servers.minOfOrNull { it.pingMs } ?: Long.MAX_VALUE
 
-    /** Servers best-first: prefer UDP, then lowest ping, then speed/score. */
+    /**
+     * Servers best-first: prefer UDP, then FEWEST
+     * sessions, then lowest ping, then speed/score.
+     * Sessions before ping (v0.7.46 AUTH_FAILED audit):
+     * SoftEther rejects at PUSH_REQUEST when the hub is
+     * full, and the old ping-first order put the loaded
+     * public-vpn hubs (100-190 sessions, single-digit
+     * ping) at the head of every attempt list — eight
+     * fast AUTH_FAILEDs and the route gave up while
+     * idle volunteers sat untried below them.
+     */
     val sortedServers: List<VpnGateServer>
         get() = servers.sortedWith(
             compareByDescending<VpnGateServer> { it.usesUdp }
+                .thenBy { it.sessions }
                 .thenBy { it.pingMs }
                 .thenByDescending { it.speedBps }
                 .thenByDescending { it.score }

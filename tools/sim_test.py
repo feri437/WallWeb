@@ -7997,6 +7997,65 @@ check("45 targetSdk current",
       'targetSdk = 35' in _gradle45 and 'compileSdk = 35' in _gradle45)
 
 
+# --- OpenVPN VPN Gate AUTH_FAILED classic fix (v0.7.46 log)
+_ovpn_e_auth = _read("app/src/main/java/app/wallweb/vpn/openvpn/OpenVpnEngine.kt")
+_ovpn_r_auth = _read("app/src/main/java/app/wallweb/vpn/openvpn/OpenVpnRoute.kt")
+_feed_auth = _read("app/src/main/java/app/wallweb/vpn/vpngate/VpnGateFeed.kt")
+_glue_auth = _read("native/openvpn-glue/wallweb_ovpn_jni.cpp")
+_svc_auth = _read("app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt")
+# Classic profile = official cipher/auth/data-ciphers, exactly
+# one active auth-user-pass insertion (tun-mtu/mssfix are
+# the deliberate carrier-MTU deviation, data-plane only).
+check("auth classic profile official cipher/auth",
+      _ovpn_e_auth.count('"cipher AES-128-CBC"') == 1
+      and _ovpn_e_auth.count('"auth SHA1"') == 1
+      and _ovpn_e_auth.count('"data-ciphers AES-128-CBC"') == 1
+      and _ovpn_e_auth.count('"tun-mtu 1400"') == 3)
+# Feed must not reintroduce auth breakers: auth-nocache (reneg
+# empty creds), reneg-sec (minute re-auth), tls-auth/crypt
+# blocks the SoftEther clone does not expect.
+check("auth feed auth-breakers stripped",
+      '"auth-nocache"' in _ovpn_e_auth
+      and '"key-direction", "reneg-sec"' in _ovpn_e_auth
+      and 'setOf("ca", "cert", "key", "dh", "extra-certs")'
+          in _ovpn_e_auth)
+# Hub-qualified retry: only pre-CONNECTED AUTH_FAILED, bounded
+# by remaining budget, plain vpn first.
+check("auth hub-qualified retry bounded",
+      '"vpn@VPNGATE"' in _ovpn_r_auth
+      and "lastConnectedAtMs != 0L" in _ovpn_r_auth
+      and "remaining < 6_000L" in _ovpn_r_auth
+      and _ovpn_r_auth.index('"vpn", "vpn"')
+          < _ovpn_r_auth.index('"vpn@VPNGATE"'))
+# Load-aware ranking: sessions before ping in feed sort,
+# session penalty + 12 h auth sink + widened attempt cap in
+# service rank/probe.
+check("auth load-aware ranking",
+      ".thenBy { it.sessions }" in _feed_auth
+      and "srv.sessions.coerceIn(0, 200) * 8.0" in _svc_auth
+      and "12L * 3600 * 1000" in _svc_auth
+      and "OPENVPN_MAX_SERVERS * 2" in _svc_auth)
+# Native: legacy algs out of IV_CIPHERS, no autologin session,
+# non-preferred (CBC/SHA1) still on, retryOnAuthFailed off.
+check("auth native iv-ciphers/autologin",
+      "config.enableLegacyAlgorithms = false" in _glue_auth
+      and "config.enableNonPreferredDCAlgorithms = true"
+          in _glue_auth
+      and "config.autologinSessions = false" in _glue_auth
+      and "config.retryOnAuthFailed = false" in _glue_auth)
+# Rank sim: loaded low-ping hub must rank below idle hub.
+def _rank_auth(ping, sessions, tcp443=False, proven=False):
+    r = min(max(ping, 0), 2000) + min(max(sessions, 0), 200) * 8.0
+    if proven: r -= 3000.0
+    if tcp443: r -= 800.0
+    return r
+check("auth rank sim loaded vs idle",
+      _rank_auth(15, 163, tcp443=True)
+          > _rank_auth(120, 5, tcp443=True)
+      and _rank_auth(15, 163, tcp443=True, proven=True)
+          < _rank_auth(120, 5, tcp443=True))
+
+
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)
 

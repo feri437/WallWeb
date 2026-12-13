@@ -2861,6 +2861,17 @@ class WallWebVpnService : VpnService() {
         val nowMs = System.currentTimeMillis()
         val m = memory[srv.hostName]
         var rank = srv.pingMs.coerceIn(0, 2_000).toDouble()
+        // Load penalty (v0.7.46 AUTH_FAILED audit):
+        // SoftEther evaluates auth at PUSH_REQUEST and
+        // rejects when the hub is full, so a loaded
+        // volunteer is a fast AUTH_FAILED, not a fast
+        // connect. Ping-only ranking put 100-190-session
+        // public-vpn hubs first and burned all attempts
+        // on full servers. ~8 ms-equivalent per session:
+        // a 150-session hub ranks below an idle one even
+        // at single-digit ping; proven hosts (-3000)
+        // still win.
+        rank += srv.sessions.coerceIn(0, 200) * 8.0
         if (m != null) {
             if (m.lastOkMs > m.lastFailMs) rank -= 3_000.0
             if (nowMs - m.lastFailMs < 24L * 3600 * 1000 &&
@@ -2868,8 +2879,15 @@ class WallWebVpnService : VpnService() {
             ) {
                 rank += 1_500.0
             }
-            // AUTH_FAILED = server rejected vpn/vpn: bad host 7 d.
-            if (nowMs - m.lastAuthFailMs < 7L * 24 * 3600 * 1000 &&
+            // AUTH_FAILED = hub full / session limit at
+            // PUSH_REQUEST (vpn/vpn itself is correct and
+            // proved on other volunteers), not a bad host:
+            // sink 12 h, not 7 d — full hubs free up and
+            // a week-long sink shrank the usable pool to
+            // the next loaded tier. DECRYPT_ERROR shares
+            // this stamp; retesting it after 12 h costs
+            // one fast attempt.
+            if (nowMs - m.lastAuthFailMs < 12L * 3600 * 1000 &&
                 m.lastAuthFailMs > m.lastOkMs
             ) {
                 rank += 20_000.0
@@ -3179,7 +3197,14 @@ class WallWebVpnService : VpnService() {
             usable.ifEmpty { ranked }
                 .sortedByDescending { it.hostName in reachable }
         }
-        val attempts = orderedPool.take(OPENVPN_MAX_SERVERS)
+        // AUTH_FAILED churn (v0.7.46): a full hub rejects
+        // in ~2 s, so the 8-server cap — not the route
+        // budget — was what ran out. Allow twice as many
+        // candidates; the deadline loop below still
+        // bounds total time, and slow attempts are
+        // unchanged. (Constant is shared with SSTP/
+        // SoftEther probes, so widen only here.)
+        val attempts = orderedPool.take(OPENVPN_MAX_SERVERS * 2)
         // Queue so an AEAD CONNECTED -> DECRYPT_ERROR in stability/
         // proof can re-queue the SAME host with the classic profile
         // (audit D-9; connect() only retries pre-CONNECTED decrypt).

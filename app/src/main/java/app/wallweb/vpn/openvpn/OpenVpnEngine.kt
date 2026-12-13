@@ -335,6 +335,13 @@ class OpenVpnEngine(private val host: Host) {
                 // (see insertion below); a generic profile
                 // keeps its own (stronger, not weaker).
                 "remote-cert-tls", "ns-cert-type",
+                // auth-nocache wipes the provided creds
+                // after first use, so the renegotiation
+                // re-auth sends empty user/pass and
+                // SoftEther answers AUTH_FAILED mid-
+                // session. The official profile has no
+                // such directive; never let a feed add it.
+                "auth-nocache",
             )
             val strip = (stripDanger + if (genericProfile) {
                 listOf(
@@ -355,6 +362,17 @@ class OpenVpnEngine(private val host: Host) {
                     // insertion below: the feed must not point
                     // cert verification at some other name.
                     "verify-x509-name",
+                    // Official VPN Gate profile has no
+                    // tls-auth/tls-crypt/key-direction and
+                    // the SoftEther clone does not expect
+                    // them; a feed adding them only breaks
+                    // the control channel. reneg-sec from
+                    // a feed (validated >=60) would force
+                    // a re-auth every minute against a
+                    // volunteer session limit — the core
+                    // default (3600) matches the official
+                    // profile, which sets neither.
+                    "key-direction", "reneg-sec",
                 )
             }).toSet()
             // Directive ALLOWLIST (v0.7.23): the old
@@ -388,10 +406,17 @@ class OpenVpnEngine(private val host: Host) {
                 "route-delay", "remote-cert-tls",
                 "ns-cert-type",
             )
-            val allowedInlineBlocks = setOf(
-                "ca", "cert", "key", "tls-auth", "tls-crypt",
-                "tls-crypt-v2", "dh", "extra-certs",
-            )
+            // VPN Gate (non-generic): no tls-auth/tls-crypt
+            // blocks either (see strip set above) — only
+            // the official <ca>/<cert>/<key> survive.
+            val allowedInlineBlocks = if (genericProfile) {
+                setOf(
+                    "ca", "cert", "key", "tls-auth", "tls-crypt",
+                    "tls-crypt-v2", "dh", "extra-certs",
+                )
+            } else {
+                setOf("ca", "cert", "key", "dh", "extra-certs")
+            }
             var inInlineBlock = false
             var inDroppedBlock = false
             val lines = rawLines.filterNot { line ->
@@ -528,13 +553,28 @@ class OpenVpnEngine(private val host: Host) {
                         "mssfix 1360",
                     )
                 } else if (classicProfile) {
-                    // Classic fallback (v0.6.1): SoftEther's
-                    // generated profile verbatim — AES-128-CBC +
-                    // SHA1, NCP effectively off (only CBC
-                    // advertised in IV_CIPHERS). Tried per-server
-                    // when the AEAD profile decrypt-fails (KR field
-                    // log: CHACHA negotiated, peer-id -1, immediate
-                    // DECRYPT_ERROR on every server).
+                    // Classic profile: SoftEther's generated
+                    // profile verbatim — AES-128-CBC + SHA1.
+                    // NOTE (v0.7.46 AUTH_FAILED audit):
+                    // OpenVPN3 IGNORES data-ciphers and
+                    // data-ciphers-fallback (cliopt
+                    // settings_ignoreWithWarning); IV_CIPHERS
+                    // advertises every DC algorithm the
+                    // native allowlist permits, so adding a
+                    // fallback line changes nothing on the
+                    // wire. What the server keys on is the
+                    // OCC string (cipher/auth/keysize) plus
+                    // the vpn/vpn creds, and SoftEther only
+                    // evaluates auth at PUSH_REQUEST time —
+                    // AUTH_FAILED after GET_CONFIG is its
+                    // deferred rejection (hub full / session
+                    // limit / wrong hub), not a cipher or
+                    // credential-format error. Keep this
+                    // profile faithful to the official one
+                    // and let ranking/retry handle full
+                    // volunteers. (tun-mtu/mssfix below are
+                    // the only deliberate deviations: carrier
+                    // MTU survival, data-plane only.)
                     listOf(
                         "auth-user-pass",
                         "remote-cert-tls server",

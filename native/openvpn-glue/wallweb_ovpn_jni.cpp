@@ -380,12 +380,25 @@ Java_app_wallweb_vpn_openvpn_OpenVpnEngine_nativeConnect(
     config.connTimeout = connTimeoutSec;          // seconds, 0 = core default
     config.tunPersist = false;                    // rebuild TUN every reconnect
     config.retryOnAuthFailed = false;             // vpn/vpn is fixed; fail fast
+    // Creds are always provided explicitly; never let an
+    // autologin-looking profile turn into an autologin
+    // session (IV_AUTO_SESS + empty user/pass on the wire,
+    // which SoftEther answers with AUTH_FAILED).
+    config.autologinSessions = false;
     config.enableRouteEmulation = true;           // exclude-route on API < 33
     // VPN Gate (SoftEther) forces AES-128-CBC + SHA1. Without this the core
     // rejects the data channel ("bad cipher for data channel use") and
     // reconnect-loops forever. Verified in cryptoalgs.hpp allow_default_dc_algs.
     config.enableNonPreferredDCAlgorithms = true;
-    config.enableLegacyAlgorithms = true;
+    // Legacy OFF (v0.7.46 AUTH_FAILED audit): non-preferred
+    // alone already allows AES-CBC + SHA1 (128-bit block,
+    // 20-byte digest pass the legacy filters). Legacy only
+    // added DES/BF-CBC/MD5 to the DC allowlist — and since
+    // OpenVPN3 ignores data-ciphers, that allowlist IS the
+    // IV_CIPHERS advertisement SoftEther heuristically
+    // negotiates from. Advertising 64-bit-block ciphers
+    // invites the clone to pick one and decrypt-fail.
+    config.enableLegacyAlgorithms = false;
     config.compressionMode = "no";                // VPN Gate sends no compression
     config.allowUnusedAddrFamilies = "yes";       // v4-only tunnel on dual-stack phone
 

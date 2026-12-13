@@ -205,9 +205,43 @@ class OpenVpnRoute(
                     "no same-host profile retry)",
             )
         }
-        return connectOnce(
+        val startedAt = System.currentTimeMillis()
+        val first = connectOnce(
             server.configText, "vpn", "vpn", server.hostName,
             server.countryShort, server.usesUdp, timeoutMs,
+            classicProfile = true, genericProfile = false,
+            vpnGateServer = server, probeOnly = probeOnly,
+        )
+        if (first || !authFailed || lastConnectedAtMs != 0L) {
+            return first
+        }
+        // AUTH_FAILED before any CONNECTED (v0.7.46 log:
+        // GET_CONFIG/PUSH_REQUEST -> AUTH_FAILED on the
+        // classic profile): SoftEther evaluates auth only
+        // at PUSH_REQUEST and a bare username lands on
+        // the server's DEFAULT hub. Volunteers whose
+        // OpenVPN clone default hub is not the VPN Gate
+        // hub reject vpn/vpn there even though the same
+        // creds are valid on the VPNGATE hub — the
+        // hub-qualified form addresses it directly
+        // (SoftEther user@hub syntax). One bounded retry
+        // with the remaining budget; a full hub simply
+        // AUTH_FAILEDs again fast and the host sinks.
+        // Never after a CONNECTED session (plain vpn
+        // already proved itself; a rapid re-login only
+        // trips the volunteer's session limit).
+        val remaining = timeoutMs -
+            (System.currentTimeMillis() - startedAt)
+        if (remaining < 6_000L) return false
+        DiagLog.log(
+            "openvpn auth retry hub-qualified",
+            "server=${server.hostName} user=vpn@VPNGATE " +
+                "budget=${remaining}ms",
+        )
+        return connectOnce(
+            server.configText, "vpn@VPNGATE", "vpn",
+            server.hostName, server.countryShort,
+            server.usesUdp, remaining,
             classicProfile = true, genericProfile = false,
             vpnGateServer = server, probeOnly = probeOnly,
         )
