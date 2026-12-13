@@ -891,14 +891,42 @@ object TunnelProber {
      * remains. Returns the trace body; its duration is
      * proof, never ping. IP-literal endpoints need no DNS
      * (the local filtered resolver broke hostname proof).
+     * Sequential form; [proofTraceRace] is the parallel
+     * connect/monitor form.
      */
+    /** A trace body counts as egress proof only with a
+     *  real exit country + IP (T1+IP for Tor), and, on
+     *  WARP routes, warp=on/plus. An intercepting 200
+     *  without those fields is not proof — and must not
+     *  end the endpoint fallback either (v0.7.58 log:
+     *  h2/WG exit unread, route dead on one bad read
+     *  while the tunnel itself had validated). */
+    private fun traceIsProof(
+        body: String, torExit: Boolean, requireWarp: Boolean,
+    ): Boolean {
+        val fields = parseTrace(body)
+        if (fields["ip"].isNullOrBlank()) return false
+        if (requireWarp && fields["warp"] != "on" &&
+            fields["warp"] != "plus"
+        ) return false
+        if (torExit &&
+            fields["loc"]?.uppercase() == "T1"
+        ) return true
+        return validExitCountry(fields["loc"])
+    }
+
     private fun proofTrace(
         proxy: Proxy?,
         deadlineMs: Long,
         startedMs: Long,
         budgetMs: Long,
         torExit: Boolean = false,
+        requireWarp: Boolean = false,
+        race: Boolean = false,
     ): String? {
+        if (race) return proofTraceRace(
+            proxy, deadlineMs, torExit, requireWarp,
+        )
         // Cumulative shares, not fair thirds: 1.1.1.1 is
         // the reliable IP-literal endpoint and a cold
         // tunnel (Tor circuit attach, h2 first stream)
@@ -926,7 +954,60 @@ object TunnelProber {
                 continue
             }
             val hit = traceAttempt(endpoint, proxy, attemptDeadline)
-            if (hit != null) return hit.second
+            if (hit != null &&
+                traceIsProof(hit.second, torExit, requireWarp)
+            ) return hit.second
+        }
+        return null
+    }
+
+    /**
+     * Proof race (v0.7.58 log): the sequential shares
+     * made one validated h3 tunnel spend its whole 12 s
+     * proof window on endpoint 1 hanging, then endpoint
+     * 2, with no second round — core validated, IR exit
+     * accepted by --exit-loc, app proof failed anyway.
+     * Race all endpoints at once through the SOCKS;
+     * first body that is real proof (see [traceIsProof])
+     * wins. Losers are bounded by the same deadline via
+     * their connect/read timeouts + HttpBody watchdog,
+     * so no thread outlives the round. Only for the
+     * connect/monitor proof, never the ping samples.
+     */
+    private fun proofTraceRace(
+        proxy: Proxy?,
+        deadlineMs: Long,
+        torExit: Boolean,
+        requireWarp: Boolean,
+    ): String? {
+        if (deadlineMs - System.currentTimeMillis() < 300) {
+            return null
+        }
+        // "" = that endpoint finished without proof
+        // (LinkedBlockingQueue rejects null elements).
+        val results =
+            java.util.concurrent.LinkedBlockingQueue<String>()
+        for (endpoint in TRACE_ENDPOINTS) {
+            Thread({
+                val hit = traceAttempt(
+                    endpoint, proxy, deadlineMs,
+                )
+                results.put(
+                    hit?.second?.takeIf {
+                        traceIsProof(it, torExit, requireWarp)
+                    } ?: "",
+                )
+            }, "proof-race").apply { isDaemon = true }.start()
+        }
+        var finished = 0
+        while (finished < TRACE_ENDPOINTS.size) {
+            val left = deadlineMs - System.currentTimeMillis()
+            if (left <= 0) return null
+            val body = results.poll(
+                left, java.util.concurrent.TimeUnit.MILLISECONDS,
+            ) ?: return null
+            finished++
+            if (body.isNotEmpty()) return body
         }
         return null
     }
@@ -1158,12 +1239,15 @@ object TunnelProber {
         samples: Int = SAMPLES,
         fastAccept: Boolean = false,
         allowTorExit: Boolean = false,
+        requireWarp: Boolean = false,
+        raceProof: Boolean = false,
     ): TunnelProbe {
         val started = System.currentTimeMillis()
         val deadlineMs = started + timeoutMs
         val body = proofTrace(
             socksProxy(port), deadlineMs, started,
             timeoutMs.toLong(), torExit = allowTorExit,
+            requireWarp = requireWarp, race = raceProof,
         ) ?: return TunnelProbe(success = false)
         val fields = parseTrace(body)
         // Strict proof (v0.7.32): a captive/intercepting
@@ -1317,7 +1401,7 @@ object TunnelProber {
      */
     fun socksGreetingOk(
         port: Int = Config.AETHER_SOCKS_PORT,
-        timeoutMs: Int = 600,
+        timeoutMs: Int = 300,
     ): Boolean = try {
         java.net.Socket().use { socket ->
             socket.connect(
@@ -1375,6 +1459,7 @@ object TunnelProber {
         cancelled: AtomicBoolean,
         socksGatedByValidation: Boolean = false,
         validatedSignal: () -> Boolean = { false },
+        requireWarp: Boolean = false,
     ): TunnelProbe = withContext(Dispatchers.IO) {
         val startedAt = System.currentTimeMillis()
         var deadline = startedAt + budgetMs
@@ -1410,32 +1495,36 @@ object TunnelProber {
                     // last stretch falls back to HTTPS
                     // polling in case a core variant serves
                     // without answering greetings our way.
-                    delay(minOf(300L, remaining))
+                    delay(minOf(150L, remaining))
                     continue
                 }
             }
             // Never let one probe overshoot the deadline.
-            // 6 s poll cap: at 4 s the proof endpoints
-            // got ~1.3 s each, less than a cold h2/Tor
-            // first-stream TLS handshake, so a tunnel
-            // that had just come up kept failing proof
-            // until a lucky fast handshake landed. Once
-            // validated the cap is 10 s: the first stream
-            // through a fresh h2 tunnel is the slowest
-            // handshake of the session and the proof
-            // window is already bounded.
+            // Proof rounds race all endpoints (proofTrace
+            // race), so a round cap is a real bound, not
+            // three sequential shares: 5 s validated
+            // (two full rounds fit the 12 s window; one
+            // hanging endpoint no longer eats it — the
+            // v0.7.58 h3 validated-but-proof-failed log),
+            // 6 s while still unvalidated.
             val nowMs = System.currentTimeMillis()
             last = probeOnce(
                 timeoutMs = minOf(
-                    if (validatedAtMs > 0) 10_000L else 6_000L,
+                    if (validatedAtMs > 0) 5_000L else 6_000L,
                     deadline - nowMs,
                 ).toInt().coerceAtLeast(500),
                 fastAccept = true,
+                requireWarp = requireWarp,
+                raceProof = true,
             )
             if (last.success) {
+                // 5 s measure cap (was 9 s): proof already
+                // landed, Connected must not wait on the
+                // median; unmeasured ping is filled by the
+                // monitor's first cycle instead.
                 val measureDeadline = minOf(
                     hardCap,
-                    System.currentTimeMillis() + 9_000,
+                    System.currentTimeMillis() + 5_000,
                 )
                 val delay = if (
                     measureDeadline - System.currentTimeMillis() >= 1_500 &&
@@ -1466,7 +1555,7 @@ object TunnelProber {
             // (scan itself takes seconds). +~140 ms
             // average readiness latency, ~5x fewer
             // probe bytes during connect.
-            delay(minOf(350L, left))
+            delay(minOf(200L, left))
         }
         last
     }

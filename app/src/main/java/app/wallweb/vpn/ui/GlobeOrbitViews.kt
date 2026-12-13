@@ -21,13 +21,14 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * Home world-map card (flat, per Farham's reference image):
- * a rounded near-black card with thin orange continent
- * outlines and glowing hub dots (Europe/Middle East densest),
- * drawn with Canvas from the embedded simplified lon/lat
- * outlines below — no bitmap, no network, static: it redraws
- * only when the exit country changes (zero idle battery).
- * Light theme keeps the same drawing on a warm cream card.
+ * Home world-map card: a chic, flashy take on the flat map —
+ * deep violet-charcoal (warm ivory in light theme) with aurora
+ * glows, a starfield, curved graticule ellipses, tilted orbit
+ * rings, dashed hub-to-hub links and gradient-filled
+ * continents with a glossy orange outline. Drawn with Canvas
+ * from the embedded simplified lon/lat outlines below — no
+ * bitmap, no network, static: it redraws only when the exit
+ * country changes (zero idle battery).
  *
  * When connected, a glowing dashed arc runs from Iran to a
  * pin at the exit country's centroid ([CountryCentroids]);
@@ -43,6 +44,7 @@ class GlobeView @JvmOverloads constructor(
     private val scratchPath = Path()
     private val cardRect = RectF()
     private val mapRect = RectF()
+    private val ovalRect = RectF()
     private var cachedOrange = 0
     private var cachedOrangeNight: Boolean? = null
     private val night: Boolean get() =
@@ -70,10 +72,13 @@ class GlobeView @JvmOverloads constructor(
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-        // Never collapse to a thin line when optional home
-        // rows appear: the map keeps a readable minimum and
-        // the flexible slot grows from there.
-        val minH = (148f * resources.displayMetrics.density).toInt()
+        // Readable floor only: a tall floor (was 148dp)
+        // overrode the flexible weight slot on short
+        // screens and pushed the bottom stats card
+        // off-screen. The slot normally gives far more;
+        // this floor just keeps the map legible when
+        // optional rows squeeze it.
+        val minH = (92f * resources.displayMetrics.density).toInt()
         if (measuredHeight < minH) {
             setMeasuredDimension(measuredWidth, minH)
         }
@@ -122,9 +127,20 @@ class GlobeView @JvmOverloads constructor(
             canvas.restore()
         }
         paint.shader = LinearGradient(
-            0f, cardRect.top, 0f, cardRect.bottom,
-            if (isNight) 0xFF171310.toInt() else 0xFFFFFDF8.toInt(),
-            if (isNight) 0xFF0A0A0C.toInt() else 0xFFFBEEDD.toInt(),
+            cardRect.left, cardRect.top,
+            cardRect.right, cardRect.bottom,
+            if (isNight) {
+                intArrayOf(
+                    0xFF1D1430.toInt(), 0xFF120E18.toInt(),
+                    0xFF07090F.toInt(),
+                )
+            } else {
+                intArrayOf(
+                    0xFFFFFBF2.toInt(), 0xFFFFF1DE.toInt(),
+                    0xFFFDE0C2.toInt(),
+                )
+            },
+            floatArrayOf(0f, 0.55f, 1f),
             Shader.TileMode.CLAMP,
         )
         canvas.drawRoundRect(cardRect, radius, radius, paint)
@@ -135,29 +151,62 @@ class GlobeView @JvmOverloads constructor(
         scratchPath.addRoundRect(cardRect, radius, radius, Path.Direction.CW)
         canvas.clipPath(scratchPath)
 
-        // Warm glow behind Europe/Middle East, as in the reference.
-        val (glowX, glowY) = project(35.0, 38.0, mapRect)
-        val glowR = cardRect.width() * 0.42f
-        paint.shader = RadialGradient(
-            glowX, glowY, glowR,
-            intArrayOf(
-                Color.argb(
-                    if (isNight) 40 else 30,
-                    Color.red(orange), Color.green(orange),
-                    Color.blue(orange),
+        // Aurora glows: orange over Europe/Middle East,
+        // violet over the Americas, teal over Asia-Pacific.
+        fun glow(lon: Double, lat: Double, color: Int, alpha: Int) {
+            val (gx, gy) = project(lon, lat, mapRect)
+            val gr = cardRect.width() * 0.44f
+            paint.style = Paint.Style.FILL
+            paint.shader = RadialGradient(
+                gx, gy, gr,
+                intArrayOf(
+                    Color.argb(
+                        alpha, Color.red(color),
+                        Color.green(color), Color.blue(color),
+                    ),
+                    Color.argb(0, 0, 0, 0),
                 ),
-                Color.argb(0, 0, 0, 0),
-            ),
-            floatArrayOf(0f, 1f), Shader.TileMode.CLAMP,
-        )
-        canvas.drawCircle(glowX, glowY, glowR, paint)
-        paint.shader = null
+                floatArrayOf(0f, 1f), Shader.TileMode.CLAMP,
+            )
+            canvas.drawCircle(gx, gy, gr, paint)
+            paint.shader = null
+        }
+        glow(-100.0, 52.0, 0xFF7C4DFF.toInt(), if (isNight) 42 else 20)
+        glow(118.0, -12.0, 0xFF00C2A8.toInt(), if (isNight) 34 else 18)
+        glow(35.0, 38.0, orange, if (isNight) 52 else 36)
 
-        // Faint graticule under the land.
+        // Starfield: deterministic sparkle (same sky every
+        // draw, no allocation, no animation). A few stars
+        // get a tiny cross flare.
+        paint.style = Paint.Style.FILL
+        paint.color = if (isNight) Color.WHITE else orange
+        var seed = 987654321
+        for (i in 0 until 90) {
+            seed = seed * 1103515245 + 12345
+            val fx = ((seed ushr 9) % 1000) / 1000f
+            seed = seed * 1103515245 + 12345
+            val fy = ((seed ushr 9) % 1000) / 1000f
+            val sx = cardRect.left + fx * cardRect.width()
+            val sy = cardRect.top + fy * cardRect.height()
+            paint.alpha = (if (isNight) 40 else 22) + (i % 5) * 22
+            canvas.drawCircle(sx, sy, (0.55f + (i % 3) * 0.3f) * dp, paint)
+            if (i % 18 == 0) {
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 0.7f * dp
+                val arm = 3.2f * dp
+                canvas.drawLine(sx - arm, sy, sx + arm, sy, paint)
+                canvas.drawLine(sx, sy - arm, sx, sy + arm, paint)
+                paint.style = Paint.Style.FILL
+            }
+        }
+        paint.alpha = 255
+
+        // Faint straight graticule, then curved longitude /
+        // latitude ellipses over it for a globe feel.
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 0.6f * dp
         paint.color = orange
-        paint.alpha = if (isNight) 16 else 22
+        paint.alpha = if (isNight) 12 else 18
         for (lon in -150..150 step 30) {
             val (x, _) = project(lon.toDouble(), 0.0, mapRect)
             canvas.drawLine(x, mapRect.top, x, mapRect.bottom, paint)
@@ -166,11 +215,42 @@ class GlobeView @JvmOverloads constructor(
             val (_, y) = project(0.0, lat.toDouble(), mapRect)
             canvas.drawLine(mapRect.left, y, mapRect.right, y, paint)
         }
+        val mcx = mapRect.centerX(); val mcy = mapRect.centerY()
+        paint.strokeWidth = 0.8f * dp
+        paint.alpha = if (isNight) 34 else 42
+        for (f in floatArrayOf(0.16f, 0.30f, 0.44f)) {
+            ovalRect.set(
+                mcx - mapRect.width() * f, mapRect.top,
+                mcx + mapRect.width() * f, mapRect.bottom,
+            )
+            canvas.drawOval(ovalRect, paint)
+        }
+        for (f in floatArrayOf(0.20f, 0.36f)) {
+            ovalRect.set(
+                mapRect.left, mcy - mapRect.height() * f,
+                mapRect.right, mcy + mapRect.height() * f,
+            )
+            canvas.drawOval(ovalRect, paint)
+        }
+        // Equator: brighter, dashed.
+        val (_, eqY) = project(0.0, 0.0, mapRect)
+        paint.alpha = if (isNight) 70 else 80
+        paint.pathEffect = DashPathEffect(
+            floatArrayOf(4f * dp, 4f * dp), 0f,
+        )
+        canvas.drawLine(mapRect.left, eqY, mapRect.right, eqY, paint)
+        paint.pathEffect = null
         paint.alpha = 255
 
-        // Continents: faint warm fill, thin orange outline with
-        // a soft glow pass. Antarctica is skipped (reference
-        // crops it out).
+        // Continents: amber gradient fill, glowing orange
+        // outline with a white gloss pass on top.
+        // Antarctica is skipped (cropped out).
+        val landShader = LinearGradient(
+            0f, mapRect.top, 0f, mapRect.bottom,
+            if (isNight) 0x4DFF8A2A else 0xF2FBE8CC.toInt(),
+            if (isNight) 0x1AFF5E00 else 0xD9F6D9B8.toInt(),
+            Shader.TileMode.CLAMP,
+        )
         for (land in CONTINENTS) {
             if (land.points.all { it.second < -60.0 }) continue
             val path = scratchPath
@@ -181,23 +261,84 @@ class GlobeView @JvmOverloads constructor(
             }
             path.close()
             paint.style = Paint.Style.FILL
-            paint.color = if (isNight) {
-                Color.argb(42, 255, 140, 40)
-            } else {
-                Color.argb(150, 246, 223, 196)
-            }
+            paint.shader = landShader
+            paint.alpha = 255
             canvas.drawPath(path, paint)
+            paint.shader = null
             paint.style = Paint.Style.STROKE
             paint.strokeJoin = Paint.Join.ROUND
             paint.color = orange
-            paint.strokeWidth = 2.6f * dp
-            paint.alpha = if (isNight) 34 else 26
+            paint.strokeWidth = 3.4f * dp
+            paint.alpha = if (isNight) 48 else 34
             canvas.drawPath(path, paint)
-            paint.strokeWidth = 1.05f * dp
-            paint.alpha = if (isNight) 215 else 205
+            paint.strokeWidth = 1.2f * dp
+            paint.alpha = if (isNight) 235 else 220
+            canvas.drawPath(path, paint)
+            paint.color = Color.WHITE
+            paint.strokeWidth = 0.45f * dp
+            paint.alpha = if (isNight) 90 else 130
             canvas.drawPath(path, paint)
             paint.alpha = 255
         }
+
+        // Tilted orbit rings sweeping across the card, with
+        // glowing nodes — echoes the connect-button orbit.
+        paint.style = Paint.Style.STROKE
+        val ccx = cardRect.centerX(); val ccy = cardRect.centerY()
+        val rings = arrayOf(
+            Triple(0.54f, 0.36f, -14f) to orange,
+            Triple(0.50f, 0.44f, 11f) to
+                if (isNight) 0xFF9D7BFF.toInt() else 0xFFB07FE8.toInt(),
+        )
+        for ((ring, ringColor) in rings) {
+            val rx = cardRect.width() * ring.first
+            val ry = cardRect.height() * ring.second
+            paint.color = ringColor
+            paint.strokeWidth = 1.1f * dp
+            paint.alpha = if (isNight) 84 else 72
+            canvas.save()
+            canvas.rotate(ring.third, ccx, ccy)
+            ovalRect.set(ccx - rx, ccy - ry, ccx + rx, ccy + ry)
+            canvas.drawOval(ovalRect, paint)
+            canvas.restore()
+            paint.alpha = 255
+            val a = Math.toRadians((ring.third + 38f).toDouble())
+            val lx = cos(a) * rx; val ly = sin(a) * ry
+            val rad = Math.toRadians(ring.third.toDouble())
+            val nx = ccx + (lx * cos(rad) - ly * sin(rad)).toFloat()
+            val ny = ccy + (lx * sin(rad) + ly * cos(rad)).toFloat()
+            drawGlowDot(canvas, nx, ny, ringColor, dp, coreDp = 1.8f)
+        }
+
+        // Dashed links between major hubs.
+        paint.style = Paint.Style.STROKE
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.color = orange
+        paint.strokeWidth = 0.9f * dp
+        paint.alpha = if (isNight) 66 else 58
+        paint.pathEffect = DashPathEffect(
+            floatArrayOf(3f * dp, 3.4f * dp), 0f,
+        )
+        for (i in HUB_LINKS.indices step 2) {
+            val a = HUB_LINKS[i] * 2; val b = HUB_LINKS[i + 1] * 2
+            val (x1, y1) = project(
+                HUBS[a].toDouble(), HUBS[a + 1].toDouble(), mapRect,
+            )
+            val (x2, y2) = project(
+                HUBS[b].toDouble(), HUBS[b + 1].toDouble(), mapRect,
+            )
+            val dist = kotlin.math.hypot(x2 - x1, y2 - y1)
+            scratchPath.reset()
+            scratchPath.moveTo(x1, y1)
+            scratchPath.quadTo(
+                (x1 + x2) / 2f,
+                min(y1, y2) - dist * 0.16f,
+                x2, y2,
+            )
+            canvas.drawPath(scratchPath, paint)
+        }
+        paint.pathEffect = null
+        paint.alpha = 255
 
         // Glowing hub dots.
         paint.style = Paint.Style.FILL
@@ -205,7 +346,7 @@ class GlobeView @JvmOverloads constructor(
             val (x, y) = project(
                 HUBS[i].toDouble(), HUBS[i + 1].toDouble(), mapRect,
             )
-            drawGlowDot(canvas, x, y, orange, dp, coreDp = 1.35f)
+            drawGlowDot(canvas, x, y, orange, dp, coreDp = 1.5f)
         }
 
         // Route arc Iran -> exit (connected only).
@@ -240,14 +381,57 @@ class GlobeView @JvmOverloads constructor(
                 canvas, exitPoint.first, exitPoint.second, orange, dp,
             )
         }
+        // Glass sheen across the top of the card.
+        paint.style = Paint.Style.FILL
+        paint.shader = LinearGradient(
+            cardRect.left, cardRect.top,
+            cardRect.left + cardRect.width() * 0.55f,
+            cardRect.top + cardRect.height() * 0.6f,
+            Color.argb(if (isNight) 30 else 84, 255, 255, 255),
+            Color.argb(0, 255, 255, 255),
+            Shader.TileMode.CLAMP,
+        )
+        scratchPath.reset()
+        scratchPath.moveTo(cardRect.left, cardRect.top)
+        scratchPath.lineTo(cardRect.right, cardRect.top)
+        scratchPath.lineTo(
+            cardRect.left + cardRect.width() * 0.34f,
+            cardRect.bottom,
+        )
+        scratchPath.lineTo(cardRect.left, cardRect.bottom)
+        scratchPath.close()
+        canvas.drawPath(scratchPath, paint)
+        paint.shader = null
         canvas.restore()
 
-        // Card border on top of the clipped drawing.
+        // Gradient border (orange -> amber -> violet) plus a
+        // faint inner hairline, on top of the clipped art.
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 1f * dp
-        paint.color = orange
-        paint.alpha = if (isNight) 72 else 90
+        paint.strokeWidth = 1.5f * dp
+        paint.shader = LinearGradient(
+            cardRect.left, cardRect.top,
+            cardRect.right, cardRect.bottom,
+            intArrayOf(
+                orange, 0xFFFFB25E.toInt(),
+                if (isNight) 0xFF8B5CF6.toInt()
+                else 0xFFE88BB0.toInt(),
+            ),
+            floatArrayOf(0f, 0.55f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+        paint.alpha = if (isNight) 205 else 190
         canvas.drawRoundRect(cardRect, radius, radius, paint)
+        paint.shader = null
+        paint.strokeWidth = 0.7f * dp
+        paint.color = Color.WHITE
+        paint.alpha = if (isNight) 36 else 110
+        ovalRect.set(
+            cardRect.left + 2f * dp, cardRect.top + 2f * dp,
+            cardRect.right - 2f * dp, cardRect.bottom - 2f * dp,
+        )
+        canvas.drawRoundRect(
+            ovalRect, radius - 2f * dp, radius - 2f * dp, paint,
+        )
         paint.alpha = 255
     }
 
@@ -263,6 +447,11 @@ class GlobeView @JvmOverloads constructor(
         canvas.drawCircle(x, y, coreDp * 2.0f * dp, paint)
         paint.alpha = 255
         canvas.drawCircle(x, y, coreDp * dp, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 0.7f * dp
+        paint.alpha = 64
+        canvas.drawCircle(x, y, coreDp * 2.7f * dp, paint)
+        paint.style = Paint.Style.FILL
         // Bright centre, like the lit points in the reference.
         paint.color = if (night) 0xFFFFC890.toInt() else Color.WHITE
         paint.alpha = 235
@@ -299,7 +488,12 @@ class GlobeView @JvmOverloads constructor(
             floatArrayOf(5f * dp, 3.6f * dp), 0f,
         )
         canvas.drawPath(path, paint)
+        paint.color = Color.WHITE
+        paint.strokeWidth = 0.7f * dp
+        paint.alpha = 190
+        canvas.drawPath(path, paint)
         paint.pathEffect = null
+        paint.alpha = 255
     }
 
     /** Exit pin: teardrop tip on the centroid, head clamped
@@ -400,6 +594,21 @@ class GlobeView @JvmOverloads constructor(
             -46.6f, -23.5f, // Sao Paulo
             28.0f, -26.2f,  // Johannesburg
             37.6f, 55.8f,   // Moscow
+        )
+
+        /** Hub index pairs joined by dashed links. */
+        val HUB_LINKS = intArrayOf(
+            18, 0,   // New York - London
+            0, 7,    // London - Istanbul
+            3, 23,   // Frankfurt - Moscow
+            6, 8,    // Rome - Cairo
+            7, 10,   // Istanbul - Dubai
+            10, 12,  // Dubai - Mumbai
+            12, 14,  // Mumbai - Singapore
+            14, 16,  // Singapore - Tokyo
+            20, 16,  // Los Angeles - Tokyo
+            21, 22,  // Sao Paulo - Johannesburg
+            17, 14,  // Sydney - Singapore
         )
 
         fun pts(vararg v: Double): List<Pair<Double, Double>> =

@@ -123,7 +123,7 @@
             android:layout_height="0dp"
             android:layout_marginTop="6dp"
             android:layout_weight="1"
-            android:minHeight="128dp"
+            android:minHeight="84dp"
             android:contentDescription="@null" />
 
         <TextView
@@ -269,12 +269,12 @@
             style="@style/Widget.WallWeb.Card.Clickable"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
+            android:layout_marginTop="4dp"
             android:gravity="center_vertical"
-            android:minHeight="56dp"
+            android:minHeight="52dp"
             android:orientation="horizontal"
-            android:paddingTop="6dp"
-            android:paddingBottom="6dp">
+            android:paddingTop="5dp"
+            android:paddingBottom="5dp">
 
             <ImageView
                 android:id="@+id/location_icon"
@@ -338,12 +338,12 @@
             style="@style/Widget.WallWeb.Card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
+            android:layout_marginTop="4dp"
             android:animateLayoutChanges="true"
-            android:minHeight="72dp"
+            android:minHeight="62dp"
             android:orientation="vertical"
-            android:paddingTop="6dp"
-            android:paddingBottom="6dp">
+            android:paddingTop="5dp"
+            android:paddingBottom="5dp">
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -388,7 +388,7 @@
 
                 <View
                     android:layout_width="1dp"
-                    android:layout_height="40dp"
+                    android:layout_height="32dp"
                     android:layout_gravity="center_vertical"
                     android:background="@color/ww_outline" />
 
@@ -428,7 +428,7 @@
 
                 <View
                     android:layout_width="1dp"
-                    android:layout_height="40dp"
+                    android:layout_height="32dp"
                     android:layout_gravity="center_vertical"
                     android:background="@color/ww_outline" />
 
@@ -476,7 +476,7 @@
                 android:ellipsize="end"
                 android:gravity="center"
                 android:maxLines="1"
-                android:minHeight="16dp"
+                android:minHeight="14dp"
                 android:visibility="invisible" />
         </LinearLayout>
     </LinearLayout>

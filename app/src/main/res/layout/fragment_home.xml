@@ -85,7 +85,7 @@
             android:elevation="@dimen/ww_card_elevation"
             android:gravity="center_vertical"
             android:maxWidth="212dp"
-            android:minHeight="40dp"
+            android:minHeight="36dp"
             android:orientation="horizontal"
             android:paddingStart="12dp"
             android:paddingEnd="12dp"
@@ -127,9 +127,9 @@
         android:id="@+id/home_globe"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="4dp"
         android:layout_weight="1"
-        android:minHeight="148dp"
+        android:minHeight="92dp"
         android:contentDescription="@null" />
 
     <!-- Route only: method + exit appear here once (ping lives
@@ -192,7 +192,7 @@
         android:id="@+id/connect_frame"
         android:layout_width="match_parent"
         android:layout_height="112dp"
-        android:layout_marginTop="6dp">
+        android:layout_marginTop="4dp">
 
         <app.wallweb.vpn.ui.OrbitRingView
             android:id="@+id/connect_orbit"
@@ -239,12 +239,12 @@
         style="@style/Widget.WallWeb.Card.Clickable"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="4dp"
         android:gravity="center_vertical"
-        android:minHeight="64dp"
+        android:minHeight="58dp"
         android:orientation="horizontal"
-        android:paddingTop="9dp"
-        android:paddingBottom="9dp">
+        android:paddingTop="7dp"
+        android:paddingBottom="7dp">
 
         <ImageView
             android:id="@+id/location_icon"
@@ -308,12 +308,12 @@
         style="@style/Widget.WallWeb.Card"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="4dp"
         android:animateLayoutChanges="true"
-        android:minHeight="74dp"
+        android:minHeight="64dp"
         android:orientation="vertical"
-        android:paddingTop="9dp"
-        android:paddingBottom="8dp">
+        android:paddingTop="7dp"
+        android:paddingBottom="6dp">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -358,7 +358,7 @@
 
             <View
                 android:layout_width="1dp"
-                android:layout_height="40dp"
+                android:layout_height="34dp"
                 android:layout_gravity="center_vertical"
                 android:background="@color/ww_outline" />
 
@@ -399,7 +399,7 @@
 
             <View
                 android:layout_width="1dp"
-                android:layout_height="40dp"
+                android:layout_height="34dp"
                 android:layout_gravity="center_vertical"
                 android:background="@color/ww_outline" />
 
@@ -449,7 +449,7 @@
             android:ellipsize="end"
             android:gravity="center"
             android:maxLines="1"
-            android:minHeight="16dp"
+            android:minHeight="14dp"
             android:visibility="invisible" />
     </LinearLayout>
 

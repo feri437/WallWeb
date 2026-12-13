@@ -1305,6 +1305,22 @@ object ConfigCatalog {
         // the stale-but-maybe-working catalog the connect
         // still has to fall back on.
         keepExistingOnEmpty: Boolean = false,
+        // Connect-fast pipeline (v0.7.58 field log: a
+        // stale-catalog connect burned 4 proof fails, then
+        // a ~53 s FULL refresh — fetch mirror chains +
+        // check + country + risk fill for the whole capped
+        // catalog — then more fails, 110 s total). A
+        // connect refresh only needs a fresh, checked,
+        // country-grouped pool for the picked country:
+        // stage budgets below cap fetch/country/risk, the
+        // target country's rows check first, and risk fill
+        // is short + target-first. Manual refresh keeps
+        // the full pipeline. Caps (min5/max20, RU/CN
+        // exclusion, verified-country pinning) are
+        // unchanged — a stage cut is honest truncation
+        // (loadComplete stays false), never a rule change.
+        connectFast: Boolean = false,
+        targetCountry: String? = null,
     ): List<CheckedConfig> {
         // Lock wait is bounded by the caller's deadline
         // (v0.6.6): a stuck in-flight load must not park a
@@ -1329,6 +1345,7 @@ object ConfigCatalog {
             return loadBlockingLocked(
                 context, forceFetch, deadlineMs, clearCaches,
                 allowFetch, keepExistingOnEmpty,
+                connectFast, targetCountry,
             )
         } finally {
             loadLock.unlock()
@@ -1342,7 +1359,10 @@ object ConfigCatalog {
         clearCaches: Boolean = forceFetch,
         allowFetch: Boolean = true,
         keepExistingOnEmpty: Boolean = false,
+        connectFast: Boolean = false,
+        targetCountry: String? = null,
     ): List<CheckedConfig> {
+        val pipelineStartedAt = System.currentTimeMillis()
         appContext = context.applicationContext
         // Reuse/restore BEFORE claiming a generation:
         // claiming first cleared loadComplete and bumped
@@ -1437,7 +1457,24 @@ object ConfigCatalog {
             ) {
                 cached
             } else {
-                ConfigSources.fetch(context, deadlineMs)
+                // Connect-fast fetch cap: sources race in
+                // parallel and most land in the first
+                // seconds; a slow mirror chain must not
+                // hold the connect for the full 45 s global
+                // fetch deadline. Whatever arrived is used
+                // (truncated stays honest); the check stage
+                // keeps the rest of the refresh budget.
+                ConfigSources.fetch(
+                    context,
+                    if (connectFast) {
+                        minOf(
+                            deadlineMs,
+                            System.currentTimeMillis() + 15_000,
+                        )
+                    } else {
+                        deadlineMs
+                    },
+                )
             }
             // Manual refresh clears host->IP + ipinfo ONLY
             // after a successful fresh fetch (v0.6.6): a
@@ -1541,9 +1578,35 @@ object ConfigCatalog {
             // the publish lock via mutateChecked's guard.
             val checkFinished =
                 java.util.concurrent.atomic.AtomicBoolean(false)
+            // Connect-fast + pinned country: the target's
+            // hint rows resolve/TCP-check first, so a
+            // deadline-cut check still yields a usable
+            // pinned pool (exit proof still enforces the
+            // verified country; the hint only orders work).
+            // Stable sort: merge order (rare-country-first
+            // sampling) decides inside each band, so other
+            // countries still refill toward min5/max20.
+            val orderedConfigs = if (connectFast &&
+                targetCountry != null
+            ) {
+                fresh.configs.sortedBy { config ->
+                    val hint = ConfigSources.hintCountry(
+                        config.name,
+                    )
+                    when {
+                        hint.equals(
+                            targetCountry, ignoreCase = true,
+                        ) -> 0
+                        hint == null -> 1
+                        else -> 2
+                    }
+                }
+            } else {
+                fresh.configs
+            }
             var current: List<CheckedConfig> =
                 ConfigChecker.checkAll(
-                    fresh.configs,
+                    orderedConfigs,
                     context = context,
                     deadlineMs = deadlineMs,
                     onProgress = { done, total ->
@@ -1601,8 +1664,22 @@ object ConfigCatalog {
                 .mapNotNull { it.serverIp }
                 .distinct()
             if (ips.isNotEmpty()) {
+                // Connect-fast: offline DB-IP + cache hits
+                // are instant and cover most rows; only the
+                // per-IP HTTPS provider fallbacks are slow,
+                // so they get a short slice and the rest
+                // stays honestly unknown (background country
+                // retry + manual refresh fill it later).
                 val batch = IpInfoLookup.batchLookup(
-                    context, ips, deadlineMs = deadlineMs,
+                    context, ips,
+                    deadlineMs = if (connectFast) {
+                        minOf(
+                            deadlineMs,
+                            System.currentTimeMillis() + 8_000,
+                        )
+                    } else {
+                        deadlineMs
+                    },
                 ) { partialInfos ->
                     val merged = mergeIpInfos(current, partialInfos)
                     if (merged !== current) {
@@ -1630,8 +1707,33 @@ object ConfigCatalog {
             // the catalog below, so restarts and re-renders
             // are zero-network. Budget-capped so the fill
             // cannot eat the whole load deadline.
-            val keptInfos = trimToCap(current)
-                .mapNotNull { item ->
+            // Connect-fast risk fill: this stage alone
+            // could eat most of a connect refresh (one
+            // ipwho call per capped IP, 16-wide, up to
+            // 90 s) for a cosmetic badge. Cap it at 6 s
+            // and put the picked country's rows first so
+            // their IP-health lands; the rest keeps its
+            // cached percent or honest unknown until a
+            // manual refresh. Ranking/connect never wait
+            // on risk.
+            val keptTrimmed = trimToCap(current)
+            val keptInfos = (
+                if (connectFast && targetCountry != null) {
+                    keptTrimmed.sortedBy { item ->
+                        if (item.groupCountryCode.equals(
+                                targetCountry,
+                                ignoreCase = true,
+                            )
+                        ) {
+                            0
+                        } else {
+                            1
+                        }
+                    }
+                } else {
+                    keptTrimmed
+                }
+                ).mapNotNull { item ->
                     item.serverIp?.let { it to item.ipInfo }
                 }.toMap()
             if (keptInfos.isNotEmpty()) {
@@ -1639,7 +1741,8 @@ object ConfigCatalog {
                     context, keptInfos,
                     deadlineMs = minOf(
                         deadlineMs,
-                        System.currentTimeMillis() + 90_000,
+                        System.currentTimeMillis() +
+                            if (connectFast) 6_000 else 90_000,
                     ),
                 ) { partialInfos ->
                     val merged = mergeIpInfos(current, partialInfos)
@@ -1705,7 +1808,10 @@ object ConfigCatalog {
             DiagLog.log(
                 "config catalog capped",
                 "kept=${trimmed.size} from=${current.size} " +
-                    "maxPerCountry=$MAX_PER_COUNTRY",
+                    "maxPerCountry=$MAX_PER_COUNTRY " +
+                    "connectFast=$connectFast " +
+                    "pipelineMs=" +
+                    "${System.currentTimeMillis() - pipelineStartedAt}",
             )
             saveToDisk(context)
             if (complete) {
@@ -2014,6 +2120,7 @@ object ConfigCatalog {
         context: Context,
         deadlineMs: Long,
         reason: String,
+        targetCountry: String? = null,
     ): Boolean {
         appContext = context.applicationContext
         DiagLog.log(
@@ -2046,6 +2153,8 @@ object ConfigCatalog {
             deadlineMs = deadlineMs,
             clearCaches = false,
             keepExistingOnEmpty = true,
+            connectFast = true,
+            targetCountry = targetCountry,
         )
         DiagLog.log(
             "config catalog connect refresh done",

@@ -72,6 +72,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.SupervisorJob
@@ -507,6 +508,44 @@ class WallWebVpnService : VpnService() {
      *  failed in the same ladder (chain hop order). */
     @Volatile private var masqueH2FailedAtMs: Long = 0
     @Volatile private var masqueH2FailedGeneration: Int = -1
+    /** Cross-generation recent-failure memory (v0.7.58
+     *  log): h2/WG exit unread, then every reconnect
+     *  attempt re-burned their full 40/90 s budgets —
+     *  the generation-scoped h2 skip reset each attempt,
+     *  so the loop never shortened. Plain-WARP routes
+     *  that failed on THIS network within
+     *  [RECENT_FAIL_WINDOW_MS] get a short quick-
+     *  reconnect leash (a cached gateway proves in
+     *  seconds; a dead scan does not get minutes) in
+     *  ladders, failover and the chain hop, unless they
+     *  are the last route left. In-memory only: a
+     *  network switch or app restart retries honestly. */
+    private val recentRouteFailures =
+        java.util.concurrent.ConcurrentHashMap<
+            String, Pair<Long, String>,
+            >()
+
+    private fun markRouteFailed(candidateId: String) {
+        recentRouteFailures[candidateId] =
+            System.currentTimeMillis() to activeNetworkKey
+    }
+
+    private fun clearRouteFailure(candidateId: String) {
+        recentRouteFailures.remove(candidateId)
+    }
+
+    private fun recentlyFailed(candidateId: String): Boolean {
+        val (atMs, network) =
+            recentRouteFailures[candidateId] ?: return false
+        return network == activeNetworkKey &&
+            System.currentTimeMillis() - atMs in
+            0..RECENT_FAIL_WINDOW_MS
+    }
+
+    /** Plain nearest/foreign WARP routes the recent-fail
+     *  leash and MASQUE priority apply to. */
+    private fun isPlainWarpRoute(candidate: Candidate): Boolean =
+        candidate.id in PLAIN_WARP_IDS
     @Volatile private var lastVpnBookHost: String? = null
     private var tunFd: ParcelFileDescriptor? = null
     private var tun2Socks: Tun2Socks? = null
@@ -942,6 +981,10 @@ class WallWebVpnService : VpnService() {
         // Resolver cache must not serve old-network
         // answers on the new network (core audit P2).
         app.wallweb.vpn.dns.ResolverRacer
+            .noteNetworkKey(snapshot.key)
+        // Same for WARP registration cooldowns /
+        // dead-endpoint marks.
+        app.wallweb.vpn.amneziawg.AmneziaWgProcess
             .noteNetworkKey(snapshot.key)
         if (VpnState.state.value == ConnectionState.DISCONNECTED) return
         if (snapshot.key == activeNetworkKey) return
@@ -1619,6 +1662,10 @@ class WallWebVpnService : VpnService() {
         val snapshot = NetworkIdentity.snapshot(this)
         app.wallweb.vpn.dns.ResolverRacer
             .noteNetworkKey(snapshot.key)
+        // Same for WARP registration cooldowns /
+        // dead-endpoint marks.
+        app.wallweb.vpn.amneziawg.AmneziaWgProcess
+            .noteNetworkKey(snapshot.key)
         if (snapshot.key == "none" || !snapshot.hasInternetCapability) {
             DiagLog.log("no active network")
             VpnState.updateInfo { it.copy(errorRes = R.string.error_no_internet) }
@@ -2032,6 +2079,7 @@ class WallWebVpnService : VpnService() {
                 stopTunnel(userInitiated = false)
                 return@launch
             }
+            clearRouteFailure(winner.candidate.id)
             activeCandidate = winner.candidate
             activeFellBack = winner.fellBack
             // TUN per route: OpenVPN core already established its own TUN
@@ -2333,6 +2381,45 @@ class WallWebVpnService : VpnService() {
                     "learned/just-failed carrier preference",
                 )
             }
+            // MASQUE priority (Farham, v0.7.58 log:
+            // MASQUE connecting is especially important):
+            // plain MASQUE leads every Auto/WARP/Foreign
+            // and target-country ladder — h2/h3 nearest
+            // first (IR WARP exit is acceptable where the
+            // method allows it; RU/CN still refused by
+            // --exit-loc + proof), the foreign MASQUE
+            // hunt next, everything else after. Learned
+            // ranking and TCP-first still order the rest,
+            // and the h2/h3 carrier preference above
+            // decides which plain carrier leads. Manual
+            // WireGuard mode is the user's explicit
+            // carrier choice and is never pre-empted.
+            if (sessionWarpMode !=
+                app.wallweb.vpn.WarpMode.WIREGUARD &&
+                ordered.any { it.id in MASQUE_IDS }
+            ) {
+                val h3Leads = masqueH3Preferred(generation)
+                fun masqueRank(c: Candidate): Int = when (c.id) {
+                    Candidates.masqueH3.id ->
+                        if (h3Leads) 0 else 1
+                    Candidates.masqueH2.id ->
+                        if (h3Leads) 1 else 0
+                    else -> 2 // masque_foreign hunt
+                }
+                val masque = ordered
+                    .filter { it.id in MASQUE_IDS }
+                    .sortedBy { masqueRank(it) }
+                if (masque.isNotEmpty() &&
+                    ordered.take(masque.size) != masque
+                ) {
+                    ordered.removeAll(masque.toSet())
+                    ordered.addAll(0, masque)
+                    DiagLog.log(
+                        "masque priority order",
+                        "order=${ordered.map { it.id }}",
+                    )
+                }
+            }
             DiagLog.log(
                 "learned route order",
                 "network=$activeNetworkKey askMode=$askMode " +
@@ -2534,12 +2621,62 @@ class WallWebVpnService : VpnService() {
                     ),
                     remaining,
                 )
+                // Faster failover caps (v0.7.58 log):
+                // proven plain-WARP connects land in
+                // seconds (h2 ~8 s, h3 ~21 s, WG ~10 s);
+                // full scan budgets only stall the routes
+                // behind them. Caps apply while another
+                // route remains untried and the method is
+                // not the learned best; a late validation
+                // still gets its proof grace on top.
+                // Recent-failure leash applies even to the
+                // learned best — that is the reconnect
+                // loop it breaks — but never to the last
+                // route left or in ask-after-test (every
+                // method's test stays its own).
+                val alternativesRemain =
+                    index <= ordered.lastIndex
+                var cappedBudget = budget
+                if (alternativesRemain &&
+                    candidate.id != learnedBestId
+                ) {
+                    val priorityCap = when (candidate.id) {
+                        Candidates.masqueH2.id -> 30_000L
+                        Candidates.masqueH3.id -> 40_000L
+                        Candidates.wireGuard.id -> 35_000L
+                        Candidates.amneziaWg.id,
+                        Candidates.warpScan.id -> 45_000L
+                        Candidates.masqueForeign.id ->
+                            if (locationKind ==
+                                LocationKind.FOREIGN
+                            ) {
+                                75_000L
+                            } else {
+                                60_000L
+                            }
+                        else -> Long.MAX_VALUE
+                    }
+                    cappedBudget = minOf(cappedBudget, priorityCap)
+                }
+                if (!askMode && alternativesRemain &&
+                    isPlainWarpRoute(candidate) &&
+                    recentlyFailed(candidate.id)
+                ) {
+                    cappedBudget = minOf(
+                        cappedBudget, RECENT_FAIL_BUDGET_MS,
+                    )
+                    DiagLog.log(
+                        "recent-fail leash",
+                        "method=${candidate.id} " +
+                            "budget=${cappedBudget}ms",
+                    )
+                }
                 DiagLog.log(
                     "probing ${candidate.id}",
-                    "budget=${budget}ms askMode=$askMode attempt=$attempt/$attemptTotal",
+                    "budget=${cappedBudget}ms askMode=$askMode attempt=$attempt/$attemptTotal",
                 )
                 val rawResult = probeCandidate(
-                    candidate, budget, generation,
+                    candidate, cappedBudget, generation,
                     // Auto: first success is the winner, keep it connected.
                     // Ask: OpenVPN probe disconnects (no TUN held while
                     // testing/picking); winner reconnects after the pick.
@@ -2620,6 +2757,7 @@ class WallWebVpnService : VpnService() {
                 )
                 publish()
                 if (result.success) {
+                    clearRouteFailure(result.candidate.id)
                     anySuccess = true
                     // Ask mode: record each tested success. Auto: the
                     // winner is recorded once after TUN is up (below),
@@ -2649,6 +2787,9 @@ class WallWebVpnService : VpnService() {
                     }
                 } else {
                     stopRoute(candidate)
+                    if (isPlainWarpRoute(candidate)) {
+                        markRouteFailed(candidate.id)
+                    }
                     Prefs.recordFailure(
                         activeNetworkKey, candidate.id, locationId,
                         if (fellBack) null else pickedCountry,
@@ -2915,6 +3056,7 @@ class WallWebVpnService : VpnService() {
             ) {
                 masqueH2FailedAtMs = System.currentTimeMillis()
                 masqueH2FailedGeneration = generation
+                markRouteFailed(Candidates.masqueH2.id)
             }
             return result
         }
@@ -2946,16 +3088,18 @@ class WallWebVpnService : VpnService() {
                 connectDurationMs = System.currentTimeMillis() - startedAt,
             )
         }
-        // Auto h3 -> h2 fallback: h3 gets at most the turbo
-        // scan's own ~45 s deadline (3/5 of a smaller
-        // failover budget), h2 gets everything left.
+        // Auto h3 -> h2 fallback: h3 gets at most 30 s
+        // (proven h3 lands ~21 s; the turbo scan's 45 s
+        // deadline only delays the h2 fallback — a late
+        // validation still gets its proof grace), h2
+        // gets everything left.
         if (budgetMs < 25_000) {
             return tryCandidateOnce(candidate, budgetMs, generation)
         }
         val startedAt = System.currentTimeMillis()
         val first = tryCandidateOnce(
             candidate,
-            minOf(budgetMs * 3 / 5, 45_000L),
+            minOf(budgetMs * 3 / 5, 30_000L),
             generation,
         )
         if (first.success || stale(generation)) return first
@@ -2982,6 +3126,7 @@ class WallWebVpnService : VpnService() {
         if (!second.success && !stale(generation)) {
             masqueH2FailedAtMs = System.currentTimeMillis()
             masqueH2FailedGeneration = generation
+            markRouteFailed(Candidates.masqueH2.id)
             // Both dead: the failed route is h3 (h2 was
             // only its fallback), named honestly.
             return first.copy(
@@ -3028,6 +3173,12 @@ class WallWebVpnService : VpnService() {
             validatedSignal = {
                 aether.tunnelValidatedAtMs > 0
             },
+            // Proof must read warp=on + exit in the same
+            // trace, inside the window: one warp-off /
+            // exit-unread body retries the next endpoint
+            // instead of killing a validated tunnel after
+            // awaitReady already returned success.
+            requireWarp = true,
         )
         if (probe.success &&
             (!aether.isRunning || aether.processToken !== coreToken ||
@@ -3132,16 +3283,19 @@ class WallWebVpnService : VpnService() {
         }
         // Registration slice (first run only; the device
         // is cached forever after): 2/5 of the budget, cap
-        // 40 s. The old third/30 s cap starved the
-        // alternate-endpoint retries on filtered networks
-        // (SocketException at the cap, 2026-12-13) while
-        // the core itself needs only seconds once a device
-        // exists. WARP-in-WARP needs a SECOND device
-        // (inner hop) — same rule, own slice.
+        // 30 s. Registration now races endpoints and
+        // fails in seconds (v0.7.58 log: serial 5 s POST
+        // timeouts x4, repeated by warp_scan), and a
+        // failure cooldown suppresses the duplicate
+        // attempt for the next candidate, so the old 40 s
+        // cap only delayed failover. The core itself
+        // needs only seconds once a device exists.
+        // WARP-in-WARP needs a SECOND device (inner hop)
+        // — same rule, own slice.
         val nested = candidate.kind ==
             CandidateKind.WARP_IN_WARP
         val registrationSliceMs =
-            minOf(budgetMs * 2 / 5, 40_000L)
+            minOf(budgetMs * 2 / 5, 30_000L)
         val device = amneziaWg.ensureDevice(
             registrationSliceMs,
         ) ?: run {
@@ -3207,6 +3361,7 @@ class WallWebVpnService : VpnService() {
             remaining,
             stillAlive = { amneziaWg.isRunning },
             cancelled,
+            requireWarp = true,
         )
         if (probe.success &&
             (!amneziaWg.isRunning ||
@@ -5200,12 +5355,21 @@ class WallWebVpnService : VpnService() {
                                 samples = if (ok) 1 else 0,
                             )
                         } else {
+                            // WARP monitor proof races the
+                            // endpoints and must read warp=on
+                            // + exit in-trace (v0.7.58 exit-
+                            // unread loops): one hanging /
+                            // unread endpoint no longer eats
+                            // the whole cycle or fakes health.
                             TunnelProber.probeOnce(
                                 timeoutMs = if (constrained) {
                                     8_000
                                 } else {
-                                    12_000
+                                    10_000
                                 },
+                                requireWarp =
+                                    activeKind?.isWarpExit == true,
+                                raceProof = true,
                             )
                         }
                     }
@@ -5595,8 +5759,19 @@ class WallWebVpnService : VpnService() {
                 val readerDead = tun2Socks != null &&
                     tun2Socks?.isReaderAlive() != true &&
                     activeKind?.isRouteTun != true
+                // MASQUE/WG failover after 2 unread/dead
+                // cycles, not 3 (v0.7.58): each cycle is
+                // interval + up to 10 s proof, so 3 meant
+                // ~1 min on a dead exit before switching.
+                // Other routes keep 3 (heavier TUN churn).
                 val tunnelDead = coreDied || readerDead ||
-                    failures >= 3
+                    failures >= if (
+                        activeKind?.isSocksWarp == true
+                    ) {
+                        2
+                    } else {
+                        3
+                    }
                 // Post-switch grace (v0.7.18): probes through
                 // a just-switched exit are slow while routes
                 // warm up; phone log flagged degraded ~21 s
@@ -6001,6 +6176,9 @@ class WallWebVpnService : VpnService() {
         // Penalise the degraded current method so it is not ranked
         // first again next connect (audit).
         if (current != null) {
+            if (isPlainWarpRoute(current)) {
+                markRouteFailed(current.id)
+            }
             Prefs.recordFailure(
                 activeNetworkKey, current.id, effectiveBucket,
                 if (activeFellBack) null
@@ -6021,29 +6199,30 @@ class WallWebVpnService : VpnService() {
         val rankedOthers = rankedIds.mapNotNull { id ->
             others.firstOrNull { it.id == id }
         }
-        // TCP/443-first failover too (ACTIONABLE rank 1):
-        // a degraded UDP route rotates to h2 before another
-        // UDP carrier in AUTO mode; learned order holds
-        // within the tier. The degraded current stays last.
-        val rotatedBase = (if (sessionWarpMode ==
-                app.wallweb.vpn.WarpMode.AUTO
-            ) {
-                rankedOthers.sortedBy { it.carrierTier }
-            } else {
-                rankedOthers
-            }).toMutableList()
-        // Degraded h2 + proven h3: h3 rotates first, not
-        // after every other UDP carrier (same carrier
-        // exception as the connect ladders).
-        if (current?.id == Candidates.masqueH2.id &&
-            masqueH3Preferred(generation)
+        // MASQUE-first failover (v0.7.58 priority, same
+        // as the connect ladders): plain MASQUE carriers
+        // rotate before WG/Amnezia/scan, foreign MASQUE
+        // hunt before nested exits; learned order holds
+        // for the rest. Manual WireGuard mode keeps its
+        // carrier family. The degraded current stays
+        // last, on the recent-fail leash.
+        val rotatedBase = rankedOthers.toMutableList()
+        if (sessionWarpMode !=
+            app.wallweb.vpn.WarpMode.WIREGUARD
         ) {
-            val h3Index = rotatedBase.indexOfFirst {
-                it.id == Candidates.masqueH3.id
+            val h3Leads = masqueH3Preferred(generation) ||
+                current?.id == Candidates.masqueH2.id
+            fun masqueRank(c: Candidate): Int = when (c.id) {
+                Candidates.masqueH3.id ->
+                    if (h3Leads) 0 else 1
+                Candidates.masqueH2.id ->
+                    if (h3Leads) 1 else 0
+                Candidates.masqueForeign.id -> 2
+                else -> 3
             }
-            if (h3Index > 0) {
-                rotatedBase.add(0, rotatedBase.removeAt(h3Index))
-            }
+            val sorted = rotatedBase.sortedBy { masqueRank(it) }
+            rotatedBase.clear()
+            rotatedBase.addAll(sorted)
         }
         val rotated = rotatedBase + listOfNotNull(current)
         VpnState.updateInfo { it.copy(stage = ConnectStage.FINDING_BEST) }
@@ -6063,7 +6242,9 @@ class WallWebVpnService : VpnService() {
         // 120 s of blackhole TUN and handed over to the
         // full ladder anyway. Foreign rotations get the
         // sum of two full candidate budgets; nearest
-        // rotations keep the tight caps.
+        // rotations keep the tight caps (90 s total,
+        // v0.7.58: MASQUE-first + recent-fail leash make
+        // a longer blackhole rotation pointless).
         val foreignRotation = current?.foreignExit == true
         val failoverTotalMs = if (foreignRotation) {
             FAILOVER_FOREIGN_TOTAL_MS
@@ -6103,11 +6284,24 @@ class WallWebVpnService : VpnService() {
                 // Foreign candidates keep their full budget
                 // (cores audit PART A, see deadline above);
                 // nearest candidates stay capped at 45 s.
-                val candidateBudgetMs = if (foreignRotation) {
+                var candidateBudgetMs = if (foreignRotation) {
                     minOf(candidate.budgetMs, remainingMs)
                 } else {
                     minOf(
                         candidate.budgetMs, remainingMs, 45_000L,
+                    )
+                }
+                // Recent-fail leash: a route that just
+                // failed (incl. the degraded current,
+                // retried last) does not re-burn its full
+                // budget inside this rotation or the
+                // reconnect ladder after it.
+                if (isPlainWarpRoute(candidate) &&
+                    recentlyFailed(candidate.id)
+                ) {
+                    candidateBudgetMs = minOf(
+                        candidateBudgetMs,
+                        RECENT_FAIL_BUDGET_MS,
                     )
                 }
                 val result = tryCandidate(
@@ -6126,6 +6320,9 @@ class WallWebVpnService : VpnService() {
                     break
                 }
                 stopRoute(candidate)
+                if (isPlainWarpRoute(candidate)) {
+                    markRouteFailed(candidate.id)
+                }
                 Prefs.recordFailure(
                     activeNetworkKey, candidate.id, effectiveBucket,
                     if (activeFellBack) null
@@ -6173,6 +6370,7 @@ class WallWebVpnService : VpnService() {
             }
             return
         }
+        clearRouteFailure(winner.candidate.id)
         activeCandidate = winner.candidate
         // Failover exit class drives the live bypass
         // (v0.7.23): foreign winner = no Iran bypass,
@@ -6747,14 +6945,16 @@ class WallWebVpnService : VpnService() {
         code?.uppercase()?.let { if (it == "UK") "GB" else it }
 
     /**
-     * Chain first hop: MASQUE h2 (TCP) -> WireGuard (UDP)
-     * -> MASQUE h3 (QUIC/UDP last) — ACTIONABLE rank 1:
-     * TCP/443 first, QUIC is the carrier Iranian filtering
-     * kills hardest (100% blocked), WG at least sometimes
-     * passes. Same carrier exception as the ladders: on a
-     * network where h3 is proven and h2 is not (or h2
-     * just failed), h3 leads and h2's hop budget is the
-     * shortened 40 s. Leaves Aether running on success. IO.
+     * Chain first hop: MASQUE h2 -> MASQUE h3 ->
+     * WireGuard (MASQUE priority, v0.7.58; WG is only
+     * the fallback carrier). Same carrier exception as
+     * the ladders: on a network where h3 is proven and
+     * h2 is not (or h2 just failed), h3 leads. Hop
+     * budgets are the trimmed ladder caps, and a hop
+     * that failed minutes ago on this network gets the
+     * recent-fail leash instead of re-burning its full
+     * budget on every chain reconnect. Leaves Aether
+     * running on success. IO.
      */
     private suspend fun startChainFirstHop(
         generation: Int,
@@ -6763,18 +6963,19 @@ class WallWebVpnService : VpnService() {
     ): ProbeResult? {
         val hops = if (masqueH3Preferred(generation)) {
             listOf(
-                Candidates.masqueH3 to 45_000L,
-                Candidates.masqueH2 to 40_000L,
-                Candidates.wireGuard to 60_000L,
+                Candidates.masqueH3 to 35_000L,
+                Candidates.masqueH2 to 30_000L,
+                Candidates.wireGuard to 40_000L,
             )
         } else {
             listOf(
-                Candidates.masqueH2 to 40_000L,
-                Candidates.wireGuard to 60_000L,
-                Candidates.masqueH3 to 45_000L,
+                Candidates.masqueH2 to 30_000L,
+                Candidates.masqueH3 to 35_000L,
+                Candidates.wireGuard to 40_000L,
             )
         }
-        for ((hopCandidate, nominalBudget) in hops) {
+        for ((hopIndex, hopPair) in hops.withIndex()) {
+            val (hopCandidate, nominalBudget) = hopPair
             if (stale(generation)) return null
             // The h3 hop already fell back to h2 inside
             // tryCandidate and both failed: do not burn
@@ -6794,8 +6995,16 @@ class WallWebVpnService : VpnService() {
             // config proof after the hop (v0.6.6).
             val remaining = deadlineMs -
                 System.currentTimeMillis()
+            val leashed = if (
+                hopIndex < hops.lastIndex &&
+                recentlyFailed(hopCandidate.id)
+            ) {
+                minOf(nominalBudget, RECENT_FAIL_BUDGET_MS)
+            } else {
+                nominalBudget
+            }
             val budget = minOf(
-                nominalBudget, remaining - 20_000,
+                leashed, remaining - 20_000,
             )
             if (budget < 5_000) {
                 DiagLog.log(
@@ -6819,6 +7028,7 @@ class WallWebVpnService : VpnService() {
                 if (userStopped.get()) aether.stop()
                 return null
             }
+            if (hop.success) clearRouteFailure(hop.candidate.id)
             if (hop.success && aether.isRunning) {
                 DiagLog.log(
                     "chain stage first-hop ok",
@@ -6827,6 +7037,7 @@ class WallWebVpnService : VpnService() {
                 )
                 return hop
             }
+            markRouteFailed(hopCandidate.id)
             DiagLog.log(
                 "chain stage first-hop failed",
                 "hop=${hopCandidate.id} reason=${hop.failureReasonRes}",
@@ -6877,10 +7088,14 @@ class WallWebVpnService : VpnService() {
             hopUp = true
         }
         // Deadline-threaded resolve (v0.7.4): capped
-        // at 12 s and always leaving 8 s of the
+        // at 6 s and always leaving 4 s of the
         // caller's budget for the Xray proof below —
         // an unbounded resolve could eat the whole
         // method budget before Xray even started.
+        // (Catalog rows normally carry a resolved IP;
+        // this path is the rare unresolved row, and a
+        // DoH race that has not answered in 6 s is a
+        // dead name for failover purposes.)
         // DIRECT mode + null = FAIL the try (core audit
         // P1): Xray would hand the hostname to the Go
         // system dialer = Android's local/filtered
@@ -6900,8 +7115,8 @@ class WallWebVpnService : VpnService() {
                     .resolveServerIp(
                     this, config.server,
                     deadlineMs = minOf(
-                        deadlineMs - 8_000,
-                        System.currentTimeMillis() + 12_000,
+                        deadlineMs - 4_000,
+                        System.currentTimeMillis() + 6_000,
                     ),
                 )
         }
@@ -7062,8 +7277,13 @@ class WallWebVpnService : VpnService() {
         // its cold duration is not ping). Bounded by the
         // caller's hard deadline; too little left leaves
         // ping unmeasured (—) for the monitor to fill.
+        // 4 s cap (was 6): proof already passed, this
+        // only fills the ping value — a working tunnel
+        // medians 3 traces well inside 4 s, and an
+        // unmeasured ping is filled by the monitor
+        // instead of delaying the TUN.
         val measureDeadline = minOf(
-            deadlineMs, System.currentTimeMillis() + 6_000,
+            deadlineMs, System.currentTimeMillis() + 4_000,
         )
         if (measureDeadline - System.currentTimeMillis() >= 1_500 &&
             !stale(generation)
@@ -7342,6 +7562,58 @@ class WallWebVpnService : VpnService() {
         val veryStaleCatalog =
             ConfigCatalog.isVeryStaleForConnect()
         var catalogRefreshed = false
+        // Concurrent connect refresh (v0.7.58 field log:
+        // 110 s = 4 stale proof fails, THEN a ~53 s full
+        // refresh, then more fails — all sequential).
+        // The refresh now starts in the background while
+        // the stale head is tried, its pipeline is the
+        // connect-fast one (stage-capped, target-first),
+        // and partial publishes join the pool between
+        // attempts. One refresh per connect; it is left
+        // to finish even on success/failure (bounded by
+        // its own deadline) so the next connect starts
+        // from a fresh catalog instead of replaying this.
+        var refreshDeferred: Deferred<Boolean>? = null
+        // True once the current try phase is the
+        // post-refresh-launch phase (wider tries/cap);
+        // phase 1 on a stale catalog stays short even
+        // though the refresh is already running.
+        var refreshPhaseArmed = false
+        fun launchConnectRefresh(reason: String): Boolean {
+            if (catalogRefreshed || chainEffective ||
+                stale(generation)
+            ) {
+                return false
+            }
+            val remainingMs =
+                deadline - System.currentTimeMillis()
+            if (remainingMs < 40_000) {
+                DiagLog.log(
+                    "config method refresh skipped",
+                    "reason=$reason remainingMs=$remainingMs",
+                )
+                return false
+            }
+            catalogRefreshed = true
+            DiagLog.log(
+                "config method refresh launch",
+                "reason=$reason stale=$staleCatalog " +
+                    "ageMs=${ConfigCatalog.catalogAgeMs()} " +
+                    "remainingMs=$remainingMs",
+            )
+            refreshDeferred = scope.async(Dispatchers.IO) {
+                ConfigCatalog.refreshForConnectBlocking(
+                    this@WallWebVpnService,
+                    deadlineMs = minOf(
+                        deadline - 20_000,
+                        System.currentTimeMillis() + 32_000,
+                    ),
+                    reason = reason,
+                    targetCountry = country,
+                )
+            }
+            return true
+        }
         DiagLog.log(
             "config method catalog age",
             "ageMs=${ConfigCatalog.catalogAgeMs()} " +
@@ -7356,26 +7628,50 @@ class WallWebVpnService : VpnService() {
         )
         if (candidates.isEmpty() && !chain &&
             !stale(generation) &&
-            deadline - System.currentTimeMillis() >= 55_000
+            deadline - System.currentTimeMillis() >= 40_000
         ) {
             // Empty pool is not a verdict when the catalog
             // may simply be old/thin: refresh once, then
             // judge. (Chain keeps its hop interplay and
-            // fails as before.)
-            catalogRefreshed = true
-            ConfigCatalog.refreshForConnectBlocking(
-                this,
-                deadlineMs = minOf(
-                    deadline - 35_000,
-                    System.currentTimeMillis() + 100_000,
-                ),
-                reason = "empty-pool",
-            )
-            candidates = tcpFirstPool(
-                ConfigCatalog.candidatesFor(
-                    country, scope = "direct",
-                ),
-            )
+            // fails as before.) Poll the pool while the
+            // refresh runs: partial publishes (checked +
+            // country-merged rows) are connectable long
+            // before the whole pipeline returns, so the
+            // first usable pool starts tries instead of
+            // waiting out the refresh.
+            if (launchConnectRefresh("empty-pool")) {
+                refreshPhaseArmed = true
+                while (candidates.isEmpty() &&
+                    refreshDeferred?.isCompleted == false &&
+                    System.currentTimeMillis() <
+                    deadline - 20_000 &&
+                    !stale(generation)
+                ) {
+                    delay(400)
+                    candidates = tcpFirstPool(
+                        ConfigCatalog.candidatesFor(
+                            country, scope = "direct",
+                        ),
+                    )
+                }
+                if (candidates.isEmpty() &&
+                    refreshDeferred?.isCompleted == true
+                ) {
+                    candidates = tcpFirstPool(
+                        ConfigCatalog.candidatesFor(
+                            country, scope = "direct",
+                        ),
+                    )
+                }
+                DiagLog.log(
+                    "config method empty-pool refresh",
+                    "pool=${candidates.size} " +
+                        "refreshDone=" +
+                        "${refreshDeferred?.isCompleted} " +
+                        "elapsedMs=" +
+                        "${System.currentTimeMillis() - startedAt}",
+                )
+            }
         }
         if (candidates.isEmpty()) {
             hopDeferred?.cancel()
@@ -7431,7 +7727,11 @@ class WallWebVpnService : VpnService() {
         // attempts proof-failed one-by-one on the phone;
         // race the head in one Xray batch first so a
         // proven candidate leads the try loop.
-        if (!chainEffective && !veryStaleCatalog &&
+        // Stale catalogs skip the head race entirely:
+        // batch-proving rotten rows for up to 12 s before
+        // the first real try is pure delay when a refresh
+        // is about to replace the pool anyway.
+        if (!chainEffective && !staleCatalog &&
             !catalogRefreshed &&
             head.none { it.freshThroughputKbps() != null } &&
             head.none { it.freshRealDelayMs() != null } &&
@@ -7459,29 +7759,35 @@ class WallWebVpnService : VpnService() {
                 candidates = refreshed
             }
         }
+        // Stale catalog: start the refresh NOW, in
+        // parallel with the short stale phase below —
+        // sequential fail-then-refresh was the 110 s log.
+        if (!chainEffective && staleCatalog) {
+            launchConnectRefresh("stale-catalog")
+        }
         var lastFailure: Int? = null
         // Tries run in phases (pool re-read between
         // attempts, v0.7.16). Phase 1 on the current
-        // catalog: 10 tries / 45 s when fresh, but only
-        // 4 / 22 s when stale and 2 / 14 s when very
-        // stale — a rotten pool must fail over to a
-        // catalog refresh, not eat the method budget.
-        // Phase 2 after the one refresh: 8 tries / 45 s
-        // on the fresh pool. Chain keeps 10 tries inside
-        // the method budget (hop startup is part of it)
-        // and never refreshes under a live hop; a
+        // catalog: 10 tries / 36 s when fresh, but only
+        // 4 / 16 s when stale and 2 / 10 s when very
+        // stale — a rotten pool must fail over to the
+        // (already running) refresh, not eat the method
+        // budget. Post-refresh phase: 8 tries / 30 s on
+        // the fresh/partial pool. Chain keeps 10 tries
+        // inside the method budget (hop startup is part
+        // of it) and never refreshes under a live hop; a
         // chain->direct flip re-arms the direct phase.
         fun directPhaseTries(): Int = when {
-            catalogRefreshed -> 8
+            refreshPhaseArmed -> 8
             veryStaleCatalog -> 2
             staleCatalog -> 4
             else -> 10
         }
         fun directPhaseCapMs(): Long = when {
-            catalogRefreshed -> 45_000L
-            veryStaleCatalog -> 14_000L
-            staleCatalog -> 22_000L
-            else -> 45_000L
+            refreshPhaseArmed -> 30_000L
+            veryStaleCatalog -> 10_000L
+            staleCatalog -> 16_000L
+            else -> 36_000L
         }
         var phaseTryLimit = if (chainEffective) {
             10
@@ -7501,57 +7807,101 @@ class WallWebVpnService : VpnService() {
         var directProofFailures = 0
         var consecutiveProofTimeouts = 0
 
-        /**
-         * One catalog refresh per connect, then a fresh
-         * phase. Triggers: stale catalog, or >=2 direct
-         * proof failures (all-fail evidence even on a
-         * fresh catalog), or an exhausted/empty pool.
-         * Needs enough budget left for refresh + tries;
-         * the refresh deadline reserves 35 s for phase 2.
-         * Returns true when a new phase was armed.
-         */
-        fun tryRefreshCatalog(reason: String): Boolean {
-            if (catalogRefreshed || chainEffective ||
-                stale(generation)
-            ) {
-                return false
-            }
-            val remainingMs =
-                deadline - System.currentTimeMillis()
-            if (remainingMs < 55_000) {
-                DiagLog.log(
-                    "config method refresh skipped",
-                    "reason=$reason remainingMs=$remainingMs",
-                )
-                return false
-            }
-            if (!staleCatalog && directProofFailures < 2 &&
-                reason != "pool-exhausted"
-            ) {
-                return false
-            }
-            catalogRefreshed = true
-            DiagLog.log(
-                "config method stale refresh",
-                "reason=$reason tries=$attemptCount " +
-                    "proofFailures=$directProofFailures " +
-                    "ageMs=${ConfigCatalog.catalogAgeMs()}",
-            )
-            ConfigCatalog.refreshForConnectBlocking(
-                this@WallWebVpnService,
-                deadlineMs = minOf(
-                    deadline - 35_000,
-                    System.currentTimeMillis() + 100_000,
-                ),
-                reason = reason,
-            )
-            if (stale(generation)) return false
+        var postRefreshPhaseUsed = false
+        fun armRefreshPhase() {
+            refreshPhaseArmed = true
             phaseStartedAt = System.currentTimeMillis()
             phaseAttempts = 0
             phaseTryLimit = directPhaseTries()
             phaseCapMs = directPhaseCapMs()
             maxTries = attemptCount + phaseTryLimit
             consecutiveProofTimeouts = 0
+        }
+
+        /**
+         * One catalog refresh per connect, running
+         * CONCURRENTLY with tries. Triggers: stale
+         * catalog (launched before phase 1), >=2 direct
+         * proof failures (all-fail evidence even on a
+         * fresh catalog), 3 consecutive proof timeouts
+         * (early launch, see failure handling), or an
+         * exhausted/empty pool. Arming a phase never
+         * blocks on the whole pipeline: untried rows and
+         * partial publishes are tried while it runs, and
+         * only an exhausted phase/pool waits — in a
+         * bounded slice — for it to land. One final
+         * phase is armed after completion so a refresh
+         * that lands late still gets fresh-pool tries.
+         * Returns true when a new phase was armed.
+         */
+        suspend fun tryRefreshCatalog(
+            reason: String,
+        ): Boolean {
+            if (chainEffective || stale(generation)) {
+                return false
+            }
+            if (refreshDeferred == null) {
+                if (!staleCatalog &&
+                    directProofFailures < 2 &&
+                    reason != "pool-exhausted"
+                ) {
+                    return false
+                }
+                if (!launchConnectRefresh(reason)) {
+                    return false
+                }
+                armRefreshPhase()
+                return true
+            }
+            if (refreshDeferred?.isCompleted == true) {
+                if (postRefreshPhaseUsed ||
+                    deadline - System.currentTimeMillis() <
+                    18_000
+                ) {
+                    return false
+                }
+                postRefreshPhaseUsed = true
+                DiagLog.log(
+                    "config method post-refresh phase",
+                    "reason=$reason tries=$attemptCount " +
+                        "ageMs=${ConfigCatalog.catalogAgeMs()}",
+                )
+                armRefreshPhase()
+                return true
+            }
+            // Refresh still running: wait one bounded
+            // slice for it (reserving 18 s of tries),
+            // then arm a phase on whatever pool exists —
+            // partial publishes included — instead of
+            // idling until the pipeline returns.
+            val waitMs = minOf(
+                12_000L,
+                deadline - System.currentTimeMillis() -
+                    18_000,
+            )
+            if (waitMs < 2_000) return false
+            val waitStartedAt = System.currentTimeMillis()
+            while (refreshDeferred?.isCompleted == false &&
+                System.currentTimeMillis() - waitStartedAt <
+                waitMs &&
+                !stale(generation)
+            ) {
+                delay(250)
+            }
+            if (stale(generation)) return false
+            if (refreshDeferred?.isCompleted == true) {
+                if (postRefreshPhaseUsed) return false
+                postRefreshPhaseUsed = true
+            }
+            DiagLog.log(
+                "config method refresh phase",
+                "reason=$reason tries=$attemptCount " +
+                    "refreshDone=" +
+                    "${refreshDeferred?.isCompleted} " +
+                    "waitedMs=" +
+                    "${System.currentTimeMillis() - waitStartedAt}",
+            )
+            armRefreshPhase()
             return true
         }
 
@@ -7566,7 +7916,7 @@ class WallWebVpnService : VpnService() {
                 phaseAttempts >= phaseTryLimit ||
                     (!chainEffective &&
                         phaseCapMs -
-                        (nowMs - phaseStartedAt) < 5_000)
+                        (nowMs - phaseStartedAt) < 4_000)
             if (phaseExhausted) {
                 DiagLog.log(
                     "config method tries cap",
@@ -7678,23 +8028,24 @@ class WallWebVpnService : VpnService() {
                         deadline, phaseStartedAt + phaseCapMs,
                     )
                 },
-                // Faster failover: first candidate 6 s
-                // cold (v0.7.14: a dead head burned 25 s
-                // before attempt 2 connected in 2 s),
-                // then 5 s, and 4 s once two proofs in a
-                // row timed out (rotten pool / filtered
-                // network — move on, refresh is coming).
+                // Faster failover: first candidate 5 s
+                // cold (a working config proves in ~2 s
+                // even cold; v0.7.14: a dead head burned
+                // 25 s before attempt 2 connected in 2 s),
+                // then 4 s, and 3.5 s once two proofs in
+                // a row timed out (rotten pool / filtered
+                // network — move on, refresh is running).
                 // Chain keeps 8 s for the extra hop.
                 proofBudgetMs = when {
                     chainEffective -> 8_000
-                    index == 0 && !catalogRefreshed -> 6_000
-                    consecutiveProofTimeouts >= 2 -> 4_000
-                    else -> 5_000
+                    index == 0 -> 5_000
+                    consecutiveProofTimeouts >= 2 -> 3_500
+                    else -> 4_000
                 },
                 probeTimeoutMs = if (chainEffective) {
                     4_000
                 } else {
-                    3_000
+                    2_500
                 },
             )
             hopUp = outcome.hopUp
@@ -7736,7 +8087,11 @@ class WallWebVpnService : VpnService() {
                 DiagLog.log(
                     "config method connected",
                     "method=${effectiveCandidate.id} name=${item.config.name} " +
-                        "ping=${probe.latencyMs}ms exit=${probe.exitCountry}" +
+                        "ping=${probe.latencyMs}ms exit=${probe.exitCountry} " +
+                        "tries=$attemptCount " +
+                        "elapsedMs=${System.currentTimeMillis() - startedAt} " +
+                        "refreshRunning=" +
+                        "${refreshDeferred?.isCompleted == false}" +
                         if (effectiveCandidate.id != candidate.id) {
                             " (chain hop dead, direct fallback)"
                         } else {
@@ -7835,6 +8190,24 @@ class WallWebVpnService : VpnService() {
                     "chain hop died mid-try, direct fallback",
                     "attempt=${index + 1}/$maxTries",
                 )
+                // Direct now: a stale catalog gets its
+                // concurrent refresh like a direct start.
+                if (staleCatalog) {
+                    launchConnectRefresh("chain-flip-stale")
+                }
+            }
+            // Early refresh launch on a fresh catalog:
+            // 3 proof timeouts in a row is all-fail
+            // evidence — start the refresh NOW and keep
+            // trying untried rows while it runs, instead
+            // of discovering the need at phase exhaustion
+            // and only then starting a ~30 s pipeline.
+            if (!chainEffective &&
+                refreshDeferred == null &&
+                consecutiveProofTimeouts >= 3 &&
+                !stale(generation)
+            ) {
+                launchConnectRefresh("proof-timeouts")
             }
         }
         if (!stale(generation)) xrayProcess.stop()
@@ -9648,10 +10021,21 @@ class WallWebVpnService : VpnService() {
         private const val SHUTDOWN_RECHECK_MS = 900_000L
         private const val SHUTDOWN_MAX_RECHECKS = 8
         /** Total in-place Aether failover cap (v0.7.7). */
-        private const val FAILOVER_TOTAL_MS = 120_000L
+        private const val FAILOVER_TOTAL_MS = 90_000L
 
         /** Foreign-exit failover cap (cores audit
          *  PART A): two full foreign budgets. */
         private const val FAILOVER_FOREIGN_TOTAL_MS = 240_000L
+        /** Recent-failure leash window (see
+         *  recentRouteFailures). */
+        private const val RECENT_FAIL_WINDOW_MS = 240_000L
+        private const val RECENT_FAIL_BUDGET_MS = 12_000L
+        private val PLAIN_WARP_IDS = setOf(
+            "masque_h2", "masque_h3", "masque_foreign",
+            "wg", "amneziawg", "warp_scan",
+        )
+        private val MASQUE_IDS = setOf(
+            "masque_h2", "masque_h3", "masque_foreign",
+        )
     }
 }

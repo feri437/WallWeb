@@ -12,8 +12,12 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.time.Instant
 import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLParameters
 import javax.net.ssl.SSLSocket
@@ -100,22 +104,32 @@ data class WarpDevice(
  * zero-trust-client.cloudflareclient.com (same API; passes
  * some SNI filters that drop the first).
  *
- * Route order per host (2026-12-13 field log: registration
- * died with SocketException at the 30 s cap): cached API
- * IPs first, then fresh DoH-resolved IPs (direct DNS —
- * system DNS on the target networks is filtered/hijacked
- * and its lookup is not timeout-bounded), system-DNS name
- * only when no IP route exists. Every socket is protected
- * via [socketProtector] before connect, so registration
- * never rides the TUN it is trying to replace during
- * failover. Per-attempt timeouts are short (connect
- * 3.5 s / handshake 5 s / read 6 s) and each host gets a
- * sub-deadline, so alternate endpoints actually get tried
- * inside the budget instead of the first dead route
- * eating it. Resolved IPs are cached (memory + file,
- * 7 d) next to the pending identity; the completed
- * device itself is cached forever by the caller.
- * Blocking — IO thread.
+ * Route order (2026-12-13 v0.7.58 field log: POST died
+ * with SocketTimeout 5 s x4 sequentially, then warp_scan
+ * repeated the whole sequence): endpoints are no longer
+ * tried one-by-one per host. Each API call races TLS
+ * connection establishment (connect + handshake only,
+ * nothing sent) across interleaved host/IP candidates —
+ * proven endpoint first, then cached IPs, then fresh
+ * direct-DNS IPs (A + AAAA, both hosts resolved in
+ * parallel), then the system-DNS names — staggered
+ * 450 ms apart with short caps (connect 2.5 s /
+ * handshake 3 s / read 6 s). Only the race winner ever
+ * sends the request, so racing cannot mint duplicate
+ * devices on the non-idempotent POST. A winner is
+ * remembered (memory + IP-cache file, winner first) and
+ * reused by the PATCH and later attempts; endpoints that
+ * fail pre-send are deprioritized for 5 min instead of
+ * leading every retry. Failures carry a cooldown so the
+ * caller can suppress duplicate registration attempts
+ * (amneziawg -> warp_scan -> warp_in_warp) instead of
+ * re-burning the same timeouts per candidate. Every
+ * socket is protected via [socketProtector] before
+ * connect, so registration never rides the TUN it is
+ * trying to replace during failover. Resolved IPs are
+ * cached (memory + file, 7 d) next to the pending
+ * identity; the completed device itself is cached
+ * forever by the caller. Blocking — IO thread.
  */
 object WarpRegistration {
 
@@ -129,18 +143,112 @@ object WarpRegistration {
     @Volatile
     var socketProtector: ((Socket) -> Boolean)? = null
 
-    private const val CONNECT_TIMEOUT_MS = 3_500L
-    private const val HANDSHAKE_TIMEOUT_MS = 5_000L
+    // Short caps (v0.7.58 log: 5 s handshake timeouts x4
+    // in series): a filtered ClientHello never answers,
+    // while a working Iran->Cloudflare handshake is well
+    // under 1 s even on mobile data. Racing (below) means
+    // these caps bound the whole wave, not each endpoint.
+    private const val CONNECT_TIMEOUT_MS = 2_500L
+    private const val HANDSHAKE_TIMEOUT_MS = 3_000L
     private const val READ_TIMEOUT_MS = 6_000L
     private const val IP_CACHE_TTL_MS =
         7L * 24 * 60 * 60 * 1000
 
+    /** Stagger between race starts (Happy-Eyeballs style):
+     *  the first candidate usually wins alone; alternates
+     *  only open sockets when it is slow/dead. A proven
+     *  endpoint gets a longer head start. */
+    private const val RACE_STAGGER_MS = 450L
+    private const val RACE_STAGGER_PROVEN_MS = 900L
+
+    /** One connect wave never runs longer than this,
+     *  whatever the call deadline: last candidate starts
+     *  at ~1.8 s and its handshake cap ends by ~4.8 s. */
+    private const val RACE_WAVE_CAP_MS = 5_500L
+
+    /** Fresh-DNS budget per call (both hosts, A+AAAA, in
+     *  parallel — the old flow resolved per host in series
+     *  at up to 5 s each and could leave no time to use
+     *  the answer). */
+    private const val RESOLVE_BUDGET_MS = 3_000L
+
+    /** Pre-send-dead endpoints sink to the back of the
+     *  candidate order for this long (never excluded:
+     *  after a network change they may be the only route,
+     *  and the race bounds the cost of re-trying them). */
+    private const val DEAD_ENDPOINT_MS = 5L * 60_000
+
+    // Failure cooldowns handed to the caller, which
+    // suppresses duplicate registration across candidates
+    // (warp_scan repeating amneziawg's timeouts was the
+    // v0.7.58 log's second half).
+    private const val COOLDOWN_PRESEND_MS = 45_000L
+    private const val COOLDOWN_AMBIGUOUS_MS = 90_000L
+    private const val COOLDOWN_REFUSED_MS = 120_000L
+    private const val COOLDOWN_RATE_LIMITED_MS = 300_000L
+
+    /** One API endpoint: [host] is the SNI/Host/cert name,
+     *  [ip] the literal to connect to (null = system DNS
+     *  name route, last resort). */
+    private data class Endpoint(
+        val host: String, val ip: String?,
+    ) {
+        val key: String get() = "$host|${ip ?: "name"}"
+    }
+
+    /** Last endpoint that answered an HTTP response:
+     *  tried first by every later call, so the PATCH
+     *  reuses the POST's proven route instead of
+     *  re-burning the dead cached IPs that preceded it. */
+    @Volatile
+    private var lastGoodEndpoint: Endpoint? = null
+
+    /** endpoint key -> deprioritized-until ms. */
+    private val deadUntil = ConcurrentHashMap<String, Long>()
+
+    @Volatile
+    private var lastNetworkKey: String? = null
+
+    /**
+     * Network changed: dead-endpoint marks from the old
+     * network must not sink routes on the new one (same
+     * rule as ResolverRacer.noteNetworkKey). The proven
+     * endpoint is anycast and stays first.
+     */
+    fun noteNetworkKey(key: String) {
+        if (key.isEmpty() || key == "none") return
+        val previous = lastNetworkKey
+        if (previous != null && previous != key) {
+            deadUntil.clear()
+        }
+        lastNetworkKey = key
+    }
+
+    private fun isDead(endpoint: Endpoint): Boolean =
+        (deadUntil[endpoint.key] ?: 0L) >
+            System.currentTimeMillis()
+
+    private fun markDead(endpoint: Endpoint, durationMs: Long) {
+        deadUntil[endpoint.key] =
+            System.currentTimeMillis() + durationMs
+        if (lastGoodEndpoint?.key == endpoint.key) {
+            lastGoodEndpoint = null
+        }
+    }
+
+    private fun isIpLiteral(value: String): Boolean =
+        WarpDevice.isIpv4(value) ||
+            (value.contains(':') && value.all {
+                it.isDigit() || it in 'a'..'f' ||
+                    it in 'A'..'F' || it == ':' || it == '.'
+            })
+
     /** host -> (ips, cachedAtMs); file-backed via
      *  [ipCacheFile] so a process death mid-registration
-     *  does not re-resolve from zero. */
+     *  does not re-resolve from zero. Winner-first order:
+     *  a successful endpoint is moved to the front. */
     private val ipCache =
-        java.util.concurrent.ConcurrentHashMap<
-            String, Pair<List<String>, Long>>()
+        ConcurrentHashMap<String, Pair<List<String>, Long>>()
 
     private fun ipCacheFile(pendingFile: File?): File? =
         pendingFile?.parentFile?.let {
@@ -167,7 +275,7 @@ object WarpRegistration {
                 ?: return emptyList()
             val ips = (0 until array.length())
                 .mapNotNull { array.optString(it) }
-                .filter { WarpDevice.isIpv4(it) }
+                .filter { isIpLiteral(it) }
             if (ips.isNotEmpty()) ipCache[host] = ips to at
             ips
         } catch (_: Throwable) {
@@ -178,8 +286,8 @@ object WarpRegistration {
     private fun rememberIps(
         host: String, ips: List<String>, pendingFile: File?,
     ) {
-        val clean = ips.filter { WarpDevice.isIpv4(it) }
-            .distinct().take(4)
+        val clean = ips.filter { isIpLiteral(it) }
+            .distinct().take(6)
         if (clean.isEmpty()) return
         val now = System.currentTimeMillis()
         ipCache[host] = clean to now
@@ -208,6 +316,25 @@ object WarpRegistration {
             // Cache is an optimization; never fail
             // registration over it.
         }
+    }
+
+    /** Endpoint answered HTTP: remember it as proven
+     *  (memory) and move its IP to the front of the
+     *  persisted cache, keeping alternates behind it.
+     *  The old flow only did this for cached-IP wins; a
+     *  fresh-IP win was forgotten and the dead cached IP
+     *  led every later attempt for the cache's 7 d TTL. */
+    private fun markProven(
+        endpoint: Endpoint, pendingFile: File?,
+    ) {
+        lastGoodEndpoint = endpoint
+        deadUntil.remove(endpoint.key)
+        val ip = endpoint.ip ?: return
+        rememberIps(
+            endpoint.host,
+            listOf(ip) + cachedIps(endpoint.host, pendingFile),
+            pendingFile,
+        )
     }
 
     /**
@@ -302,13 +429,24 @@ object WarpRegistration {
         }
     }
 
+    /** Registration outcome: the device, or a cooldown
+     *  the caller must honor before trying again (so
+     *  warp_scan / warp_in_warp / diagnostics do not
+     *  immediately repeat a just-failed registration). */
+    data class RegisterResult(
+        val device: WarpDevice?,
+        val cooldownMs: Long = 0L,
+    )
+
     /**
      * Register (or resume registering) the one device.
-     * [deadlineMs] bounds the whole attempt. Returns null
-     * on failure; pending state survives for the next
-     * attempt. Blocking — IO thread.
+     * [deadlineMs] bounds the whole attempt. Pending state
+     * survives failure for the next attempt.
+     * Blocking — IO thread.
      */
-    fun register(deadlineMs: Long, pendingFile: File?): WarpDevice? {
+    fun register(
+        deadlineMs: Long, pendingFile: File?,
+    ): RegisterResult {
         val pending = loadPending(pendingFile) ?: run {
             val privateKey = X25519.generatePrivateKey()
             val fresh = Pending(
@@ -338,11 +476,15 @@ object WarpRegistration {
                 val now = System.currentTimeMillis()
                 val postDeadline = now +
                     (deadlineMs - now).coerceAtLeast(0) * 3 / 5
-                if (!postReg(pending, pendingFile, postDeadline)) {
+                val post = postReg(
+                    pending, pendingFile, postDeadline,
+                )
+                if (!post.ok) {
                     DiagLog.log(
                         "amneziawg warp registration failed",
+                        "cooldownMs=${post.cooldownMs}",
                     )
-                    return null
+                    return RegisterResult(null, post.cooldownMs)
                 }
             }
             when (val patched = patchReg(
@@ -351,10 +493,14 @@ object WarpRegistration {
                 is PatchResult.Done -> {
                     savePending(pendingFile, pending, patched.device)
                     DiagLog.log("amneziawg warp device registered")
-                    return patched.device
+                    return RegisterResult(patched.device)
                 }
                 PatchResult.DeviceGone -> {
-                    if (reregistered) return null
+                    if (reregistered) {
+                        return RegisterResult(
+                            null, COOLDOWN_PRESEND_MS,
+                        )
+                    }
                     reregistered = true
                     DiagLog.log(
                         "amneziawg pending device gone, " +
@@ -364,39 +510,32 @@ object WarpRegistration {
                     pending.token = ""
                     savePending(pendingFile, pending)
                 }
-                PatchResult.Failed -> {
+                is PatchResult.Failed -> {
                     // id/token stay persisted: the next
                     // attempt resumes at PATCH, no new device.
                     DiagLog.log(
                         "amneziawg warp enable failed, " +
                             "pending device kept",
+                        "cooldownMs=${patched.cooldownMs}",
                     )
-                    return null
+                    return RegisterResult(
+                        null, patched.cooldownMs,
+                    )
                 }
             }
         }
     }
 
-    /** Sub-deadline for one host: every host but the last
-     *  gets at most 3/5 of what remains, so a dead first
-     *  host cannot starve the alternate endpoint (the old
-     *  flow handed host 1 the whole budget and host 2 was
-     *  never reached inside the cap). */
-    private fun hostDeadline(
-        deadlineMs: Long, lastHost: Boolean,
-    ): Long {
-        if (lastHost) return deadlineMs
-        val now = System.currentTimeMillis()
-        val remaining = deadlineMs - now
-        return if (remaining <= 0) deadlineMs
-        else now + remaining * 3 / 5
-    }
+    private class PostOutcome(
+        val ok: Boolean, val cooldownMs: Long = 0L,
+    )
 
-    /** POST /reg across hosts/routes, idempotency-aware.
-     *  True when pending.id/token are set (and persisted). */
+    /** POST /reg once, on the race winner only
+     *  (idempotency-aware: [call] falls through to other
+     *  endpoints only on pre-send failure). */
     private fun postReg(
         pending: Pending, pendingFile: File?, deadlineMs: Long,
-    ): Boolean {
+    ): PostOutcome {
         val regBody = JSONObject()
             .put("install_id", "")
             .put("tos", Instant.now().toString())
@@ -405,139 +544,148 @@ object WarpRegistration {
             .put("type", "ios")
             .put("locale", "en_US")
             .toString()
-        for ((hostIndex, host) in HOSTS.withIndex()) {
-            if (System.currentTimeMillis() >= deadlineMs) break
-            when (val r = call(
-                host, "POST", "reg", regBody, null,
-                hostDeadline(
-                    deadlineMs, hostIndex == HOSTS.lastIndex,
-                ),
-                idempotent = false, pendingFile = pendingFile,
-            )) {
-                is CallResult.Ok -> {
-                    val result = r.json.optJSONObject("result")
-                        ?: r.json
-                    val id = result.optString("id")
-                    val token = result.optString("token")
-                    if (id.isBlank() || token.isBlank()) {
-                        // 2xx without id/token: a device may
-                        // exist server-side; do not POST again
-                        // this attempt.
-                        DiagLog.log(
-                            "amneziawg warp reg answer " +
-                                "missing id/token",
-                        )
-                        return false
-                    }
+        return when (val r = call(
+            "POST", "reg", regBody, null, deadlineMs,
+            idempotent = false, pendingFile = pendingFile,
+        )) {
+            is CallResult.Ok -> {
+                val result = r.json.optJSONObject("result")
+                    ?: r.json
+                val id = result.optString("id")
+                val token = result.optString("token")
+                if (id.isBlank() || token.isBlank()) {
+                    // 2xx without id/token: a device may
+                    // exist server-side; do not POST again
+                    // until the ambiguous cooldown passes.
+                    DiagLog.log(
+                        "amneziawg warp reg answer " +
+                            "missing id/token",
+                    )
+                    PostOutcome(false, COOLDOWN_AMBIGUOUS_MS)
+                } else {
                     pending.id = id
                     pending.token = token
                     // Persist before PATCH: from here on,
                     // every retry is PATCH-only.
                     savePending(pendingFile, pending)
-                    return true
-                }
-                CallResult.PreSendFailure -> continue
-                CallResult.Ambiguous, CallResult.Refused,
-                CallResult.DeviceGone -> {
-                    // Sent-but-lost or refused (incl. 429):
-                    // another route/host POST would mint an
-                    // extra device or deepen a rate limit.
-                    return false
+                    PostOutcome(true)
                 }
             }
+            CallResult.PreSendFailure ->
+                PostOutcome(false, COOLDOWN_PRESEND_MS)
+            CallResult.Ambiguous ->
+                PostOutcome(false, COOLDOWN_AMBIGUOUS_MS)
+            CallResult.Refused ->
+                PostOutcome(false, COOLDOWN_REFUSED_MS)
+            CallResult.RateLimited ->
+                PostOutcome(false, COOLDOWN_RATE_LIMITED_MS)
+            CallResult.DeviceGone ->
+                PostOutcome(false, COOLDOWN_PRESEND_MS)
         }
-        return false
     }
 
     private sealed interface PatchResult {
         data class Done(val device: WarpDevice) : PatchResult
         data object DeviceGone : PatchResult
-        data object Failed : PatchResult
+        data class Failed(val cooldownMs: Long) : PatchResult
     }
 
-    /** PATCH /reg/{id} warp_enabled=true across hosts.
-     *  Idempotent, so every route/host may be tried. */
+    /** PATCH /reg/{id} warp_enabled=true. Idempotent, so
+     *  [call] may fall through endpoints after a sent
+     *  failure; the proven POST endpoint leads. */
     private fun patchReg(
         pending: Pending, pendingFile: File?,
         deadlineMs: Long,
     ): PatchResult {
-        var gone = false
-        for ((hostIndex, host) in HOSTS.withIndex()) {
-            if (System.currentTimeMillis() >= deadlineMs) break
-            val r = call(
-                host, "PATCH", "reg/${pending.id}",
-                JSONObject().put("warp_enabled", true).toString(),
-                pending.token,
-                hostDeadline(
-                    deadlineMs, hostIndex == HOSTS.lastIndex,
-                ),
-                idempotent = true, pendingFile = pendingFile,
-            )
-            when (r) {
-                is CallResult.Ok -> {
-                    val config = (r.json.optJSONObject("result")
-                        ?: r.json).optJSONObject("config")
-                    val peer = config?.optJSONArray("peers")
-                        ?.optJSONObject(0)
-                    val addresses = config
-                        ?.optJSONObject("interface")
-                        ?.optJSONObject("addresses")
-                    val peerKey = peer?.optString("public_key")
-                        .orEmpty()
-                    val v4 = addresses?.optString("v4").orEmpty()
-                    if (WarpDevice.isKeyB64(peerKey) &&
-                        WarpDevice.isIpv4(v4)
-                    ) {
-                        return PatchResult.Done(
-                            WarpDevice(
-                                id = pending.id,
-                                token = pending.token,
-                                privateKeyB64 = pending.privateB64,
-                                peerPublicKeyB64 = peerKey,
-                                addressV4 = v4,
-                                addressV6 = addresses
-                                    ?.optString("v6").orEmpty(),
-                            ),
-                        )
-                    }
-                    // Malformed config: try the other host,
-                    // device itself is not lost.
+        val r = call(
+            "PATCH", "reg/${pending.id}",
+            JSONObject().put("warp_enabled", true).toString(),
+            pending.token, deadlineMs,
+            idempotent = true, pendingFile = pendingFile,
+        )
+        return when (r) {
+            is CallResult.Ok -> {
+                val config = (r.json.optJSONObject("result")
+                    ?: r.json).optJSONObject("config")
+                val peer = config?.optJSONArray("peers")
+                    ?.optJSONObject(0)
+                val addresses = config
+                    ?.optJSONObject("interface")
+                    ?.optJSONObject("addresses")
+                val peerKey = peer?.optString("public_key")
+                    .orEmpty()
+                val v4 = addresses?.optString("v4").orEmpty()
+                if (WarpDevice.isKeyB64(peerKey) &&
+                    WarpDevice.isIpv4(v4)
+                ) {
+                    PatchResult.Done(
+                        WarpDevice(
+                            id = pending.id,
+                            token = pending.token,
+                            privateKeyB64 = pending.privateB64,
+                            peerPublicKeyB64 = peerKey,
+                            addressV4 = v4,
+                            addressV6 = addresses
+                                ?.optString("v6").orEmpty(),
+                        ),
+                    )
+                } else {
+                    // Malformed config: device is not lost,
+                    // pending id/token resume at PATCH after
+                    // the cooldown.
+                    DiagLog.log(
+                        "amneziawg warp enable answer " +
+                            "missing config",
+                    )
+                    PatchResult.Failed(COOLDOWN_PRESEND_MS)
                 }
-                CallResult.DeviceGone -> gone = true
-                else -> Unit
             }
+            CallResult.DeviceGone -> PatchResult.DeviceGone
+            CallResult.PreSendFailure ->
+                PatchResult.Failed(COOLDOWN_PRESEND_MS)
+            CallResult.Ambiguous ->
+                PatchResult.Failed(COOLDOWN_PRESEND_MS)
+            CallResult.Refused ->
+                PatchResult.Failed(COOLDOWN_REFUSED_MS)
+            CallResult.RateLimited ->
+                PatchResult.Failed(COOLDOWN_RATE_LIMITED_MS)
         }
-        return if (gone) PatchResult.DeviceGone
-        else PatchResult.Failed
     }
 
     private sealed interface CallResult {
         data class Ok(val json: JSONObject) : CallResult
+
         /** Never reached the server (DNS/connect/TLS):
          *  safe to try another route/host even for POST. */
         data object PreSendFailure : CallResult
+
         /** Request sent, outcome unknown: a POST may have
          *  created a device. Never retry the POST. */
         data object Ambiguous : CallResult
-        /** Definitive HTTP refusal (4xx incl. 429). */
+
+        /** Definitive HTTP refusal (4xx except 429). */
         data object Refused : CallResult
+
+        /** HTTP 429: back off longest, do not deepen it. */
+        data object RateLimited : CallResult
+
         /** PATCH says the pending device no longer exists. */
         data object DeviceGone : CallResult
     }
 
     /**
-     * One API call across alternate endpoints for [host]:
-     * cached IPs, then fresh DoH-resolved IPs (direct DNS,
-     * SNI + hostname verification against [host]), then —
-     * only when no IP route exists — the hostname via
-     * system DNS with a bounded lookup. Route fallback
-     * only when safe: pre-send failure, or an idempotent
-     * method. (The old code tried the hostname first:
-     * filtered/hijacked system DNS hung or sinkholed the
-     * attempt, and the DoH-IP fallback rarely got budget.)
+     * One API call across alternate endpoints, in waves:
+     * proven/cached IPs, then fresh direct-DNS IPs (A +
+     * AAAA, both hosts in parallel), then system-DNS
+     * names (only if no IP route existed). Each wave
+     * races connection establishment
+     * across its interleaved candidates (both SNIs early:
+     * trying 4 IPs under one filtered SNI in series was
+     * the v0.7.58 timeout chain) and sends the request
+     * only on the winner. Wave fallback only when safe:
+     * pre-send failure, or an idempotent method.
      */
     private fun call(
-        host: String,
         method: String,
         path: String,
         body: String,
@@ -553,71 +701,217 @@ object WarpRegistration {
 
         var last: CallResult = CallResult.PreSendFailure
         val tried = mutableSetOf<String>()
-        // Cached endpoints first: a retry after a filtered
-        // first attempt must not re-resolve from zero.
-        for (ip in cachedIps(host, pendingFile).take(2)) {
-            if (System.currentTimeMillis() >= deadlineMs) {
-                return last
-            }
-            tried += ip
-            val r = callEndpoint(
-                ip, host, method, path, body, token,
-                deadlineMs, idempotent,
-            )
-            last = r
-            if (!mayFallBack(r)) {
-                if (r is CallResult.Ok) {
-                    rememberIps(host, listOf(ip), pendingFile)
+        for (wave in 0..2) {
+            val remaining =
+                deadlineMs - System.currentTimeMillis()
+            if (remaining < 1_200) break
+            val candidates = when (wave) {
+                0 -> cachedCandidates(pendingFile)
+                1 -> freshCandidates(
+                    pendingFile, deadlineMs, tried,
+                )
+                // System-DNS names only when no IP route
+                // existed at all: after IP waves proved
+                // the SNI/path dead, a name lookup (same
+                // SNI, likely same anycast IPs) would just
+                // re-burn a wave of timeouts.
+                else -> if (tried.isEmpty()) {
+                    orderCandidates(
+                        HOSTS.map { Endpoint(it, null) },
+                        cap = HOSTS.size,
+                    )
+                } else {
+                    emptyList()
                 }
-                return r
+            }
+            if (candidates.isEmpty()) continue
+            tried += candidates.map { it.key }
+            // Reserve part of the remaining budget for the
+            // request/response on the winner; cap the wave
+            // itself so a dead wave fails in seconds.
+            val reserve = minOf(2_500L, remaining / 3)
+            val connectDeadline = minOf(
+                deadlineMs - reserve,
+                System.currentTimeMillis() + RACE_WAVE_CAP_MS,
+            )
+            val winner = raceConnect(
+                candidates, connectDeadline, method,
+            )
+            if (winner == null) {
+                last = CallResult.PreSendFailure
+                DiagLog.log(
+                    "amneziawg warp api wave failed",
+                    "method=$method wave=$wave " +
+                        "candidates=${candidates.size}",
+                )
+                continue
+            }
+            val result = sendRequest(
+                winner, method, path, body, token,
+                deadlineMs, idempotent, pendingFile,
+            )
+            last = result
+            if (!mayFallBack(result)) return result
+            // Idempotent sent-failure: next wave excludes
+            // every endpoint already tried, winner included.
+        }
+        return last
+    }
+
+    /** Proven endpoint first, then alive candidates in
+     *  their interleaved order, then dead-marked ones
+     *  (oldest mark first). Stable sort keeps the
+     *  host/IP interleave inside each group. */
+    private fun orderCandidates(
+        candidates: List<Endpoint>, cap: Int,
+    ): List<Endpoint> {
+        val provenKey = lastGoodEndpoint?.key
+        return candidates.distinctBy { it.key }
+            .sortedWith(
+                compareBy<Endpoint>(
+                    {
+                        when {
+                            it.key == provenKey -> 0
+                            isDead(it) -> 2
+                            else -> 1
+                        }
+                    },
+                    { deadUntil[it.key] ?: 0L },
+                ),
+            )
+            .take(cap)
+    }
+
+    /** Round-robin merge: host1#1, host2#1, host1#2, ...
+     *  so the alternate SNI is tried second, not after
+     *  every IP of the first host. */
+    private fun interleave(
+        perHost: List<List<Endpoint>>,
+    ): List<Endpoint> {
+        val out = mutableListOf<Endpoint>()
+        val max = perHost.maxOfOrNull { it.size } ?: 0
+        for (i in 0 until max) {
+            for (list in perHost) {
+                list.getOrNull(i)?.let { out += it }
             }
         }
-        // Fresh direct-DNS resolution (DoH race, cached in
-        // ResolverRacer too), bounded so the alternate
-        // host still gets its sub-deadline share.
-        val resolveBudget = minOf(
-            5_000L,
-            (deadlineMs - System.currentTimeMillis())
-                .coerceAtLeast(0),
+        return out
+    }
+
+    /** Wave 0: proven + cached IPs, no DNS at all — the
+     *  common retry path costs zero resolution. */
+    private fun cachedCandidates(
+        pendingFile: File?,
+    ): List<Endpoint> {
+        val perHost = HOSTS.map { host ->
+            cachedIps(host, pendingFile).take(3)
+                .map { Endpoint(host, it) }
+        }
+        val all = mutableListOf<Endpoint>()
+        lastGoodEndpoint?.let { all += it }
+        all += interleave(perHost)
+        return orderCandidates(all, cap = 5)
+    }
+
+    /**
+     * Wave 1: fresh direct-DNS resolution. Both hosts and
+     * A + AAAA resolve in parallel under one budget that
+     * reserves time to actually use the answer (the old
+     * per-host serial resolve could eat the host slice
+     * and leave the fresh IP untried). IPv6 candidates
+     * ride the same race: on v4-filtered networks they
+     * are a genuinely different route, and a broken-v6
+     * attempt fails inside the parallel wave, not in
+     * series. ResolverRacer caches answers (positive
+     * 10 min / negative 60 s), so repeat waves are cheap.
+     */
+    private fun freshCandidates(
+        pendingFile: File?,
+        deadlineMs: Long,
+        exclude: Set<String>,
+    ): List<Endpoint> {
+        val remaining =
+            deadlineMs - System.currentTimeMillis()
+        val budget = minOf(
+            RESOLVE_BUDGET_MS, remaining - 4_000L,
         )
-        val freshIps = if (resolveBudget >= 800) {
-            try {
-                ResolverRacer.resolveA(
-                    host, timeoutMs = resolveBudget,
-                )
+        if (budget < 800) return emptyList()
+        val resolveEnd =
+            System.currentTimeMillis() + budget
+        val aFutures = HOSTS.map { host ->
+            dnsExecutor.submit(Callable {
+                runCatching {
+                    ResolverRacer.resolveA(
+                        host, timeoutMs = budget,
+                    )
+                }.getOrDefault(emptyList())
+            })
+        }
+        val aaaaFutures = HOSTS.map { host ->
+            dnsExecutor.submit(Callable {
+                runCatching {
+                    ResolverRacer.resolveAAAA(
+                        host, timeoutMs = budget,
+                    )
+                }.getOrDefault(emptyList())
+            })
+        }
+        fun await(
+            future: java.util.concurrent.Future<List<String>>,
+        ): List<String> {
+            // Futures run in parallel and are awaited in
+            // sequence: one that finished while an earlier
+            // await blocked must not be discarded just
+            // because the shared deadline has passed.
+            if (future.isDone) {
+                return runCatching { future.get() }
+                    .getOrDefault(emptyList())
+            }
+            val waitMs =
+                resolveEnd - System.currentTimeMillis()
+            if (waitMs <= 0) {
+                future.cancel(true)
+                return emptyList()
+            }
+            return try {
+                future.get(waitMs, TimeUnit.MILLISECONDS)
             } catch (_: Throwable) {
+                future.cancel(true)
                 emptyList()
             }
-        } else {
-            emptyList()
-        }.filter { WarpDevice.isIpv4(it) }
-        if (freshIps.isNotEmpty()) {
-            rememberIps(host, freshIps, pendingFile)
         }
-        for (ip in freshIps.take(3)) {
-            if (ip in tried) continue
-            if (System.currentTimeMillis() >= deadlineMs) {
-                return last
+        val perHost = HOSTS.mapIndexed { index, host ->
+            val v4 = await(aFutures[index])
+                .filter { WarpDevice.isIpv4(it) }
+            val v6 = await(aaaaFutures[index])
+                .filter { isIpLiteral(it) && ':' in it }
+            if (v4.isNotEmpty() || v6.isNotEmpty()) {
+                // Merge, never overwrite: alternates from
+                // the cache survive behind the fresh answer.
+                rememberIps(
+                    host,
+                    v4 + v6 + cachedIps(host, pendingFile),
+                    pendingFile,
+                )
             }
-            tried += ip
-            val r = callEndpoint(
-                ip, host, method, path, body, token,
-                deadlineMs, idempotent,
-            )
-            last = r
-            if (!mayFallBack(r)) return r
+            // Interleave families per host too: v4#1,
+            // v6#1, v4#2, v6#2.
+            val mixed = mutableListOf<Endpoint>()
+            val max = maxOf(v4.size, v6.size)
+            for (i in 0 until max) {
+                v4.getOrNull(i)?.let {
+                    mixed += Endpoint(host, it)
+                }
+                v6.getOrNull(i)?.let {
+                    mixed += Endpoint(host, it)
+                }
+            }
+            mixed
         }
-        if (tried.isNotEmpty()) return last
-        // No IP route at all (DoH filtered too): hostname
-        // via system DNS, lookup bounded on a daemon
-        // thread — getByName itself has no timeout and a
-        // hijacked resolver can hang it past the budget.
-        if (System.currentTimeMillis() >= deadlineMs) {
-            return last
-        }
-        return callEndpoint(
-            null, host, method, path, body, token,
-            deadlineMs, idempotent,
+        return orderCandidates(
+            interleave(perHost)
+                .filter { it.key !in exclude },
+            cap = 6,
         )
     }
 
@@ -629,6 +923,15 @@ object WarpRegistration {
         },
     )
 
+    private val connectExecutor =
+        Executors.newCachedThreadPool(
+            java.util.concurrent.ThreadFactory { runnable ->
+                Thread(runnable, "warp-reg-race").apply {
+                    isDaemon = true
+                }
+            },
+        )
+
     private fun resolveBounded(
         host: String, timeoutMs: Long,
     ): InetAddress? = try {
@@ -639,86 +942,245 @@ object WarpRegistration {
         null
     }
 
+    /** One race attempt's shared state. Cancellation
+     *  closes whichever socket exists; a loser that
+     *  finishes its handshake after the winner is chosen
+     *  closes itself via the cancelled check after
+     *  publishing [establishedRef] (atomic publish +
+     *  check pairs with cancel's set + read, so no
+     *  established socket can leak unread). */
+    private class AttemptState(val endpoint: Endpoint) {
+        val cancelled = AtomicBoolean(false)
+        val socketRef = AtomicReference<Socket?>(null)
+        val establishedRef = AtomicReference<SSLSocket?>(null)
+
+        fun cancel() {
+            cancelled.set(true)
+            runCatching { socketRef.get()?.close() }
+            runCatching { establishedRef.get()?.close() }
+        }
+    }
+
+    private class Established(
+        val endpoint: Endpoint, val tls: SSLSocket,
+    )
+
+    private class RaceBox(
+        val state: AttemptState?, val tls: SSLSocket?,
+    )
+
     /**
-     * One HTTPS request over a raw protected socket:
-     * connect to [ip] (or [host] via bounded system DNS),
-     * TLS with SNI + HTTPS hostname verification against
-     * [host], HTTP/1.1 with Connection: close. Raw socket
-     * (not HttpsURLConnection) so protect() runs BEFORE
-     * connect and every phase timeout is ours — the
-     * connection-object API creates its socket internally,
-     * unprotected and with an unbounded DNS phase.
+     * Race TLS establishment across [candidates],
+     * staggered; first completed handshake wins and the
+     * losers are closed before anything is sent — this
+     * is what makes racing safe for the non-idempotent
+     * POST (exactly one request is ever written, on the
+     * winner, by [sendRequest]). Genuine pre-send
+     * failures log once and dead-mark the endpoint;
+     * cancelled losers do neither (they may be fine,
+     * just slower). Null when every candidate failed or
+     * the wave deadline passed.
      */
-    private fun callEndpoint(
-        ip: String?,
-        host: String,
+    private fun raceConnect(
+        candidates: List<Endpoint>,
+        deadlineMs: Long,
+        method: String,
+    ): Established? {
+        if (candidates.isEmpty()) return null
+        val queue = LinkedBlockingQueue<RaceBox>()
+        val attempts = mutableListOf<AttemptState>()
+        val staggerMs = if (
+            candidates.first().key == lastGoodEndpoint?.key
+        ) {
+            RACE_STAGGER_PROVEN_MS
+        } else {
+            RACE_STAGGER_MS
+        }
+        var nextIndex = 0
+        var failures = 0
+        var nextStartAt = System.currentTimeMillis()
+        while (true) {
+            val now = System.currentTimeMillis()
+            if (now >= deadlineMs) break
+            if (nextIndex < candidates.size &&
+                now >= nextStartAt
+            ) {
+                val state = AttemptState(candidates[nextIndex])
+                attempts += state
+                nextIndex++
+                nextStartAt = now + staggerMs
+                connectExecutor.execute {
+                    val startedAt = System.currentTimeMillis()
+                    try {
+                        val tls = connectEndpoint(
+                            state, deadlineMs,
+                        )
+                        state.establishedRef.set(tls)
+                        if (state.cancelled.get()) {
+                            runCatching { tls.close() }
+                            queue.put(RaceBox(null, null))
+                        } else {
+                            queue.put(RaceBox(state, tls))
+                        }
+                    } catch (t: Throwable) {
+                        if (!state.cancelled.get()) {
+                            DiagLog.log(
+                                "amneziawg warp api " +
+                                    "connect failed",
+                                "host=${state.endpoint.host} " +
+                                    "method=$method " +
+                                    "via=${state.endpoint.ip ?: "name"} " +
+                                    "err=${t.javaClass.simpleName} " +
+                                    "elapsedMs=" +
+                                    "${System.currentTimeMillis() - startedAt}",
+                            )
+                            markDead(
+                                state.endpoint,
+                                DEAD_ENDPOINT_MS,
+                            )
+                        }
+                        queue.put(RaceBox(null, null))
+                    }
+                }
+                continue
+            }
+            if (failures >= candidates.size) break
+            val waitMs = minOf(
+                if (nextIndex < candidates.size) {
+                    nextStartAt - now
+                } else {
+                    Long.MAX_VALUE
+                },
+                deadlineMs - now,
+            ).coerceAtLeast(1L)
+            val box = try {
+                queue.poll(waitMs, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                break
+            } ?: continue
+            val winnerState = box.state
+            val winnerTls = box.tls
+            if (winnerState != null && winnerTls != null) {
+                attempts.forEach {
+                    if (it !== winnerState) it.cancel()
+                }
+                return Established(
+                    winnerState.endpoint, winnerTls,
+                )
+            }
+            failures++
+            // Nothing in flight: start the next candidate
+            // now instead of waiting out the stagger.
+            if (failures >= nextIndex) {
+                nextStartAt = System.currentTimeMillis()
+            }
+        }
+        attempts.forEach { it.cancel() }
+        return null
+    }
+
+    /**
+     * Connect + TLS handshake to one endpoint: raw
+     * protected socket (protect() before connect, every
+     * phase timeout ours), SNI + HTTPS hostname
+     * verification against the endpoint host. Sends
+     * nothing. Throws on any pre-send failure.
+     */
+    private fun connectEndpoint(
+        state: AttemptState, deadlineMs: Long,
+    ): SSLSocket {
+        val endpoint = state.endpoint
+        fun remaining(): Long =
+            deadlineMs - System.currentTimeMillis()
+        if (remaining() < 300) {
+            throw java.net.SocketTimeoutException(
+                "race deadline",
+            )
+        }
+        val address = if (endpoint.ip != null) {
+            InetAddress.getByName(endpoint.ip)
+        } else {
+            resolveBounded(
+                endpoint.host, minOf(3_000L, remaining()),
+            ) ?: throw java.net.UnknownHostException(
+                endpoint.host,
+            )
+        }
+        val plain = Socket()
+        state.socketRef.set(plain)
+        if (state.cancelled.get()) {
+            runCatching { plain.close() }
+            throw InterruptedException("race loser")
+        }
+        // Never ride the TUN being replaced (failover
+        // probes run with the old TUN still up).
+        runCatching { socketProtector?.invoke(plain) }
+        plain.connect(
+            InetSocketAddress(address, 443),
+            minOf(CONNECT_TIMEOUT_MS, remaining())
+                .toInt().coerceAtLeast(300),
+        )
+        val factory = SSLSocketFactory.getDefault()
+            as SSLSocketFactory
+        val tls = factory.createSocket(
+            plain, endpoint.host, 443, true,
+        ) as SSLSocket
+        state.socketRef.set(tls)
+        if (state.cancelled.get()) {
+            runCatching { tls.close() }
+            throw InterruptedException("race loser")
+        }
+        tls.sslParameters = SSLParameters().apply {
+            serverNames = listOf(SNIHostName(endpoint.host))
+            endpointIdentificationAlgorithm = "HTTPS"
+        }
+        tls.soTimeout = minOf(
+            HANDSHAKE_TIMEOUT_MS, remaining(),
+        ).toInt().coerceAtLeast(300)
+        tls.startHandshake()
+        return tls
+    }
+
+    /**
+     * Send the one request on the race winner and read
+     * the response. Phase tracking for idempotency:
+     * failures after the write begins may have created a
+     * device (Ambiguous for POST); an HTTP response of
+     * any status proves the endpoint and remembers it.
+     */
+    private fun sendRequest(
+        winner: Established,
         method: String,
         path: String,
         body: String,
         token: String?,
         deadlineMs: Long,
         idempotent: Boolean,
+        pendingFile: File?,
     ): CallResult {
-        fun remaining(): Long =
-            deadlineMs - System.currentTimeMillis()
-        if (remaining() < 500) return CallResult.PreSendFailure
-        // Phase tracking for idempotency: failures before
-        // the request write begins never reached the
-        // server; failures after it may have created a
-        // device.
+        val endpoint = winner.endpoint
+        val tls = winner.tls
         var sent = false
-        var socket: Socket? = null
-        // Hard-deadline watchdog (all-cores audit):
-        // soTimeout bounds one read, so a trickling
-        // response (or slow-drip handshake) overshot
-        // the registration deadline by seconds per
-        // phase. Closing the socket at the deadline
-        // fails whichever phase is parked.
+        var answered = false
+        // Hard-deadline watchdog: soTimeout bounds one
+        // read, so a trickling response could overshoot
+        // the registration deadline; closing the socket
+        // at the deadline fails whichever phase is parked.
         val watchdog = Thread {
             try {
                 val waitMs = deadlineMs -
                     System.currentTimeMillis()
                 if (waitMs > 0) Thread.sleep(waitMs)
-                runCatching { socket?.close() }
+                runCatching { tls.close() }
             } catch (_: InterruptedException) {
             }
         }.apply { isDaemon = true; start() }
         return try {
-            val address = if (ip != null) {
-                InetAddress.getByName(ip)
-            } else {
-                resolveBounded(
-                    host, minOf(4_000L, remaining()),
-                ) ?: return CallResult.PreSendFailure
-            }
-            val plain = Socket()
-            socket = plain
-            // Never ride the TUN being replaced (failover
-            // probes run with the old TUN still up).
-            runCatching { socketProtector?.invoke(plain) }
-            plain.connect(
-                InetSocketAddress(address, 443),
-                minOf(CONNECT_TIMEOUT_MS, remaining())
-                    .toInt().coerceAtLeast(300),
-            )
-            val factory = SSLSocketFactory.getDefault()
-                as SSLSocketFactory
-            val tls = factory.createSocket(
-                plain, host, 443, true,
-            ) as SSLSocket
-            socket = tls
-            tls.sslParameters = SSLParameters().apply {
-                serverNames = listOf(SNIHostName(host))
-                endpointIdentificationAlgorithm = "HTTPS"
-            }
-            tls.soTimeout = minOf(
-                HANDSHAKE_TIMEOUT_MS, remaining(),
-            ).toInt().coerceAtLeast(300)
-            tls.startHandshake()
             val bodyBytes = body.toByteArray(Charsets.UTF_8)
             val request = buildString {
                 append("$method /$API_VERSION/$path HTTP/1.1\r\n")
-                append("Host: $host\r\n")
+                append("Host: ${endpoint.host}\r\n")
                 append("Content-Type: application/json\r\n")
                 append("User-Agent: CloudflareWarp/1.0\r\n")
                 if (token != null) {
@@ -733,21 +1195,32 @@ object WarpRegistration {
             out.write(bodyBytes)
             out.flush()
             tls.soTimeout = minOf(
-                READ_TIMEOUT_MS, remaining(),
+                READ_TIMEOUT_MS,
+                deadlineMs - System.currentTimeMillis(),
             ).toInt().coerceAtLeast(300)
             val (code, text) = readResponse(
                 BufferedInputStream(tls.inputStream),
                 deadlineMs,
             )
+            if (code > 0) {
+                answered = true
+                markProven(endpoint, pendingFile)
+            }
             if (code !in 200..299 || text == null) {
                 DiagLog.log(
                     "amneziawg warp api http $code",
-                    "host=$host method=$method " +
-                        "via=${ip ?: "name"}",
+                    "host=${endpoint.host} method=$method " +
+                        "via=${endpoint.ip ?: "name"}",
                 )
+                if (code <= 0) {
+                    // Sent but no answer: deprioritize the
+                    // endpoint for the next attempt.
+                    markDead(endpoint, COOLDOWN_AMBIGUOUS_MS)
+                }
                 return when {
                     idempotent && code in setOf(401, 403, 404) ->
                         CallResult.DeviceGone
+                    code == 429 -> CallResult.RateLimited
                     code in 400..499 -> CallResult.Refused
                     // 5xx / unreadable body on a 2xx: the
                     // request was processed or may have
@@ -760,10 +1233,13 @@ object WarpRegistration {
         } catch (t: Throwable) {
             DiagLog.log(
                 "amneziawg warp api call failed",
-                "host=$host method=$method " +
-                    "via=${ip ?: "name"} sent=$sent " +
+                "host=${endpoint.host} method=$method " +
+                    "via=${endpoint.ip ?: "name"} sent=$sent " +
                     "err=${t.javaClass.simpleName}",
             )
+            if (sent && !answered) {
+                markDead(endpoint, COOLDOWN_AMBIGUOUS_MS)
+            }
             if (sent && !idempotent) {
                 CallResult.Ambiguous
             } else {
@@ -771,7 +1247,7 @@ object WarpRegistration {
             }
         } finally {
             watchdog.interrupt()
-            runCatching { socket?.close() }
+            runCatching { tls.close() }
         }
     }
 

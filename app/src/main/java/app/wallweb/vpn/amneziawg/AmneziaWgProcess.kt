@@ -149,10 +149,44 @@ class AmneziaWgProcess(private val context: Context) {
                 runCatching { file.delete() }
             }
         }
+        // Negative cache (v0.7.58 log): a just-failed
+        // registration must not repeat immediately for the
+        // next candidate — amneziawg burned 4x 5 s POST
+        // timeouts and warp_scan then repeated the whole
+        // sequence. Suppress until the failure cooldown
+        // (45 s pre-send, longer for ambiguous/refused/
+        // rate-limited) expires or the network changes.
+        // Positive device/pending checks above already
+        // returned, so this only blocks network work.
+        val cooldownLeftMs = synchronized(FAILURE_LOCK) {
+            (FAILURE_CACHE[dir.absolutePath] ?: 0L) -
+                System.currentTimeMillis()
+        }
+        if (cooldownLeftMs > 0) {
+            DiagLog.log(
+                "amneziawg warp registration suppressed",
+                "recent failure, cooldownLeftMs=" +
+                    cooldownLeftMs,
+            )
+            return null
+        }
         val deadline = System.currentTimeMillis() + budgetMs
-        val device = WarpRegistration.register(
+        val result = WarpRegistration.register(
             deadline, pendingFile,
-        ) ?: return null
+        )
+        val device = result.device ?: run {
+            if (result.cooldownMs > 0) {
+                synchronized(FAILURE_LOCK) {
+                    FAILURE_CACHE[dir.absolutePath] =
+                        System.currentTimeMillis() +
+                            result.cooldownMs
+                }
+            }
+            return null
+        }
+        synchronized(FAILURE_LOCK) {
+            FAILURE_CACHE.remove(dir.absolutePath)
+        }
         if (persistDevice(file, device)) {
             runCatching { pendingFile.delete() }
         }
@@ -672,6 +706,36 @@ class AmneziaWgProcess(private val context: Context) {
          *  ensureDeviceLocked). Guarded by DEVICE_LOCK. */
         private val DEVICE_CACHE =
             mutableMapOf<String, WarpDevice>()
+
+        /** dir path -> registration-cooldown-until ms
+         *  (see ensureDeviceLocked). Separate lock so a
+         *  network-change note never blocks behind a
+         *  registration holding DEVICE_LOCK. */
+        private val FAILURE_LOCK = Any()
+        private val FAILURE_CACHE =
+            mutableMapOf<String, Long>()
+
+        @Volatile
+        private var lastNetworkKey: String? = null
+
+        /**
+         * Network changed: failure cooldowns and
+         * dead-endpoint marks from the old network must
+         * not block registration on the new one. Called
+         * by the service next to ResolverRacer's note.
+         */
+        fun noteNetworkKey(key: String) {
+            if (key.isEmpty() || key == "none") return
+            synchronized(FAILURE_LOCK) {
+                val previous = lastNetworkKey
+                if (previous != null && previous != key) {
+                    FAILURE_CACHE.clear()
+                }
+                lastNetworkKey = key
+            }
+            WarpRegistration.noteNetworkKey(key)
+        }
+
         private const val TAG = "AmneziaWgProcess"
         private const val MAX_LOG_LINES = 200
         private const val MAX_ENDPOINTS = 12

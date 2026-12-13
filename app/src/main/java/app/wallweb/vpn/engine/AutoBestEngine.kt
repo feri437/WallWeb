@@ -28,16 +28,14 @@ import app.wallweb.vpn.WarpMode
  *   so plainly instead of hanging on "Finding the best connection…".
  * - Failover: tunnel drop or ping >800 ms for 3 samples -> next candidate.
  * - Manual Settings mode (Auto/WireGuard/MASQUE) always restricts the list.
- * - TCP/443 first (ACTIONABLE rank 1, Iran evidence 2025-26:
- *   QUIC blocking hit 100% and stayed, HTTP/3 share collapsed;
- *   UDP dies first and returns last): Auto/Foreign/WARP ladders
- *   run every TCP-carrier route (MASQUE h2, config
- *   Reality/Vision/XHTTP/WS-TLS, SSTP/SoftEther/OpenVPN-TCP443)
- *   before any UDP carrier (MASQUE h3, WireGuard, AmneziaWG,
- *   WARP scan, gool-classic). Learned ranking orders routes
- *   WITHIN a carrier tier, never across it. Tor stays last:
- *   its TCP transports are slow by design and Snowflake is
- *   UDP/WebRTC. IPv4 is the default scan/connect family
+ * - MASQUE priority (Farham, v0.7.58 log): plain MASQUE
+ *   h2/h3 leads Auto/WARP ladders (IR WARP exit accepted
+ *   where the method allows it, RU/CN always refused),
+ *   the foreign MASQUE hunt leads Foreign, and only then
+ *   config/volunteer/WG routes run. Inside MASQUE, h2/TCP
+ *   leads unless h3 is proven on the network and h2 is
+ *   not (QUIC dies first under filtering). Tor stays
+ *   last. IPv4 is the default scan/connect family
  *   (Aether -4; TUN rejects IPv6 fast, Xray UseIPv4).
  */
 enum class CandidateKind { MASQUE_H3, MASQUE_H2, WIREGUARD, AMNEZIAWG, GOOL_FOREIGN, MIM_FOREIGN, OPENVPN_VPNGATE, SSTP_VPNGATE, SOFTETHER_VPNGATE, TOR, XRAY_CONFIG, XRAY_CHAIN, OPENVPN_VPNBOOK, WG_VPNBOOK, OUTLINE_VPNBOOK, WARP_SCAN, WARP_IN_WARP }
@@ -508,17 +506,11 @@ object Candidates {
                     wireGuard, amneziaWg, warpScan,
                 )
                 WarpMode.MASQUE -> listOf(masqueH2, masqueH3)
-                // h2 first: QUIC/h3 scans repeatedly find no gateway
-                // on Iranian mobile networks while h2 connects in
-                // seconds (field logs 2026-12-11). AmneziaWG
-                // before h3: if MASQUE is blocked, h3 likely is
-                // too, while the junk-obfuscated WG signature
-                // is a genuinely different path. Endpoint scan
-                // after AmneziaWG: rescue when known endpoints
-                // are blocked/slow on this operator.
+                // MASQUE first (h2, then h3), WG family
+                // only after both MASQUE carriers fail.
                 WarpMode.AUTO -> listOf(
-                    masqueH2, wireGuard, amneziaWg, warpScan,
-                    masqueH3,
+                    masqueH2, masqueH3, wireGuard, amneziaWg,
+                    warpScan,
                 )
             }
             // Explicit AmneziaWG method: single route, mode
@@ -538,25 +530,22 @@ object Candidates {
                     ladderSstp, ladderSoftEther, ladderOpenVpn,
                     tor,
                 )
-                // MASQUE mode, TCP first inside it: h2 +
-                // foreign h2 hunt + TLS volunteers, h3/QUIC
-                // only after every TCP route failed.
+                // MASQUE mode: plain h2/h3 first, foreign
+                // MASQUE hunt next, volunteers after.
                 WarpMode.MASQUE -> listOf(
-                    masqueH2, masqueForeign, ladderSstp,
-                    ladderSoftEther, ladderOpenVpn, masqueH3,
+                    masqueH2, masqueH3, masqueForeign,
+                    ladderSstp, ladderSoftEther, ladderOpenVpn,
                     tor,
                 )
-                // TCP/443 first (ACTIONABLE rank 1): h2,
-                // foreign h2 hunt, config
-                // Reality/Vision/XHTTP/WS-TLS, TLS volunteers
-                // — then UDP WireGuard/AmneziaWG/scan/h3,
-                // Tor last. Learned ranking reorders only
-                // within each carrier tier (probeLadder).
+                // MASQUE priority: plain h2/h3 (nearest,
+                // IR exit acceptable in Auto), foreign
+                // MASQUE hunt, then config/volunteers,
+                // then the WG family, Tor last.
                 WarpMode.AUTO -> listOf(
-                    masqueH2, masqueForeign, ladderConfig,
-                    ladderSstp, ladderSoftEther, ladderOpenVpn,
-                    wireGuard, amneziaWg, warpScan, masqueH3,
-                    tor,
+                    masqueH2, masqueH3, masqueForeign,
+                    ladderConfig, ladderSstp, ladderSoftEther,
+                    ladderOpenVpn, wireGuard, amneziaWg,
+                    warpScan, tor,
                 )
             }
             // Explicit config/chain/VPNBook methods: single route,
@@ -616,16 +605,18 @@ object Candidates {
                     masqueH2.pinned(cc), masqueH3.pinned(cc),
                 )
                 WarpMode.AUTO -> listOf(
-                    masqueH2.pinned(cc), wireGuard.pinned(cc),
-                    amneziaWg.pinned(), warpScan.pinned(),
-                    masqueH3.pinned(cc),
+                    masqueH2.pinned(cc), masqueH3.pinned(cc),
+                    wireGuard.pinned(cc), amneziaWg.pinned(),
+                    warpScan.pinned(),
                 )
             }
-            return listOf(
+            // MASQUE/WARP first for an IR pick too; Gate
+            // volunteers and Tor after.
+            return warp + listOf(
                 sstpGate.pinned(budget = 60_000),
                 softEtherGate.pinned(budget = 60_000),
                 openVpnGate.pinned(budget = 60_000),
-            ) + warp + tor.pinned(budget = 180_000)
+            ) + tor.pinned(budget = 180_000)
         }
         val aetherTcp = when (mode) {
             WarpMode.WIREGUARD -> emptyList()
@@ -666,8 +657,8 @@ object Candidates {
                     masqueH2, masqueH3,
                 )
                 WarpMode.AUTO -> listOf(
-                    masqueH2, wireGuard, amneziaWg, warpScan,
-                    masqueH3,
+                    masqueH2, masqueH3, wireGuard, amneziaWg,
+                    warpScan,
                 )
             }
         } else emptyList()
