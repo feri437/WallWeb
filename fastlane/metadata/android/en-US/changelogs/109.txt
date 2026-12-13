@@ -1,0 +1,1 @@
+Automatic real delay fixed: pending pass revives after radar/manual ping/load, incomplete passes retry, unmeasured rows are never skipped as fresh.

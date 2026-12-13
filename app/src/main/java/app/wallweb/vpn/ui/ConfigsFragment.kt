@@ -2719,7 +2719,9 @@ class ConfigsFragment : Fragment() {
             // While the automatic real-delay pass runs,
             // unmeasured rows say measuring, not TCP:
             // TCP is not the ping Farham asked to see.
-            ConfigCatalog.pinging && item.alive -> strMeasuring
+            (ConfigCatalog.pinging ||
+                ConfigCatalog.firstRealPingActive) &&
+                item.alive -> strMeasuring
             item.tcpPingMs != null -> ctx.getString(
                 R.string.configs_meta_tcp, item.tcpPingMs.toInt(),
             )

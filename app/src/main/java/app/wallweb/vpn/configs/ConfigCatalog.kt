@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -285,6 +286,14 @@ object ConfigCatalog {
     // Configs tab; pending while the first load runs.
     @Volatile private var firstRealPingPending = false
     @Volatile private var firstRealPingDone = false
+    @Volatile private var firstRealPingRetryAtMs = 0L
+    @Volatile private var firstRealPingAttempts = 0
+    @Volatile private var firstRealPingBlockedRetries = 0
+    private var firstRealPingRetryJob: Job? = null
+
+    /** Auto real-delay requested but not finished yet. */
+    val firstRealPingActive: Boolean
+        get() = firstRealPingPending && !firstRealPingDone
     @Volatile private var lastRiskFillAtMs: Long = 0
     private val listeners =
         mutableSetOf<() -> Unit>()
@@ -2068,6 +2077,12 @@ object ConfigCatalog {
             // generation's claim clears the flag.
             clearLoading(loadingToken)
             publish()
+            // Direct loadBlocking callers (connect /
+            // diagnostics) have no load() finally to
+            // revive a pending first real-delay pass.
+            if (checked.isNotEmpty()) {
+                maybeFirstRealPing(context.applicationContext)
+            }
         }
     }
 
@@ -2414,22 +2429,72 @@ object ConfigCatalog {
      */
     fun requestFirstRealPing(context: Context) {
         if (firstRealPingDone) return
+        val app = context.applicationContext
+        appContext = app
         firstRealPingPending = true
-        maybeFirstRealPing(context.applicationContext)
+        // A fresh Configs appearance revives an
+        // exhausted/incomplete pass immediately.
+        firstRealPingRetryAtMs = 0L
+        firstRealPingAttempts = 0
+        firstRealPingBlockedRetries = 0
+        synchronized(lock) {
+            firstRealPingRetryJob?.cancel()
+            firstRealPingRetryJob = null
+        }
+        maybeFirstRealPing(app)
+    }
+
+    private fun scheduleFirstRealPingRetry(
+        app: Context,
+        delayMs: Long,
+    ) {
+        synchronized(lock) {
+            if (firstRealPingDone) return
+            // Replace, never keep an older shorter
+            // retry: it would fire before retryAt,
+            // return, and strand the incomplete pass.
+            firstRealPingRetryJob?.cancel()
+            firstRealPingRetryJob = scope.launch {
+                delay(delayMs)
+                synchronized(lock) {
+                    firstRealPingRetryJob = null
+                }
+                maybeFirstRealPing(app)
+            }
+        }
     }
 
     private fun maybeFirstRealPing(app: Context) {
         if (!firstRealPingPending || firstRealPingDone) {
             return
         }
-        if (loading || pinging || checked.isEmpty()) return
+        if (System.currentTimeMillis() <
+            firstRealPingRetryAtMs
+        ) {
+            return
+        }
         val anyAlive = checked.any {
             it.alive && !it.excludedExit &&
                 !it.groupCountryCode.equals(
                     "IR", ignoreCase = true,
                 )
         }
-        if (!anyAlive) return
+        if (loading || pinging || checked.isEmpty() ||
+            !anyAlive
+        ) {
+            // Pending used to die here when the blocker
+            // was radar/manual ping or a direct load:
+            // nothing called back after that job ended,
+            // so rows stayed on TCP labels. Completion
+            // hooks revive it; this bounded retry also
+            // covers job-flag races. No network here.
+            if (firstRealPingBlockedRetries < 100) {
+                firstRealPingBlockedRetries++
+                scheduleFirstRealPingRetry(app, 3_000L)
+            }
+            return
+        }
+        firstRealPingBlockedRetries = 0
         // Explicit order: first grouped appearance
         // always auto-measures, battery profile too.
         firstRealPingPending = false
@@ -2445,6 +2510,9 @@ object ConfigCatalog {
                 // left unmeasured (endpoint dupes are
                 // omitted per pass and keep TCP labels
                 // until their own pass measures them).
+                // measured==0 with remaining==0 is done
+                // too: radar/manual already measured
+                // every row, so there was nothing to do.
                 val remaining = checked.count {
                     it.alive && !it.excludedExit &&
                         it.groupCountryCode != null &&
@@ -2454,15 +2522,42 @@ object ConfigCatalog {
                         it.realDelayMs == null &&
                         !it.realDelayFailed
                 }
-                if (measured > 0 && remaining == 0) {
+                if (remaining == 0) {
                     firstRealPingDone = true
+                    firstRealPingPending = false
+                    firstRealPingAttempts = 0
+                    DiagLog.log(
+                        "config first real delay done",
+                        "measured=$measured remaining=0",
+                    )
                 } else {
+                    // Screen-off/deadline/omitted rows:
+                    // retry bounded instead of leaving
+                    // the request pending with no caller.
                     firstRealPingPending = true
+                    firstRealPingAttempts++
+                    firstRealPingRetryAtMs =
+                        System.currentTimeMillis() + 15_000L
+                    DiagLog.log(
+                        "config first real delay incomplete",
+                        "measured=$measured " +
+                            "remaining=$remaining " +
+                            "attempt=$firstRealPingAttempts",
+                    )
+                    if (firstRealPingAttempts <= 4) {
+                        scheduleFirstRealPingRetry(
+                            app, 15_000L,
+                        )
+                    }
                 }
             },
         )
         if (!started) {
             firstRealPingPending = true
+            if (firstRealPingBlockedRetries < 100) {
+                firstRealPingBlockedRetries++
+                scheduleFirstRealPingRetry(app, 3_000L)
+            }
         }
     }
 
@@ -2529,6 +2624,9 @@ object ConfigCatalog {
                 } finally {
                     pinging = false
                     publish()
+                    // Radar ending must not strand a
+                    // pending first real-delay request.
+                    maybeFirstRealPing(app)
                 }
             }
             return true
@@ -2569,7 +2667,13 @@ object ConfigCatalog {
                             !it.groupCountryCode.equals(
                                 "IR", ignoreCase = true,
                             ) &&
+                            // Skip only a fresh SUCCESS.
+                            // A fresh timestamp with no
+                            // number and no failed verdict
+                            // is still unmeasured and must
+                            // not be skipped into TCP limbo.
                             (!skipFresh ||
+                                it.realDelayMs == null ||
                                 it.realDelayAtMs <= 0 ||
                                 nowMs - it.realDelayAtMs >
                                 600_000L)
@@ -2591,7 +2695,7 @@ object ConfigCatalog {
                     var passTargets = targets
                     var passes = 0
                     while (passTargets.isNotEmpty() &&
-                        passes < 8 &&
+                        passes < 16 &&
                         System.currentTimeMillis() < deadline
                     ) {
                         val measured = realPingBlocking(
@@ -2618,6 +2722,10 @@ object ConfigCatalog {
                 pinging = false
                 publish()
                 onDone()
+                // Manual ping ending revives pending
+                // auto; auto incomplete respects its
+                // retry time instead of looping now.
+                maybeFirstRealPing(app)
             }
         }
         return true
