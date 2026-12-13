@@ -612,6 +612,12 @@ class WallWebVpnService : VpnService() {
         app.wallweb.vpn.dns.DnsHelperProcess.init(this)
         aether = AetherProcess(this)
         amneziaWg = AmneziaWgProcess(this)
+        // WARP device registration must never ride the TUN
+        // it is trying to replace (failover probes run with
+        // the old TUN still up): protect its sockets so they
+        // take the underlying network directly.
+        app.wallweb.vpn.amneziawg.WarpRegistration
+            .socketProtector = { socket -> protect(socket) }
         torEngine = TorEngine(applicationContext)
         // Sudden-death kill-switch (PART C audit): a winner
         // OpenVPN/SSTP/SoftEther TUN that dies or tears down
@@ -2038,10 +2044,35 @@ class WallWebVpnService : VpnService() {
                     LocationKind.AUTO, LocationKind.FOREIGN,
                     LocationKind.WARP,
                 )
-            val ordered = if (tcpFirst) {
+            val ordered = (if (tcpFirst) {
                 ranked.sortedBy { it.carrierTier }
             } else {
                 ranked
+            }).toMutableList()
+            // MASQUE carrier exception to TCP-first (field
+            // log 2026-12-13: h2 burned 75 s on a gateway
+            // timeout while h3 answered at 134 ms on the
+            // same network, yet the tier partition always
+            // ran h2 first and h3 last). When h3 is proven
+            // on this network and h2 is not — or h2 just
+            // failed in this generation — h3 runs directly
+            // before h2. Other TCP routes keep their order;
+            // unproven h3 never jumps the queue.
+            val h2Index = ordered.indexOfFirst {
+                it.id == Candidates.masqueH2.id
+            }
+            val h3Index = ordered.indexOfFirst {
+                it.id == Candidates.masqueH3.id
+            }
+            if (h2Index >= 0 && h3Index > h2Index &&
+                masqueH3Preferred(generation)
+            ) {
+                val h3 = ordered.removeAt(h3Index)
+                ordered.add(h2Index, h3)
+                DiagLog.log(
+                    "masque h3 preferred over h2",
+                    "learned/just-failed carrier preference",
+                )
             }
             DiagLog.log(
                 "learned route order",
@@ -2058,8 +2089,38 @@ class WallWebVpnService : VpnService() {
             )
             val probed = mutableListOf<ProbeResult>()
             var anySuccess = results.any { it.success }
-            for ((index, candidate) in ordered.withIndex()) {
+            // Index loop, not for-each: an h2 failure moves
+            // h3 to the next slot mid-ladder (below).
+            var index = 0
+            while (index < ordered.size) {
+                val candidate = ordered[index]
+                index++
                 if (stale(generation)) break
+                // h2 already failed in this generation (as
+                // the h3 fallback, or in the primary ladder
+                // moments ago): re-probing it here only
+                // re-burns its budget. Ask mode is exempt —
+                // every method's result must be its own.
+                if (!askMode &&
+                    candidate.id == Candidates.masqueH2.id &&
+                    masqueH2FailedGeneration == generation &&
+                    System.currentTimeMillis() -
+                    masqueH2FailedAtMs < 120_000
+                ) {
+                    DiagLog.log(
+                        "masque h2 skipped",
+                        "already failed this generation",
+                    )
+                    results += RouteProbeUi(
+                        candidateId = candidate.id,
+                        methodNameRes = candidate.plainNameRes,
+                        success = false,
+                        failureReasonRes =
+                            R.string.probe_fail_known_bad,
+                    )
+                    publish()
+                    continue
+                }
                 // OpenVPN/Tor gating (phase 3): in auto mode they are only
                 // probed when no faster route connected yet (or they are
                 // the learned fastest). Probing OpenVPN always would churn
@@ -2185,6 +2246,12 @@ class WallWebVpnService : VpnService() {
                         40_000L
                     candidate.kind == CandidateKind.TOR -> 90_000L
                     candidate.kind == CandidateKind.MASQUE_H3 -> 35_000L
+                    // Plain h2 only (masque_foreign is
+                    // id-capped above): ask-testing a dead
+                    // h2 gateway must not eat 50 s when h3
+                    // answers in well under a second here.
+                    candidate.id == Candidates.masqueH2.id ->
+                        35_000L
                     candidate.kind.isXrayConfig -> 120_000L
                     else -> 50_000L
                 }
@@ -2270,7 +2337,7 @@ class WallWebVpnService : VpnService() {
                     // OpenVPN probe already disconnected (TUN released).
                     // Tor stays up (no TUN yet) until the winner is known.
                     if (candidate.kind.isSocksWarp &&
-                        index != ordered.lastIndex
+                        index <= ordered.lastIndex
                     ) {
                         stopRoute(candidate)
                     }
@@ -2280,6 +2347,33 @@ class WallWebVpnService : VpnService() {
                         activeNetworkKey, candidate.id, locationId,
                         if (fellBack) null else pickedCountry,
                     )
+                    // h2 just failed: h3 is the next probe,
+                    // not whatever UDP routes sit between
+                    // them in the ladder. Same gateway
+                    // family, different carrier — on the
+                    // field network h3 answered at 134 ms
+                    // right after h2's gateway timeout.
+                    if (candidate.id ==
+                        Candidates.masqueH2.id
+                    ) {
+                        val h3Later = ordered
+                            .withIndex()
+                            .firstOrNull { (i, c) ->
+                                i >= index &&
+                                    c.id ==
+                                    Candidates.masqueH3.id
+                            }?.index
+                        if (h3Later != null &&
+                            h3Later > index
+                        ) {
+                            val h3 = ordered.removeAt(h3Later)
+                            ordered.add(index, h3)
+                            DiagLog.log(
+                                "masque h2 failed, h3 next",
+                                "carrier jump in ladder",
+                            )
+                        }
+                    }
                 }
             }
             return probed
@@ -2435,6 +2529,45 @@ class WallWebVpnService : VpnService() {
         return PickOutcome(choiceTimedOut = choiceTimedOut)
     }
 
+    /**
+     * MASQUE carrier preference on this network: h3 first
+     * when h2 just failed in this generation, or when h3
+     * is proven here (success within the memory window)
+     * and h2 is not, or h3's learned score beats h2's by
+     * a clear margin. TCP-first remains the default for
+     * unproven carriers — QUIC is still the first thing
+     * filtering kills; this only stops re-burning h2's
+     * budget on networks where h3 demonstrably works and
+     * h2 demonstrably does not (2026-12-13 field log).
+     */
+    private fun masqueH3Preferred(generation: Int): Boolean {
+        if (masqueH2FailedGeneration == generation &&
+            System.currentTimeMillis() - masqueH2FailedAtMs <
+            120_000
+        ) {
+            return true
+        }
+        if (!Prefs.hasRecentSuccess(
+                activeNetworkKey, Candidates.masqueH3.id,
+            )
+        ) {
+            return false
+        }
+        if (!Prefs.hasRecentSuccess(
+                activeNetworkKey, Candidates.masqueH2.id,
+            )
+        ) {
+            return true
+        }
+        val h3Score = Prefs.candidateScore(
+            activeNetworkKey, Candidates.masqueH3.id,
+        ) ?: return false
+        val h2Score = Prefs.candidateScore(
+            activeNetworkKey, Candidates.masqueH2.id,
+        ) ?: return true
+        return h3Score < h2Score - 50.0
+    }
+
     /** Start Aether with [candidate], wait for proof, measure. IO thread. */
     /**
      * MASQUE h3 (QUIC/UDP) failure handling (ACTIONABLE
@@ -2562,7 +2695,20 @@ class WallWebVpnService : VpnService() {
             )
         }
         val coreToken = aether.processToken
-        val probe = TunnelProber.awaitReady(budgetMs, stillAlive = { aether.isRunning }, cancelled)
+        // Aether serves SOCKS only after data-plane
+        // validation: awaitReady polls the greeting while
+        // the core scans, then gives the proof its own
+        // bounded window (grace past budget on late
+        // validation, fast fail on validated-but-dead).
+        val probe = TunnelProber.awaitReady(
+            budgetMs,
+            stillAlive = { aether.isRunning },
+            cancelled,
+            socksGatedByValidation = true,
+            validatedSignal = {
+                aether.tunnelValidatedAtMs > 0
+            },
+        )
         if (probe.success &&
             (!aether.isRunning || aether.processToken !== coreToken ||
                 stale(generation))
@@ -2664,14 +2810,20 @@ class WallWebVpnService : VpnService() {
         if (!amneziaWg.binaryFile().exists()) {
             return fail(R.string.probe_fail_core)
         }
-        // Registration gets at most a third of the budget
-        // (first run only); the core keeps the rest for
-        // endpoint rotation + proof. WARP-in-WARP needs a
-        // SECOND device (inner hop) — same rule, own slice.
+        // Registration slice (first run only; the device
+        // is cached forever after): 2/5 of the budget, cap
+        // 40 s. The old third/30 s cap starved the
+        // alternate-endpoint retries on filtered networks
+        // (SocketException at the cap, 2026-12-13) while
+        // the core itself needs only seconds once a device
+        // exists. WARP-in-WARP needs a SECOND device
+        // (inner hop) — same rule, own slice.
         val nested = candidate.kind ==
             CandidateKind.WARP_IN_WARP
+        val registrationSliceMs =
+            minOf(budgetMs * 2 / 5, 40_000L)
         val device = amneziaWg.ensureDevice(
-            minOf(budgetMs / 3, 30_000L),
+            registrationSliceMs,
         ) ?: run {
             DiagLog.log(
                 "route ${candidate.id} failed",
@@ -2681,7 +2833,7 @@ class WallWebVpnService : VpnService() {
         }
         val innerDevice = if (nested) {
             amneziaWg.ensureSecondDevice(
-                minOf(budgetMs / 3, 30_000L),
+                registrationSliceMs,
             ) ?: run {
                 DiagLog.log(
                     "route ${candidate.id} failed",
@@ -5423,13 +5575,27 @@ class WallWebVpnService : VpnService() {
         // a degraded UDP route rotates to h2 before another
         // UDP carrier in AUTO mode; learned order holds
         // within the tier. The degraded current stays last.
-        val rotated = (if (sessionWarpMode ==
+        val rotatedBase = (if (sessionWarpMode ==
                 app.wallweb.vpn.WarpMode.AUTO
             ) {
                 rankedOthers.sortedBy { it.carrierTier }
             } else {
                 rankedOthers
-            }) + listOfNotNull(current)
+            }).toMutableList()
+        // Degraded h2 + proven h3: h3 rotates first, not
+        // after every other UDP carrier (same carrier
+        // exception as the connect ladders).
+        if (current?.id == Candidates.masqueH2.id &&
+            masqueH3Preferred(generation)
+        ) {
+            val h3Index = rotatedBase.indexOfFirst {
+                it.id == Candidates.masqueH3.id
+            }
+            if (h3Index > 0) {
+                rotatedBase.add(0, rotatedBase.removeAt(h3Index))
+            }
+        }
+        val rotated = rotatedBase + listOfNotNull(current)
         VpnState.updateInfo { it.copy(stage = ConnectStage.FINDING_BEST) }
         // Total failover deadline (v0.7.7): full per-candidate
         // budgets summed to ~630 s of blackhole TUN while the
@@ -6073,20 +6239,45 @@ class WallWebVpnService : VpnService() {
      * -> MASQUE h3 (QUIC/UDP last) — ACTIONABLE rank 1:
      * TCP/443 first, QUIC is the carrier Iranian filtering
      * kills hardest (100% blocked), WG at least sometimes
-     * passes. Leaves Aether running on success. IO.
+     * passes. Same carrier exception as the ladders: on a
+     * network where h3 is proven and h2 is not (or h2
+     * just failed), h3 leads and h2's hop budget is the
+     * shortened 40 s. Leaves Aether running on success. IO.
      */
     private suspend fun startChainFirstHop(
         generation: Int,
         deadlineMs: Long =
             System.currentTimeMillis() + 240_000,
     ): ProbeResult? {
-        val hops = listOf(
-            Candidates.masqueH2 to 60_000L,
-            Candidates.wireGuard to 60_000L,
-            Candidates.masqueH3 to 45_000L,
-        )
+        val hops = if (masqueH3Preferred(generation)) {
+            listOf(
+                Candidates.masqueH3 to 45_000L,
+                Candidates.masqueH2 to 40_000L,
+                Candidates.wireGuard to 60_000L,
+            )
+        } else {
+            listOf(
+                Candidates.masqueH2 to 40_000L,
+                Candidates.wireGuard to 60_000L,
+                Candidates.masqueH3 to 45_000L,
+            )
+        }
         for ((hopCandidate, nominalBudget) in hops) {
             if (stale(generation)) return null
+            // The h3 hop already fell back to h2 inside
+            // tryCandidate and both failed: do not burn
+            // the h2 hop budget re-proving it.
+            if (hopCandidate.id == Candidates.masqueH2.id &&
+                masqueH2FailedGeneration == generation &&
+                System.currentTimeMillis() -
+                masqueH2FailedAtMs < 120_000
+            ) {
+                DiagLog.log(
+                    "chain hop masque_h2 skipped",
+                    "already failed this generation",
+                )
+                continue
+            }
             // Cap by remaining, reserving time for the
             // config proof after the hop (v0.6.6).
             val remaining = deadlineMs -

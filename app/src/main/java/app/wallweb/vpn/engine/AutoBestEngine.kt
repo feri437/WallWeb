@@ -173,7 +173,15 @@ object Candidates {
     val masqueH2 = Candidate(
         "masque_h2", CandidateKind.MASQUE_H2, R.string.method_masque_h2,
         listOf("--masque", "--h2", "--fragment", "--masque-sni", "auto"),
-        budgetMs = 75_000,
+        // 40 s, not 75 s (field log 2026-12-13): proven h2
+        // connects land in ~8 s (quick-reconnect faster);
+        // the old budget let a dead gateway scan burn the
+        // full 75 s before h3 — which answered at 134 ms
+        // on the same network — was even tried. A tunnel
+        // that validates late still gets its proof grace
+        // on top (TunnelProber.awaitReady), so the cut
+        // only trims scan-and-hope time.
+        budgetMs = 40_000,
     )
     val wireGuard = Candidate(
         "wg", CandidateKind.WIREGUARD, R.string.method_wg,

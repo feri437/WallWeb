@@ -55,6 +55,21 @@ class AetherProcess(private val context: Context) {
      *  SOCKS port must not prove the new candidate (audit). */
     val processToken: Any? get() = process
 
+    /** When the current core logged its data-plane validation
+     *  ("tunnel validated (end-to-end data confirmed)"), 0 =
+     *  not yet. The line is info-level and the app runs the
+     *  core at warning, so this is a bonus signal only — the
+     *  primary validated signal is the SOCKS greeting, which
+     *  the core only answers after validation (it binds the
+     *  listener early but serves it late). Field log
+     *  2026-12-13: h2 validated in the tail yet the route
+     *  failed at the 75 s budget — validation landed too
+     *  late for the proof poll to fit, so awaitReady now
+     *  grants a bounded proof grace once validated. */
+    @Volatile
+    var tunnelValidatedAtMs: Long = 0
+        private set
+
     /** Last log lines from the core, for diagnostics. */
     fun logTail(): List<String> = synchronized(logLock) { recentLog.toList() }
 
@@ -86,6 +101,7 @@ class AetherProcess(private val context: Context) {
         // diagnostics / "all routes failed") mixed lines
         // from every previous core and misled the read.
         synchronized(logLock) { recentLog.clear() }
+        tunnelValidatedAtMs = 0
         // Shared port with AmneziaWG: reap either orphan.
         if (!app.wallweb.vpn.CorePidFile.reapOrphanAny(
                 context, Config.AETHER_SOCKS_PORT,
@@ -501,6 +517,10 @@ class AetherProcess(private val context: Context) {
                     recentLog.addLast(line)
                     while (recentLog.size > MAX_LOG_LINES) recentLog.removeFirst()
                 }
+                if (line.contains("tunnel validated")) {
+                    tunnelValidatedAtMs =
+                        System.currentTimeMillis()
+                }
                 // Progress visibility at --log-level warning:
                 // the core's info lines (verifying cached
                 // gateway...) are suppressed, so a dead-ring
@@ -601,6 +621,17 @@ object TunnelProber {
 
     /** HTTPS samples per ping measure (median). */
     const val SAMPLES: Int = 3
+
+    /** Proof window once the core validated its tunnel:
+     *  long enough for a cold first-stream TLS handshake
+     *  plus endpoint fallback, short enough that a
+     *  validated-but-blackholing tunnel fails fast. */
+    const val VALIDATED_PROOF_MS: Long = 12_000
+
+    /** Validation grace may extend a route budget by at
+     *  most this much (late validation still gets its
+     *  proof window, never an unbounded one). */
+    const val VALIDATED_GRACE_CAP_MS: Long = 15_000
 
     /** One median real-delay measure. */
     data class RealDelay(
@@ -1076,6 +1107,42 @@ object TunnelProber {
     }
 
     /**
+     * SOCKS5 greeting against the local listener: true only
+     * when the core is actually SERVING (answers 05 00).
+     * Aether binds the listener before the tunnel exists but
+     * serves it only after data-plane validation, so a
+     * greeting answer is the core's own "tunnel validated"
+     * signal at any log level. Blocking — IO.
+     */
+    fun socksGreetingOk(
+        port: Int = Config.AETHER_SOCKS_PORT,
+        timeoutMs: Int = 600,
+    ): Boolean = try {
+        java.net.Socket().use { socket ->
+            socket.connect(
+                InetSocketAddress("127.0.0.1", port),
+                timeoutMs,
+            )
+            socket.soTimeout = timeoutMs
+            socket.outputStream.write(byteArrayOf(0x05, 0x01, 0x00))
+            socket.outputStream.flush()
+            val reply = ByteArray(2)
+            var read = 0
+            while (read < 2) {
+                val n = socket.inputStream.read(
+                    reply, read, 2 - read,
+                )
+                if (n < 0) break
+                read += n
+            }
+            read == 2 && reply[0] == 0x05.toByte() &&
+                reply[1] == 0x00.toByte()
+        }
+    } catch (_: Throwable) {
+        false
+    }
+
+    /**
      * Wait until the tunnel answers through SOCKS5 or
      * [budgetMs] runs out, then measure the real ping
      * (median HTTPS) inside what budget remains, capped at
@@ -1084,32 +1151,89 @@ object TunnelProber {
      * the cold proof duration dressed up as ping.
      * [stillAlive] lets the caller abort early if the core
      * process died.
+     *
+     * [socksGatedByValidation] (Aether cores): the SOCKS
+     * listener is bound early but served only after the
+     * core validates its data plane. Until the greeting
+     * answers (or [validatedSignal] fires) there is nothing
+     * for an HTTPS proof to prove, so poll the greeting
+     * instead of burning 6 s HTTPS attempts against a
+     * not-yet-serving listener. Once validated, the proof
+     * gets a bounded window of its own: 12 s from
+     * validation, even if that runs past [budgetMs] (grace
+     * capped at budget + 15 s) — field log 2026-12-13, h2
+     * validated in the tail at ~75 s and the route still
+     * failed because no proof poll fit in what remained.
+     * The same window bounds the other side: a validated
+     * tunnel whose proof never lands fails in 12 s instead
+     * of burning the whole route budget.
      */
     suspend fun awaitReady(
         budgetMs: Long,
         stillAlive: () -> Boolean,
         cancelled: AtomicBoolean,
+        socksGatedByValidation: Boolean = false,
+        validatedSignal: () -> Boolean = { false },
     ): TunnelProbe = withContext(Dispatchers.IO) {
-        val deadline = System.currentTimeMillis() + budgetMs
+        val startedAt = System.currentTimeMillis()
+        var deadline = startedAt + budgetMs
+        val hardCap = deadline + if (socksGatedByValidation) {
+            VALIDATED_GRACE_CAP_MS
+        } else {
+            0L
+        }
+        var validatedAtMs = 0L
         var last = TunnelProbe(success = false)
         while (!cancelled.get()) {
             val remaining = deadline - System.currentTimeMillis()
             if (remaining <= 0) break
             if (!stillAlive()) break
-            // Never let one probe overshoot the route budget.
+            if (socksGatedByValidation && validatedAtMs == 0L) {
+                if (validatedSignal() || socksGreetingOk()) {
+                    validatedAtMs = System.currentTimeMillis()
+                    deadline = minOf(
+                        hardCap,
+                        validatedAtMs + VALIDATED_PROOF_MS,
+                    )
+                    DiagLog.log(
+                        "tunnel validated, proof window",
+                        "afterMs=${validatedAtMs - startedAt} " +
+                            "proofBudgetMs=" +
+                            "${deadline - validatedAtMs}",
+                    )
+                } else if (remaining > VALIDATED_PROOF_MS + 3_000) {
+                    // Core still scanning/validating: a
+                    // greeting poll is local and free; an
+                    // HTTPS proof now can only time out
+                    // against the unserved listener. The
+                    // last stretch falls back to HTTPS
+                    // polling in case a core variant serves
+                    // without answering greetings our way.
+                    delay(minOf(300L, remaining))
+                    continue
+                }
+            }
+            // Never let one probe overshoot the deadline.
             // 6 s poll cap: at 4 s the proof endpoints
             // got ~1.3 s each, less than a cold h2/Tor
             // first-stream TLS handshake, so a tunnel
             // that had just come up kept failing proof
-            // until a lucky fast handshake landed.
+            // until a lucky fast handshake landed. Once
+            // validated the cap is 10 s: the first stream
+            // through a fresh h2 tunnel is the slowest
+            // handshake of the session and the proof
+            // window is already bounded.
+            val nowMs = System.currentTimeMillis()
             last = probeOnce(
-                timeoutMs = minOf(6_000L, remaining)
-                    .toInt().coerceAtLeast(500),
+                timeoutMs = minOf(
+                    if (validatedAtMs > 0) 10_000L else 6_000L,
+                    deadline - nowMs,
+                ).toInt().coerceAtLeast(500),
                 fastAccept = true,
             )
             if (last.success) {
                 val measureDeadline = minOf(
-                    deadline,
+                    hardCap,
                     System.currentTimeMillis() + 9_000,
                 )
                 val delay = if (

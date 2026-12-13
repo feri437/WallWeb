@@ -92,6 +92,11 @@ class AmneziaWgProcess(private val context: Context) {
     ): WarpDevice? {
         val file = File(dir, "device.json")
         val pendingFile = File(dir, "device-pending.json")
+        // In-memory registration cache: once a device is
+        // loaded/registered in this process, later routes
+        // (failover, scan, warp-in-warp) reuse it with no
+        // file or network work at all.
+        DEVICE_CACHE[dir.absolutePath]?.let { return it }
         if (file.exists()) {
             WarpDevice.fromJson(
                 runCatching { file.readText() }.getOrDefault(""),
@@ -99,6 +104,7 @@ class AmneziaWgProcess(private val context: Context) {
                 // Device wins; a stale pending file must not
                 // resurrect a second identity later.
                 runCatching { pendingFile.delete() }
+                DEVICE_CACHE[dir.absolutePath] = it
                 return it
             }
         }
@@ -114,6 +120,7 @@ class AmneziaWgProcess(private val context: Context) {
                 if (persistDevice(file, device)) {
                     runCatching { pendingFile.delete() }
                 }
+                DEVICE_CACHE[dir.absolutePath] = device
                 return device
             }
         }
@@ -144,6 +151,7 @@ class AmneziaWgProcess(private val context: Context) {
         // Persist failure is no longer fatal to identity:
         // the completed pending file promotes next time
         // instead of re-registering.
+        DEVICE_CACHE[dir.absolutePath] = device
         return device
     }
 
@@ -641,6 +649,11 @@ class AmneziaWgProcess(private val context: Context) {
 
     companion object {
         private val DEVICE_LOCK = Any()
+
+        /** dir path -> registered device (see
+         *  ensureDeviceLocked). Guarded by DEVICE_LOCK. */
+        private val DEVICE_CACHE =
+            mutableMapOf<String, WarpDevice>()
         private const val TAG = "AmneziaWgProcess"
         private const val MAX_LOG_LINES = 200
         private const val MAX_ENDPOINTS = 12

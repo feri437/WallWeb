@@ -2,13 +2,18 @@ package app.wallweb.vpn.amneziawg
 
 import android.util.Base64
 import app.wallweb.vpn.DiagLog
-import app.wallweb.vpn.HttpBody
 import app.wallweb.vpn.dns.ResolverRacer
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedInputStream
 import java.io.File
-import java.net.URL
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.time.Instant
-import javax.net.ssl.HttpsURLConnection
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLParameters
 import javax.net.ssl.SSLSocket
@@ -93,10 +98,24 @@ data class WarpDevice(
  *
  * Hosts: api.cloudflareclient.com first, then
  * zero-trust-client.cloudflareclient.com (same API; passes
- * some SNI filters that drop the first). Each host is tried
- * by name (system DNS) and then by DoH-resolved IP with SNI
- * + hostname verification, because filtered DNS is the
- * normal case on the target networks. Blocking — IO thread.
+ * some SNI filters that drop the first).
+ *
+ * Route order per host (2026-12-13 field log: registration
+ * died with SocketException at the 30 s cap): cached API
+ * IPs first, then fresh DoH-resolved IPs (direct DNS —
+ * system DNS on the target networks is filtered/hijacked
+ * and its lookup is not timeout-bounded), system-DNS name
+ * only when no IP route exists. Every socket is protected
+ * via [socketProtector] before connect, so registration
+ * never rides the TUN it is trying to replace during
+ * failover. Per-attempt timeouts are short (connect
+ * 3.5 s / handshake 5 s / read 6 s) and each host gets a
+ * sub-deadline, so alternate endpoints actually get tried
+ * inside the budget instead of the first dead route
+ * eating it. Resolved IPs are cached (memory + file,
+ * 7 d) next to the pending identity; the completed
+ * device itself is cached forever by the caller.
+ * Blocking — IO thread.
  */
 object WarpRegistration {
 
@@ -105,6 +124,91 @@ object WarpRegistration {
         "api.cloudflareclient.com",
         "zero-trust-client.cloudflareclient.com",
     )
+
+    /** VpnService.protect hook, set by the service. */
+    @Volatile
+    var socketProtector: ((Socket) -> Boolean)? = null
+
+    private const val CONNECT_TIMEOUT_MS = 3_500L
+    private const val HANDSHAKE_TIMEOUT_MS = 5_000L
+    private const val READ_TIMEOUT_MS = 6_000L
+    private const val IP_CACHE_TTL_MS =
+        7L * 24 * 60 * 60 * 1000
+
+    /** host -> (ips, cachedAtMs); file-backed via
+     *  [ipCacheFile] so a process death mid-registration
+     *  does not re-resolve from zero. */
+    private val ipCache =
+        java.util.concurrent.ConcurrentHashMap<
+            String, Pair<List<String>, Long>>()
+
+    private fun ipCacheFile(pendingFile: File?): File? =
+        pendingFile?.parentFile?.let {
+            File(it, "warp-api-ips.json")
+        }
+
+    private fun cachedIps(
+        host: String, pendingFile: File?,
+    ): List<String> {
+        val now = System.currentTimeMillis()
+        ipCache[host]?.let { (ips, at) ->
+            if (now - at in 0..IP_CACHE_TTL_MS) return ips
+        }
+        val file = ipCacheFile(pendingFile) ?: return emptyList()
+        return try {
+            if (!file.exists()) return emptyList()
+            val entry = JSONObject(file.readText())
+                .optJSONObject(host) ?: return emptyList()
+            val at = entry.optLong("at", 0)
+            if (now - at !in 0..IP_CACHE_TTL_MS) {
+                return emptyList()
+            }
+            val array = entry.optJSONArray("ips")
+                ?: return emptyList()
+            val ips = (0 until array.length())
+                .mapNotNull { array.optString(it) }
+                .filter { WarpDevice.isIpv4(it) }
+            if (ips.isNotEmpty()) ipCache[host] = ips to at
+            ips
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    private fun rememberIps(
+        host: String, ips: List<String>, pendingFile: File?,
+    ) {
+        val clean = ips.filter { WarpDevice.isIpv4(it) }
+            .distinct().take(4)
+        if (clean.isEmpty()) return
+        val now = System.currentTimeMillis()
+        ipCache[host] = clean to now
+        val file = ipCacheFile(pendingFile) ?: return
+        try {
+            val root = if (file.exists()) {
+                runCatching {
+                    JSONObject(file.readText())
+                }.getOrDefault(JSONObject())
+            } else {
+                JSONObject()
+            }
+            root.put(
+                host,
+                JSONObject()
+                    .put("at", now)
+                    .put("ips", JSONArray(clean)),
+            )
+            val tmp = File(file.parentFile, file.name + ".tmp")
+            tmp.writeText(root.toString())
+            if (!tmp.renameTo(file)) {
+                file.writeText(root.toString())
+                tmp.delete()
+            }
+        } catch (_: Throwable) {
+            // Cache is an optimization; never fail
+            // registration over it.
+        }
+    }
 
     /**
      * Pending registration state, persisted in
@@ -226,14 +330,24 @@ object WarpRegistration {
         var reregistered = false
         while (true) {
             if (pending.id.isBlank() || pending.token.isBlank()) {
-                if (!postReg(pending, pendingFile, deadlineMs)) {
+                // Reserve 2/5 of the slice for the PATCH:
+                // a POST that succeeds at the deadline left
+                // the enable call no time and the route
+                // failed with a registered-but-unusable
+                // pending device.
+                val now = System.currentTimeMillis()
+                val postDeadline = now +
+                    (deadlineMs - now).coerceAtLeast(0) * 3 / 5
+                if (!postReg(pending, pendingFile, postDeadline)) {
                     DiagLog.log(
                         "amneziawg warp registration failed",
                     )
                     return null
                 }
             }
-            when (val patched = patchReg(pending, deadlineMs)) {
+            when (val patched = patchReg(
+                pending, pendingFile, deadlineMs,
+            )) {
                 is PatchResult.Done -> {
                     savePending(pendingFile, pending, patched.device)
                     DiagLog.log("amneziawg warp device registered")
@@ -263,6 +377,21 @@ object WarpRegistration {
         }
     }
 
+    /** Sub-deadline for one host: every host but the last
+     *  gets at most 3/5 of what remains, so a dead first
+     *  host cannot starve the alternate endpoint (the old
+     *  flow handed host 1 the whole budget and host 2 was
+     *  never reached inside the cap). */
+    private fun hostDeadline(
+        deadlineMs: Long, lastHost: Boolean,
+    ): Long {
+        if (lastHost) return deadlineMs
+        val now = System.currentTimeMillis()
+        val remaining = deadlineMs - now
+        return if (remaining <= 0) deadlineMs
+        else now + remaining * 3 / 5
+    }
+
     /** POST /reg across hosts/routes, idempotency-aware.
      *  True when pending.id/token are set (and persisted). */
     private fun postReg(
@@ -276,11 +405,14 @@ object WarpRegistration {
             .put("type", "ios")
             .put("locale", "en_US")
             .toString()
-        for (host in HOSTS) {
+        for ((hostIndex, host) in HOSTS.withIndex()) {
             if (System.currentTimeMillis() >= deadlineMs) break
             when (val r = call(
-                host, "POST", "reg", regBody, null, deadlineMs,
-                idempotent = false,
+                host, "POST", "reg", regBody, null,
+                hostDeadline(
+                    deadlineMs, hostIndex == HOSTS.lastIndex,
+                ),
+                idempotent = false, pendingFile = pendingFile,
             )) {
                 is CallResult.Ok -> {
                     val result = r.json.optJSONObject("result")
@@ -326,15 +458,20 @@ object WarpRegistration {
     /** PATCH /reg/{id} warp_enabled=true across hosts.
      *  Idempotent, so every route/host may be tried. */
     private fun patchReg(
-        pending: Pending, deadlineMs: Long,
+        pending: Pending, pendingFile: File?,
+        deadlineMs: Long,
     ): PatchResult {
         var gone = false
-        for (host in HOSTS) {
+        for ((hostIndex, host) in HOSTS.withIndex()) {
             if (System.currentTimeMillis() >= deadlineMs) break
             val r = call(
                 host, "PATCH", "reg/${pending.id}",
                 JSONObject().put("warp_enabled", true).toString(),
-                pending.token, deadlineMs, idempotent = true,
+                pending.token,
+                hostDeadline(
+                    deadlineMs, hostIndex == HOSTS.lastIndex,
+                ),
+                idempotent = true, pendingFile = pendingFile,
             )
             when (r) {
                 is CallResult.Ok -> {
@@ -389,12 +526,15 @@ object WarpRegistration {
     }
 
     /**
-     * One API call: by hostname first, then by DoH-resolved
-     * IP (SNI + cert verified against the hostname).
-     * Route fallback only when safe: pre-send failure, or
-     * an idempotent method. (The old code fell back on
-     * every failure, including HTTP refusals and lost POST
-     * responses — each fallback POST minted a device.)
+     * One API call across alternate endpoints for [host]:
+     * cached IPs, then fresh DoH-resolved IPs (direct DNS,
+     * SNI + hostname verification against [host]), then —
+     * only when no IP route exists — the hostname via
+     * system DNS with a bounded lookup. Route fallback
+     * only when safe: pre-send failure, or an idempotent
+     * method. (The old code tried the hostname first:
+     * filtered/hijacked system DNS hung or sinkholed the
+     * attempt, and the DoH-IP fallback rarely got budget.)
      */
     private fun call(
         host: String,
@@ -404,158 +544,191 @@ object WarpRegistration {
         token: String?,
         deadlineMs: Long,
         idempotent: Boolean,
+        pendingFile: File?,
     ): CallResult {
-        val byName = callUrl(
-            "https://$host/$API_VERSION/$path", host,
-            method, body, token, deadlineMs, idempotent,
-        )
-        if (byName !is CallResult.PreSendFailure &&
-            !(idempotent && byName !is CallResult.Ok &&
-                byName !is CallResult.DeviceGone)
-        ) {
-            return byName
-        }
-        if (System.currentTimeMillis() >= deadlineMs) {
-            return byName
-        }
-        val ips = try {
-            ResolverRacer.resolveA(
-                host,
-                timeoutMs = minOf(
-                    6_000L,
-                    (deadlineMs - System.currentTimeMillis())
-                        .coerceAtLeast(0),
-                ),
+        fun mayFallBack(r: CallResult): Boolean =
+            r is CallResult.PreSendFailure ||
+                (idempotent && r !is CallResult.Ok &&
+                    r !is CallResult.DeviceGone)
+
+        var last: CallResult = CallResult.PreSendFailure
+        val tried = mutableSetOf<String>()
+        // Cached endpoints first: a retry after a filtered
+        // first attempt must not re-resolve from zero.
+        for (ip in cachedIps(host, pendingFile).take(2)) {
+            if (System.currentTimeMillis() >= deadlineMs) {
+                return last
+            }
+            tried += ip
+            val r = callEndpoint(
+                ip, host, method, path, body, token,
+                deadlineMs, idempotent,
             )
-        } catch (_: Throwable) {
-            emptyList()
-        }
-        var last: CallResult = byName
-        for (ip in ips.take(2)) {
-            if (System.currentTimeMillis() >= deadlineMs) break
-            val byIp = callUrl(
-                "https://$ip/$API_VERSION/$path", host,
-                method, body, token, deadlineMs, idempotent,
-            )
-            last = byIp
-            if (byIp is CallResult.Ok ||
-                byIp is CallResult.DeviceGone ||
-                (!idempotent &&
-                    byIp !is CallResult.PreSendFailure)
-            ) {
-                return byIp
+            last = r
+            if (!mayFallBack(r)) {
+                if (r is CallResult.Ok) {
+                    rememberIps(host, listOf(ip), pendingFile)
+                }
+                return r
             }
         }
-        return last
+        // Fresh direct-DNS resolution (DoH race, cached in
+        // ResolverRacer too), bounded so the alternate
+        // host still gets its sub-deadline share.
+        val resolveBudget = minOf(
+            5_000L,
+            (deadlineMs - System.currentTimeMillis())
+                .coerceAtLeast(0),
+        )
+        val freshIps = if (resolveBudget >= 800) {
+            try {
+                ResolverRacer.resolveA(
+                    host, timeoutMs = resolveBudget,
+                )
+            } catch (_: Throwable) {
+                emptyList()
+            }
+        } else {
+            emptyList()
+        }.filter { WarpDevice.isIpv4(it) }
+        if (freshIps.isNotEmpty()) {
+            rememberIps(host, freshIps, pendingFile)
+        }
+        for (ip in freshIps.take(3)) {
+            if (ip in tried) continue
+            if (System.currentTimeMillis() >= deadlineMs) {
+                return last
+            }
+            tried += ip
+            val r = callEndpoint(
+                ip, host, method, path, body, token,
+                deadlineMs, idempotent,
+            )
+            last = r
+            if (!mayFallBack(r)) return r
+        }
+        if (tried.isNotEmpty()) return last
+        // No IP route at all (DoH filtered too): hostname
+        // via system DNS, lookup bounded on a daemon
+        // thread — getByName itself has no timeout and a
+        // hijacked resolver can hang it past the budget.
+        if (System.currentTimeMillis() >= deadlineMs) {
+            return last
+        }
+        return callEndpoint(
+            null, host, method, path, body, token,
+            deadlineMs, idempotent,
+        )
     }
 
-    private fun callUrl(
-        urlText: String,
+    private val dnsExecutor = Executors.newCachedThreadPool(
+        java.util.concurrent.ThreadFactory { runnable ->
+            Thread(runnable, "warp-reg-dns").apply {
+                isDaemon = true
+            }
+        },
+    )
+
+    private fun resolveBounded(
+        host: String, timeoutMs: Long,
+    ): InetAddress? = try {
+        dnsExecutor.submit(
+            Callable { InetAddress.getByName(host) },
+        ).get(timeoutMs, TimeUnit.MILLISECONDS)
+    } catch (_: Throwable) {
+        null
+    }
+
+    /**
+     * One HTTPS request over a raw protected socket:
+     * connect to [ip] (or [host] via bounded system DNS),
+     * TLS with SNI + HTTPS hostname verification against
+     * [host], HTTP/1.1 with Connection: close. Raw socket
+     * (not HttpsURLConnection) so protect() runs BEFORE
+     * connect and every phase timeout is ours — the
+     * connection-object API creates its socket internally,
+     * unprotected and with an unbounded DNS phase.
+     */
+    private fun callEndpoint(
+        ip: String?,
         host: String,
         method: String,
+        path: String,
         body: String,
         token: String?,
         deadlineMs: Long,
         idempotent: Boolean,
     ): CallResult {
-        val remaining = deadlineMs - System.currentTimeMillis()
-        if (remaining < 500) return CallResult.PreSendFailure
+        fun remaining(): Long =
+            deadlineMs - System.currentTimeMillis()
+        if (remaining() < 500) return CallResult.PreSendFailure
         // Phase tracking for idempotency: failures before
-        // the body write starts never reached the server;
-        // failures after it may have created a device.
+        // the request write begins never reached the
+        // server; failures after it may have created a
+        // device.
         var sent = false
+        var socket: Socket? = null
         return try {
-            val conn = URL(urlText).openConnection()
-                as HttpsURLConnection
-            conn.connectTimeout = minOf(6_000L, remaining).toInt()
-            conn.readTimeout = minOf(8_000L, remaining).toInt()
-            conn.requestMethod = method
-            conn.doOutput = true
-            conn.setRequestProperty("Content-Type", "application/json")
-            conn.setRequestProperty("User-Agent", "CloudflareWarp/1.0")
-            conn.setRequestProperty("Host", host)
-            if (token != null) {
-                conn.setRequestProperty("Authorization", "Bearer $token")
+            val address = if (ip != null) {
+                InetAddress.getByName(ip)
+            } else {
+                resolveBounded(
+                    host, minOf(4_000L, remaining()),
+                ) ?: return CallResult.PreSendFailure
             }
-            if (!urlText.startsWith("https://$host/")) {
-                // IP URL: SNI + hostname verification against
-                // the real API host (same pattern as
-                // ResolverRacer.dohQuery).
-                val defaultFactory = SSLSocketFactory.getDefault()
-                    as SSLSocketFactory
-                conn.sslSocketFactory =
-                    object : SSLSocketFactory() {
-                        override fun getDefaultCipherSuites() =
-                            defaultFactory.defaultCipherSuites
-                        override fun getSupportedCipherSuites() =
-                            defaultFactory.supportedCipherSuites
-                        override fun createSocket(
-                            s: java.net.Socket, h: String,
-                            port: Int, autoClose: Boolean,
-                        ): java.net.Socket {
-                            val socket = defaultFactory.createSocket(
-                                s, h, port, autoClose,
-                            ) as SSLSocket
-                            socket.sslParameters =
-                                SSLParameters().apply {
-                                    serverNames =
-                                        listOf(SNIHostName(host))
-                                }
-                            return socket
-                        }
-                        override fun createSocket(
-                            h: String, port: Int,
-                        ) = defaultFactory.createSocket(h, port)
-                        override fun createSocket(
-                            h: String, port: Int,
-                            localHost: java.net.InetAddress,
-                            localPort: Int,
-                        ) = defaultFactory.createSocket(
-                            h, port, localHost, localPort,
-                        )
-                        override fun createSocket(
-                            address: java.net.InetAddress, port: Int,
-                        ) = defaultFactory.createSocket(address, port)
-                        override fun createSocket(
-                            address: java.net.InetAddress, port: Int,
-                            localAddress: java.net.InetAddress,
-                            localPort: Int,
-                        ) = defaultFactory.createSocket(
-                            address, port, localAddress, localPort,
-                        )
-                    }
-                conn.hostnameVerifier =
-                    javax.net.ssl.HostnameVerifier { _, session ->
-                        HttpsURLConnection
-                            .getDefaultHostnameVerifier()
-                            .verify(host, session)
-                    }
+            val plain = Socket()
+            socket = plain
+            // Never ride the TUN being replaced (failover
+            // probes run with the old TUN still up).
+            runCatching { socketProtector?.invoke(plain) }
+            plain.connect(
+                InetSocketAddress(address, 443),
+                minOf(CONNECT_TIMEOUT_MS, remaining())
+                    .toInt().coerceAtLeast(300),
+            )
+            val factory = SSLSocketFactory.getDefault()
+                as SSLSocketFactory
+            val tls = factory.createSocket(
+                plain, host, 443, true,
+            ) as SSLSocket
+            socket = tls
+            tls.sslParameters = SSLParameters().apply {
+                serverNames = listOf(SNIHostName(host))
+                endpointIdentificationAlgorithm = "HTTPS"
             }
-            val (code, text) = HttpBody.withDeadline(conn, deadlineMs) {
-                // getOutputStream connects (DNS/TCP/TLS);
-                // only once it returns does writing begin.
-                val out = conn.outputStream
-                sent = true
-                out.use {
-                    it.write(body.toByteArray(Charsets.UTF_8))
+            tls.soTimeout = minOf(
+                HANDSHAKE_TIMEOUT_MS, remaining(),
+            ).toInt().coerceAtLeast(300)
+            tls.startHandshake()
+            val bodyBytes = body.toByteArray(Charsets.UTF_8)
+            val request = buildString {
+                append("$method /$API_VERSION/$path HTTP/1.1\r\n")
+                append("Host: $host\r\n")
+                append("Content-Type: application/json\r\n")
+                append("User-Agent: CloudflareWarp/1.0\r\n")
+                if (token != null) {
+                    append("Authorization: Bearer $token\r\n")
                 }
-                val code = conn.responseCode
-                val stream = if (code in 200..299) {
-                    conn.inputStream
-                } else {
-                    conn.errorStream
-                }
-                val text = if (stream != null) {
-                    HttpBody.readText(conn, deadlineMs, 65_536, stream)
-                } else {
-                    null
-                }
-                code to text
+                append("Content-Length: ${bodyBytes.size}\r\n")
+                append("Connection: close\r\n\r\n")
             }
+            val out = tls.outputStream
+            sent = true
+            out.write(request.toByteArray(Charsets.UTF_8))
+            out.write(bodyBytes)
+            out.flush()
+            tls.soTimeout = minOf(
+                READ_TIMEOUT_MS, remaining(),
+            ).toInt().coerceAtLeast(300)
+            val (code, text) = readResponse(
+                BufferedInputStream(tls.inputStream),
+                deadlineMs,
+            )
             if (code !in 200..299 || text == null) {
                 DiagLog.log(
                     "amneziawg warp api http $code",
-                    "host=$host method=$method",
+                    "host=$host method=$method " +
+                        "via=${ip ?: "name"}",
                 )
                 return when {
                     idempotent && code in setOf(401, 403, 404) ->
@@ -573,13 +746,126 @@ object WarpRegistration {
             DiagLog.log(
                 "amneziawg warp api call failed",
                 "host=$host method=$method " +
-                    "sent=$sent err=${t.javaClass.simpleName}",
+                    "via=${ip ?: "name"} sent=$sent " +
+                    "err=${t.javaClass.simpleName}",
             )
             if (sent && !idempotent) {
                 CallResult.Ambiguous
             } else {
                 CallResult.PreSendFailure
             }
+        } finally {
+            runCatching { socket?.close() }
         }
+    }
+
+    /** Read one HTTP/1.1 response (status, headers, body
+     *  by Content-Length / chunked / close), body capped
+     *  at 64 KiB, bounded by [deadlineMs]. */
+    private fun readResponse(
+        input: BufferedInputStream, deadlineMs: Long,
+    ): Pair<Int, String?> {
+        fun readLine(): String? {
+            val sb = StringBuilder()
+            while (System.currentTimeMillis() < deadlineMs) {
+                val b = input.read()
+                if (b < 0) {
+                    return if (sb.isEmpty()) null
+                    else sb.toString()
+                }
+                if (b == '\n'.code) {
+                    return sb.toString().trimEnd('\r')
+                }
+                sb.append(b.toChar())
+                if (sb.length > 8_192) return sb.toString()
+            }
+            return null
+        }
+        val statusLine = readLine() ?: return -1 to null
+        val code = statusLine.split(" ")
+            .getOrNull(1)?.toIntOrNull() ?: return -1 to null
+        var contentLength = -1L
+        var chunked = false
+        while (true) {
+            val line = readLine() ?: break
+            if (line.isEmpty()) break
+            val colon = line.indexOf(':')
+            if (colon <= 0) continue
+            val name = line.substring(0, colon).trim()
+                .lowercase()
+            val value = line.substring(colon + 1).trim()
+            when (name) {
+                "content-length" ->
+                    contentLength =
+                        value.toLongOrNull() ?: -1L
+                "transfer-encoding" ->
+                    chunked = value.lowercase()
+                        .contains("chunked")
+            }
+        }
+        val body = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8_192)
+        fun pump(maxBytes: Long): Boolean {
+            var left = maxBytes
+            while (left > 0 &&
+                System.currentTimeMillis() < deadlineMs
+            ) {
+                val n = input.read(
+                    buffer, 0,
+                    minOf(buffer.size.toLong(), left).toInt(),
+                )
+                if (n < 0) return false
+                body.write(buffer, 0, n)
+                if (body.size() > 65_536) return false
+                left -= n
+            }
+            return left == 0L
+        }
+        val complete = when {
+            chunked -> {
+                var ok = true
+                while (ok) {
+                    val sizeLine = readLine()
+                    val size = sizeLine
+                        ?.substringBefore(';')?.trim()
+                        ?.toLongOrNull(16)
+                    if (size == null) {
+                        ok = false
+                        break
+                    }
+                    if (size == 0L) {
+                        // Trailer headers to blank line.
+                        while (true) {
+                            val trailer = readLine()
+                            if (trailer.isNullOrEmpty()) break
+                        }
+                        break
+                    }
+                    ok = pump(size)
+                    if (ok) readLine() // chunk CRLF
+                }
+                ok
+            }
+            contentLength >= 0 -> pump(contentLength)
+            else -> {
+                // Connection: close body.
+                var n: Int
+                var ok = true
+                while (System.currentTimeMillis() <
+                    deadlineMs
+                ) {
+                    n = input.read(buffer)
+                    if (n < 0) break
+                    body.write(buffer, 0, n)
+                    if (body.size() > 65_536) {
+                        ok = false
+                        break
+                    }
+                }
+                ok
+            }
+        }
+        if (!complete && body.size() == 0) return code to null
+        return code to body.toString(Charsets.UTF_8.name())
     }
 }

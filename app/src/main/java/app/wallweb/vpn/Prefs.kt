@@ -470,6 +470,27 @@ object Prefs {
     }
 
     /**
+     * True when [candidateId] connected on this network
+     * within [windowMs] (any location: a MASQUE h3 win
+     * under WARP proves QUIC passes here for Auto too).
+     * The h2/h3 carrier preference uses this — score alone
+     * cannot tell a proven route from a merely unpenalized
+     * one.
+     */
+    fun hasRecentSuccess(
+        networkKey: String,
+        candidateId: String,
+        windowMs: Long = AutoBestPolicy.MEMORY_EXPIRY_MS,
+    ): Boolean {
+        val now = System.currentTimeMillis()
+        return connectionHistory().any {
+            it.candidateId == candidateId &&
+                sameNetwork(it.networkKey, networkKey) &&
+                now - it.atMs in 0..windowMs
+        }
+    }
+
+    /**
      * Order [candidateIds] for this network: learned fastest first, then
      * untried methods in their original order, then methods that keep
      * failing here. Manual mode/location filtering happens before this, so
