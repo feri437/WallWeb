@@ -85,7 +85,7 @@
             android:elevation="@dimen/ww_card_elevation"
             android:gravity="center_vertical"
             android:maxWidth="212dp"
-            android:minHeight="40dp"
+            android:minHeight="44dp"
             android:orientation="horizontal"
             android:paddingStart="12dp"
             android:paddingEnd="12dp"
@@ -175,10 +175,15 @@
         style="@style/Widget.WallWeb.Button.Chip"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="8dp"
         android:ellipsize="end"
-        android:maxLines="4"
-        app:cornerRadius="16dp"
+        android:maxLines="2"
+        android:minHeight="56dp"
+        android:paddingStart="14dp"
+        android:paddingEnd="14dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="8dp"
+        app:cornerRadius="18dp"
         android:visibility="gone" />
 
     <!-- One obvious connect action, always fully visible.
@@ -186,8 +191,8 @@
     <FrameLayout
         android:id="@+id/connect_frame"
         android:layout_width="match_parent"
-        android:layout_height="128dp"
-        android:layout_marginTop="4dp">
+        android:layout_height="124dp"
+        android:layout_marginTop="8dp">
 
         <app.wallweb.vpn.ui.OrbitRingView
             android:id="@+id/connect_orbit"
@@ -236,15 +241,15 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
         android:gravity="center_vertical"
-        android:minHeight="60dp"
+        android:minHeight="72dp"
         android:orientation="horizontal"
-        android:paddingTop="10dp"
-        android:paddingBottom="10dp">
+        android:paddingTop="12dp"
+        android:paddingBottom="12dp">
 
         <ImageView
             android:id="@+id/location_icon"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
             android:background="@drawable/bg_settings_icon_tile"
             android:contentDescription="@null"
             android:padding="8dp" />
@@ -305,9 +310,10 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
         android:animateLayoutChanges="true"
+        android:minHeight="88dp"
         android:orientation="vertical"
-        android:paddingTop="10dp"
-        android:paddingBottom="10dp">
+        android:paddingTop="12dp"
+        android:paddingBottom="12dp">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -352,7 +358,7 @@
 
             <View
                 android:layout_width="1dp"
-                android:layout_height="44dp"
+                android:layout_height="48dp"
                 android:layout_gravity="center_vertical"
                 android:background="@color/ww_outline" />
 
@@ -387,12 +393,13 @@
                     android:ellipsize="end"
                     android:gravity="center"
                     android:maxLines="2"
+                    android:minLines="2"
                     android:text="@string/stat_download" />
             </LinearLayout>
 
             <View
                 android:layout_width="1dp"
-                android:layout_height="44dp"
+                android:layout_height="48dp"
                 android:layout_gravity="center_vertical"
                 android:background="@color/ww_outline" />
 
@@ -427,6 +434,7 @@
                     android:ellipsize="end"
                     android:gravity="center"
                     android:maxLines="2"
+                    android:minLines="2"
                     android:text="@string/stat_upload" />
             </LinearLayout>
         </LinearLayout>
@@ -455,9 +463,11 @@
         android:layout_marginTop="8dp"
         android:ellipsize="end"
         android:maxLines="2"
-        android:minHeight="48dp"
+        android:minHeight="56dp"
+        android:paddingStart="14dp"
+        android:paddingEnd="14dp"
         android:text="@string/probe_results_title"
-        app:cornerRadius="16dp"
+        app:cornerRadius="18dp"
         android:visibility="gone" />
 
     <!-- Plain-language failure reason + troubleshooting entry -->
