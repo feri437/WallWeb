@@ -47,17 +47,10 @@
                     android:autoSizeStepGranularity="1sp"
                     android:autoSizeTextType="uniform"
                     android:maxLines="1"
+                    android:gravity="center"
+                    android:textAlignment="center"
                     android:text="@string/app_name"
                     android:textSize="24sp" />
-
-                <TextView
-                    android:id="@+id/home_tagline"
-                    style="@style/TextAppearance.WallWeb.Caption"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:ellipsize="end"
-                    android:maxLines="1"
-                    android:text="@string/tagline" />
 
                 <TextView
                     android:id="@+id/online_text"
@@ -130,6 +123,7 @@
             android:layout_height="0dp"
             android:layout_marginTop="6dp"
             android:layout_weight="1"
+            android:minHeight="128dp"
             android:contentDescription="@null" />
 
         <TextView

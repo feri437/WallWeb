@@ -68,6 +68,17 @@ class GlobeView @JvmOverloads constructor(
             (rect.top + ((LAT_MAX - lat) / (LAT_MAX - LAT_MIN))
                 .toFloat() * rect.height())
 
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        // Never collapse to a thin line when optional home
+        // rows appear: the map keeps a readable minimum and
+        // the flexible slot grows from there.
+        val minH = (168f * resources.displayMetrics.density).toInt()
+        if (measuredHeight < minH) {
+            setMeasuredDimension(measuredWidth, minH)
+        }
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val w = width.toFloat(); val h = height.toFloat()

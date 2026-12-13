@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">WallWeb</string>
+    <string name="app_description">Free VPN with multiple connection methods and country configs.</string>
     <string name="online_count">Online: %1$d</string>
     <string name="home_globe_exit">Exit: %1$s</string>
     <string name="home_operator">Operator: %1$s</string>

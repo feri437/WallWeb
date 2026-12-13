@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">وال‌وب</string>
+    <string name="app_description">وی‌پی‌ان رایگان با روش‌های اتصال گوناگون و کانفیگ کشورها.</string>
     <string name="online_count">آنلاین: %1$d</string>
     <string name="home_globe_exit">خروجی: %1$s</string>
     <string name="home_operator">اپراتور: %1$s</string>

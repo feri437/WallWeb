@@ -1127,7 +1127,6 @@ class HomeFragment : Fragment() {
         // only a very short/large-font landscape shrinks further.
         var sessionReserve = true
         var homeSizeTier = -1
-        val homeTagline = view.findViewById<View>(R.id.home_tagline)
         val locationCaption =
             view.findViewById<View>(R.id.location_caption)
         val homeTitle = view.findViewById<TextView>(R.id.home_title)
@@ -1265,8 +1264,6 @@ class HomeFragment : Fragment() {
             if (!landscape) {
                 val compact = tier == 4
                 val mid = tier == 5
-                homeTagline.visibility =
-                    if (compact) View.GONE else View.VISIBLE
                 locationCaption.visibility =
                     if (compact) View.GONE else View.VISIBLE
                 homeTitle.textSize = when {
@@ -1293,8 +1290,6 @@ class HomeFragment : Fragment() {
                 // online count so error/diagnostics and the
                 // stats card stay on-screen; globe absorbs rest.
                 val compact = tier == 3
-                homeTagline.visibility =
-                    if (compact) View.GONE else View.VISIBLE
                 homeTitle.textSize = if (compact) 20f else 24f
                 statPingLabel.minLines = if (compact) 1 else 2
                 sessionReserve = !compact
