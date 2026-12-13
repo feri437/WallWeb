@@ -6,6 +6,7 @@ import app.wallweb.vpn.Config
 import app.wallweb.vpn.CrashLog
 import app.wallweb.vpn.DiagLog
 import app.wallweb.vpn.HttpBody
+import app.wallweb.vpn.NetworkIdentity
 import app.wallweb.vpn.Prefs
 import java.io.File
 import java.net.HttpURLConnection
@@ -278,9 +279,62 @@ class ByeDpiProcess(private val context: Context) {
             cancelled: java.util.concurrent.atomic.AtomicBoolean? = null,
             networkKey: String? = null,
         ): ProbeOutcome {
+            // Operator prior (Patt tips): OOB leads
+            // only on MCI with IPv6 available and is
+            // deprioritized otherwise; fragment+fake
+            // leads on Irancell. Carrier comes from
+            // the network key the stats are keyed by
+            // (cell:<carrier>); IPv6/operator-code
+            // only count when the live snapshot is
+            // that same network — a network switch
+            // mid-connect must not lend the old key
+            // the new network's IPv6. Diagnostics
+            // (no key) reads the live snapshot.
+            val snapshot = try {
+                NetworkIdentity.snapshot(context)
+            } catch (_: Throwable) {
+                null
+            }
+            val sameNetwork = networkKey == null ||
+                snapshot?.key == networkKey
+            val carrierHint = when {
+                networkKey?.startsWith("cell:") == true ->
+                    networkKey.removePrefix("cell:")
+                sameNetwork &&
+                    snapshot?.transport == "cellular" ->
+                    snapshot?.label
+                else -> null
+            }
+            val operatorContext =
+                ByeDpiLearner.OperatorContext(
+                    operator = ByeDpiLearner.operatorOf(
+                        carrierHint,
+                        if (sameNetwork) {
+                            snapshot?.operatorCode
+                        } else {
+                            null
+                        },
+                    ),
+                    ipv6Available = sameNetwork &&
+                        snapshot?.ipv6Available == true,
+                )
+            DiagLog.log(
+                "ByeDPI operator order",
+                "operator=${operatorContext.operator} " +
+                    "ipv6=${operatorContext.ipv6Available} " +
+                    "oobPreferred=" +
+                    "${operatorContext.oobPreferred}",
+            )
             val failureKey = networkKey?.let { key ->
+                // Operator/IPv6 in the key: a complete
+                // failure with OOB deprioritized out
+                // of the search must not skip the
+                // probe once IPv6 appears (OOB then
+                // leads, untried) on the same key.
                 key + "|" + strategies.hashCode() + "|" +
-                    (cachedWinner?.hashCode() ?: 0)
+                    (cachedWinner?.hashCode() ?: 0) + "|" +
+                    operatorContext.operator + "|" +
+                    operatorContext.ipv6Available
             }
             if (failureKey != null &&
                 failureKey == lastFailureKey &&
@@ -304,7 +358,8 @@ class ByeDpiProcess(private val context: Context) {
             // round-robin, cap the search, and when the
             // champion is fresh re-prove it alone — search
             // only on degradation. Diagnostics (no key)
-            // keeps the plain full list.
+            // keeps the full list, operator-tier sorted
+            // (proven cached winner still first).
             val learnerStats = networkKey?.let {
                 ByeDpiLearner.decode(Prefs.byeDpiStatsJson(it))
             }
@@ -328,6 +383,7 @@ class ByeDpiProcess(private val context: Context) {
                             distinctStrategies, learnerStats,
                             preferredNiches =
                                 ServiceProfiles.searchNiches(),
+                            operator = operatorContext,
                         )).distinct()
                         .take(
                             ByeDpiLearner.MAX_PROBES_PER_SEARCH,
@@ -337,12 +393,18 @@ class ByeDpiProcess(private val context: Context) {
                     distinctStrategies, learnerStats,
                     preferredNiches =
                         ServiceProfiles.searchNiches(),
+                    operator = operatorContext,
                 )
                 cachedWinner != null &&
                     cachedWinner in distinctStrategies ->
                     listOf(cachedWinner) +
-                        (distinctStrategies - cachedWinner)
-                else -> distinctStrategies
+                        ByeDpiLearner.operatorOrder(
+                            distinctStrategies - cachedWinner,
+                            operatorContext,
+                        )
+                else -> ByeDpiLearner.operatorOrder(
+                    distinctStrategies, operatorContext,
+                )
             }
             if (learnerStats != null) {
                 DiagLog.log(

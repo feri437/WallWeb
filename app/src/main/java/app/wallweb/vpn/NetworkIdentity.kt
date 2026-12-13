@@ -9,6 +9,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
 import android.telephony.TelephonyManager
+import java.net.Inet6Address
 
 /**
  * Identity + health of the physical network underneath the VPN.
@@ -28,6 +29,21 @@ object NetworkIdentity {
         val hasInternetCapability: Boolean,
         val validated: Boolean,
         val captivePortal: Boolean,
+        /**
+         * Chosen physical network carries a global
+         * IPv6 address (not link-local/ULA): IPv6 is
+         * actually available on this network, e.g.
+         * for the MCI-IPv6 ByeDPI OOB prior. The
+         * address itself is never stored or logged.
+         */
+        val ipv6Available: Boolean = false,
+        /**
+         * MCCMNC of the cellular network (cellular
+         * transport only), for operator-aware
+         * ordering. On-device only; never in the
+         * key/label/log.
+         */
+        val operatorCode: String? = null,
     ) {
         val usable: Boolean get() = key != "none" && hasInternetCapability && !captivePortal
     }
@@ -92,6 +108,7 @@ object NetworkIdentity {
                 }
                 ?: return Snapshot("none", "—", "none", false, false, false)
             val caps = chosen.second
+            val ipv6 = ipv6Available(cm, chosen.first)
             val internet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
             val captive = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
@@ -109,9 +126,13 @@ object NetworkIdentity {
                             // learning once; acceptable.)
                             "wifi:" + ssidHmac(context, ssid),
                             "Wi-Fi", "wifi", internet, validated, captive,
+                            ipv6Available = ipv6,
                         )
                     } else {
-                        Snapshot("wifi", "Wi-Fi", "wifi", internet, validated, captive)
+                        Snapshot(
+                            "wifi", "Wi-Fi", "wifi", internet,
+                            validated, captive, ipv6Available = ipv6,
+                        )
                     }
                 }
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> {
@@ -125,10 +146,21 @@ object NetworkIdentity {
                     // h3 burned 40 s first again). Label keeps display.
                     val keyCarrier = carrier.trim().lowercase()
                         .replace(Regex("\\s+"), " ")
-                    Snapshot("cell:$keyCarrier", carrier, "cellular", internet, validated, captive)
+                    val operatorCode =
+                        tm?.networkOperator?.takeIf { it.isNotBlank() }
+                            ?: tm?.simOperator?.takeIf { it.isNotBlank() }
+                    Snapshot(
+                        "cell:$keyCarrier", carrier, "cellular",
+                        internet, validated, captive,
+                        ipv6Available = ipv6,
+                        operatorCode = operatorCode,
+                    )
                 }
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ->
-                    Snapshot("ethernet", "Ethernet", "ethernet", internet, validated, captive)
+                    Snapshot(
+                        "ethernet", "Ethernet", "ethernet", internet,
+                        validated, captive, ipv6Available = ipv6,
+                    )
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ->
                     Snapshot("vpn", "VPN", "vpn", internet, validated, captive)
                 else -> Snapshot("other", "—", "other", internet, validated, captive)
@@ -136,6 +168,32 @@ object NetworkIdentity {
         } catch (_: Throwable) {
             Snapshot("unknown", "—", "unknown", true, false, false)
         }
+    }
+
+    /**
+     * True when [network] carries a global IPv6
+     * address. Link-local (fe80::/10), loopback,
+     * unspecified and ULA (fc00::/7, incl. our own
+     * TUN fd00::2) do not count: the MCI-IPv6
+     * blacklist prior needs real carrier IPv6.
+     * Only the boolean leaves this function.
+     */
+    private fun ipv6Available(
+        cm: ConnectivityManager,
+        network: android.net.Network,
+    ): Boolean = try {
+        cm.getLinkProperties(network)?.linkAddresses
+            ?.any { link ->
+                val address = link.address
+                address is Inet6Address &&
+                    !address.isLinkLocalAddress &&
+                    !address.isLoopbackAddress &&
+                    !address.isAnyLocalAddress &&
+                    (address.address[0].toInt() and 0xfe) !=
+                    0xfc
+            } == true
+    } catch (_: Throwable) {
+        false
     }
 
     @Volatile private var saltCache: ByteArray? = null

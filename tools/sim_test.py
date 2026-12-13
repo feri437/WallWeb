@@ -273,7 +273,7 @@ check("tor exit mismatch fails", "tor exit country mismatch" in tor)
 aether = (ROOT / "app/src/main/java/app/wallweb/vpn/vpn/AetherProcess.kt").read_text()
 check("masque lastconn file", "aether-masque-lastconn.toml" in aether)
 bye = (ROOT / "app/src/main/java/app/wallweb/vpn/byedpi/ByeDpiStrategies.kt").read_text()
-check("byedpi strategy sanitize", "minOf(array.length(), 24)" in bye)
+check("byedpi strategy sanitize", "minOf(array.length(), 32)" in bye)
 home = (ROOT / "app/src/main/java/app/wallweb/vpn/ui/HomeFragment.kt").read_text()
 check("notif permission sequenced", "notifPermissionLauncher" in home)
 check("cancel label connecting", "R.string.cancel" in home)
@@ -6697,7 +6697,7 @@ _strats91 = _json91.loads(
     (ROOT / "byedpi-strategies.json").read_text())
 _bye91 = _read("app/src/main/java/app/wallweb/vpn/byedpi/ByeDpiStrategies.kt")
 check("91 byedpi 18 strategies json==bundled allowlisted",
-      len(_strats91) == 24
+      len(_strats91) == 25
       and all(s in _bye91 for s in _strats91)
       and all(_bye_ok(s) for s in _strats91)
       and any("-nwww.google.com" in s for s in _strats91)
@@ -8166,6 +8166,206 @@ for _p in (ROOT / "app/src/main").rglob("*"):
 check("no gated-service references in app sources", not _hits,
       f"hits={_hits}")
 
+
+
+# --- Patt tips: operator-aware ByeDPI ordering
+# OOB only leads on MCI + IPv6 available (deprioritized
+# otherwise); fragment+fake (F&F) leads on Irancell.
+# Mirror of ByeDpiLearner.operatorOf/usesOob/
+# isFragmentFake/operatorTier/order tier partition.
+_learn_op = _read(
+    "app/src/main/java/app/wallweb/vpn/byedpi/ByeDpiLearner.kt")
+_proc_op = _read(
+    "app/src/main/java/app/wallweb/vpn/byedpi/ByeDpiProcess.kt")
+_net_op = _read("app/src/main/java/app/wallweb/vpn/NetworkIdentity.kt")
+_strat_op = _read(
+    "app/src/main/java/app/wallweb/vpn/byedpi/ByeDpiStrategies.kt")
+
+def _operator_of(carrier, code=None):
+    if (code or "").strip() == "43211":
+        return "MCI"
+    if (code or "").strip() == "43235":
+        return "IRANCELL"
+    name = (carrier or "").strip().lower()
+    if name.startswith("cell:"):
+        name = name[5:]
+    name = re.sub(r"\s+", " ", re.sub(r"[-_]+", " ", name)).strip()
+    if not name:
+        return "OTHER"
+    tokens = set(name.split(" "))
+    if "irancell" in name or "ایرانسل" in name or "mtn" in tokens:
+        return "IRANCELL"
+    if ("hamrah" in tokens or "hamrahe aval" in name
+            or "همراه اول" in name
+            or "mobile communication company of iran" in name
+            or "mci" in tokens):
+        return "MCI"
+    return "OTHER"
+
+check("patt operator codes",
+      _operator_of(None, "43211") == "MCI"
+      and _operator_of(None, "43235") == "IRANCELL"
+      and _operator_of("Rightel", "43220") == "OTHER")
+check("patt operator names",
+      _operator_of("cell:ir-mci") == "MCI"
+      and _operator_of("Hamrah Aval") == "MCI"
+      and _operator_of("cell:hamrah-e aval") == "MCI"
+      and _operator_of("همراه اول") == "MCI"
+      and _operator_of("cell:mtn irancell") == "IRANCELL"
+      and _operator_of("ایرانسل") == "IRANCELL"
+      and _operator_of("wifi:abc") == "OTHER"
+      and _operator_of(None) == "OTHER"
+      and _operator_of("SamanTel") == "OTHER")
+
+def _primary_op(strategy):
+    return re.split(r"\s+-A[rt s]", strategy)[0]
+
+def _uses_oob(strategy):
+    toks = _primary_op(strategy).split()
+    return (any(len(t) >= 2 and t[0] == "-" and t[1] in "oq"
+                for t in toks)
+            or any(t.startswith("--")
+                   and t[2:].split("=")[0] in ("oob", "disoob")
+                   for t in toks))
+
+def _is_ff(strategy):
+    toks = _primary_op(strategy).split()
+    frag = (any(len(t) >= 2 and t[0] == "-" and t[1] in "srd"
+                for t in toks)
+            or any(t.startswith("--")
+                   and t[2:].split("=")[0]
+                   in ("split", "tlsrec", "disorder")
+                   for t in toks))
+    fake = (any(len(t) >= 2 and t[0] == "-" and t[1] == "f"
+                for t in toks)
+            or any(t.startswith("--")
+                   and t[2:].split("=")[0] == "fake"
+                   for t in toks))
+    return frag and fake
+
+def _niche_op(strategy):
+    p = " " + _primary_op(strategy) + " "
+    for cond, name in [
+            ("-n" in p or "--fake-sni" in p, "fake-sni"),
+            ("-Q" in p or "--fake-tls-mod" in p, "fake-tls"),
+            ("--tlsrec" in p or " -r" in p, "tlsrec"),
+            ("-Y" in p or "--drop-sack" in p, "drop-sack"),
+            ("-S" in p or "--md5sig" in p, "fake-md5"),
+            ("-q" in p or "--disoob" in p, "disoob"),
+            ("-o" in p or "--oob" in p, "oob"),
+            ("-d" in p or "--disorder" in p, "disorder"),
+            ("-f" in p or "--fake" in p, "fake-ttl")]:
+        if cond:
+            return name
+    return "split"
+
+def _tier_op(strategy, operator, ipv6, successes=0.0, streak=0):
+    oob_pref = operator == "MCI" and ipv6
+    if streak == 0 and oob_pref and _uses_oob(strategy):
+        return 0
+    if streak == 0 and operator == "IRANCELL" and _is_ff(strategy):
+        return 0
+    if not oob_pref and _uses_oob(strategy) and successes < 1.0:
+        return 2
+    return 1
+
+def _order_op(strategies, operator, ipv6, stats=None, cap=12):
+    # Deterministic stand-in for Thompson scores: input
+    # order. Tier-major, niche round-robin inside tier.
+    stats = stats or {}
+    scored = [(s, -i, _tier_op(
+        s, operator, ipv6,
+        stats.get(s, (0.0, 0))[0], stats.get(s, (0.0, 0))[1]))
+        for i, s in enumerate(strategies)]
+    result = []
+    for tier in sorted({t for _, _, t in scored}):
+        groups = {}
+        for s, score, t in scored:
+            if t == tier:
+                groups.setdefault(_niche_op(s), []).append((s, score))
+        niches = [sorted(g, key=lambda x: -x[1])
+                  for g in groups.values()]
+        niches.sort(key=lambda g: -g[0][1])
+        rnd = 0
+        while len(result) < min(cap, len(strategies)):
+            added = False
+            for g in niches:
+                if rnd < len(g) and len(result) < cap:
+                    result.append(g[rnd][0])
+                    added = True
+            if not added:
+                break
+            rnd += 1
+    return result
+
+import json as _json_op
+_remote_op = _json_op.loads(_read("byedpi-strategies.json"))
+_bundled_block = _strat_op.split("val bundled")[1].split("\n    )")[0]
+_bundled_op = re.findall(r'"(-[^"]*)"', _bundled_block)
+check("patt bundled == remote strategies",
+      _bundled_op == _remote_op,
+      f"bundled={len(_bundled_op)} remote={len(_remote_op)}")
+_oob_op = [s for s in _remote_op if _uses_oob(s)]
+_ff_op = [s for s in _remote_op if _is_ff(s)]
+check("patt oob/ff families present",
+      len(_oob_op) >= 6 and len(_ff_op) >= 6
+      and "-s1+s -f-1 -r1+s" in _ff_op,
+      f"oob={len(_oob_op)} ff={len(_ff_op)}")
+check("patt auto-tail oob/fake do not count",
+      not _uses_oob("-f1 -nwww.google.com -Ar -o5 -At -f-1 -As")
+      and not _is_ff("-s1 -s2+s -Ar -f-1 -t5 -r1+s -As")
+      and _uses_oob("--oob 1+s -Ar -f-1 -As")
+      and not _uses_oob("--oob-data x -s1+s")
+      and _is_ff("--split 1+s --fake -1")
+      and not _is_ff("-f1 -nwww.google.com -Ar -o5 -As"))
+
+_mci6 = _order_op(_remote_op, "MCI", True)
+check("patt MCI+IPv6 oob leads",
+      all(_uses_oob(s) for s in _mci6[:len(_oob_op)])
+      and len(_mci6) == 12,
+      f"first={_mci6[:3]}")
+for _op, _v6, _label in [("MCI", False, "MCI v4-only"),
+                         ("IRANCELL", True, "Irancell"),
+                         ("OTHER", True, "wifi/other")]:
+    _ord = _order_op(_remote_op, _op, _v6)
+    check(f"patt oob deprioritized {_label}",
+          not any(_uses_oob(s) for s in _ord)
+          and len(_ord) == 12,
+          f"oob-in-cap={sum(map(_uses_oob, _ord))}")
+    _full = _order_op(_remote_op, _op, _v6, cap=99)
+    _last_non_oob = max(i for i, s in enumerate(_full)
+                        if not _uses_oob(s))
+    _first_oob = min(i for i, s in enumerate(_full)
+                     if _uses_oob(s))
+    check(f"patt oob last not banned {_label}",
+          _first_oob > _last_non_oob
+          and len(_full) == len(_remote_op))
+_iran = _order_op(_remote_op, "IRANCELL", False)
+check("patt Irancell F&F leads",
+      all(_is_ff(s) for s in _iran[:len(_ff_op)]),
+      f"first={_iran[:3]}")
+# Evidence overrides the prior both ways.
+_proven_oob = _oob_op[0]
+check("patt proven oob not demoted",
+      _tier_op(_proven_oob, "IRANCELL", False,
+               successes=2.0) == 1
+      and _proven_oob in _order_op(
+          _remote_op, "IRANCELL", False,
+          stats={_proven_oob: (2.0, 0)}))
+check("patt failing promoted not promoted",
+      _tier_op(_ff_op[0], "IRANCELL", False, streak=1) == 1
+      and _tier_op(_oob_op[0], "MCI", True, streak=1) == 1)
+check("patt wiring learner+process+identity",
+      "OperatorContext" in _learn_op
+      and "oobPreferred" in _learn_op
+      and '"43211"' in _learn_op and '"43235"' in _learn_op
+      and _proc_op.count("operator = operatorContext") == 2
+      and "operatorOrder" in _proc_op
+      and "operatorContext.ipv6Available" in _proc_op
+      and "ipv6Available" in _net_op
+      and "operatorCode" in _net_op
+      and "Inet6Address" in _net_op
+      and "networkOperator" in _net_op)
 
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

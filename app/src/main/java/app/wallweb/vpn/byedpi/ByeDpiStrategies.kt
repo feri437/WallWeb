@@ -84,6 +84,12 @@ object ByeDpiStrategies {
         "-f-1 -t4 -r1+s",
         // True drop-SACK + SNI split.
         "-Y -s1+s -Ar -o5 -At -f-1 -r1+s -As",
+        // Fragment+fake (F&F) direct: split at the
+        // SNI + fake + TLS-record split. The
+        // Irancell-prioritized family (Patt tips);
+        // no bundled preset had split+fake in its
+        // primary section before this one.
+        "-s1+s -f-1 -r1+s",
     )
 
     fun cached(context: Context): List<String> {
@@ -368,7 +374,7 @@ object ByeDpiStrategies {
         val array = JSONArray(json)
         // Remote list is untrusted input: cap count and keep only
         // allowlisted desync strategies (see isAllowedStrategy).
-        return (0 until minOf(array.length(), 24)).mapNotNull { i ->
+        return (0 until minOf(array.length(), 32)).mapNotNull { i ->
             array.optString(i).takeIf { isAllowedStrategy(it) }
         }
     }

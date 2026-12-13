@@ -30,6 +30,167 @@ object ByeDpiLearner {
     /** Keep at most this many tracked strategies/network. */
     const val MAX_TRACKED = 40
 
+    /** Iranian carrier the physical network runs on. */
+    enum class Operator { MCI, IRANCELL, OTHER }
+
+    /**
+     * Operator-aware ordering prior (Patt tips):
+     * the OOB method only beats the MCI IPv6
+     * blacklist, so OOB strategies lead only on
+     * MCI with IPv6 actually available and are
+     * deprioritized everywhere else; fragment+fake
+     * (F&F) leads on Irancell. A prior, not a ban:
+     * local evidence (a proven success, a current
+     * failure streak) always overrides it — see
+     * [operatorTier].
+     */
+    data class OperatorContext(
+        val operator: Operator = Operator.OTHER,
+        val ipv6Available: Boolean = false,
+    ) {
+        val oobPreferred: Boolean
+            get() = operator == Operator.MCI &&
+                ipv6Available
+    }
+
+    /**
+     * Classify a carrier by MCCMNC code (MCI
+     * 43211, Irancell 43235) or by operator/SIM
+     * name as Android reports it ("IR-MCI",
+     * "Hamrah Aval", "MTN Irancell", Persian
+     * names). [carrier] may be a raw name or a
+     * "cell:<name>" network key. Wi-Fi/Ethernet
+     * keys and unknown carriers are [Operator.OTHER]
+     * — the SIM in the phone says nothing about
+     * the network traffic actually runs on.
+     */
+    fun operatorOf(
+        carrier: String?,
+        operatorCode: String? = null,
+    ): Operator {
+        when (operatorCode?.trim()) {
+            "43211" -> return Operator.MCI
+            "43235" -> return Operator.IRANCELL
+        }
+        val name = carrier?.trim()?.lowercase()
+            ?.removePrefix("cell:")
+            ?.replace(Regex("[-_]+"), " ")
+            ?.replace(Regex("\\s+"), " ")
+            ?.trim()
+            .orEmpty()
+        if (name.isEmpty()) return Operator.OTHER
+        val tokens = name.split(" ").toSet()
+        return when {
+            "irancell" in name || "ایرانسل" in name ||
+                "mtn" in tokens -> Operator.IRANCELL
+            "hamrah" in tokens ||
+                "hamrahe aval" in name ||
+                "همراه اول" in name ||
+                "mobile communication company of iran" in
+                name || "mci" in tokens -> Operator.MCI
+            else -> Operator.OTHER
+        }
+    }
+
+    /** Primary (pre-auto-group) section of a strategy. */
+    private fun primarySection(strategy: String): String =
+        strategy.split(Regex("\\s+-A[rt s]"))
+            .firstOrNull() ?: strategy
+
+    private fun primaryTokens(
+        strategy: String,
+    ): List<String> =
+        primarySection(strategy).trim()
+            .split(Regex("\\s+"))
+            .filter { it.isNotEmpty() }
+
+    private fun hasShortFlag(
+        tokens: List<String>, flags: String,
+    ): Boolean = tokens.any {
+        it.length >= 2 && it[0] == '-' && it[1] in flags
+    }
+
+    private fun hasLongFlag(
+        tokens: List<String>, names: Set<String>,
+    ): Boolean = tokens.any {
+        it.startsWith("--") &&
+            it.substring(2).substringBefore('=') in names
+    }
+
+    /**
+     * True when the PRIMARY technique is OOB /
+     * disorder-OOB (-o/-q). An -o5 sitting in an
+     * auto fallback group does not make the whole
+     * strategy an OOB strategy — its first group
+     * is what the probe judges first.
+     */
+    fun usesOob(strategy: String): Boolean {
+        val tokens = primaryTokens(strategy)
+        return hasShortFlag(tokens, "oq") ||
+            hasLongFlag(tokens, setOf("oob", "disoob"))
+    }
+
+    /**
+     * Fragment+fake (F&F): the primary section both
+     * fragments the ClientHello (split / TLS-record
+     * split / disorder, i.e. out-of-order fragments)
+     * and sends a fake (-f). Fake-SNI / fake-TLS-mod
+     * alone are not the fake half, and a fake hiding
+     * in an auto tail does not count.
+     */
+    fun isFragmentFake(strategy: String): Boolean {
+        val tokens = primaryTokens(strategy)
+        val fragment = hasShortFlag(tokens, "srd") ||
+            hasLongFlag(
+                tokens,
+                setOf("split", "tlsrec", "disorder"),
+            )
+        val fake = hasShortFlag(tokens, "f") ||
+            hasLongFlag(tokens, setOf("fake"))
+        return fragment && fake
+    }
+
+    /**
+     * Ordering tier under the operator prior:
+     * 0 = promoted (OOB on MCI+IPv6, F&F on
+     * Irancell), 1 = neutral, 2 = deprioritized
+     * (unproven OOB anywhere OOB is not preferred,
+     * incl. MCI without IPv6). Evidence overrides
+     * the prior: a strategy with a recorded success
+     * is never demoted, and one on a current
+     * failure streak is never promoted.
+     */
+    fun operatorTier(
+        strategy: String,
+        context: OperatorContext,
+        stat: Stat? = null,
+    ): Int {
+        val failing = (stat?.failStreak ?: 0) > 0
+        return when {
+            !failing && context.oobPreferred &&
+                usesOob(strategy) -> 0
+            !failing &&
+                context.operator == Operator.IRANCELL &&
+                isFragmentFake(strategy) -> 0
+            !context.oobPreferred && usesOob(strategy) &&
+                (stat?.successes ?: 0.0) < 1.0 -> 2
+            else -> 1
+        }
+    }
+
+    /**
+     * Stable operator-tier sort for paths without
+     * learner stats (diagnostics): promoted first,
+     * deprioritized OOB last, input order kept
+     * inside a tier.
+     */
+    fun operatorOrder(
+        strategies: List<String>,
+        context: OperatorContext,
+    ): List<String> = strategies.sortedBy {
+        operatorTier(it, context)
+    }
+
     data class Stat(
         val strategy: String,
         var successes: Double = 0.0,
@@ -54,9 +215,7 @@ object ByeDpiLearner {
         // auto tail in nearly every preset filed almost
         // everything as oob/fake-ttl, so diversity
         // round-robin was within one family.
-        val primary = strategy.split(
-            Regex("\\s+-A[rt s]"),
-        ).firstOrNull() ?: strategy
+        val primary = primarySection(strategy)
         val s = " $primary "
         return when {
             "-n" in s || "--fake-sni" in s -> "fake-sni"
@@ -177,12 +336,19 @@ object ByeDpiLearner {
      * the uniform prior, so exploration never dies, but
      * proven winners lead. [preferredNiches] (per-service
      * profile) break ties toward that service's family.
+     * [operator] partitions the search into prior tiers
+     * (see [operatorTier]): promoted strategies are
+     * probed first (niche round-robin inside the tier),
+     * deprioritized OOB last — with the probe cap that
+     * normally keeps unproven OOB out of the search
+     * entirely off MCI+IPv6, without banning it.
      */
     fun order(
         strategies: List<String>,
         stats: Map<String, Stat>,
         random: Random = Random.Default,
         preferredNiches: List<String> = emptyList(),
+        operator: OperatorContext = OperatorContext(),
     ): List<String> {
         val valid = strategies.filter {
             ByeDpiStrategies.isAllowedStrategy(it)
@@ -213,31 +379,50 @@ object ByeDpiLearner {
             } else {
                 0.0
             }
-            strategy to (sample + nicheBoost - cooldown)
-        }
-        val byNiche = scored.groupBy { nicheOf(it.first) }
-            .values
-            .map { group ->
-                group.sortedByDescending { it.second }
-            }
-            .sortedByDescending { it.first().second }
-        val result = mutableListOf<String>()
-        var round = 0
-        while (result.size < minOf(
-                MAX_PROBES_PER_SEARCH, valid.size,
+            Triple(
+                strategy,
+                sample + nicheBoost - cooldown,
+                operatorTier(strategy, operator, stat),
             )
-        ) {
-            var added = false
-            for (group in byNiche) {
-                if (round < group.size &&
-                    result.size < MAX_PROBES_PER_SEARCH
-                ) {
-                    result += group[round].first
-                    added = true
-                }
+        }
+        // Tier-major, niche round-robin inside each
+        // tier: a promoted tier is exhausted (up to
+        // the cap) before neutral strategies, and
+        // deprioritized OOB only fills leftover slots.
+        val tiers = scored.groupBy { it.third }
+            .toSortedMap()
+            .values
+            .map { tier ->
+                tier.groupBy { nicheOf(it.first) }
+                    .values
+                    .map { group ->
+                        group.sortedByDescending {
+                            it.second
+                        }
+                    }
+                    .sortedByDescending {
+                        it.first().second
+                    }
             }
-            if (!added) break
-            round++
+        val result = mutableListOf<String>()
+        for (byNiche in tiers) {
+            var round = 0
+            while (result.size < minOf(
+                    MAX_PROBES_PER_SEARCH, valid.size,
+                )
+            ) {
+                var added = false
+                for (group in byNiche) {
+                    if (round < group.size &&
+                        result.size < MAX_PROBES_PER_SEARCH
+                    ) {
+                        result += group[round].first
+                        added = true
+                    }
+                }
+                if (!added) break
+                round++
+            }
         }
         return result
     }
