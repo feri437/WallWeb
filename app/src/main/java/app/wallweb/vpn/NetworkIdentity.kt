@@ -7,6 +7,7 @@ import android.net.wifi.WifiInfo
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
+import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import java.net.Inet6Address
 
@@ -219,6 +220,12 @@ object NetworkIdentity {
             val candidates = cm.allNetworks.mapNotNull { network ->
                 cm.getNetworkCapabilities(network)?.let { network to it }
             }
+            // Dual-SIM: the DATA subscription is the line
+            // in use. The default TelephonyManager reads
+            // the default (often voice/SIM1) subscription,
+            // so switching data MCI -> SamanTel left the
+            // operator stuck on MCI (2026-12-13).
+            val dataSubId = defaultDataSubscriptionId()
             val chosen = candidates
                 .filter { (_, caps) ->
                     caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
@@ -230,6 +237,14 @@ object NetworkIdentity {
                     if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) score += 2
                     if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) score += 2
                     if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) score += 1
+                    // Both SIMs can expose a cellular
+                    // network; the data SIM's network is
+                    // the physical line underneath.
+                    if (dataSubId != null &&
+                        cellularSubscriptionId(caps) == dataSubId
+                    ) {
+                        score += 8
+                    }
                     score
                 }
                 ?: cm.activeNetwork?.let { network ->
@@ -265,9 +280,36 @@ object NetworkIdentity {
                     }
                 }
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> {
-                    val tm = context.getSystemService(TelephonyManager::class.java)
-                    val carrier = tm?.networkOperatorName?.takeIf { it.isNotBlank() }
-                        ?: tm?.simOperatorName?.takeIf { it.isNotBlank() }
+                    val tmBase = context.getSystemService(TelephonyManager::class.java)
+                    // Read the subscription that owns THIS
+                    // cellular network (its specifier), else
+                    // the default-data subscription — never
+                    // the bare default TelephonyManager,
+                    // which follows SIM1/voice on dual-SIM
+                    // phones and stayed on MCI after the
+                    // data line moved to SamanTel.
+                    val subId = cellularSubscriptionId(caps)
+                        ?: dataSubId
+                    val tm = if (subId != null && tmBase != null) {
+                        try {
+                            tmBase.createForSubscriptionId(subId)
+                        } catch (_: Throwable) {
+                            tmBase
+                        }
+                    } else {
+                        tmBase
+                    }
+                    // SIM identity before registered-network
+                    // identity: SamanTel is an MVNO riding
+                    // MCI's network, so networkOperatorName/
+                    // networkOperator report the HOST (MCI /
+                    // 43211) while simOperatorName/
+                    // simOperator report the line the user
+                    // is actually on (SAMANTEL / 43210).
+                    // Network values stay as fallback for
+                    // blank/numeric SIM reads.
+                    val carrier = usableCarrierName(tm?.simOperatorName)
+                        ?: usableCarrierName(tm?.networkOperatorName)
                         ?: "?"
                     // Normalized key: field log showed the same carrier
                     // as both "SAMANTEL" and "SamanTel" across sessions,
@@ -276,8 +318,8 @@ object NetworkIdentity {
                     val keyCarrier = carrier.trim().lowercase()
                         .replace(Regex("\\s+"), " ")
                     val operatorCode =
-                        tm?.networkOperator?.takeIf { it.isNotBlank() }
-                            ?: tm?.simOperator?.takeIf { it.isNotBlank() }
+                        usableOperatorCode(tm?.simOperator)
+                            ?: usableOperatorCode(tm?.networkOperator)
                     Snapshot(
                         "cell:$keyCarrier", carrier, "cellular",
                         internet, validated, captive,
@@ -298,6 +340,53 @@ object NetworkIdentity {
             Snapshot("unknown", "—", "unknown", true, false, false)
         }
     }
+
+    /** Default-data subscription id, or null when unset. */
+    private fun defaultDataSubscriptionId(): Int? = try {
+        SubscriptionManager.getDefaultDataSubscriptionId()
+            .takeIf {
+                it != SubscriptionManager.INVALID_SUBSCRIPTION_ID
+            }
+    } catch (_: Throwable) {
+        null
+    }
+
+    /**
+     * Subscription owning a cellular network, from its
+     * transport specifier (API 30+); null on older
+     * Android or non-cellular networks.
+     */
+    private fun cellularSubscriptionId(
+        caps: NetworkCapabilities,
+    ): Int? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return null
+        }
+        return try {
+            (caps.transportInfo as?
+                android.net.TelephonyNetworkSpecifier)
+                ?.subscriptionId
+                ?.takeIf {
+                    it !=
+                        SubscriptionManager.INVALID_SUBSCRIPTION_ID
+                }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** Carrier name worth showing/classifying, else null. */
+    private fun usableCarrierName(raw: String?): String? =
+        raw?.trim()?.takeIf {
+            it.isNotEmpty() && it != "?" && it != "—" &&
+                !it.all { ch -> ch.isDigit() }
+        }
+
+    /** MCCMNC (5-6 digits) worth classifying, else null. */
+    private fun usableOperatorCode(raw: String?): String? =
+        raw?.trim()?.takeIf {
+            it.length in 5..6 && it.all { ch -> ch.isDigit() }
+        }
 
     /**
      * True when [network] carries a global IPv6

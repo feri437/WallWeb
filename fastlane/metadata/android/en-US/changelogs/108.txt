@@ -1,0 +1,1 @@
+Operator detection fixed: data SIM is read (dual-SIM), SamanTel no longer stuck on MCI, label updates instantly on network switch.

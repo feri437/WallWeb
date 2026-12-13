@@ -992,6 +992,20 @@ class WallWebVpnService : VpnService() {
                 } else {
                     null
                 }
+                // Data-SIM switch on the same cellular
+                // network object (MCI -> SamanTel) changes
+                // only the subscription: without it in the
+                // signature the switch never scheduled a
+                // network check.
+                val subId = if (
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                ) {
+                    (caps.transportInfo as?
+                        android.net.TelephonyNetworkSpecifier)
+                        ?.subscriptionId
+                } else {
+                    null
+                }
                 return listOf(
                     caps.hasCapability(
                         NetworkCapabilities.NET_CAPABILITY_INTERNET,
@@ -1015,6 +1029,7 @@ class WallWebVpnService : VpnService() {
                         NetworkCapabilities.TRANSPORT_VPN,
                     ),
                     ssid ?: "",
+                    subId ?: -1,
                 ).joinToString("|")
             }
             val callback = object : ConnectivityManager.NetworkCallback() {

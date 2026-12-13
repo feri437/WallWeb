@@ -4,6 +4,10 @@ import android.animation.ObjectAnimator
 import android.animation.PropertyValuesHolder
 import android.app.Activity
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
@@ -76,6 +80,11 @@ class HomeFragment : Fragment() {
     // label must follow picks made elsewhere on this
     // screen (suggestion apply clears target mode).
     private var targetButton: TargetCountryPicker.EntryView? = null
+    // Physical-network watcher for the operator label:
+    // a data-SIM switch (MCI -> SamanTel) must re-label
+    // at once, not on the 30 s heartbeat tick.
+    private var operatorCallback:
+        ConnectivityManager.NetworkCallback? = null
 
     /** Effective selection, same fallback Protocols hero
      *  and Connect use: a stored method whose core did
@@ -1117,10 +1126,11 @@ class HomeFragment : Fragment() {
         val onlineText = view.findViewById<TextView>(R.id.online_text)
         // Operator of the physical network (MCI /
         // Irancell / Rightel / SamanTel / Shatel /
-        // modem): shown always, refreshed on the 30 s
-        // tick so a Wi-Fi<->mobile switch re-labels it.
-        // The same classification drives MASQUE SNI
-        // and the ByeDPI operator prior.
+        // modem): shown always, refreshed by a network
+        // callback the moment the physical network (or
+        // data SIM) changes, with the 30 s tick as a
+        // backstop. The same classification drives
+        // MASQUE SNI and the ByeDPI operator prior.
         val operatorText =
             view.findViewById<TextView>(R.id.operator_text)
         var lastOperatorAtMs = 0L
@@ -1147,6 +1157,97 @@ class HomeFragment : Fragment() {
             }
         }
         refreshOperator(force = true)
+        // Re-label the operator as soon as the physical
+        // network changes (Wi-Fi<->mobile, data-SIM
+        // switch MCI -> SamanTel): waiting for the 30 s
+        // heartbeat read as "stuck on MCI". Capability
+        // churn (signal/bandwidth) is signature-filtered
+        // like the service watcher; the cellular
+        // subscription id is part of the signature so a
+        // same-network SIM switch still counts.
+        try {
+            val cm = context?.getSystemService(
+                ConnectivityManager::class.java,
+            )
+            val signatures =
+                java.util.concurrent.ConcurrentHashMap<
+                    Network, String>()
+            fun signature(caps: NetworkCapabilities): String {
+                val subId = if (
+                    Build.VERSION.SDK_INT >=
+                    Build.VERSION_CODES.R
+                ) {
+                    (caps.transportInfo as?
+                        android.net.TelephonyNetworkSpecifier)
+                        ?.subscriptionId
+                } else {
+                    null
+                }
+                return listOf(
+                    caps.hasCapability(
+                        NetworkCapabilities
+                            .NET_CAPABILITY_INTERNET,
+                    ),
+                    caps.hasCapability(
+                        NetworkCapabilities
+                            .NET_CAPABILITY_VALIDATED,
+                    ),
+                    caps.hasCapability(
+                        NetworkCapabilities
+                            .NET_CAPABILITY_CAPTIVE_PORTAL,
+                    ),
+                    caps.hasTransport(
+                        NetworkCapabilities.TRANSPORT_WIFI,
+                    ),
+                    caps.hasTransport(
+                        NetworkCapabilities.TRANSPORT_CELLULAR,
+                    ),
+                    caps.hasTransport(
+                        NetworkCapabilities.TRANSPORT_ETHERNET,
+                    ),
+                    subId ?: -1,
+                ).joinToString("|")
+            }
+            val callback =
+                object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        view.post { refreshOperator(force = true) }
+                    }
+
+                    override fun onLost(network: Network) {
+                        signatures.remove(network)
+                        view.post { refreshOperator(force = true) }
+                    }
+
+                    override fun onCapabilitiesChanged(
+                        network: Network,
+                        caps: NetworkCapabilities,
+                    ) {
+                        val sig = signature(caps)
+                        if (signatures.put(network, sig) != sig) {
+                            view.post {
+                                refreshOperator(force = true)
+                            }
+                        }
+                    }
+                }
+            operatorCallback = callback
+            cm?.registerNetworkCallback(
+                NetworkRequest.Builder()
+                    .addCapability(
+                        NetworkCapabilities
+                            .NET_CAPABILITY_INTERNET,
+                    )
+                    .addCapability(
+                        NetworkCapabilities
+                            .NET_CAPABILITY_NOT_VPN,
+                    )
+                    .build(),
+                callback,
+            )
+        } catch (_: Throwable) {
+            operatorCallback = null
+        }
         // One-page fit on short screens (visual audit): the fixed
         // rows alone exceed a short portrait height once optional
         // rows (notice/probe/error/suggestion) appear, which used
@@ -1880,6 +1981,15 @@ class HomeFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        operatorCallback?.let { callback ->
+            try {
+                context?.getSystemService(
+                    ConnectivityManager::class.java,
+                )?.unregisterNetworkCallback(callback)
+            } catch (_: Throwable) {
+            }
+        }
+        operatorCallback = null
         targetButton = null
         TargetCountryPicker.dismiss()
         choiceSheet?.dismiss()
