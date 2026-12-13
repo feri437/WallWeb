@@ -734,6 +734,12 @@ object XrayConfigBuilder {
         basePort: Int,
         dnsDohUrl: String? = "https://1.1.1.1/dns-query",
         dnsPrimary: String = "1.1.1.1",
+        // Chain proof race (v1.0.4): every batch outbound
+        // dials through the live first hop, same dialerProxy
+        // form as build(). Without this the chain method had
+        // NO parallel race and proved 10 configs one by one
+        // at 8 s each (1.0.3 CA log: ~90 s, all failed).
+        chainSocksPort: Int? = null,
     ): String {
         val root = JSONObject()
         root.put("log", JSONObject().put("loglevel", "warning"))
@@ -777,7 +783,17 @@ object XrayConfigBuilder {
                     ),
             )
             outbounds.put(
-                proxyOutbound(config, serverIps.getOrNull(index), null, "proxy-$index"),
+                proxyOutbound(
+                    config,
+                    // Chain dials by hostname through the
+                    // hop (parity with build()).
+                    if (chainSocksPort != null) {
+                        null
+                    } else {
+                        serverIps.getOrNull(index)
+                    },
+                    chainSocksPort, "proxy-$index",
+                ),
             )
             rules.put(
                 JSONObject()
@@ -790,8 +806,31 @@ object XrayConfigBuilder {
             JSONObject()
                 .put("type", "field")
                 .put("inboundTag", JSONArray().put("dns-out"))
-                .put("outboundTag", "direct"),
+                // Chain: DNS (DoH) through the hop, never
+                // direct beside a live tunnel.
+                .put(
+                    "outboundTag",
+                    if (chainSocksPort != null) "chain" else "direct",
+                ),
         )
+        if (chainSocksPort != null) {
+            outbounds.put(
+                JSONObject()
+                    .put("tag", "chain")
+                    .put("protocol", "socks")
+                    .put(
+                        "settings",
+                        JSONObject().put(
+                            "servers",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("address", "127.0.0.1")
+                                    .put("port", chainSocksPort),
+                            ),
+                        ),
+                    ),
+            )
+        }
         outbounds
             .put(JSONObject().put("tag", "direct").put("protocol", "freedom"))
             .put(JSONObject().put("tag", "block").put("protocol", "blackhole"))

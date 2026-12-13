@@ -78,7 +78,7 @@ class GlobeView @JvmOverloads constructor(
         // off-screen. The slot normally gives far more;
         // this floor just keeps the map legible when
         // optional rows squeeze it.
-        val minH = (72f * resources.displayMetrics.density).toInt()
+        val minH = (96f * resources.displayMetrics.density).toInt()
         if (measuredHeight < minH) {
             setMeasuredDimension(measuredWidth, minH)
         }
@@ -101,15 +101,17 @@ class GlobeView @JvmOverloads constructor(
         // in the flexible slot (slightly high); on short/landscape
         // slots it fills the height instead. Always wider and
         // taller than the connect disc below it.
-        val cardH = min(h, w * 0.50f)
-        val cardTop = (h - cardH) * 0.35f
+        // Bigger map (v1.0.4): taller card, tighter
+        // padding, continents fill the card.
+        val cardH = min(h, w * 0.62f)
+        val cardTop = (h - cardH) * 0.25f
         cardRect.set(0.5f * dp, cardTop, w - 0.5f * dp, cardTop + cardH)
         val radius = 20f * dp
         // Preserve the lon/lat aspect (355 x 146 degrees):
         // filling the card stretched continents ~30% tall
         // and turned Greenland into a diamond.
-        val availW = cardRect.width() - 16f * dp
-        val availH = cardRect.height() - 12f * dp
+        val availW = cardRect.width() - 8f * dp
+        val availH = cardRect.height() - 6f * dp
         val mapW = min(availW, availH * 2.43f)
         val mapH = mapW / 2.43f
         val mapLeft = cardRect.left + (cardRect.width() - mapW) / 2f
@@ -207,11 +209,18 @@ class GlobeView @JvmOverloads constructor(
         paint.strokeWidth = 0.6f * dp
         paint.color = orange
         paint.alpha = if (isNight) 12 else 18
-        for (lon in -150..150 step 30) {
+        // Finer graticule (v1.0.4 detail): every 15°.
+        for (lon in -165..180 step 15) {
             val (x, _) = project(lon.toDouble(), 0.0, mapRect)
+            paint.alpha = if (lon % 45 == 0) {
+                if (isNight) 20 else 26
+            } else {
+                if (isNight) 8 else 12
+            }
             canvas.drawLine(x, mapRect.top, x, mapRect.bottom, paint)
         }
-        for (lat in -60..60 step 30) {
+        paint.alpha = if (isNight) 12 else 18
+        for (lat in -60..75 step 15) {
             val (_, y) = project(0.0, lat.toDouble(), mapRect)
             canvas.drawLine(mapRect.left, y, mapRect.right, y, paint)
         }
@@ -280,6 +289,41 @@ class GlobeView @JvmOverloads constructor(
             canvas.drawPath(path, paint)
             paint.alpha = 255
         }
+
+        // Island detail (v1.0.4): small land ellipses the
+        // simplified outlines miss — Iceland, Cuba,
+        // Sri Lanka, Taiwan, Hainan, Sakhalin, Tasmania,
+        // Cyprus, Sicily, Sardinia, Corsica, Ireland,
+        // Hokkaido, Sulawesi, Java, Timor, Falklands.
+        paint.style = Paint.Style.FILL
+        paint.shader = landShader
+        paint.alpha = 255
+        for (i in ISLANDS.indices step 4) {
+            val (ix, iy) = project(
+                ISLANDS[i].toDouble(),
+                ISLANDS[i + 1].toDouble(), mapRect,
+            )
+            val iw = ISLANDS[i + 2] * dp
+            val ih = ISLANDS[i + 3] * dp
+            ovalRect.set(ix - iw, iy - ih, ix + iw, iy + ih)
+            canvas.drawOval(ovalRect, paint)
+        }
+        paint.shader = null
+        paint.style = Paint.Style.STROKE
+        paint.color = orange
+        paint.strokeWidth = 0.8f * dp
+        paint.alpha = if (isNight) 200 else 190
+        for (i in ISLANDS.indices step 4) {
+            val (ix, iy) = project(
+                ISLANDS[i].toDouble(),
+                ISLANDS[i + 1].toDouble(), mapRect,
+            )
+            val iw = ISLANDS[i + 2] * dp
+            val ih = ISLANDS[i + 3] * dp
+            ovalRect.set(ix - iw, iy - ih, ix + iw, iy + ih)
+            canvas.drawOval(ovalRect, paint)
+        }
+        paint.alpha = 255
 
         // Tilted orbit rings sweeping across the card, with
         // glowing nodes — echoes the connect-button orbit.
@@ -594,6 +638,50 @@ class GlobeView @JvmOverloads constructor(
             -46.6f, -23.5f, // Sao Paulo
             28.0f, -26.2f,  // Johannesburg
             37.6f, 55.8f,   // Moscow
+            -3.7f, 40.4f,   // Madrid
+            18.1f, 59.3f,   // Stockholm
+            23.7f, 38.0f,   // Athens
+            51.4f, 35.7f,   // Tehran
+            44.4f, 33.3f,   // Baghdad
+            58.4f, 23.6f,   // Muscat
+            85.3f, 27.7f,   // Kathmandu
+            100.5f, 13.8f,  // Bangkok
+            106.7f, 10.8f,  // Ho Chi Minh
+            121.5f, 31.2f,  // Shanghai
+            126.9f, 37.6f,  // Seoul
+            115.9f, -31.9f, // Perth
+            174.8f, -41.3f, // Wellington
+            -99.1f, 19.4f,  // Mexico City
+            -58.4f, -34.6f, // Buenos Aires
+            -70.7f, -33.4f, // Santiago
+            -79.4f, 43.7f,  // Toronto
+            -122.4f, 37.8f, // San Francisco
+            3.4f, 6.5f,     // Lagos
+            36.8f, -1.3f,   // Nairobi
+        )
+
+        /** Island ellipses (lon, lat, rxDp, ryDp). */
+        val ISLANDS = floatArrayOf(
+            -18.0f, 65.0f, 4.5f, 2.2f,   // Iceland
+            -78.0f, 21.5f, 5.0f, 1.4f,   // Cuba
+            80.7f, 7.9f, 1.6f, 2.4f,     // Sri Lanka
+            121.0f, 23.7f, 1.3f, 2.2f,   // Taiwan
+            109.7f, 19.2f, 1.8f, 1.4f,   // Hainan
+            142.7f, 49.5f, 1.5f, 4.0f,   // Sakhalin
+            146.6f, -42.0f, 2.2f, 1.8f,  // Tasmania
+            33.0f, 35.1f, 2.0f, 1.2f,    // Cyprus
+            14.2f, 37.6f, 2.6f, 1.4f,    // Sicily
+            9.0f, 40.1f, 1.8f, 2.4f,     // Sardinia
+            9.2f, 42.2f, 1.4f, 1.9f,     // Corsica
+            -8.2f, 53.2f, 2.2f, 2.0f,    // Ireland
+            142.5f, 43.4f, 2.6f, 2.0f,   // Hokkaido
+            120.4f, -1.9f, 2.6f, 2.6f,   // Sulawesi
+            110.0f, -7.4f, 5.5f, 1.3f,   // Java
+            125.5f, -9.5f, 3.0f, 1.1f,   // Timor
+            -58.5f, -51.7f, 2.4f, 1.2f,  // Falklands
+            47.5f, -18.9f, 0.1f, 0.1f,   // (Madagascar drawn)
+            -17.0f, 32.7f, 1.2f, 0.9f,   // Madeira
+            55.5f, -4.7f, 1.0f, 0.8f,    // Seychelles
         )
 
         /** Hub index pairs joined by dashed links. */

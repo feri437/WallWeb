@@ -229,33 +229,22 @@ class LocationsFragment : Fragment() {
                     Prefs.selectedLocationId != location.id
                 // Protocol and location are independent:
                 // picking a protocol keeps the location.
+                // Tapping a protocol must not jump the
+                // page (v1.0.4): no auto-scroll to the
+                // expanded section, and the rebind keeps
+                // the exact scroll position.
+                val scroller = view as?
+                    androidx.core.widget.NestedScrollView
+                val keepScrollY = scroller?.scrollY ?: 0
                 Prefs.selectLocation(location.id)
                 list.adapter?.notifyDataSetChanged()
                 updateSections(view)
                 if (location.id == "vpngate") {
                     vpnGateLoadOnce?.invoke()
                 }
-                // Scroll the expanded section into view
-                // (v0.7.23 M10): selecting VPN Gate/Tor/
-                // VPNBook expanded below the fold.
-                val sectionId = when (location.id) {
-                    "vpngate" -> R.id.vpngate_section
-                    "tor" -> R.id.tor_section
-                    "vpnbook" -> R.id.vpnbook_section
-                    else -> null
-                }
-                if (sectionId != null) {
-                    view.post {
-                        if (!isAdded) return@post
-                        val target =
-                            view.findViewById<View>(sectionId)
-                        val scroller = view as?
-                            androidx.core.widget.NestedScrollView
-                        if (target != null && scroller != null) {
-                            scroller.smoothScrollTo(
-                                0, target.top,
-                            )
-                        }
+                view.post {
+                    if (isAdded) {
+                        scroller?.scrollTo(0, keepScrollY)
                     }
                 }
                 // Instant switch: a changed method while

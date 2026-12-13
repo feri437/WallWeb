@@ -8610,6 +8610,19 @@ class WallWebVpnService : VpnService() {
                                 )
                         ) 0 else 1
                     }.thenBy {
+                        // Proven exit in the target country
+                        // leads (v1.0.4): the 1.0.3 chain
+                        // log ignored 6 just-proven CA rows
+                        // (risk unknown = last) and burned
+                        // 10 sequential tries on hint-only
+                        // rows that all failed.
+                        if (it.value.provenExitCountry
+                                ?.equals(
+                                    candidate.targetCountry,
+                                    ignoreCase = true,
+                                ) == true
+                        ) 0 else 1
+                    }.thenBy {
                         it.value.ipInfo?.riskScore
                             ?.takeIf { r -> r >= 0 }
                             ?: Int.MAX_VALUE
@@ -9014,9 +9027,11 @@ class WallWebVpnService : VpnService() {
             candidates: List<CheckedConfig>,
             label: String,
         ): Int {
-            if (chainEffective ||
-                candidate.targetCountry == null ||
-                System.currentTimeMillis() >= deadline - 20_000 ||
+            // Chain races too (v1.0.4): batch outbounds
+            // dial through the live hop. Excluding chain
+            // here forced 10 sequential 8 s proofs.
+            if (candidate.targetCountry == null ||
+                System.currentTimeMillis() >= deadline - 15_000 ||
                 stale(generation)
             ) {
                 return 0
@@ -9040,10 +9055,20 @@ class WallWebVpnService : VpnService() {
                     .realDelayBatch(
                         this@WallWebVpnService, racePool,
                         deadlineMs = minOf(
-                            deadline - 15_000,
-                            raceStartedAt + 9_000,
+                            deadline - 10_000,
+                            raceStartedAt +
+                                if (chainEffective) {
+                                    8_000
+                                } else {
+                                    6_500
+                                },
                         ),
                         fastProof = true,
+                        chainSocksPort = if (chainEffective) {
+                            Config.AETHER_SOCKS_PORT
+                        } else {
+                            null
+                        },
                     )
             }
             var tested = 0
@@ -9099,14 +9124,15 @@ class WallWebVpnService : VpnService() {
         // real try is pure delay when a refresh is
         // about to replace the pool anyway. Post-refresh
         // waves in the try loop race the fresh pool.
-        if (!chainEffective && !staleCatalog &&
+        if (!staleCatalog &&
             !catalogRefreshed &&
             candidate.targetCountry != null &&
-            System.currentTimeMillis() < deadline - 25_000 &&
+            System.currentTimeMillis() < deadline - 20_000 &&
             !stale(generation)
         ) {
             raceWave(candidates, "initial")
-            if (matchingProvenCount() == 0 &&
+            if (!chainEffective &&
+                matchingProvenCount() == 0 &&
                 raceTested.size >= 8
             ) {
                 // Whole head dead/wrong-exit: refresh
@@ -9181,7 +9207,9 @@ class WallWebVpnService : VpnService() {
             else -> 36_000L
         }
         var phaseTryLimit = if (chainEffective) {
-            10
+            // Race waves cover the pool; sequential
+            // chain tries are only the proven tail.
+            6
         } else {
             directPhaseTries()
         }
@@ -9202,6 +9230,8 @@ class WallWebVpnService : VpnService() {
         // happened (v0.7.63). The next arm waits for
         // the refresh to actually land.
         var runningPhaseArmed = false
+        var tinyWaveWaited = false
+        var chainRefreshWaited = false
         fun armRefreshPhase() {
             refreshPhaseArmed = true
             phaseStartedAt = System.currentTimeMillis()
@@ -9413,10 +9443,40 @@ class WallWebVpnService : VpnService() {
                             country, ignoreCase = true,
                         ))
             }
+            // Tiny leftover wave while a refresh runs
+            // (v1.0.4): the 1.0.3 CA log burned two
+            // ~7.8 s waves on 2 then 3 stale rows while
+            // the fresh pool was loading. Wait for the
+            // refresh (bounded) and race the fresh pool
+            // once instead.
+            val untestedCount = orderedPool.count {
+                it.endpointKey !in raceTested &&
+                    it.endpointKey !in raceFailed
+            }
             if (provenItem == null &&
                 !chainEffective &&
                 candidate.targetCountry != null &&
-                deadline - System.currentTimeMillis() > 20_000 &&
+                untestedCount in 1..5 &&
+                !tinyWaveWaited &&
+                refreshDeferred?.isCompleted == false &&
+                deadline - System.currentTimeMillis() > 25_000
+            ) {
+                tinyWaveWaited = true
+                val waitUntil = minOf(
+                    deadline - 15_000,
+                    System.currentTimeMillis() + 14_000,
+                )
+                while (refreshDeferred?.isCompleted == false &&
+                    System.currentTimeMillis() < waitUntil &&
+                    !stale(generation)
+                ) {
+                    delay(100)
+                }
+                continue
+            }
+            if (provenItem == null &&
+                candidate.targetCountry != null &&
+                deadline - System.currentTimeMillis() > 15_000 &&
                 orderedPool.any {
                     it.endpointKey !in raceTested
                 }
@@ -9456,6 +9516,30 @@ class WallWebVpnService : VpnService() {
                     it.endpointKey !in raceProven
             }
             if (item == null) {
+                // Chain pool exhausted but a catalog
+                // refresh is running: wait once for the
+                // fresh pool instead of failing the
+                // method on stale rows (v1.0.4).
+                if (chainEffective && !chainRefreshWaited &&
+                    refreshDeferred?.isCompleted == false &&
+                    deadline - System.currentTimeMillis() >
+                    25_000
+                ) {
+                    chainRefreshWaited = true
+                    val waitUntil = minOf(
+                        deadline - 15_000,
+                        System.currentTimeMillis() + 14_000,
+                    )
+                    while (refreshDeferred?.isCompleted ==
+                        false &&
+                        System.currentTimeMillis() <
+                        waitUntil &&
+                        !stale(generation)
+                    ) {
+                        delay(100)
+                    }
+                    continue
+                }
                 if (!tryRefreshCatalog("pool-exhausted")) {
                     break
                 }
@@ -9490,11 +9574,14 @@ class WallWebVpnService : VpnService() {
             // slices that restart the endpoint shares.
             val tcpPing = item.freshTcpPingMs()
             val proofBudgetMs = when {
-                chainEffective -> 8_000L
                 // Race-proven rows prove again in
                 // ~1-2 s; a shorter cap fails over
                 // to the next proven row sooner.
                 item.endpointKey in raceProven -> 4_000L
+                // Untested chain row: 6 s, not 8 (the
+                // race already covers the pool in
+                // parallel; sequential is the tail).
+                chainEffective -> 6_000L
                 tcpPing != null && tcpPing > 600 ->
                     minOf(8_000L, 3_000L + 4L * tcpPing)
                 index == 0 -> 5_000L

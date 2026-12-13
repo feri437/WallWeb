@@ -130,7 +130,7 @@ data class IpInfo(
 
 object IpInfoLookup {
 
-    private const val CACHE_DIR = "ipinfo"
+    private const val CACHE_DIR = "ipinfo-exact"
     private const val CACHE_TTL_MS = 7L * 24 * 60 * 60 * 1000
     private const val TIMEOUT_MS = 5_000
     // Unknown-risk attempt suppression: 15 min, not
@@ -930,27 +930,17 @@ object IpInfoLookup {
     )
 
     /**
-     * Risk from real signals only (live-verified
-     * 2026-12-13): flag base (Tor 80 / proxy 50 / VPN 40
-     * / datacenter 15) + half the ipquery score, blended
-     * 65/35 with proxycheck's real risk when present.
-     * 8.8.8.8 -> ~5, Mullvad relay -> ~64, Tor -> 100,
-     * clean residential -> 0. No floor, no brand list.
+     * EXACT site score (v1.0.4, Farham order): the
+     * number shown is the source site's own number,
+     * verbatim — proxycheck.io risk when enriched,
+     * else ipquery.io risk_score. No flag base, no
+     * blending, no floor: the old estimate made nearly
+     * every datacenter config read exactly 15, which
+     * looked (and was) invented. -1 = neither site
+     * gave a score; risk stays honestly unknown.
      */
-    fun estimateRisk(s: RiskSignals): Int {
-        val flagBase = when {
-            s.isTor -> 80
-            s.isProxy -> 50
-            s.isVpn -> 40
-            s.isDatacenter -> 15
-            else -> 0
-        }
-        val estimate = (flagBase +
-            (s.ipqueryScore ?: 0) / 2).coerceIn(0, 100)
-        val pc = s.proxycheckRisk ?: return estimate
-        return (0.65 * pc + 0.35 * estimate)
-            .toInt().coerceIn(0, 100)
-    }
+    fun estimateRisk(s: RiskSignals): Int =
+        s.proxycheckRisk ?: s.ipqueryScore ?: -1
 
     fun typeBadgeOf(s: RiskSignals): String = when {
         s.isTor -> "Tor"

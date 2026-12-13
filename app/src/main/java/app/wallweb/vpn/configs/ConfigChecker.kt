@@ -810,6 +810,10 @@ object ConfigChecker {
         // NOT persist it as realDelayFailed (16 parallel
         // tunnels can congest each other).
         fastProof: Boolean = false,
+        // Chain race (v1.0.4): batch outbounds dial through
+        // the live first hop; unresolved rows stay usable
+        // (hop resolves), proof cap gets hop headroom.
+        chainSocksPort: Int? = null,
         onProgress: (Int, Int) -> Unit = { _, _ -> },
     ): Map<String, TunnelProber.RealDelay?> {
         val result =
@@ -819,7 +823,9 @@ object ConfigChecker {
 
         val usable = items.filter { item ->
             val reason = item.config.unsupportedReason
-            if (reason == null && item.serverIp == null) {
+            if (reason == null && item.serverIp == null &&
+                chainSocksPort == null
+            ) {
                 // No DoH-resolved IP: batch Xray would
                 // system-resolve the hostname (core audit
                 // P1). Record failed, never enter the chunk.
@@ -897,6 +903,7 @@ object ConfigChecker {
                     chunk.map { it.config },
                     chunk.map { it.serverIp },
                     basePort,
+                    chainSocksPort = chainSocksPort,
                 ),
                 tag = "batch-${System.nanoTime()}",
             )
@@ -1006,8 +1013,17 @@ object ConfigChecker {
                 try {
                     // 12 s: median traces + the short
                     // download sample that ranks (rank 2).
-                    val probeCapMs =
-                        if (fastProof) 7_500L else 12_000L
+                    // Fast proof cap (v1.0.4): 7.5 s made
+                    // every all-dead wave cost ~7.8 s and
+                    // CA direct needed 4 waves = 39 s.
+                    // Working configs prove in 1-2 s;
+                    // 4.5 s direct / 6 s through the hop
+                    // is ample and halves dead waves.
+                    val probeCapMs = when {
+                        !fastProof -> 12_000L
+                        chainSocksPort != null -> 6_000L
+                        else -> 4_500L
+                    }
                     val probeTimeout = minOf(
                         probeCapMs,
                         (deadlineMs -

@@ -51,7 +51,7 @@ object ConfigSources {
      * 400-config cache, so all-locations never arrived.
      * Normal manual-refresh rule is untouched.
      */
-    const val CATALOG_VERSION = "v7-cap1500-src13-provenexit"
+    const val CATALOG_VERSION = "v8-cap1500-src13-exactrisk"
     /**
      * Merge cap 1500 -> 3000 (v0.7.19, Farham:
      * «لوکیشنا هم کانفیگاشون خیلی کمه»): live measure
