@@ -8148,6 +8148,25 @@ check("sni no cloudflare pin anywhere, diag via aether.start",
       and _dg_sni.count(".start(args)") >= 2)
 
 
+# --- Patt channel ideas guard (docs/patt-channel-ideas-2026-12-13.md)
+# FreeSocks / Proton / Firefox VPN / usque / patterniha configs are
+# permission-gated service access or copyleft configs we do not copy.
+# App sources must stay free of these references; a future legitimate
+# feature (e.g. user-imported Proton WireGuard) updates the doc and
+# this guard together.
+_gated = ("freesocks", "protonvpn", "usque", "patterniha",
+          "firefox vpn", "mozilla vpn", "vpn.mozilla")
+_hits = []
+for _p in (ROOT / "app/src/main").rglob("*"):
+    if _p.is_file() and _p.suffix in (".kt", ".java", ".xml", ".json"):
+        _t = _p.read_text(errors="ignore").lower()
+        # Word boundaries: "usque" must not match SynchronousQueue.
+        _hits += [f"{_p.relative_to(ROOT)}:{g}" for g in _gated
+                  if re.search(r"\b" + re.escape(g) + r"\b", _t)]
+check("no gated-service references in app sources", not _hits,
+      f"hits={_hits}")
+
+
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)
 
