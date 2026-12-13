@@ -134,12 +134,75 @@ object DiagLog {
             ),
             "[uuid]",
         )
+        // Key-CONTAINING redaction (audit): any key
+        // that merely contains token/secret/auth/key/
+        // cookie/psk/ssid (access_token, client_secret,
+        // X-Api-Key, wifi_psk, refreshToken, ...) is
+        // secret-bearing, in JSON, bare key=value,
+        // header key: value and URL query/fragment
+        // forms alike. The old exact-word list let
+        // access_token=/client_secret= through.
+        val secretWord =
+            "token|secret|auth|key|cookie|psk|ssid|" +
+                "password|passwd|pwd|cert|credential|private"
+        // 1) JSON: quoted key, quoted or bare value.
+        //    Exact "id" stays redacted too (config ids).
         out = out.replace(
             Regex(
-                "(?i)\\b(password|passwd|pwd|token|secret|auth|" +
-                    "cookie|cert|api[_-]?key|private[_-]?key|" +
-                    "preshared(?:[_-]?key)?|psk|ssid)" +
-                    "\\s*[:=]\\s*(\"[^\"]*\"|'[^']*'|[^\\s,;]+)",
+                "(?i)\"((?:[^\"]*(?:$secretWord)[^\"]*)|id)\"" +
+                    "\\s*:\\s*" +
+                    "(\"(?:[^\"\\\\]|\\\\.)*\"|" +
+                    "'(?:[^'\\\\]|\\\\.)*'|[^,\\s}\\]]+)",
+            ),
+            "\"$1\": \"[redacted]\"",
+        )
+        // 2) SSID to end of line: SSIDs contain spaces
+        //    ("ssid=Home Wifi 5G"), so a token value
+        //    would leak everything after the first
+        //    space. Unquoted keys only — the JSON form
+        //    above already handled quoted ones without
+        //    eating the rest of the object.
+        out = out.replace(
+            Regex(
+                "(?i)(?<![\\w\"'])" +
+                    "([A-Za-z0-9_.\\-]*ssid[A-Za-z0-9_.\\-]*" +
+                    "\\s*[:=]\\s*)[^\\n]*",
+            ),
+            "\$1[redacted]",
+        )
+        // Quoted space form: ssid "Home Wifi 5G" ...
+        out = out.replace(
+            Regex(
+                "(?i)(?<![\\w\"'])" +
+                    "([A-Za-z0-9_.\\-]*ssid[A-Za-z0-9_.\\-]*" +
+                    "\\s+)[\"'][^\\n]*",
+            ),
+            "\$1[redacted]",
+        )
+        // 3) Cookie / Authorization headers to end of
+        //    line: "Cookie: a=b; c=d" and
+        //    "Authorization: Basic <cred>" would leak
+        //    past the first ;/space otherwise.
+        out = out.replace(
+            Regex(
+                "(?i)(?<![\\w\"'])" +
+                    "([A-Za-z0-9_.\\-]*(?:cookie|authorization)" +
+                    "[A-Za-z0-9_.\\-]*\\s*:\\s*)[^\\n]*",
+            ),
+            "\$1[redacted]",
+        )
+        // 4) Bare / query / header form: key=value or
+        //    key: value, value stops at &, ;, space or
+        //    closing punctuation so neighbours survive.
+        out = out.replace(
+            Regex(
+                "(?i)\\b([A-Za-z0-9_.\\-]*(?:$secretWord)" +
+                    "[A-Za-z0-9_.\\-]*)" +
+                    "\\s*[:=]\\s*" +
+                    // '[' excluded so the to-end passes'
+                    // own "[redacted]" is not re-matched
+                    // into "[redacted]]".
+                    "(\"[^\"]*\"|'[^']*'|[^&\\s,;}\\])\"'[]+)",
             ),
             "\$1=[redacted]",
         )
@@ -147,22 +210,15 @@ object DiagLog {
             Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"),
             "[email]",
         )
-        // Quoted JSON keys, bare key=, Bearer (v0.7.25)
         out = out.replace(
-            Regex(
-                "(?i)\"(password|privateKey|private_key|token|" +
-                    "secret|auth|preshared|cookie|cert|id)\"" +
-                    "\\s*:\\s*\"[^\"]*\"",
-            ),
-            "\"$1\": \"[redacted]\"",
-        )
-        out = out.replace(
-            Regex("(?i)\\bkey\\s*=\\s*[A-Za-z0-9+/=]{20,}"),
-            "key=[redacted]",
-        )
-        out = out.replace(
-            Regex("(?i)Bearer\\s+[A-Za-z0-9._-]+"),
+            Regex("(?i)Bearer\\s+[A-Za-z0-9._\\-+/=]+"),
             "Bearer [redacted]",
+        )
+        // Basic credentials are base64 (length-gated
+        // so prose like "basic check" survives).
+        out = out.replace(
+            Regex("(?i)\\bBasic\\s+[A-Za-z0-9+/]{8,}={0,2}"),
+            "Basic [redacted]",
         )
         return out
     }

@@ -83,7 +83,19 @@ class SettingsFragment : Fragment() {
         // on every Settings entry. Null = not read yet
         // (a failed read stays uncached and retries).
         private var cachedInstalledVersion: String? = null
+
+        // Scroll retained across tab switches (fragments
+        // are replaced, not kept): leaving Settings and
+        // coming back landed at the top every time.
+        // Main-thread only. A pending DNS scroll wins
+        // over the retained position on arrival.
+        private var retainedScrollY: Int = 0
     }
+
+    // Retained-scroll restore gate: the scroll listener
+    // must not record the fresh view's initial 0 over
+    // the retained position before the restore lands.
+    private var scrollRestoreDone = false
 
     private var myDnsPingListener: (() -> Unit)? = null
     // Clear-memory (smart section) also clears the DNS
@@ -110,6 +122,11 @@ class SettingsFragment : Fragment() {
         activeDialog?.isShowing == true
 
     override fun onDestroyView() {
+        if (scrollRestoreDone) {
+            (view as? android.widget.ScrollView)?.let {
+                retainedScrollY = it.scrollY
+            }
+        }
         activeDialog?.dismiss()
         SplitTunnelPicker.dismiss()
         activeDialog = null
@@ -506,9 +523,21 @@ class SettingsFragment : Fragment() {
         setupSplitSection(view)
         setupSmartSection(view)
         setupDnsSection(view)
+        // Retain scroll across tab switches: record live
+        // (replace-transaction order does not guarantee
+        // onDestroyView runs before the next onViewCreated).
+        val scroller = view as? android.widget.ScrollView
+        scroller?.setOnScrollChangeListener {
+                _: View, _: Int, scrollY: Int, _: Int, _: Int ->
+            if (scrollRestoreDone) {
+                retainedScrollY = scrollY
+            }
+        }
         if (pendingScrollToDns) {
+            // Explicit DNS landing wins over retained scroll.
             pendingScrollToDns = false
             view.post {
+                scrollRestoreDone = true
                 if (!isAdded) return@post
                 val target = view.findViewById<View>(
                     R.id.dns_only_button,
@@ -519,7 +548,21 @@ class SettingsFragment : Fragment() {
                     ),
                     true,
                 )
+                scroller?.let { retainedScrollY = it.scrollY }
             }
+        } else if (scroller != null) {
+            val restoreY = retainedScrollY
+            scroller.post {
+                if (isAdded && restoreY > 0) {
+                    scroller.scrollTo(0, restoreY)
+                }
+                scrollRestoreDone = true
+                if (isAdded) {
+                    retainedScrollY = scroller.scrollY
+                }
+            }
+        } else {
+            scrollRestoreDone = true
         }
 
         // Whole switch row toggles (the switch alone is a small

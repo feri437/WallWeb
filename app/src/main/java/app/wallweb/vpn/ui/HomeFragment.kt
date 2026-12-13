@@ -65,6 +65,13 @@ class HomeFragment : Fragment() {
     // the first new heartbeat lands, so it hides first.
     private var lastOnlineAtMs: Long = 0
     private var lastConnectTapMs: Long = 0
+    // Suggestion chip one-shot guard: applying is not
+    // idempotent (it can restart the live session), and
+    // refreshMemoryUi re-renders the chip with a fresh
+    // listener, so the guard lives on the fragment keyed
+    // by the suggested method, not in the click closure.
+    private var suggestionAppliedKey: String? = null
+    private var suggestionAppliedMs: Long = 0
     // Target-country button under the method row: its
     // label must follow picks made elsewhere on this
     // screen (suggestion apply clears target mode).
@@ -977,7 +984,22 @@ class HomeFragment : Fragment() {
             // last-used line would repeat the same kind of info.
             lastUsedText.visibility = View.GONE
             suggestionButton.visibility = View.VISIBLE
+            suggestionButton.isEnabled = true
             suggestionButton.setOnClickListener {
+                // One-shot: a double-tap (or a re-rendered
+                // chip tapped again at once) must not apply
+                // twice and restart the session twice.
+                val applyKey = bestId + "|" + targetLocation
+                val nowMs = android.os.SystemClock.elapsedRealtime()
+                if (applyKey == suggestionAppliedKey &&
+                    nowMs - suggestionAppliedMs < 1_500
+                ) {
+                    return@setOnClickListener
+                }
+                suggestionAppliedKey = applyKey
+                suggestionAppliedMs = nowMs
+                suggestionButton.isEnabled = false
+                suggestionButton.visibility = View.GONE
                 // State may have flipped since render (tile /
                 // notification connect): applying switches
                 // the live session instantly.
@@ -1023,17 +1045,14 @@ class HomeFragment : Fragment() {
         // the network snapshot + scoring twice per entry.
 
         locationRow.setOnClickListener {
-            val act = activity as? MainActivity
-            // Tap follows the row's effective selection,
-            // not a stored core-missing id the row does
-            // not show.
-            // This row is the protocol; location has its
-            // own button below and never hijacks this tap.
-            when (effectiveLocation().id) {
-                "chain" -> act?.openCountryPicker(chain = true)
-                "config" -> act?.openCountryPicker(chain = false)
-                else -> act?.openLocations()
-            }
+            // This row is the protocol: it ALWAYS opens
+            // Protocols, whatever is selected — chain/config
+            // included. It never opens the country picker;
+            // location has its own button below (and the
+            // Protocols cards carry their own location
+            // affordance), so a protocol tap cannot be
+            // hijacked into a country pick.
+            (activity as? MainActivity)?.openLocations()
         }
 
         connectButton.setOnClickListener {

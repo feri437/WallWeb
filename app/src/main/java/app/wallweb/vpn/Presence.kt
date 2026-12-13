@@ -6,12 +6,15 @@ import java.net.URL
 
 /**
  * Anonymous online count (Farham 2026-12-12, free Stackap host).
- * Sends only the SHA-256 of a random per-install id; the server
- * keeps it in memory for 90 s and returns how many are online.
+ * Sends only the SHA-256 of a random id that ROTATES DAILY
+ * (Prefs.presenceIdHash): stable within a UTC day so the
+ * count is exact, unlinkable across days so the host cannot
+ * track one install over time. The server keeps the hash in
+ * memory for 90 s and returns how many are online.
  * The host necessarily sees the source IP (platform logs are
  * outside our control); nothing else is sent. Disclosed in
- * Settings with an opt-out (v0.7.31). Heartbeat runs only
- * while the home
+ * Settings with an opt-out (v0.7.31); default stays ON per
+ * Farham's order. Heartbeat runs only while the home
  * screen is visible (HomeFragment), every 30 s, tiny payload.
  * Any failure is silent: the label just stays hidden.
  */

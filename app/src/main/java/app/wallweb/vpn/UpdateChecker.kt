@@ -171,51 +171,125 @@ object UpdateChecker {
      * Android ABIs are arm64-v8a/armeabi-v7a — the old
      * substring match missed both, and its fallback
      * could hand an arm64 phone the arm32 APK (first
-     * asset alphabetically). Exact arch first, then
-     * universal/no-arch, never another arch.
+     * asset alphabetically).
+     *
+     * Priority (audit): primary ABI exact, then
+     * universal/no-arch, then secondary ABI exact —
+     * a universal build beats a secondary-ABI build
+     * (which may run translated/slow), and a name
+     * carrying ANY explicit arch token is eligible
+     * only for that arch, even if it also says
+     * "universal" ("wallweb-universal-arm64.apk" must
+     * never land on an arm32 phone via the universal
+     * fallback). Aliases: aarch64 = arm64,
+     * armv7/armv7l/armeabi = arm32.
      */
     internal fun pickApkUrl(
         candidates: List<Pair<String, String>>,
         abis: List<String>,
     ): String? {
-        fun archOf(name: String): String? = when {
-            "arm64" in name -> "arm64"
-            "armeabi" in name || "arm32" in name -> "arm32"
-            "x86_64" in name -> "x86_64"
-            "x86" in name -> "x86"
+        // Defence in depth: never hand out a URL the
+        // allowlist rejects, even if a caller forgot
+        // to filter candidates first.
+        val safe = candidates.filter { (_, url) ->
+            isAllowedUpdateUrl(url)
+        }
+        if (safe.isEmpty()) return null
+        fun archsOf(name: String): Set<String> {
+            val found = mutableSetOf<String>()
+            // Token boundaries: separators (- _ . /)
+            // delimit, letters/digits do not, so
+            // "alarm64" is not arm64 and "arm64_v8a"
+            // is. x86 must not also fire inside
+            // x86_64 (the _64 tail disqualifies it).
+            fun has(token: String): Boolean =
+                Regex(
+                    "(?<![a-z0-9])" + Regex.escape(token) +
+                        "(?![a-z0-9])",
+                ).containsMatchIn(name)
+            if (has("arm64") || has("aarch64")) {
+                found += "arm64"
+            }
+            if (has("armeabi") || has("arm32") ||
+                has("armv7") || has("armv7l")
+            ) {
+                found += "arm32"
+            }
+            if (has("x86_64")) found += "x86_64"
+            if (Regex("(?<![a-z0-9])x86(?![a-z0-9_])")
+                    .containsMatchIn(name)
+            ) {
+                found += "x86"
+            }
+            return found
+        }
+        fun wantOf(abi: String): String? = when {
+            abi.startsWith("arm64") ||
+                abi.startsWith("aarch64") -> "arm64"
+            abi.startsWith("armeabi") ||
+                abi.startsWith("armv7") ||
+                abi.startsWith("arm32") -> "arm32"
+            abi == "x86_64" -> "x86_64"
+            abi.startsWith("x86") -> "x86"
             else -> null
         }
-        for (abi in abis) {
-            val want = when {
-                abi.startsWith("arm64") -> "arm64"
-                abi.startsWith("armeabi") -> "arm32"
-                abi == "x86_64" -> "x86_64"
-                abi.startsWith("x86") -> "x86"
-                else -> continue
-            }
-            candidates.firstOrNull { (name, _) ->
-                archOf(name) == want
-            }?.let { return it.second }
+        val wants = abis.mapNotNull { wantOf(it) }
+            .distinct()
+        fun exact(want: String): String? =
+            safe.firstOrNull { (name, _) ->
+                want in archsOf(name)
+            }?.second
+        // 1) Primary ABI exact.
+        wants.firstOrNull()?.let { exact(it) }
+            ?.let { return it }
+        // 2) Universal / no-arch: an explicit arch
+        //    token disqualifies, "universal" in the
+        //    name notwithstanding.
+        safe.firstOrNull { (name, _) ->
+            archsOf(name).isEmpty()
+        }?.let { return it.second }
+        // 3) Secondary ABI exact, in device order.
+        for (want in wants.drop(1)) {
+            exact(want)?.let { return it }
         }
-        return candidates.firstOrNull { (name, _) ->
-            "universal" in name || archOf(name) == null
-        }?.second
+        return null
     }
 
-    /** GitHub hosts only for update download/release URLs. */
+    /**
+     * Update URLs are restricted to THIS repo's
+     * GitHub Releases (audit): https://github.com/
+     * feri437/WallWeb/releases/... only. Any other
+     * repo, host (incl. *.githubusercontent.com
+     * signed-asset hosts, whose opaque paths cannot
+     * be tied back to this repo), userinfo, port,
+     * query or fragment is rejected — a tampered/
+     * compromised API answer must not point the
+     * download button anywhere else. The API's
+     * browser_download_url and html_url for a real
+     * release both live under that prefix.
+     */
     internal fun isAllowedUpdateUrl(url: String): Boolean {
-        val host = try {
-            java.net.URI(url).host?.lowercase()
+        val uri = try {
+            java.net.URI(url)
         } catch (_: Throwable) {
-            null
-        } ?: return false
-        if (!url.startsWith("https://", ignoreCase = true)) {
             return false
         }
-        return host == "github.com" ||
-            host == "api.github.com" ||
-            host == "objects.githubusercontent.com" ||
-            host.endsWith(".githubusercontent.com")
+        if (!uri.scheme.equals("https", ignoreCase = true) ||
+            uri.host?.lowercase() != "github.com" ||
+            uri.userInfo != null ||
+            (uri.port != -1 && uri.port != 443) ||
+            uri.query != null ||
+            uri.fragment != null
+        ) {
+            return false
+        }
+        // GitHub owner/repo paths are case-insensitive;
+        // compare lowercased, anchored at the start so
+        // /feri437/WallWeb-evil/... cannot pass.
+        val path = (uri.path ?: return false).lowercase()
+        val prefix = "/" + Config.GITHUB_REPO.lowercase() +
+            "/releases"
+        return path == prefix || path.startsWith("$prefix/")
     }
 
     /** "0.7.0-beta", "0.7.0-rc1" … (anything after a '-'). */

@@ -90,10 +90,10 @@ object XrayConfigBuilder {
                     },
                 )
                 .put("queryStrategy", "UseIPv4")
-                // DNS through the config/chain outbound, never
-                // direct (v0.6.4 chain audit): the dns tag routes
-                // resolver traffic via "proxy" below, so in chain
-                // mode DNS exits at the config's country too.
+                // DNS through a tunnel outbound, never
+                // direct: the dns tag routes resolver
+                // traffic via "proxy" below, or via
+                // "chain" in chain mode (see routing).
                 .put("tag", "dns-out"),
         )
         val outbounds = JSONArray()
@@ -153,7 +153,33 @@ object XrayConfigBuilder {
                                     "inboundTag",
                                     JSONArray().put("dns-out"),
                                 )
-                                .put("outboundTag", "proxy"),
+                                // Chain mode: DNS (DoH)
+                                // exits via the first hop,
+                                // not via "proxy". Routing
+                                // it through the config
+                                // outbound is circular —
+                                // that outbound dials its
+                                // server by hostname through
+                                // the chain and needs this
+                                // resolver to do it — and
+                                // stalls/fails resolution
+                                // behind a not-yet-proven
+                                // config. DoH through the
+                                // hop is still encrypted and
+                                // never direct; only the
+                                // DNS exit country changes
+                                // (hop, not config), app
+                                // traffic still exits at the
+                                // config. Parity with
+                                // buildBatch's dns-out rule.
+                                .put(
+                                    "outboundTag",
+                                    if (chainSocksPort != null) {
+                                        "chain"
+                                    } else {
+                                        "proxy"
+                                    },
+                                ),
                         ),
                 ),
         )

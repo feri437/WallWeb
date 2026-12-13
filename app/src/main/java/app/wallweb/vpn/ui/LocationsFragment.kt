@@ -49,8 +49,10 @@ import kotlinx.coroutines.withTimeoutOrNull
  * Foreign exit / Light) matching the globe home/configs/settings
  * design — hero header with the selected-method pill, icon tiles,
  * status pills. No bundled configs, no add/import UI anywhere.
- * Chain/config open the country picker sheet; VPN Gate / Tor /
- * VPNBook expand their country card below the list. Psiphon stays
+ * A card tap selects the protocol only; chain/config open
+ * their country picker sheet only from the card's explicit
+ * location badge. VPN Gate / Tor / VPNBook expand their
+ * country card below the list. Psiphon stays
  * unavailable with an honest permission explanation (no fake route).
  * New methods slot into the adapter row list in their group (see
  * the slot comments there); country sections reuse [countryRow].
@@ -58,8 +60,15 @@ import kotlinx.coroutines.withTimeoutOrNull
 class LocationsFragment : Fragment() {
 
     companion object {
-        /** Set by Home row tap: open picker on arrival. */
+        /** Explicit picker entry / rotation restore:
+         *  open picker on arrival. Never set by a card
+         *  tap or the Home protocol row. */
         @Volatile var pendingPickerChain: Boolean? = null
+        // Scroll retained across tab switches (fragments
+        // are replaced, not kept): leaving Protocols to
+        // check Home/Configs and coming back landed at
+        // the top every time. Main-thread only.
+        private var retainedScrollY: Int = 0
         private const val KEY_PICKER_CHAIN = "picker_chain"
         private const val KEY_PICKER_QUERY = "picker_query"
         private const val KEY_DIALOG = "dialog_kind"
@@ -80,6 +89,10 @@ class LocationsFragment : Fragment() {
     private var torSectionBuilt = false
     private var vpnBookSectionBuilt = false
     private var locationsListRef: RecyclerView? = null
+    // Retained-scroll restore gate: the scroll listener
+    // must not record the fresh view's initial 0 over
+    // the retained position before the restore lands.
+    private var scrollRestoreDone = false
     // Target-country button at the top: label synced in
     // updateSections (a method-card tap clears target
     // mode without touching the button).
@@ -165,6 +178,20 @@ class LocationsFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        // Capture for the next visit (the live listener
+        // already keeps it current; this covers a scroll
+        // that never fired a change event).
+        if (scrollRestoreDone) {
+            (view as? androidx.core.widget.NestedScrollView)
+                ?.let {
+                    // maxOf: a restore clamped by not-yet-
+                    // loaded country rows must not shrink
+                    // the retained position (the live
+                    // listener already recorded real scrolls).
+                    retainedScrollY =
+                        maxOf(retainedScrollY, it.scrollY)
+                }
+        }
         locationsListRef = null
         targetButton = null
         torSectionBuilt = false
@@ -248,30 +275,25 @@ class LocationsFragment : Fragment() {
                     }
                 }
                 // Instant switch: a changed method while
-                // connected/connecting restarts on it NOW
-                // (chain/config switch via their country
-                // picker pick). Re-tapping the selected
-                // card changes nothing and restarts nothing.
-                if (changed &&
-                    location.kind != LocationKind.CHAIN &&
-                    location.kind != LocationKind.CONFIG
-                ) {
+                // connected/connecting restarts on it NOW,
+                // chain/config included (on their saved
+                // country). Re-tapping the selected card
+                // changes nothing and restarts nothing.
+                if (changed) {
                     context?.let { ctx ->
                         SwitchDispatch.switchNow(
                             ctx, ctx.getString(location.nameRes),
                         )
                     }
                 }
-                // Plain methods (auto/warp/foreign/…): say
-                // where Connect lives, like the country
-                // toasts do. Chain/config open the picker
-                // and country methods expand below, so
-                // their own feedback follows.
+                // Say where Connect lives, like the country
+                // toasts do. Country methods expand below,
+                // so their own feedback follows; chain/config
+                // select only here (picker is the badge).
                 if (changed &&
                     VpnState.state.value ==
                     ConnectionState.DISCONNECTED &&
                     location.kind !in listOf(
-                        LocationKind.CHAIN, LocationKind.CONFIG,
                         LocationKind.VPNGATE, LocationKind.TOR,
                         LocationKind.VPNBOOK,
                     )
@@ -287,11 +309,19 @@ class LocationsFragment : Fragment() {
                         ).show()
                     }
                 }
-                // Farham: tapping chain/config brings the
-                // countries to pick one.
-                if (location.kind == LocationKind.CHAIN ||
-                    location.kind == LocationKind.CONFIG
-                ) {
+                // Card tap selects ONLY: chain/config do
+                // not open the country picker here. The
+                // card's location badge (onOpenCountryPicker)
+                // and the location button above are the
+                // explicit country entries.
+            },
+            onOpenCountryPicker = { location ->
+                // Explicit secondary affordance: open the
+                // picker WITHOUT selecting first, so
+                // dismissing it changes neither protocol
+                // nor country. Only an actual pick inside
+                // the sheet selects chain/config.
+                if (tapAllowed("picker:" + location.id)) {
                     showCountryPicker(view, list, location.kind)
                 }
             },
@@ -347,6 +377,38 @@ class LocationsFragment : Fragment() {
         // Tor/VPNBook rows build on first expansion in
         // updateSections, not on every tab entry.
         updateSections(view)
+        // Retain scroll across tab switches: record live
+        // (replace-transaction order does not guarantee
+        // onDestroyView runs before the next onViewCreated)
+        // and restore once sections have built, so the
+        // content height already includes the expansion.
+        val scroller = view as?
+            androidx.core.widget.NestedScrollView
+        if (scroller == null) {
+            scrollRestoreDone = true
+        } else {
+            scroller.setOnScrollChangeListener {
+                    _: androidx.core.widget.NestedScrollView,
+                    _: Int, scrollY: Int, _: Int, _: Int ->
+                if (scrollRestoreDone) {
+                    retainedScrollY = scrollY
+                }
+            }
+            val restoreY = retainedScrollY
+            scroller.post {
+                if (isAdded && restoreY > 0) {
+                    scroller.scrollTo(0, restoreY)
+                }
+                scrollRestoreDone = true
+                if (isAdded) {
+                    // Clamped by async country rows not yet
+                    // loaded: keep the deeper retained value
+                    // for the next visit instead of the clamp.
+                    retainedScrollY =
+                        maxOf(restoreY, scroller.scrollY)
+                }
+            }
+        }
         // Live sync (inter-section audit): this tab used
         // to render once, so connect/disconnect/failover
         // from the tile, notification or smart reconnect
@@ -762,7 +824,9 @@ class LocationsFragment : Fragment() {
      * best + grouped countries with flag, config count and
      * best real ping (— when untested). No configs yet ->
      * fetch first with progress; empty state is honest.
-     * Picking persists the country and selects the method.
+     * Opening/dismissing changes nothing (no pre-select);
+     * only picking persists the country and selects the
+     * method.
      */
     private fun showCountryPicker(
         view: View,
@@ -2255,6 +2319,7 @@ class LocationsFragment : Fragment() {
         private val coreAvailableFor:
             (android.content.Context, LocationKind) -> Boolean,
         private val onSelect: (VpnLocation) -> Unit,
+        private val onOpenCountryPicker: (VpnLocation) -> Unit = {},
         private val onUnavailable: (VpnLocation) -> Unit = {},
         private val onToggleByeDpi: () -> Unit = {},
         private val onOpenDns: () -> Unit = {},
@@ -2468,6 +2533,9 @@ class LocationsFragment : Fragment() {
                     Prefs.configCountry
                 }
                 val ctx = holder.itemView.context
+                // Country named here; changing it is the
+                // location badge's job, not the card tap's,
+                // so no tap-to-change hint on the card.
                 holder.desc.text = ctx.getString(location.descRes) +
                     " • " + if (picked == null) {
                         ctx.getString(R.string.home_country_auto_hint)
@@ -2477,10 +2545,7 @@ class LocationsFragment : Fragment() {
                                 .shortName(
                                     picked,
                                     ctx.resources.configuration.locales[0],
-                                ) +
-                            " • " + ctx.getString(
-                                R.string.home_country_pick_hint,
-                            )
+                                )
                     }
             } else {
                 holder.desc.setText(location.descRes)
@@ -2509,23 +2574,86 @@ class LocationsFragment : Fragment() {
                 holder.status.visibility = View.GONE
             }
             // End state: check when selected; chevron when
-            // the tap opens countries. No end badge here:
-            // Psiphon's pill lives in the status slot.
-            val opensCountries = location.kind in listOf(
-                LocationKind.CHAIN, LocationKind.CONFIG,
+            // selecting expands countries below. Chain/config
+            // instead carry an explicit location badge: the
+            // ONLY card-level entry to their country picker
+            // (card tap selects only, dismissing the picker
+            // must not change the protocol). Psiphon's pill
+            // lives in the status slot, never the badge.
+            val expandsCountries = location.kind in listOf(
                 LocationKind.VPNGATE, LocationKind.TOR,
                 LocationKind.VPNBOOK,
             )
             holder.check.visibility =
                 if (selected && available) View.VISIBLE else View.GONE
             holder.chevron.visibility = if (
-                available && opensCountries && !selected
+                available && expandsCountries && !selected
             ) {
                 View.VISIBLE
             } else {
                 View.GONE
             }
-            holder.badge.visibility = View.GONE
+            val isCountryPicker = available &&
+                (location.kind == LocationKind.CHAIN ||
+                    location.kind == LocationKind.CONFIG)
+            if (isCountryPicker) {
+                val ctx = holder.itemView.context
+                val picked = if (
+                    location.kind == LocationKind.CHAIN
+                ) {
+                    Prefs.chainCountry
+                } else {
+                    Prefs.configCountry
+                }
+                val density =
+                    ctx.resources.displayMetrics.density
+                holder.badge.text = picked
+                    ?: ctx.getString(R.string.loc_auto)
+                holder.badge.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                    R.drawable.ic_location, 0, 0, 0,
+                )
+                holder.badge.compoundDrawablePadding =
+                    (4 * density).toInt()
+                holder.badge.setBackgroundResource(
+                    R.drawable.bg_configs_count_pill,
+                )
+                holder.badge.setTextColor(
+                    ContextCompat.getColor(ctx, R.color.ww_orange),
+                )
+                // Real touch target, not the 12sp pill the
+                // layout alone would give a button.
+                holder.badge.minWidth = (48 * density).toInt()
+                holder.badge.minHeight = (48 * density).toInt()
+                holder.badge.isClickable = true
+                holder.badge.isFocusable = true
+                // Separate TalkBack stop from the card: the
+                // end column normally hides descendants.
+                (holder.badge.parent as? View)
+                    ?.importantForAccessibility =
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                holder.badge.importantForAccessibility =
+                    View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                holder.badge.contentDescription = ctx.getString(
+                    if (location.kind == LocationKind.CHAIN) {
+                        R.string.country_picker_chain_title
+                    } else {
+                        R.string.country_picker_config_title
+                    },
+                ) + ". " + if (picked == null) {
+                    ctx.getString(R.string.home_country_auto_hint)
+                } else {
+                    app.wallweb.vpn.CountryNames.shortName(
+                        picked,
+                        ctx.resources.configuration.locales[0],
+                    )
+                }
+                holder.badge.setOnClickListener {
+                    onOpenCountryPicker(location)
+                }
+                holder.badge.visibility = View.VISIBLE
+            } else {
+                resetBadge(holder)
+            }
             holder.icon.setBackgroundResource(
                 if (available) {
                     R.drawable.bg_settings_icon_tile
@@ -2580,7 +2708,29 @@ class LocationsFragment : Fragment() {
             }
         }
 
+        /** Undo the location-badge button state on a
+         *  recycled holder (other rows reuse the badge as
+         *  a plain on/off pill or hide it). */
+        private fun resetBadge(holder: Holder) {
+            holder.badge.visibility = View.GONE
+            holder.badge.setOnClickListener(null)
+            holder.badge.isClickable = false
+            holder.badge.isFocusable = false
+            holder.badge.contentDescription = null
+            holder.badge.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                0, 0, 0, 0,
+            )
+            holder.badge.minWidth = 0
+            holder.badge.minHeight = 0
+            holder.badge.importantForAccessibility =
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            (holder.badge.parent as? View)
+                ?.importantForAccessibility =
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }
+
         private fun bindByeDpi(holder: Holder) {
+            resetBadge(holder)
             holder.icon.setImageResource(R.drawable.ic_proto_byedpi)
             holder.icon.setBackgroundResource(
                 R.drawable.bg_settings_icon_tile,
@@ -2646,6 +2796,7 @@ class LocationsFragment : Fragment() {
         }
 
         private fun bindDnsOnly(holder: Holder) {
+            resetBadge(holder)
             holder.icon.setImageResource(R.drawable.ic_proto_dns)
             holder.icon.setBackgroundResource(
                 R.drawable.bg_settings_icon_tile,

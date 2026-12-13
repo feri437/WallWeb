@@ -363,12 +363,25 @@ object ConfigCatalog {
                 provenExitAtMs = prev.provenExitAtMs,
             )
         }
-        if (out.ipInfo == null && prev.ipInfo != null &&
+        if (prev.ipInfo != null &&
             prev.ipInfo.ip.equals(
                 item.serverIp, ignoreCase = true,
             )
         ) {
-            out = out.copy(ipInfo = prev.ipInfo)
+            val freshInfo = out.ipInfo
+            out = if (freshInfo == null) {
+                out.copy(ipInfo = prev.ipInfo)
+            } else {
+                // A fresh row whose risk fill transiently
+                // failed (unknown score/type) must not
+                // wipe the exact score + source the
+                // previous row already had (audit).
+                out.copy(
+                    ipInfo = IpInfoLookup.preserveExactRisk(
+                        prev.ipInfo, freshInfo,
+                    ),
+                )
+            }
         }
         return out
     }
@@ -389,7 +402,14 @@ object ConfigCatalog {
         if (infos.isEmpty()) return items
         var changed = false
         val out = items.map { item ->
-            val info = item.serverIp?.let { infos[it] }
+            val delta = item.serverIp?.let { infos[it] }
+            // A delta from a transient risk failure
+            // (unknown score/type) preserves the row's
+            // last exact score + source instead of
+            // wiping it (audit).
+            val info = delta?.let {
+                IpInfoLookup.preserveExactRisk(item.ipInfo, it)
+            }
             if (info == null || info == item.ipInfo) {
                 item
             } else {
@@ -2173,7 +2193,13 @@ object ConfigCatalog {
                     if (info?.countryCode != null) moved++
                     item.copy(
                         serverIp = ip ?: item.serverIp,
-                        ipInfo = info ?: item.ipInfo,
+                        // Country-only delta must not wipe
+                        // an exact risk score (audit).
+                        ipInfo = info?.let {
+                            IpInfoLookup.preserveExactRisk(
+                                item.ipInfo, it,
+                            )
+                        } ?: item.ipInfo,
                     )
                 }
             }

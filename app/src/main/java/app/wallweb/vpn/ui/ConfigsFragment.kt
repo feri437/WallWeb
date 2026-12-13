@@ -2123,8 +2123,11 @@ class ConfigsFragment : Fragment() {
         // the previous method (e.g. Auto) and the chain
         // toggle pointing elsewhere, so the next one-tap
         // Connect silently used a different method than
-        // the one just connected. Country follows the
-        // tapped config, like the Home suggestion apply.
+        // the one just connected. The tapped config's
+        // country follows into chain/config country only:
+        // it must NOT rewrite the user's targetCountry
+        // location pin (that pin is protocol-independent
+        // and only the location picker changes it).
         Prefs.selectLocation(if (chain) "chain" else "config")
         item.groupCountryCode
             ?.uppercase()
@@ -2133,7 +2136,6 @@ class ConfigsFragment : Fragment() {
                     !ExitPolicy.isExcluded(it)
             }
             ?.let { cc ->
-                Prefs.targetCountry = cc
                 if (chain) {
                     Prefs.chainCountry = cc
                 } else {

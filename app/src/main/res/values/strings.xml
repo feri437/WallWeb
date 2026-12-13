@@ -562,7 +562,7 @@
     <string name="settings_split_summary_all">All apps use the VPN.</string>
     <string name="settings_split_summary_bypass">%1$d picked go direct; the rest use the VPN.</string>
     <string name="settings_split_summary_only">Only %1$d picked use the VPN; the rest go direct.</string>
-    <string name="settings_split_summary_empty">No apps picked yet — all apps use the VPN until you pick one.</string>
+    <string name="settings_split_summary_empty">No apps picked yet — pick apps first; in Only mode connecting is blocked until you do.</string>
     <string name="settings_split_search">Search apps</string>
     <string name="settings_split_loading">Loading apps…</string>
     <string name="settings_split_none_found">No app found</string>

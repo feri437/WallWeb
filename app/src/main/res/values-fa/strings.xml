@@ -562,7 +562,7 @@
     <string name="settings_split_summary_all">همه برنامه‌ها از VPN رد می‌شوند.</string>
     <string name="settings_split_summary_bypass">%1$d برنامه انتخابی مستقیم؛ بقیه از VPN رد می‌شوند.</string>
     <string name="settings_split_summary_only">فقط %1$d برنامه انتخابی از VPN رد می‌شوند؛ بقیه مستقیم.</string>
-    <string name="settings_split_summary_empty">هنوز برنامه‌ای انتخاب نشده — تا وقتی انتخاب کنی، همه از VPN رد می‌شوند.</string>
+    <string name="settings_split_summary_empty">هنوز برنامه‌ای انتخاب نشده — اول انتخاب کن؛ در حالت «فقط این‌ها» تا انتخاب نکنی اتصال انجام نمی‌شود.</string>
     <string name="settings_split_search">جستجوی برنامه</string>
     <string name="settings_split_loading">در حال آوردن برنامه‌ها…</string>
     <string name="settings_split_none_found">برنامه‌ای پیدا نشد</string>

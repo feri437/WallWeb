@@ -98,13 +98,13 @@ class GlobeView @JvmOverloads constructor(
         val orange = cachedOrange
 
         // Card: full width, ~1.85:1 like the reference, centred
-        // in the flexible slot (slightly high); on short/landscape
-        // slots it fills the height instead. Always wider and
-        // taller than the connect disc below it.
+        // in the flexible slot; on short/landscape slots it
+        // fills the height instead. Always wider and taller
+        // than the connect disc below it.
         // Bigger map (v1.0.4): taller card, tighter
         // padding, continents fill the card.
         val cardH = min(h, w * 0.62f)
-        val cardTop = (h - cardH) * 0.25f
+        val cardTop = (h - cardH) * 0.5f
         cardRect.set(0.5f * dp, cardTop, w - 0.5f * dp, cardTop + cardH)
         val radius = 20f * dp
         // Preserve the lon/lat aspect (355 x 146 degrees):
@@ -420,7 +420,9 @@ class GlobeView @JvmOverloads constructor(
         paint.color = Color.WHITE
         canvas.drawCircle(homeX, homeY, 1.05f * dp, paint)
 
-        if (exitPoint != null) {
+        // No pin for an IR exit: it would sit on top of
+        // the Iran home dot (same place, double marker).
+        if (exitPoint != null && exitCountry != "IR") {
             drawPin(
                 canvas, exitPoint.first, exitPoint.second, orange, dp,
             )
@@ -612,7 +614,10 @@ class GlobeView @JvmOverloads constructor(
 
         /** Glowing hubs as (lon, lat) pairs: densest over
          *  Europe/Middle East, sparse elsewhere, as in the
-         *  reference. Iran itself is the home dot. */
+         *  reference. Iran itself is the home dot (no hub
+         *  on top of it); no RU/CN hubs — those exits are
+         *  excluded app-wide, so the map must not mark
+         *  them as destinations. */
         val HUBS = floatArrayOf(
             -0.1f, 51.5f,   // London
             2.3f, 48.9f,    // Paris
@@ -629,7 +634,6 @@ class GlobeView @JvmOverloads constructor(
             72.9f, 19.1f,   // Mumbai
             90.4f, 23.8f,   // Dhaka
             103.8f, 1.35f,  // Singapore
-            116.4f, 39.9f,  // Beijing
             139.7f, 35.7f,  // Tokyo
             151.2f, -33.9f, // Sydney
             -74.0f, 40.7f,  // New York
@@ -637,17 +641,14 @@ class GlobeView @JvmOverloads constructor(
             -118.2f, 34.1f, // Los Angeles
             -46.6f, -23.5f, // Sao Paulo
             28.0f, -26.2f,  // Johannesburg
-            37.6f, 55.8f,   // Moscow
             -3.7f, 40.4f,   // Madrid
             18.1f, 59.3f,   // Stockholm
             23.7f, 38.0f,   // Athens
-            51.4f, 35.7f,   // Tehran
             44.4f, 33.3f,   // Baghdad
             58.4f, 23.6f,   // Muscat
             85.3f, 27.7f,   // Kathmandu
             100.5f, 13.8f,  // Bangkok
             106.7f, 10.8f,  // Ho Chi Minh
-            121.5f, 31.2f,  // Shanghai
             126.9f, 37.6f,  // Seoul
             115.9f, -31.9f, // Perth
             174.8f, -41.3f, // Wellington
@@ -686,17 +687,16 @@ class GlobeView @JvmOverloads constructor(
 
         /** Hub index pairs joined by dashed links. */
         val HUB_LINKS = intArrayOf(
-            18, 0,   // New York - London
+            17, 0,   // New York - London
             0, 7,    // London - Istanbul
-            3, 23,   // Frankfurt - Moscow
             6, 8,    // Rome - Cairo
             7, 10,   // Istanbul - Dubai
             10, 12,  // Dubai - Mumbai
             12, 14,  // Mumbai - Singapore
-            14, 16,  // Singapore - Tokyo
-            20, 16,  // Los Angeles - Tokyo
-            21, 22,  // Sao Paulo - Johannesburg
-            17, 14,  // Sydney - Singapore
+            14, 15,  // Singapore - Tokyo
+            19, 15,  // Los Angeles - Tokyo
+            20, 21,  // Sao Paulo - Johannesburg
+            16, 14,  // Sydney - Singapore
         )
 
         fun pts(vararg v: Double): List<Pair<Double, Double>> =

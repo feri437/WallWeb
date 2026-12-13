@@ -160,10 +160,9 @@ object Prefs {
         )
     }
 
-    /** Anonymous presence id: SHA-256 of a random per-install
-     *  UUID, generated once. Only the hash ever leaves the phone;
-     *  the server keeps it in memory for 90 s (online count). */
-    /** Online-count opt-out (v0.7.31, Settings toggle). */
+    /** Online-count opt-out (v0.7.31, Settings toggle).
+     *  Default ON per Farham's order; only an explicit
+     *  Settings opt-out turns the heartbeat off. */
     fun presenceEnabled(): Boolean = try {
         prefs.getBoolean("presence_enabled", true)
     } catch (_: Throwable) {
@@ -181,22 +180,51 @@ object Prefs {
         }
     }
 
+    /**
+     * Anonymous presence id, ROTATED DAILY (audit):
+     * SHA-256 of a random UUID minted fresh each UTC
+     * day. Only the hash ever leaves the phone and
+     * the server keeps it in memory for 90 s (online
+     * count), so the count works exactly as before
+     * within a day — but yesterday's hash cannot be
+     * linked to today's, unlike the old permanent
+     * per-install id, which let the host (or anyone
+     * with its logs) track one install across days.
+     * The legacy permanent id is deleted on first
+     * use of the rotating one. At the UTC-midnight
+     * rollover the old hash simply expires server-
+     * side (90 s), so at most a momentary +1.
+     */
     fun presenceIdHash(): String {
         // Serialized + committed: two racing first
         // heartbeats used to mint two ids (double count
         // for 90 s), and apply() could lose the id to a
         // process kill, minting a fresh one next launch.
+        val today = java.time.LocalDate.now(
+            java.time.ZoneOffset.UTC,
+        ).toString()
         val raw = synchronized(memoryLock) {
-            prefs.getString("presence_install_id", null)
-                ?.takeIf { it.isNotEmpty() }
-                ?: java.util.UUID.randomUUID().toString()
+            val storedDay = prefs.getString(
+                "presence_day", null,
+            )
+            val storedId = prefs.getString(
+                "presence_day_id", null,
+            )?.takeIf { it.isNotEmpty() }
+            if (storedDay == today && storedId != null) {
+                storedId
+            } else {
+                java.util.UUID.randomUUID().toString()
                     .also { minted ->
                         prefs.edit()
+                            .putString("presence_day", today)
                             .putString(
-                                "presence_install_id", minted,
+                                "presence_day_id", minted,
                             )
+                            // Retire the permanent id.
+                            .remove("presence_install_id")
                             .commit()
                     }
+            }
         }
         val digest = java.security.MessageDigest.getInstance("SHA-256")
             .digest(raw.toByteArray(Charsets.UTF_8))

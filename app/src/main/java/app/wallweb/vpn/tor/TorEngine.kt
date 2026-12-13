@@ -661,15 +661,22 @@ class TorEngine(private val context: Context) {
             )
             return TunnelProbe(success = false)
         }
-        // Ping after proof, inside what budget remains;
-        // unmeasured ping never un-proves the circuit.
+        // Ping after proof, capped at ~800 ms: it must
+        // never hold CONNECTED (the old measure could
+        // median for up to 12 s after proof+exit had
+        // already passed). A Tor median rarely lands
+        // two samples inside 800 ms, so ping usually
+        // stays unmeasured (—) here and the monitor's
+        // first cycle fills it; the cold proof duration
+        // is never dressed up as a provisional ping.
+        // Unmeasured ping never un-proves the circuit.
         val pingLeft = deadlineMs - System.currentTimeMillis()
-        if (pingLeft >= 4_000 && !cancelled.get()) {
+        if (pingLeft >= 800 && !cancelled.get()) {
             val delay = TunnelProber.measureRealDelayMs(
                 port = Config.TOR_SOCKS_PORT,
                 deadlineMs = minOf(
                     deadlineMs,
-                    System.currentTimeMillis() + 12_000L,
+                    System.currentTimeMillis() + 800L,
                 ),
                 samples = 3,
             )

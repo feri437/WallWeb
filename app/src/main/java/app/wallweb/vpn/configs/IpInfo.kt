@@ -56,6 +56,23 @@ data class IpInfo(
     val complete: Boolean = false,
     /** True if a full lookup was attempted (vs batch partial). */
     val lookupAttempted: Boolean = false,
+    /**
+     * Which site the exact [riskScore] came from
+     * ("proxycheck.io" | "ipquery.io"), null when
+     * risk is unknown or the score predates source
+     * recording. The score is that site's own number
+     * verbatim, so the source is part of its meaning
+     * and is shown/logged with it (audit).
+     */
+    val riskSource: String? = null,
+    /**
+     * When the exact [riskScore] was actually fetched
+     * (0 = unknown/legacy). Separate from
+     * [fetchedAtMs]: a transient refetch failure
+     * preserves the last exact score, and that must
+     * not age-launder it — expiry runs from here.
+     */
+    val riskFetchedAtMs: Long = 0L,
 ) {
     /**
      * Cleanliness percent (ipin.io-style headline):
@@ -68,13 +85,24 @@ data class IpInfo(
         get() = riskScore.takeIf { it >= 0 }
             ?.let { 100 - it }
 
-    /** riskScore -1 = unknown (flag source missing, audit). */
+    /**
+     * riskScore -1 = unknown (flag source missing,
+     * audit). A known score names its source site:
+     * "Low Risk (proxycheck.io)".
+     */
     val riskLabel: String
-        get() = when {
-            riskScore < 0 -> "Unknown Risk"
-            riskScore < 34 -> "Low Risk"
-            riskScore <= 66 -> "Medium Risk"
-            else -> "High Risk"
+        get() {
+            val base = when {
+                riskScore < 0 -> "Unknown Risk"
+                riskScore < 34 -> "Low Risk"
+                riskScore <= 66 -> "Medium Risk"
+                else -> "High Risk"
+            }
+            return if (riskScore >= 0 && riskSource != null) {
+                "$base ($riskSource)"
+            } else {
+                base
+            }
         }
 
     fun toJson(): JSONObject = JSONObject()
@@ -94,6 +122,8 @@ data class IpInfo(
         .put("fetchedAtMs", fetchedAtMs)
         .put("complete", complete)
         .put("lookupAttempted", lookupAttempted)
+        .put("riskSource", riskSource ?: JSONObject.NULL)
+        .put("riskFetchedAtMs", riskFetchedAtMs)
 
     companion object {
         fun fromJson(json: JSONObject): IpInfo = IpInfo(
@@ -124,6 +154,13 @@ data class IpInfo(
             // Entries cached before this field existed are partial.
             complete = json.optBoolean("complete", false),
             lookupAttempted = json.optBoolean("lookupAttempted", false),
+            riskSource = json.optStringOrEmpty("riskSource")
+                .ifEmpty { null },
+            riskFetchedAtMs = json.optLong("riskFetchedAtMs")
+                .takeIf {
+                    it > 0 &&
+                        it <= System.currentTimeMillis() + 60_000
+                } ?: 0L,
         )
     }
 }
@@ -263,12 +300,44 @@ object IpInfoLookup {
             cleaned.riskScore >= 0
         ) {
             cleaned.copy(
-                riskScore = -1,
+                riskScore = -1, riskSource = null,
+                riskFetchedAtMs = 0L,
                 nativeLabel = "Unknown",
                 complete = false, lookupAttempted = false,
             )
+        } else if (cleaned.riskScore < 0) {
+            // No score = no source, no fetch time.
+            cleaned.copy(
+                riskSource = null, riskFetchedAtMs = 0L,
+            )
         } else {
-            cleaned
+            // Known score: source must be one of the
+            // two real sites (a restored/tampered entry
+            // must not invent provenance), and expiry
+            // runs from when the SCORE was fetched —
+            // a preserved score kept through transient
+            // failures (fetchedAtMs refreshed) still
+            // expires on its own clock (audit). Legacy
+            // entries without riskFetchedAtMs age from
+            // fetchedAtMs.
+            val riskAt = cleaned.riskFetchedAtMs
+                .takeIf { it > 0 } ?: cleaned.fetchedAtMs
+            val riskAge = System.currentTimeMillis() - riskAt
+            if (riskAt <= 0 || riskAge > CACHE_TTL_MS) {
+                cleaned.copy(
+                    riskScore = -1, riskSource = null,
+                    riskFetchedAtMs = 0L,
+                )
+            } else {
+                cleaned.copy(
+                    riskSource = cleaned.riskSource
+                        ?.takeIf {
+                            it == "proxycheck.io" ||
+                                it == "ipquery.io"
+                        },
+                    riskFetchedAtMs = riskAt,
+                )
+            }
         }
         return if (code == null) {
             riskCleaned.copy(
@@ -343,11 +412,67 @@ object IpInfoLookup {
      * complete/lookupAttempted flags: the on-disk cache
      * is still country-less and must refetch.
      */
+    /**
+     * Preserve the last EXACT risk score across a
+     * transient failure (audit): when [incoming]
+     * carries no score (risk source down/rate-limited,
+     * or answered flags without a score) but
+     * [existing] has an unexpired exact score for the
+     * same IP, the score + its source + its fetch
+     * time travel onto [incoming] instead of the
+     * badge collapsing to Unknown. Likewise an
+     * incoming Unknown type/native (missing flags)
+     * never erases a known classification. A fresh
+     * exact score in [incoming] always wins; an
+     * expired existing score is never preserved
+     * (sanitize drops it).
+     */
+    fun preserveExactRisk(
+        existing: IpInfo?,
+        incoming: IpInfo,
+    ): IpInfo {
+        if (existing == null ||
+            !existing.ip.equals(incoming.ip, ignoreCase = true)
+        ) {
+            return incoming
+        }
+        val cleanExisting = sanitize(existing)
+        var out = incoming
+        if (out.riskScore < 0 && cleanExisting.riskScore >= 0) {
+            out = out.copy(
+                riskScore = cleanExisting.riskScore,
+                riskSource = cleanExisting.riskSource,
+                riskFetchedAtMs = cleanExisting.riskFetchedAtMs,
+            )
+        }
+        if (out.typeBadge == "Unknown" &&
+            cleanExisting.typeBadge != "Unknown"
+        ) {
+            out = out.copy(
+                typeBadge = cleanExisting.typeBadge,
+                nativeLabel = cleanExisting.nativeLabel,
+                isProxy = cleanExisting.isProxy,
+                isHosting = cleanExisting.isHosting,
+            )
+        } else if (out.nativeLabel == "Unknown" &&
+            cleanExisting.nativeLabel != "Unknown" &&
+            out.typeBadge == cleanExisting.typeBadge
+        ) {
+            out = out.copy(
+                nativeLabel = cleanExisting.nativeLabel,
+            )
+        }
+        return out
+    }
+
     fun mergeCountryFallback(
         existing: IpInfo?,
         info: IpInfo,
     ): IpInfo {
-        val clean = sanitize(info)
+        // A lookup whose risk source transiently
+        // failed must not wipe the exact score the
+        // batch/catalog entry already had (audit).
+        val clean = preserveExactRisk(existing, sanitize(info))
         if (existing == null) return clean
         val existingCode =
             cleanCountryCode(existing.countryCode)
@@ -797,7 +922,15 @@ object IpInfoLookup {
             context, ip, Long.MAX_VALUE,
             allowProxycheck = true,
         )
-        val flagsKnown = signals != null
+        // Complete only when classification flags are
+        // all present, or an exact score arrived WITH
+        // a known type; a score-only partial answer
+        // (type Unknown) is not the full card and must
+        // not suppress classification refetch for 7 d.
+        val flagsKnown = signals != null &&
+            (signals.flagsKnown ||
+                (estimateRisk(signals) >= 0 &&
+                    typeBadgeOf(signals) != "Unknown"))
         val hosting = signals?.isDatacenter == true
         val proxyFlag = signals?.isProxy == true ||
             signals?.isVpn == true || signals?.isTor == true
@@ -824,9 +957,12 @@ object IpInfoLookup {
             ?: cleanField(signals?.asn)
                 ?.removePrefix("AS")?.removePrefix("as")
         val isProxy = proxyFlag
-        val native = signals != null && !isProxy &&
-            (typeBadge == "Likely Residential" ||
-                typeBadge == "Mobile")
+        // Native only from complete flags (audit):
+        // missing flags are Unknown, never residential/
+        // native by default. See nativeLabelOf.
+        val nativeLabel = signals?.let {
+            nativeLabelOf(it, typeBadge)
+        } ?: "Unknown"
         // Name/region/city come from the SAME provider as
         // the code (v0.6.8): per-field fallback mixed an
         // ip2location NL code with an ip-api "Germany" name
@@ -864,7 +1000,16 @@ object IpInfoLookup {
         // Final result sanitized too (v0.7.0): providers
         // giving a name but no valid code (and no cached
         // code) must not persist/return name-without-code.
-        val info = sanitize(IpInfo(
+        // Transient risk-source failure (signals null,
+        // or flags without a score) preserves the last
+        // exact score + source + classification from
+        // cache instead of collapsing to Unknown
+        // (audit); preserveExactRisk also refuses an
+        // expired score. flagsKnown now means complete
+        // flags or an exact score, not merely "some
+        // answer arrived".
+        val exactScore = signals?.let { estimateRisk(it) } ?: -1
+        val info = preserveExactRisk(cachedInfo, sanitize(IpInfo(
             ip = ip,
             countryCode = countryCode,
             countryName = countryName,
@@ -876,17 +1021,24 @@ object IpInfoLookup {
             networkRange = ripe?.optJSONObject("data")
                 ?.optStringOrEmpty("prefix")?.ifEmpty { null }
                 ?: cachedInfo?.networkRange,
-            // No flag source: native/risk are unknown, never
-            // "Likely Native" / Low by default (audit).
-            nativeLabel = when {
-                !flagsKnown -> "Unknown"
-                native -> "Likely Native"
-                else -> "Likely Non-native"
-            },
-            riskScore = signals?.let { estimateRisk(it) } ?: -1,
+            // No complete flag source: native is
+            // Unknown, never "Likely Native" by
+            // default (audit).
+            nativeLabel = nativeLabel,
+            riskScore = exactScore,
             isProxy = isProxy,
             isHosting = hosting,
             fetchedAtMs = System.currentTimeMillis(),
+            riskSource = if (exactScore >= 0) {
+                signals?.scoreSource
+            } else {
+                null
+            },
+            riskFetchedAtMs = if (exactScore >= 0) {
+                System.currentTimeMillis()
+            } else {
+                0L
+            },
             // Complete only with a country code AND when
             // the flag source (ip-api) and the range
             // source (RIPEstat) both answered (v0.7.1:
@@ -899,7 +1051,7 @@ object IpInfoLookup {
                     ?.optStringOrEmpty("prefix")?.isNotEmpty() == true ||
                     cachedInfo?.networkRange != null),
             lookupAttempted = true,
-        ))
+        )))
         try {
             writeAtomic(cacheFile(context, ip), info.toJson().toString())
             memoryPut(info)
@@ -908,7 +1060,8 @@ object IpInfoLookup {
         DiagLog.log(
             "ip info",
             "ip=$ip country=${info.countryCode} type=${info.typeBadge} " +
-                "risk=${info.riskScore} range=${info.networkRange}",
+                "risk=${info.riskScore} source=${info.riskSource} " +
+                "range=${info.networkRange}",
         )
         return info
     }
@@ -927,7 +1080,28 @@ object IpInfoLookup {
         val org: String?,
         val asn: String?,
         val countryCode: String?,
-    )
+        /**
+         * True only when ipquery actually SENT every
+         * classification flag (is_vpn/is_proxy/is_tor/
+         * is_datacenter/is_mobile) as a boolean.
+         * Missing flags used to read as false via
+         * optBoolean, fabricating "Likely Residential"
+         * + "Likely Native" from no data (audit):
+         * negative conclusions require [flagsKnown];
+         * a positive flag still counts on its own.
+         */
+        val flagsKnown: Boolean = false,
+        /** proxycheck.io "type" verbatim, when present. */
+        val proxycheckType: String? = null,
+    ) {
+        /** Site whose exact score [estimateRisk] shows. */
+        val scoreSource: String?
+            get() = when {
+                proxycheckRisk != null -> "proxycheck.io"
+                ipqueryScore != null -> "ipquery.io"
+                else -> null
+            }
+    }
 
     /**
      * EXACT site score (v1.0.4, Farham order): the
@@ -943,13 +1117,44 @@ object IpInfoLookup {
         s.proxycheckRisk ?: s.ipqueryScore ?: -1
 
     fun typeBadgeOf(s: RiskSignals): String = when {
+        // Positive flags are real even when other
+        // flags are missing.
         s.isTor -> "Tor"
         s.isVpn -> "VPN"
         s.isProxy -> "Proxy"
         s.isDatacenter -> "Data Center"
         s.isMobile -> "Mobile"
-        else -> "Likely Residential"
+        // Residential is a NEGATIVE conclusion (not
+        // vpn/proxy/tor/datacenter): only from
+        // complete flags, or proxycheck explicitly
+        // typing it Residential. Missing flags =
+        // Unknown, never residential by default.
+        s.flagsKnown -> "Likely Residential"
+        s.proxycheckType.equals("Residential", true) ->
+            "Likely Residential"
+        else -> "Unknown"
     }
+
+    /**
+     * Native label from [s] + its [badge]: "Likely
+     * Native" only when every flag is known and the
+     * type is residential/mobile (ipin.io rule).
+     * A positive VPN/Proxy/Tor/Data-Center badge is
+     * honestly non-native; anything partial (mobile
+     * or residential-typed with vpn/proxy flags
+     * missing) stays Unknown.
+     */
+    fun nativeLabelOf(s: RiskSignals, badge: String): String =
+        when {
+            s.flagsKnown &&
+                (badge == "Likely Residential" ||
+                    badge == "Mobile") -> "Likely Native"
+            badge == "VPN" || badge == "Proxy" ||
+                badge == "Tor" || badge == "Data Center" ->
+                "Likely Non-native"
+            s.flagsKnown -> "Likely Non-native"
+            else -> "Unknown"
+        }
 
     private val proxycheckLock = Any()
 
@@ -1032,37 +1237,56 @@ object IpInfoLookup {
                 proxycheckMarkSpent(context)
             } else {
                 val entry = pc?.optJSONObject(ip)
-                if (entry != null && entry.has("risk")) {
-                    pcRisk = entry.optInt("risk", -1)
-                        .takeIf { it in 0..100 }
+                if (entry != null) {
+                    // Score only when actually numeric:
+                    // a present-but-junk "risk" must not
+                    // read as an exact 0/-1 score.
+                    pcRisk = (entry.opt("risk") as? Number)
+                        ?.toInt()?.takeIf { it in 0..100 }
                     pcType = cleanField(
                         entry.optStringOrEmpty("type"),
                     )
                 }
             }
         }
-        if (risk == null && pcRisk == null) return null
+        if (risk == null && pcRisk == null &&
+            pcType == null
+        ) {
+            return null
+        }
         val isp = iq?.optJSONObject("isp")
         val loc = iq?.optJSONObject("location")
+        // A flag counts only when ipquery sent it as a
+        // boolean; absent/non-boolean = unknown, and
+        // flagsKnown requires every flag present
+        // (audit: optBoolean defaults fabricated
+        // residential/native from missing data).
+        fun flag(key: String): Boolean? =
+            risk?.opt(key) as? Boolean
+        val flagsKnown = listOf(
+            "is_vpn", "is_proxy", "is_tor",
+            "is_datacenter", "is_mobile",
+        ).all { flag(it) != null }
         return RiskSignals(
-            isVpn = risk?.optBoolean("is_vpn") == true ||
+            isVpn = flag("is_vpn") == true ||
                 pcType.equals("VPN", true),
-            isProxy = risk?.optBoolean("is_proxy") == true ||
+            isProxy = flag("is_proxy") == true ||
                 pcType.equals("PROXY", true) ||
                 pcType.equals("SOCKS", true),
-            isTor = risk?.optBoolean("is_tor") == true ||
+            isTor = flag("is_tor") == true ||
                 pcType.equals("TOR", true),
-            isDatacenter =
-                risk?.optBoolean("is_datacenter") == true,
-            isMobile = risk?.optBoolean("is_mobile") == true,
-            ipqueryScore = risk?.optInt("risk_score", -1)
-                ?.takeIf { it in 0..100 },
+            isDatacenter = flag("is_datacenter") == true,
+            isMobile = flag("is_mobile") == true,
+            ipqueryScore = (risk?.opt("risk_score") as? Number)
+                ?.toInt()?.takeIf { it in 0..100 },
             proxycheckRisk = pcRisk,
             org = cleanField(isp?.optStringOrEmpty("org")),
             asn = cleanField(isp?.optStringOrEmpty("asn")),
             countryCode = cleanCountryCode(
                 loc?.optStringOrEmpty("country_code"),
             ),
+            flagsKnown = flagsKnown,
+            proxycheckType = pcType,
         )
     }
 
@@ -1398,8 +1622,14 @@ object IpInfoLookup {
                 // restored from disk months later carried
                 // its cleanliness percent forever, since
                 // only unknown risk was ever refilled.
+                // Expiry runs from when the SCORE was
+                // fetched (riskFetchedAtMs), so preserving
+                // it through transient failures cannot
+                // age-launder it (audit).
                 (info.riskScore >= 0 &&
-                    now - info.fetchedAtMs !in
+                    now - (info.riskFetchedAtMs
+                        .takeIf { it > 0 }
+                        ?: info.fetchedAtMs) !in
                     -60_000..CACHE_TTL_MS) ||
                 (info.riskScore < 0 &&
                     !(info.lookupAttempted &&
@@ -1481,22 +1711,26 @@ object IpInfoLookup {
             context, ip, deadlineMs, allowProxycheck,
         )
         if (signals == null) {
-            // Honest unknown; remember the attempt so a
-            // refresh within 15 min does not refetch the
-            // same IP. A stale known risk drops to
-            // unknown instead of age-laundering.
-            val attempted = existing?.copy(
-                riskScore = if (existing.riskScore >= 0 &&
-                    System.currentTimeMillis() -
-                    existing.fetchedAtMs > CACHE_TTL_MS
-                ) {
-                    -1
-                } else {
-                    existing.riskScore
-                },
+            // Transient failure: preserve the last exact
+            // score + source + classification (audit).
+            // sanitize drops the score only once it is
+            // expired on its own riskFetchedAtMs clock.
+            // fetchedAtMs refreshes ONLY as the 15-min
+            // attempt marker for unknown risk; with a
+            // preserved exact score it stays put, so
+            // repeated failures cannot age-launder the
+            // entry (and a fresh exact score is not a
+            // fill target again until it expires).
+            val cleanExisting = existing?.let { sanitize(it) }
+                ?: return null
+            val attempted = cleanExisting.copy(
                 lookupAttempted = true,
-                fetchedAtMs = System.currentTimeMillis(),
-            ) ?: return null
+                fetchedAtMs = if (cleanExisting.riskScore >= 0) {
+                    cleanExisting.fetchedAtMs
+                } else {
+                    System.currentTimeMillis()
+                },
+            )
             try {
                 writeAtomic(
                     cacheFile(context, ip),
@@ -1510,7 +1744,12 @@ object IpInfoLookup {
         val badge = typeBadgeOf(signals)
         val isProxy = signals.isProxy || signals.isVpn ||
             signals.isTor
-        val info = sanitize(IpInfo(
+        // Flags without a score (or partial flags)
+        // preserve the last exact score/classification
+        // via preserveExactRisk; missing flags stay
+        // Unknown, never residential/native (audit).
+        val exactScore = estimateRisk(signals)
+        val info = preserveExactRisk(existing, sanitize(IpInfo(
             ip = ip,
             // Batch/offline country stays authoritative;
             // ipquery only fills a missing code.
@@ -1525,21 +1764,24 @@ object IpInfoLookup {
             org = existing?.org ?: signals.org,
             typeBadge = badge,
             networkRange = existing?.networkRange,
-            nativeLabel = if (
-                !isProxy && (badge == "Likely Residential" ||
-                    badge == "Mobile")
-            ) {
-                "Likely Native"
-            } else {
-                "Likely Non-native"
-            },
-            riskScore = estimateRisk(signals),
+            nativeLabel = nativeLabelOf(signals, badge),
+            riskScore = exactScore,
             isProxy = isProxy,
             isHosting = signals.isDatacenter,
             fetchedAtMs = System.currentTimeMillis(),
             complete = existing?.complete ?: false,
             lookupAttempted = true,
-        ))
+            riskSource = if (exactScore >= 0) {
+                signals.scoreSource
+            } else {
+                null
+            },
+            riskFetchedAtMs = if (exactScore >= 0) {
+                System.currentTimeMillis()
+            } else {
+                0L
+            },
+        )))
         try {
             writeAtomic(cacheFile(context, ip), info.toJson().toString())
             memoryPut(info)

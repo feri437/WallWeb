@@ -616,6 +616,10 @@ class WallWebVpnService : VpnService() {
     private val blockingLock = Any()
     private var dnsForwarder: DnsOnlyForwarder? = null
     private var byeDpi: ByeDpiProcess? = null
+    // One background ByeDPI strategy refresh at a time
+    // (connect path uses the cached list; see below).
+    private val byeStrategyRefreshInFlight =
+        AtomicBoolean(false)
     private var activeCandidate: Candidate? = null
     @Volatile private var activeByeDpi: Boolean = false
     @Volatile private var activeByeDpiStrategy: String? = null
@@ -1970,15 +1974,69 @@ class WallWebVpnService : VpnService() {
                 DiagLog.log("ByeDPI probing strategies")
                 VpnState.updateInfo { it.copy(stage = ConnectStage.BYEDPI_PROBING) }
                 val byeOutcome = withContext(Dispatchers.IO) {
-                    val strategies = ByeDpiStrategies.refresh(this@WallWebVpnService)
+                    // No sync strategy refresh on the
+                    // connect path: a stale cache used to
+                    // block here for the fetch (up to
+                    // 10 s) before the first probe. Probe
+                    // from the cached/bundled list now;
+                    // refresh in the background for the
+                    // next connect (single-flight, its
+                    // own 24 h TTL inside refresh()).
+                    val strategies =
+                        ByeDpiStrategies.cached(
+                            this@WallWebVpnService,
+                        )
+                    if (byeStrategyRefreshInFlight
+                            .compareAndSet(false, true)
+                    ) {
+                        scope.launch(Dispatchers.IO) {
+                            try {
+                                ByeDpiStrategies.refresh(
+                                    this@WallWebVpnService,
+                                )
+                            } catch (_: Throwable) {
+                            } finally {
+                                byeStrategyRefreshInFlight
+                                    .set(false)
+                            }
+                        }
+                    }
+                    // Initial Auto probe cap ~10 s unless
+                    // a learned champion exists on this
+                    // network: unproven ByeDPI is a
+                    // speculative light mode and must not
+                    // burn 60 s before the real ladder.
+                    // A fresh champion (needsSearch false)
+                    // has earned the full search budget
+                    // behind it; ask mode keeps the full
+                    // budget too (its result is pick
+                    // data, tested like every method).
+                    val learnerStats = ByeDpiLearner.decode(
+                        Prefs.byeDpiStatsJson(activeNetworkKey),
+                    )
+                    val hasChampion =
+                        !ByeDpiLearner.needsSearch(
+                            strategies.distinct(),
+                            learnerStats,
+                            System.currentTimeMillis(),
+                        )
+                    val byeBudgetMs = when {
+                        !sessionAskAfterTest &&
+                            !hasChampion -> 10_000L
+                        batteryConstrainedCached() -> 25_000L
+                        else -> 60_000L
+                    }
+                    DiagLog.log(
+                        "ByeDPI probe budget",
+                        "budgetMs=$byeBudgetMs " +
+                            "champion=$hasChampion " +
+                            "ask=$sessionAskAfterTest",
+                    )
                     ByeDpiProcess.probeDetailed(
                         this@WallWebVpnService, strategies,
                         Prefs.byeDpiBest(activeNetworkKey),
-                        budgetMs = if (batteryConstrainedCached()) {
-                            25_000
-                        } else {
-                            60_000
-                        }, cancelled = cancelledFor(generation),
+                        budgetMs = byeBudgetMs,
+                        cancelled = cancelledFor(generation),
                         // PART B: same-network complete
                         // failure minutes ago skips the
                         // 60 s reprobe on every connect.
@@ -2731,14 +2789,51 @@ class WallWebVpnService : VpnService() {
                         } else {
                             var winner: ProbeResult? = null
                             var winnerAtMs = 0L
-                            // Target mode: brief grace for
-                            // the other racer so lowest-
-                            // risk ranking still sees both
-                            // when it is nearly done; never
-                            // the full 45 s (instant order).
-                            val graceMs = if (
-                                sessionTargetCountry != null
-                            ) 8_000L else 0L
+                            // Target mode grace <=1 s, and
+                            // only when the winner's IP
+                            // risk is unknown: then a
+                            // nearly-done racer with a
+                            // known (lower) risk can still
+                            // win the lowest-risk ranking.
+                            // Known-risk winner connects
+                            // at once — the old flat 8 s
+                            // grace held every target
+                            // connect for a comparison
+                            // that rarely changed. Only a
+                            // VALID exit counts as winner
+                            // (target match, not RU/CN):
+                            // an invalid "success" must
+                            // not cut off the other racer.
+                            var graceMs = 0L
+                            fun noteWinner(r: ProbeResult) {
+                                if (winner != null ||
+                                    !r.success ||
+                                    ExitPolicy.isExcluded(
+                                        r.exitCountry,
+                                    ) ||
+                                    (r.candidate
+                                        .targetCountry != null &&
+                                        !r.exitCountry.equals(
+                                            r.candidate
+                                                .targetCountry,
+                                            ignoreCase = true,
+                                        ))
+                                ) {
+                                    return
+                                }
+                                winner = r
+                                winnerAtMs =
+                                    System.currentTimeMillis()
+                                graceMs = if (
+                                    sessionTargetCountry !=
+                                        null &&
+                                    r.ipRiskScore == null
+                                ) {
+                                    1_000L
+                                } else {
+                                    0L
+                                }
+                            }
                             while (
                                 (!masqueDeferred.isCompleted ||
                                     !configDeferred.isCompleted ||
@@ -2749,38 +2844,21 @@ class WallWebVpnService : VpnService() {
                                     winnerAtMs < graceMs)
                             ) {
                                 if (masqueDeferred.isCompleted) {
-                                    val r =
-                                        masqueDeferred.await()
-                                    if (r.success &&
-                                        winner == null
-                                    ) {
-                                        winner = r
-                                        winnerAtMs =
-                                            System.currentTimeMillis()
-                                    }
+                                    noteWinner(
+                                        masqueDeferred.await(),
+                                    )
                                 }
                                 if (configDeferred.isCompleted) {
-                                    val r =
-                                        configDeferred.await()
-                                    if (r.success &&
-                                        winner == null
-                                    ) {
-                                        winner = r
-                                        winnerAtMs =
-                                            System.currentTimeMillis()
-                                    }
+                                    noteWinner(
+                                        configDeferred.await(),
+                                    )
                                 }
                                 if (torDeferred != null &&
                                     torDeferred.isCompleted
                                 ) {
-                                    val r = torDeferred.await()
-                                    if (r.success &&
-                                        winner == null
-                                    ) {
-                                        winner = r
-                                        winnerAtMs =
-                                            System.currentTimeMillis()
-                                    }
+                                    noteWinner(
+                                        torDeferred.await(),
+                                    )
                                 }
                                 delay(100)
                             }
@@ -3958,6 +4036,33 @@ class WallWebVpnService : VpnService() {
             // instead of killing a validated tunnel after
             // awaitReady already returned success.
             requireWarp = true,
+            // Ping must not block CONNECTED (~800 ms
+            // median cap; ask mode keeps 2.5 s because
+            // the ping is the user's pick data).
+            pingCapMs = if (sessionAskAfterTest) {
+                2_500L
+            } else {
+                800L
+            },
+            // MASQUE validated-but-exit-unread: short
+            // ~6 s proof window, then this attempt
+            // fails validated and the caller restarts
+            // (hunt fresh gateway / h3<->h2 fallback /
+            // next hop or ladder route) instead of
+            // waiting out the budget on the core's
+            // internal rescan. WG/mim/gool keep the
+            // extend-only window (nested/WG proof is
+            // slower and has no cheaper restart).
+            validatedProofWindowMs = if (
+                candidate.kind ==
+                    CandidateKind.MASQUE_H2 ||
+                candidate.kind ==
+                    CandidateKind.MASQUE_H3
+            ) {
+                6_000L
+            } else {
+                null
+            },
         )
         if (probe.success &&
             (!aether.isRunning || aether.processToken !== coreToken ||
@@ -4183,6 +4288,11 @@ class WallWebVpnService : VpnService() {
             stillAlive = { amneziaWg.isRunning },
             cancelledFor(generation),
             requireWarp = true,
+            pingCapMs = if (sessionAskAfterTest) {
+                2_500L
+            } else {
+                800L
+            },
         )
         if (probe.success &&
             (!amneziaWg.isRunning ||
@@ -4790,6 +4900,14 @@ class WallWebVpnService : VpnService() {
                 var probe = TunnelProber.probeDirect(
                     timeoutMs = 6_000, deadlineMs = deadline,
                     context = this,
+                    // Ping cap: proof landed, median
+                    // must not hold CONNECTED (ask
+                    // mode keeps the full measure).
+                    pingCapMs = if (sessionAskAfterTest) {
+                        null
+                    } else {
+                        800L
+                    },
                 )
                 var tries = 0
                 fun proofValid(p: TunnelProbe): Boolean {
@@ -4837,6 +4955,14 @@ class WallWebVpnService : VpnService() {
                     probe = TunnelProber.probeDirect(
                         timeoutMs = 6_000, deadlineMs = deadline,
                         context = this,
+                        // Ping cap: proof landed, median
+                        // must not hold CONNECTED (ask
+                        // mode keeps the full measure).
+                        pingCapMs = if (sessionAskAfterTest) {
+                            null
+                        } else {
+                            800L
+                        },
                     )
                     tries++
                 }
@@ -5105,6 +5231,14 @@ class WallWebVpnService : VpnService() {
                 var probe = TunnelProber.probeDirect(
                     timeoutMs = 6_000, deadlineMs = deadline,
                     context = this,
+                    // Ping cap: proof landed, median
+                    // must not hold CONNECTED (ask
+                    // mode keeps the full measure).
+                    pingCapMs = if (sessionAskAfterTest) {
+                        null
+                    } else {
+                        800L
+                    },
                 )
                 var tries = 0
                 fun proofValid(pr: TunnelProbe): Boolean {
@@ -5140,6 +5274,14 @@ class WallWebVpnService : VpnService() {
                     probe = TunnelProber.probeDirect(
                         timeoutMs = 6_000, deadlineMs = deadline,
                         context = this,
+                        // Ping cap: proof landed, median
+                        // must not hold CONNECTED (ask
+                        // mode keeps the full measure).
+                        pingCapMs = if (sessionAskAfterTest) {
+                            null
+                        } else {
+                            800L
+                        },
                     )
                     tries++
                 }
@@ -5379,6 +5521,14 @@ class WallWebVpnService : VpnService() {
                 var probe = TunnelProber.probeDirect(
                     timeoutMs = 6_000, deadlineMs = deadline,
                     context = this,
+                    // Ping cap: proof landed, median
+                    // must not hold CONNECTED (ask
+                    // mode keeps the full measure).
+                    pingCapMs = if (sessionAskAfterTest) {
+                        null
+                    } else {
+                        800L
+                    },
                 )
                 var tries = 0
                 fun proofValid(pr: TunnelProbe): Boolean {
@@ -5422,6 +5572,14 @@ class WallWebVpnService : VpnService() {
                     probe = TunnelProber.probeDirect(
                         timeoutMs = 6_000, deadlineMs = deadline,
                         context = this,
+                        // Ping cap: proof landed, median
+                        // must not hold CONNECTED (ask
+                        // mode keeps the full measure).
+                        pingCapMs = if (sessionAskAfterTest) {
+                            null
+                        } else {
+                            800L
+                        },
                     )
                     tries++
                 }
@@ -8135,8 +8293,10 @@ class WallWebVpnService : VpnService() {
      * before TUN: HTTPS through Xray SOCKS + exit country must
      * match the expected/config country (mismatch = reject,
      * never fake). DNS inside Xray routes via the proxy
-     * outbound (builder dns tag), so chain DNS exits at the
-     * config country too. Leaves cores running on success.
+     * outbound (builder dns tag), or via the chain hop in
+     * chain mode (DoH through the hop; routing it through
+     * the config outbound is circular — see builder).
+     * Leaves cores running on success.
      * IO dispatcher.
      */
     private suspend fun tryConfigOnce(
@@ -8410,18 +8570,23 @@ class WallWebVpnService : VpnService() {
         }
         // Ping = median HTTPS real delay, measured now
         // that proof+exit passed (proof was fast-accept:
-        // its cold duration is not ping). Bounded by the
-        // caller's hard deadline; too little left leaves
-        // ping unmeasured (—) for the monitor to fill.
-        // 2.5 s cap: proof already passed, this only
-        // fills the ping value — a working tunnel medians
-        // its traces well inside 2.5 s, and an unmeasured
-        // ping is filled by the monitor instead of
-        // delaying the TUN (instant-switch audit).
+        // its cold duration is not ping). ~800 ms cap on
+        // the connect path: proof already passed, ping
+        // must not hold CONNECTED/TUN — an unmeasured
+        // ping (—) is filled by the monitor's first
+        // cycle. Ask mode keeps 2.5 s (ping is the
+        // user's pick data). Bounded by the caller's
+        // hard deadline either way.
+        val pingCapMs = if (sessionAskAfterTest) {
+            2_500L
+        } else {
+            800L
+        }
         val measureDeadline = minOf(
-            deadlineMs, System.currentTimeMillis() + 2_500,
+            deadlineMs,
+            System.currentTimeMillis() + pingCapMs,
         )
-        if (measureDeadline - System.currentTimeMillis() >= 1_500 &&
+        if (measureDeadline - System.currentTimeMillis() >= 500 &&
             !stale(generation)
         ) {
             TunnelProber.measureRealDelayMs(
@@ -8577,17 +8742,31 @@ class WallWebVpnService : VpnService() {
         } else {
             sessionConfigCountry
         }
-        // Choose-a-location: config tries run in
+        // Effective country: target-country mode pins
+        // candidate.targetCountry, but an EXPLICIT
+        // config/chain pick carries its country only
+        // in the session pin above (candidates are
+        // built from sessionTargetCountry alone).
+        // The proof race + risk ranking below keyed
+        // off targetCountry only, so explicit
+        // config/chain + country proved configs one
+        // by one sequentially while target mode raced
+        // 16 in parallel. Key them off the effective
+        // country; exit proof already enforces
+        // [country] exactly either way.
+        val effectiveCountry =
+            candidate.targetCountry ?: country
+        // Country-pinned: config tries run in
         // IP-risk order (lowest risk first, ping
         // tiebreak, unknown last), so the first proven
         // config is the lowest-risk proven config —
         // not whichever config happened to lead the
-        // throughput ranking. Other modes keep the
-        // catalog order untouched.
+        // throughput ranking. Unpinned (best-any)
+        // keeps the catalog order untouched.
         fun riskRanked(
             pool: List<CheckedConfig>,
         ): List<CheckedConfig> =
-            if (candidate.targetCountry == null) {
+            if (effectiveCountry == null) {
                 pool
             } else {
                 pool.withIndex().sortedWith(
@@ -8618,7 +8797,7 @@ class WallWebVpnService : VpnService() {
                         // rows that all failed.
                         if (it.value.provenExitCountry
                                 ?.equals(
-                                    candidate.targetCountry,
+                                    effectiveCountry,
                                     ignoreCase = true,
                                 ) == true
                         ) 0 else 1
@@ -9030,7 +9209,9 @@ class WallWebVpnService : VpnService() {
             // Chain races too (v1.0.4): batch outbounds
             // dial through the live hop. Excluding chain
             // here forced 10 sequential 8 s proofs.
-            if (candidate.targetCountry == null ||
+            // Effective country: explicit config/chain
+            // + country races too, not only target mode.
+            if (effectiveCountry == null ||
                 System.currentTimeMillis() >= deadline - 15_000 ||
                 stale(generation)
             ) {
@@ -9126,7 +9307,7 @@ class WallWebVpnService : VpnService() {
         // waves in the try loop race the fresh pool.
         if (!staleCatalog &&
             !catalogRefreshed &&
-            candidate.targetCountry != null &&
+            effectiveCountry != null &&
             System.currentTimeMillis() < deadline - 20_000 &&
             !stale(generation)
         ) {
@@ -9475,7 +9656,7 @@ class WallWebVpnService : VpnService() {
                 continue
             }
             if (provenItem == null &&
-                candidate.targetCountry != null &&
+                effectiveCountry != null &&
                 deadline - System.currentTimeMillis() > 15_000 &&
                 orderedPool.any {
                     it.endpointKey !in raceTested
@@ -10332,6 +10513,14 @@ class WallWebVpnService : VpnService() {
                 var probe = TunnelProber.probeDirect(
                     timeoutMs = 6_000, deadlineMs = deadline,
                     context = this,
+                    // Ping cap: proof landed, median
+                    // must not hold CONNECTED (ask
+                    // mode keeps the full measure).
+                    pingCapMs = if (sessionAskAfterTest) {
+                        null
+                    } else {
+                        800L
+                    },
                 )
                 fun proofValid(p: TunnelProbe): Boolean {
                     val after = openVpnRoute.stats()
@@ -10370,6 +10559,14 @@ class WallWebVpnService : VpnService() {
                     probe = TunnelProber.probeDirect(
                         timeoutMs = 6_000, deadlineMs = deadline,
                         context = this,
+                        // Ping cap: proof landed, median
+                        // must not hold CONNECTED (ask
+                        // mode keeps the full measure).
+                        pingCapMs = if (sessionAskAfterTest) {
+                            null
+                        } else {
+                            800L
+                        },
                     )
                     tries++
                 }

@@ -1517,6 +1517,11 @@ object TunnelProber {
         deadlineMs: Long = Long.MAX_VALUE,
         samples: Int = SAMPLES,
         context: Context? = null,
+        // Connect path only: cap the post-proof median
+        // so ping never holds CONNECTED (monitor calls
+        // leave this null — there the median IS the
+        // measurement and fills an unmeasured ping).
+        pingCapMs: Long? = null,
     ): TunnelProbe {
         val started = System.currentTimeMillis()
         val traceDeadlineMs = minOf(
@@ -1561,9 +1566,29 @@ object TunnelProber {
         val trace = fields
             ?: fallbackProof(null, traceDeadlineMs, network)
             ?: return TunnelProbe(success = false)
-        val delay = measureRealDelayDirectMs(
-            traceDeadlineMs, samples, network,
-        )
+        // Proof already landed: the median gets only
+        // [pingCapMs] on the connect path, never the
+        // whole remaining proof budget (a 1 s proof in
+        // a 6 s window used to median for ~5 s before
+        // CONNECTED). Unmeasured ping stays — and the
+        // monitor's first cycle fills it.
+        val measureDeadlineMs = if (pingCapMs != null) {
+            minOf(
+                traceDeadlineMs,
+                System.currentTimeMillis() + pingCapMs,
+            )
+        } else {
+            traceDeadlineMs
+        }
+        val delay = if (
+            measureDeadlineMs - System.currentTimeMillis() >= 500
+        ) {
+            measureRealDelayDirectMs(
+                measureDeadlineMs, samples, network,
+            )
+        } else {
+            null
+        }
         return TunnelProbe(
             success = true,
             latencyMs = delay?.ms ?: Long.MAX_VALUE,
@@ -1645,12 +1670,12 @@ object TunnelProber {
     /**
      * Wait until the tunnel answers through SOCKS5 or
      * [budgetMs] runs out, then measure the real ping
-     * (median HTTPS) inside what budget remains, capped at
-     * 9 s so Connected is not held hostage by the measure.
-     * Too little budget left = ping unmeasured (—), never
-     * the cold proof duration dressed up as ping.
-     * [stillAlive] lets the caller abort early if the core
-     * process died.
+     * (median HTTPS) capped at [pingCapMs] so Connected
+     * is not held hostage by the measure. Too little
+     * time left = ping unmeasured (—), never the cold
+     * proof duration dressed up as ping; the monitor's
+     * first cycle fills it. [stillAlive] lets the caller
+     * abort early if the core process died.
      *
      * [socksGatedByValidation] (Aether cores): the SOCKS
      * listener is bound early but served only after the
@@ -1664,17 +1689,23 @@ object TunnelProber {
      * capped at budget + 15 s) — field log 2026-12-13, h2
      * validated in the tail at ~75 s and the route still
      * failed because no proof poll fit in what remained.
-     * Validation NEVER shrinks the deadline, though: an
-     * exit-loc hunt's first validated tunnel can still be
-     * rejected by the core's settle (exit unreadable /
+     * By default validation NEVER shrinks the deadline:
+     * an exit-loc hunt's first validated tunnel can still
+     * be rejected by the core's settle (exit unreadable /
      * wrong country), which then reconnects and rescans
      * inside the same core process — truncating the route
      * at validated+25 s killed that rescan mid-flight
      * (v0.7.63 target-US log: validated ~15 s, route
-     * failed at exactly 40 s of a 45 s budget). The route
-     * budget is the bound; per-route caps in the service
-     * keep a validated-but-blackholing tunnel from
-     * holding the ladder beyond it.
+     * failed at exactly 40 s of a 45 s budget).
+     *
+     * [validatedProofWindowMs] (MASQUE connect path):
+     * the caller instead owns the restart — a validated
+     * tunnel whose exit stays unread for this short
+     * window (~6 s, two proof-race rounds) fails fast
+     * with validated=true and the service restarts on a
+     * fresh gateway / next carrier, rather than waiting
+     * out the whole route budget on the core's internal
+     * rescan. Only pass it where such a restart exists.
      */
     suspend fun awaitReady(
         budgetMs: Long,
@@ -1683,6 +1714,8 @@ object TunnelProber {
         socksGatedByValidation: Boolean = false,
         validatedSignal: () -> Boolean = { false },
         requireWarp: Boolean = false,
+        pingCapMs: Long = 800,
+        validatedProofWindowMs: Long? = null,
     ): TunnelProbe = withContext(Dispatchers.IO) {
         val startedAt = System.currentTimeMillis()
         var deadline = startedAt + budgetMs
@@ -1700,25 +1733,45 @@ object TunnelProber {
             if (socksGatedByValidation && validatedAtMs == 0L) {
                 if (validatedSignal() || socksGreetingOk()) {
                     validatedAtMs = System.currentTimeMillis()
-                    // Never SHRINK the deadline (v0.7.63
-                    // target-US log): the old
-                    // min(budget, validated+25 s) cap
-                    // failed the route at validated 15 s
-                    // + 25 s = 40 s while the core was
-                    // still reconnecting/rescanning after
-                    // an unreadable exit. Validation only
-                    // EXTENDS: late validation gets its
-                    // 12 s proof grace past budget
-                    // (hardCap), early validation keeps
-                    // the full remaining route budget for
-                    // proof rounds + core gateway rotation.
-                    deadline = maxOf(
-                        deadline,
+                    deadline = if (
+                        validatedProofWindowMs != null
+                    ) {
+                        // MASQUE exit-unread fast fail:
+                        // proof must land inside the
+                        // short window or the caller
+                        // restarts fresh (see doc). The
+                        // window may still extend past
+                        // the route budget on late
+                        // validation, capped by hardCap.
                         minOf(
                             hardCap,
-                            validatedAtMs + VALIDATED_PROOF_MS,
-                        ),
-                    )
+                            validatedAtMs +
+                                validatedProofWindowMs,
+                        )
+                    } else {
+                        // Never SHRINK the deadline
+                        // (v0.7.63 target-US log): the old
+                        // min(budget, validated+25 s) cap
+                        // failed the route at validated
+                        // 15 s + 25 s = 40 s while the
+                        // core was still reconnecting/
+                        // rescanning after an unreadable
+                        // exit. Validation only EXTENDS:
+                        // late validation gets its 12 s
+                        // proof grace past budget
+                        // (hardCap), early validation
+                        // keeps the full remaining route
+                        // budget for proof rounds + core
+                        // gateway rotation.
+                        maxOf(
+                            deadline,
+                            minOf(
+                                hardCap,
+                                validatedAtMs +
+                                    VALIDATED_PROOF_MS,
+                            ),
+                        )
+                    }
                     DiagLog.log(
                         "tunnel validated, proof window",
                         "afterMs=${validatedAtMs - startedAt} " +
@@ -1744,11 +1797,18 @@ object TunnelProber {
             // (two full rounds fit the 12 s window; one
             // hanging endpoint no longer eats it — the
             // v0.7.58 h3 validated-but-proof-failed log),
-            // 6 s while still unvalidated.
+            // 3 s inside the short MASQUE window (two
+            // rounds fit ~6 s), 6 s while unvalidated.
             val nowMs = System.currentTimeMillis()
             last = probeOnce(
                 timeoutMs = minOf(
-                    if (validatedAtMs > 0) 5_000L else 6_000L,
+                    when {
+                        validatedAtMs > 0 &&
+                            validatedProofWindowMs != null ->
+                            3_000L
+                        validatedAtMs > 0 -> 5_000L
+                        else -> 6_000L
+                    },
                     deadline - nowMs,
                 ).toInt().coerceAtLeast(500),
                 fastAccept = true,
@@ -1756,16 +1816,20 @@ object TunnelProber {
                 raceProof = true,
             )
             if (last.success) {
-                // 2.5 s measure cap: proof already landed,
-                // Connected must not wait on the median;
+                // ~800 ms measure cap on the connect
+                // path: proof already landed, Connected
+                // must not wait on the median; an
                 // unmeasured ping is filled by the
-                // monitor's first cycle instead.
+                // monitor's first cycle instead. (Ask
+                // mode passes a wider cap — there the
+                // ping is the user's pick data.)
                 val measureDeadline = minOf(
                     hardCap,
-                    System.currentTimeMillis() + 2_500,
+                    System.currentTimeMillis() + pingCapMs,
                 )
                 val delay = if (
-                    measureDeadline - System.currentTimeMillis() >= 1_500 &&
+                    measureDeadline -
+                    System.currentTimeMillis() >= 500 &&
                     stillAlive() && !cancelled.get()
                 ) {
                     measureRealDelayMs(

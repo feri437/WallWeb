@@ -18,11 +18,19 @@ import android.net.VpnService
  * Bypass and Only keep separate pick lists, so flipping
  * the mode never throws the other list away.
  *
- * Empty pick list = ALL in both modes (fail toward
- * protection, never toward a silent leak): Android has
- * no "allow nobody" TUN — adding no allowed app means
- * every app rides it — and the Settings summary says so
- * plainly until an app is picked.
+ * Empty pick list: BYPASS with no picks = ALL, which
+ * is exactly what bypass-nobody means. ONLY with no
+ * INSTALLED picks (none picked, or every pick since
+ * uninstalled) must NOT silently become ALL (audit):
+ * Android has no "allow nobody" TUN — adding no
+ * allowed app means every app rides it — so [apply]
+ * returns false and the caller fails the establish
+ * through its existing error path instead of routing
+ * every app through the VPN while claiming "only
+ * picked". (Falling back to own-package-only was
+ * rejected: on own-excluded routes that loops the
+ * cores into the TUN, and elsewhere it would report
+ * "connected" while routing no user app at all.)
  *
  * The picker lists launcher apps only (MAIN/LAUNCHER
  * query + <queries> in the manifest): no
@@ -107,11 +115,15 @@ object SplitTunnel {
      * allowed list on those routes, and left out (=
      * direct, with everything unpicked) on the others.
      *
-     * Returns false only when our own exclusion was
+     * Returns false when our own exclusion was
      * required and failed — the caller must fail the
      * establish instead of building a looping tunnel
-     * (the pre-split behaviour). Picked apps that are
-     * gone (uninstalled) are skipped, never fatal.
+     * (the pre-split behaviour) — or when ONLY mode
+     * has no installed pick left, where establishing
+     * would silently route ALL apps (see class doc).
+     * Individual picked apps that are gone
+     * (uninstalled) are skipped, never fatal, as long
+     * as at least one pick remains installed.
      */
     fun apply(
         builder: VpnService.Builder,
@@ -135,9 +147,20 @@ object SplitTunnel {
                 false
             }
 
+        // ONLY with no picks at all: block (see class
+        // doc) — never silently ALL. BYPASS with no
+        // picks honestly is ALL (bypass nobody).
+        if (config.mode == Mode.ONLY && picked.isEmpty()) {
+            DiagLog.log(
+                "split-tunnel only with no picks, " +
+                    "blocking establish",
+                "route=$route",
+            )
+            return false
+        }
         val effective = when {
             config.mode == Mode.ALL -> Mode.ALL
-            picked.isEmpty() -> Mode.ALL
+            picked.isEmpty() -> Mode.ALL // BYPASS, no picks
             else -> config.mode
         }
         when (effective) {
@@ -168,21 +191,19 @@ object SplitTunnel {
                     }
                 }
                 if (applied == 0) {
-                    // Every pick is gone: no allowed app
-                    // was added, so this TUN would carry
-                    // EVERY app while claiming "only
-                    // picked". Fall back to ALL honestly
-                    // (own-app policy included) and log.
+                    // Every pick is gone (uninstalled):
+                    // no allowed app was added, so this
+                    // TUN would carry EVERY app while
+                    // claiming "only picked". Block the
+                    // establish via the caller's existing
+                    // failure path (audit) — never a
+                    // silent ALL, never own-package-only.
                     DiagLog.log(
                         "split-tunnel only picks all missing, " +
-                            "falling back to all apps",
+                            "blocking establish",
                         "route=$route picked=${picked.size}",
                     )
-                    if (!ownRidesTunnel &&
-                        !add(ownPackage, allowed = false)
-                    ) {
-                        return false
-                    }
+                    return false
                 } else if (ownRidesTunnel) {
                     // Proof/monitor traffic must ride this
                     // TUN (see ownRidesTunnel above); a

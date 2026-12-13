@@ -25,6 +25,16 @@ class MainActivity : AppCompatActivity() {
     /** Guards programmatic nav selection from re-entering the listener. */
     private var suppressNavListener = false
 
+    /** Double-tap guard for fragment shows / picker opens:
+     *  a rapid second tap on the same destination stacked a
+     *  second replace transaction (or recreated Protocols
+     *  and lost the pending picker). Distinct destinations
+     *  are never blocked. */
+    private var lastShowKey: String? = null
+    private var lastShowMs: Long = 0
+    private var lastPickerChain: Boolean? = null
+    private var lastPickerMs: Long = 0
+
     /** Cached in onCreate: selectNavSilently runs on every
      *  tab switch and re-walked the view tree each time. */
     private var bottomNav: BottomNavigationView? = null
@@ -69,6 +79,20 @@ class MainActivity : AppCompatActivity() {
             if (!isTabId(item.itemId)) return@setOnItemSelectedListener false
             transitionTo(item.itemId)
             true
+        }
+        // Diagnostics keeps its origin tab highlighted, so
+        // tapping that tab is a REselection (the selected
+        // listener never fires): it must close diagnostics
+        // back to the origin, not do nothing. Reselecting
+        // the current tab outside diagnostics is a no-op
+        // (scroll/state stay put).
+        nav.setOnItemReselectedListener { item ->
+            if (showingDiagnostics &&
+                item.itemId ==
+                (diagnosticsOriginTabId ?: currentTabId)
+            ) {
+                closeDiagnostics()
+            }
         }
         // Sync the highlighted tab with restored state. Diagnostics has
         // no tab of its own: the origin tab stays highlighted, which is
@@ -128,14 +152,26 @@ class MainActivity : AppCompatActivity() {
      *  status, cancel and disconnect live there). */
     fun openHome() = transitionTo(R.id.nav_home)
 
-    /** Home location row for chain/config goes straight
-     *  to the country picker (v0.7.14): the picker existed
-     *  only behind the Methods card tap, so from Home the
-     *  user could not choose a location at all. */
+    /** Explicit country-picker entry only (secondary
+     *  affordance): the Home protocol row opens Protocols
+     *  and never calls this, and a Protocols card tap
+     *  selects only. Double-tap guarded: a rapid second
+     *  call recreated Protocols and could lose/duplicate
+     *  the pending picker. */
     fun openCountryPicker(chain: Boolean) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (lastPickerChain == chain && now - lastPickerMs < 700) {
+            return
+        }
+        lastPickerChain = chain
+        lastPickerMs = now
         LocationsFragment.pendingPickerChain = chain
         if (!showingDiagnostics && currentTabId == R.id.nav_locations) {
-            show(LocationsFragment())
+            // Forced: the picker guard above already deduped
+            // a double-tap; the show guard must not swallow
+            // this recreate and leave a stale pending picker
+            // to open unasked on the next Protocols visit.
+            show(LocationsFragment(), force = true)
         } else {
             transitionTo(R.id.nav_locations)
         }
@@ -178,8 +214,10 @@ class MainActivity : AppCompatActivity() {
             currentTabId == R.id.nav_settings
         ) {
             // Already there: recreate so the pending
-            // scroll is consumed on arrival.
-            show(SettingsFragment())
+            // scroll is consumed on arrival. Forced past
+            // the double-tap show guard, or the pending
+            // flag would survive to a later plain visit.
+            show(SettingsFragment(), force = true)
         } else {
             transitionTo(R.id.nav_settings)
         }
@@ -204,6 +242,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun transitionTo(tabId: Int) {
+        if (showingDiagnostics &&
+            tabId == (diagnosticsOriginTabId ?: currentTabId)
+        ) {
+            // Origin-tab reselection closes diagnostics.
+            closeDiagnostics()
+            return
+        }
         if (!showingDiagnostics && currentTabId == tabId) {
             // Already there (incl. nav reselection): recreating the
             // fragment would lose its state for nothing.
@@ -241,7 +286,19 @@ class MainActivity : AppCompatActivity() {
         else -> HomeFragment()
     }
 
-    private fun show(fragment: Fragment) {
+    private fun show(fragment: Fragment, force: Boolean = false) {
+        // Double-tap guard: the same screen shown again
+        // within 600 ms is a duplicate tap, not a new
+        // navigation — recreating it would lose its state
+        // (scroll, pending picker) for nothing. Intentional
+        // same-screen recreates pass force = true.
+        val key = fragment.javaClass.name
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!force && key == lastShowKey && now - lastShowMs < 600) {
+            return
+        }
+        lastShowKey = key
+        lastShowMs = now
         // Reordering lets FragmentManager run the outgoing
         // fragment's teardown and the incoming one's setup
         // in one optimized pass instead of interleaving
