@@ -1,0 +1,1 @@
+Chain-kept configs survive refresh and all-direct-fail, pinned-country chain uses hint rows with exit proof, auto ping freshness aligned, navigation and update-arch fixes.

@@ -353,6 +353,21 @@ object ConfigCatalog {
             return item
         }
         var out = item
+        // Fresh direct-failed verdict carries too:
+        // refresh used to resurrect a chain-kept
+        // config into the direct catalog as untested
+        // and drop it from the chain pool.
+        if (out.realDelayMs == null && !out.realDelayFailed &&
+            prev.realDelayFailed &&
+            prev.realDelayAtMs > 0 &&
+            System.currentTimeMillis() - prev.realDelayAtMs in
+            -60_000L..CheckedConfig.FRESH_MS
+        ) {
+            out = out.copy(
+                realDelayFailed = true,
+                realDelayAtMs = prev.realDelayAtMs,
+            )
+        }
         if (out.realDelayMs == null && !out.realDelayFailed &&
             prev.realDelayMs != null
         ) {
@@ -442,7 +457,11 @@ object ConfigCatalog {
     ) = mutateChecked(generation, pipeline = true) { old ->
         // Carry real ping across refresh (v0.7.35):
         // pipeline rows start null and used to wipe it.
-        val known = old.associateBy { it.config.dedupeKey }
+        // Reserves first, direct last (wins): a
+        // chain-kept row is not in `old`, so refresh
+        // lost its failed verdict entirely.
+        val known = (reserveItems + chainReserveItems + old)
+            .associateBy { it.config.dedupeKey }
         items.map { item ->
             carryMeasured(item, known[item.config.dedupeKey])
         }
@@ -764,9 +783,14 @@ object ConfigCatalog {
         // An empty publish (failed fetch wiping the
         // catalog) clears both pools: stale reserves
         // must never resurrect a catalog on backfill.
-        if (items.isEmpty()) {
+        if (rawItems.isEmpty()) {
             reserveItems = emptyList()
             chainReserveItems = emptyList()
+        } else if (items.isEmpty()) {
+            // All direct rows failed: exactly when
+            // chain matters most. Keep/merge the
+            // chain reserve instead of wiping it.
+            reserveItems = emptyList()
         } else {
             reserveItems = mergeReserveLocked(
                 excess, reserveItems, keptKeys,
@@ -796,7 +820,7 @@ object ConfigCatalog {
         val chainCandidates = rawItems.filter {
             isChainReserve(it)
         }
-        if (items.isNotEmpty()) {
+        if (rawItems.isNotEmpty()) {
             chainReserveItems = mergeReserveLocked(
                 chainCandidates, chainReserveItems, keptKeys,
             ) { isChainReserve(it) }
@@ -900,7 +924,7 @@ object ConfigCatalog {
                 it.config.dedupeKey !in checkedKeys
             }.distinctBy { it.config.dedupeKey }
             val items = snap.checked + chainItems
-            if (snap.checked.isEmpty()) return
+            if (items.isEmpty()) return
             // Shrink guard (v0.7.23): a partial publish
             // (deadline-cut load, half-restored list) must
             // never overwrite a much larger saved catalog.
@@ -917,6 +941,7 @@ object ConfigCatalog {
             // catalog on every restart and the manual
             // refresh never sticks.
             if (!force && !snap.loadComplete &&
+                snap.checked.isNotEmpty() &&
                 existing.exists()
             ) {
                 // Compare DIRECT rows to direct rows:
@@ -2719,7 +2744,7 @@ object ConfigCatalog {
                                 it.realDelayMs == null ||
                                 it.realDelayAtMs <= 0 ||
                                 nowMs - it.realDelayAtMs >
-                                600_000L)
+                                CheckedConfig.FRESH_MS)
                     }.sortedByDescending {
                         pinnedIds.isNotEmpty() &&
                             Prefs.pinIdFor(
@@ -3611,7 +3636,18 @@ object ConfigCatalog {
             }) && !it.excludedExit &&
                 !it.groupCountryCode.equals("IR", ignoreCase = true) &&
                 (countryCode == null ||
-                    it.matchesPinnedCountry(countryCode))
+                    it.matchesPinnedCountry(countryCode) ||
+                    // Chain + pinned country: a TCP-dead
+                    // row never got a country lookup, so
+                    // hint-grouped rows are admitted and
+                    // exit proof enforces the country
+                    // exactly (wrong hint = one proof).
+                    (scope == "chain" &&
+                        it.freshProvenExitCountry == null &&
+                        it.countryCode == null &&
+                        it.hintCountryCode.equals(
+                            countryCode, ignoreCase = true,
+                        )))
         }
         // Candidate quality: throughput-first ranking
         // with on-device memory. Burnt IP/SNI and

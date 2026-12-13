@@ -298,7 +298,7 @@ class MainActivity : AppCompatActivity() {
         if (showingDiagnostics) return
         diagnosticsOriginTabId = currentTabId
         showingDiagnostics = true
-        show(DiagnosticsFragment())
+        show(DiagnosticsFragment(), force = true)
     }
 
     /**
@@ -354,7 +354,7 @@ class MainActivity : AppCompatActivity() {
         // the origin: the diagnostics fragment is what is on screen.
         currentTabId = origin
         selectNavSilently(origin)
-        show(fragmentFor(origin))
+        show(fragmentFor(origin), force = true)
     }
 
     private fun transitionTo(tabId: Int) {
@@ -375,7 +375,7 @@ class MainActivity : AppCompatActivity() {
         diagnosticsOriginTabId = null
         currentTabId = tabId
         selectNavSilently(tabId)
-        show(fragmentFor(tabId))
+        show(fragmentFor(tabId), force = true)
     }
 
     private fun selectNavSilently(tabId: Int) {

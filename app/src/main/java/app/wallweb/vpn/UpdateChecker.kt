@@ -207,11 +207,14 @@ object UpdateChecker {
                     "(?<![a-z0-9])" + Regex.escape(token) +
                         "(?![a-z0-9])",
                 ).containsMatchIn(name)
-            if (has("arm64") || has("aarch64")) {
+            if (has("arm64") || has("aarch64") ||
+                has("arm64v8a") || has("armv8")
+            ) {
                 found += "arm64"
             }
             if (has("armeabi") || has("arm32") ||
-                has("armv7") || has("armv7l")
+                has("armv7") || has("armv7l") ||
+                has("armv7a")
             ) {
                 found += "arm32"
             }
