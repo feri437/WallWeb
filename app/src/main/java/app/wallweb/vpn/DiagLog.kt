@@ -302,6 +302,7 @@ object DiagLog {
                 "$cleanStage — $cleanDetail"
             }).take(MAX_LINE_CHARS)
             // Dedupe identical consecutive lines (10 s).
+            var repeats = 0
             synchronized(memory) {
                 val now = System.currentTimeMillis()
                 if (body == lastLineKey &&
@@ -313,9 +314,11 @@ object DiagLog {
                 }
                 lastLineKey = body
                 lastLineAtMs = now
+                repeats = repeatCount
                 repeatCount = 0
             }
-            val line = "[$stamp] $body"
+            val line = "[$stamp] $body" +
+                if (repeats > 0) " (x${repeats + 1})" else ""
             synchronized(memory) {
                 memory.addLast(line)
                 while (memory.size > MAX_MEMORY_LINES) memory.removeFirst()
@@ -351,8 +354,21 @@ object DiagLog {
         } catch (_: Throwable) {
             ""
         }
-        if (fromFile.isNotBlank()) return fromFile
-        return synchronized(memory) { memory.joinToString("\n") }
+        val mem = synchronized(memory) { memory.toList() }
+        if (fromFile.isBlank()) return mem.joinToString("\n")
+        // Merge lines still in the async writer queue:
+        // copying right after an event used to miss the
+        // newest lines because the file was preferred
+        // wholesale (Farham log-copy complaint).
+        val fileLines = fromFile.split("\n")
+        val lastShared = mem.lastOrNull { it in fileLines }
+        val tail = if (lastShared == null) {
+            mem.filter { it !in fileLines }
+        } else {
+            mem.drop(mem.lastIndexOf(lastShared) + 1)
+        }
+        return if (tail.isEmpty()) fromFile
+        else fromFile + "\n" + tail.joinToString("\n")
     }
 
     fun clear(context: Context) {

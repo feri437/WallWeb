@@ -337,7 +337,7 @@
     <string name="ip_risk_score">امتیاز ریسک</string>
     <string name="ip_cleanliness_row">ریسک IP: %3$d٪ • %2$s</string>
     <string name="ip_cleanliness_detail">تمیزی: %1$d٪ • %2$s (ریسک %3$d)</string>
-    <string name="ip_cleanliness_unknown">ریسک IP: ؟</string>
+    <string name="ip_cleanliness_unknown">ریسک ipin.io: ؟</string>
     <string name="ip_location">موقعیت</string>
     <string name="ip_network_range">بازه شبکه</string>
     <string name="ip_type_label">نوع IP</string>
@@ -345,6 +345,7 @@
     <string name="ip_non_native">احتمالاً غیربومی</string>
     <string name="ip_risk_note">سلامت و ریسک، امتیاز دقیق ipin.io برای همان IP است؛ عدد سایت دیگری نشان داده نمی‌شود.</string>
     <string name="ip_check_ipin">بررسی در ipin.io</string>
+    <string name="ip_copied_for_ipin">IP کپی شد — در ipin.io پیست کن</string>
     <string name="error_config_invalid">این لینک کانفیگ معتبر نیست.</string>
     <string name="error_config_failed">وصل نشد. یکی دیگر انتخاب کن.</string>
     <string name="notice_config_public">با سرور عمومی وصل شدی — صاحبش معلوم نیست و سایت‌هایی که می‌روی را می‌بیند.</string>

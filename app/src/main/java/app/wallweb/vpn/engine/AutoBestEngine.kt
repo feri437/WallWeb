@@ -779,6 +779,19 @@ data class ProbeResult(
  * rest. Used only in target-country mode; Auto keeps
  * first-success / fastest semantics.
  */
+/**
+ * Picked-country ranking (Farham 2026-12-13): every
+ * protocol/core that can exit there is tested, then
+ * best speed/ping wins (score = real delay minus
+ * throughput bonus); ipin risk only breaks ties.
+ */
+fun List<ProbeResult>.sortedByLocationBest():
+    List<ProbeResult> = sortedWith(
+    compareBy<ProbeResult> { it.score }
+        .thenBy { it.ipRiskScore ?: Int.MAX_VALUE }
+        .thenBy { it.connectDurationMs },
+)
+
 fun List<ProbeResult>.sortedByLocationRisk():
     List<ProbeResult> = sortedWith(
     compareBy<ProbeResult> { r ->
@@ -832,13 +845,13 @@ object AutoBestPolicy {
      * (Aether 75+75+60 + OpenVPN 45 + Tor 150 = 405 s) plus winner
      * restart. Only reached when the user opted into testing everything.
      */
-    const val ASK_TOTAL_BUDGET_MS: Long = 360_000
+    const val ASK_TOTAL_BUDGET_MS: Long = 480_000
 
     /** Picked-country total cap (v1.0.2): instant
      *  connect — a proven picked-country exit wins
      *  immediately, random-exit hunts are short, and
      *  the whole ladder cannot loop for ~7 minutes. */
-    const val TARGET_TOTAL_BUDGET_MS: Long = 180_000
+    const val TARGET_TOTAL_BUDGET_MS: Long = 300_000
 
     /**
      * Outside-Iran primary window: all foreign routes (nested WARP

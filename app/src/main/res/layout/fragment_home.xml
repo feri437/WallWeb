@@ -123,14 +123,20 @@
          glowing hubs; exit pin + arc from Iran while
          connected (GlobeView). Card is full-width and taller
          than the connect disc below it. -->
+    <!-- Fixed big map (Farham 2026-12-13): same size
+         always, never shrinks when rows appear; the
+         spacer below absorbs extra height instead. -->
     <app.wallweb.vpn.ui.GlobeView
         android:id="@+id/home_globe"
         android:layout_width="match_parent"
-        android:layout_height="0dp"
+        android:layout_height="224dp"
         android:layout_marginTop="4dp"
-        android:layout_weight="1"
-        android:minHeight="56dp"
         android:contentDescription="@null" />
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1" />
 
     <!-- Route only: method + exit appear here once (ping lives
          in the stats card, quality in its caption). -->

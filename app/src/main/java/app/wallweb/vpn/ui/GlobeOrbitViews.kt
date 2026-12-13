@@ -78,10 +78,9 @@ class GlobeView @JvmOverloads constructor(
         // the bottom button in half (v1.0.5 screenshot).
         // The slot normally gives far more; this floor
         // just keeps the map present when squeezed.
-        val minH = (56f * resources.displayMetrics.density).toInt()
-        if (measuredHeight < minH) {
-            setMeasuredDimension(measuredWidth, minH)
-        }
+        // Fixed map height comes from the layout
+        // (224dp portrait / 180dp landscape, Farham
+        // 2026-12-13) and never changes with rows.
     }
 
     override fun onDraw(canvas: Canvas) {

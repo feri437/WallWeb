@@ -1399,7 +1399,10 @@ class SettingsFragment : Fragment() {
                         val clipboard = ctx.getSystemService(
                             android.content.Context.CLIPBOARD_SERVICE
                         ) as? android.content.ClipboardManager
-                        clipboard?.setPrimaryClip(
+                            ?: throw IllegalStateException(
+                                "no clipboard",
+                            )
+                        clipboard.setPrimaryClip(
                             app.wallweb.vpn.DiagLog.sensitiveClip(
                                 ctx.getString(R.string.error_log_subject),
                                 // Tail-capped (v0.7.8): the

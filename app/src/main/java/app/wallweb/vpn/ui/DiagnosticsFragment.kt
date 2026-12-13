@@ -115,11 +115,36 @@ class DiagnosticsFragment : Fragment() {
                     val shown = capped.ifBlank {
                         getString(R.string.diag_log_empty)
                     }
-                    if (logText.text != shown) logText.text = shown
+                    if (logText.text != shown) {
+                        logText.text = shown
+                        val scroller = view.findViewById<
+                            android.widget.ScrollView>(
+                            R.id.diag_log_scroll,
+                        )
+                        scroller?.post {
+                            scroller.fullScroll(
+                                View.FOCUS_DOWN,
+                            )
+                        }
+                    }
                 }
             }
         }
         refreshLog()
+        // Live log (Farham: log section problem): new
+        // lines appear while this screen is open, not
+        // only on entry / diagnostics finish.
+        viewLifecycleOwner.lifecycleScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(2_000)
+                if (!isAdded ||
+                    this@DiagnosticsFragment.view !== view
+                ) {
+                    break
+                }
+                refreshLog()
+            }
+        }
 
         val backButton = view.findViewById<ImageView>(R.id.diag_back)
         // Icon-only target: announce as a button.
@@ -278,33 +303,60 @@ class DiagnosticsFragment : Fragment() {
         view.findViewById<Button>(R.id.diag_copy_button).setOnClickListener {
             val ctx = context ?: return@setOnClickListener
             confirmShare {
-                try {
-                    val clipboard = ctx.getSystemService(
-                        Context.CLIPBOARD_SERVICE,
-                    ) as? ClipboardManager
-                    clipboard?.setPrimaryClip(
-                        DiagLog.sensitiveClip(
-                            getString(R.string.diag_report_subject),
-                            DiagLog.fullReport(ctx),
-                        ),
-                    )
-                    Toast.makeText(
-                        ctx, R.string.diag_report_copied,
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                } catch (t: Throwable) {
-                    CrashLog.record("diag copy", t)
-                    Toast.makeText(
-                        ctx, R.string.action_failed,
-                        Toast.LENGTH_LONG,
-                    ).show()
+                // Build off the main thread (file reads +
+                // redaction froze the tap) and only claim
+                // success when a clipboard actually took
+                // the clip (was: unconditional toast even
+                // with a null clipboard).
+                viewLifecycleOwner.lifecycleScope.launch {
+                    try {
+                        val report = withContext(
+                            Dispatchers.IO,
+                        ) {
+                            DiagLog.fullReport(
+                                ctx.applicationContext,
+                            )
+                        }
+                        val clipboard = ctx.getSystemService(
+                            Context.CLIPBOARD_SERVICE,
+                        ) as? ClipboardManager
+                            ?: throw IllegalStateException(
+                                "no clipboard",
+                            )
+                        clipboard.setPrimaryClip(
+                            DiagLog.sensitiveClip(
+                                getString(
+                                    R.string
+                                        .diag_report_subject,
+                                ),
+                                report,
+                            ),
+                        )
+                        Toast.makeText(
+                            ctx, R.string.diag_report_copied,
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        refreshLog()
+                    } catch (t: Throwable) {
+                        CrashLog.record("diag copy", t)
+                        Toast.makeText(
+                            ctx, R.string.action_failed,
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
                 }
             }
         }
         view.findViewById<Button>(R.id.diag_share_button).setOnClickListener {
             val ctx = context ?: return@setOnClickListener
             confirmShare {
-                try {
+                viewLifecycleOwner.lifecycleScope.launch {
+                  try {
+                    val report = withContext(Dispatchers.IO) {
+                        DiagLog.fullReport(
+                            ctx.applicationContext,
+                        )
+                    }
                     val send = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
                         putExtra(
@@ -313,7 +365,7 @@ class DiagnosticsFragment : Fragment() {
                         )
                         putExtra(
                             Intent.EXTRA_TEXT,
-                            DiagLog.fullReport(ctx),
+                            report,
                         )
                     }
                     ctx.startActivity(
@@ -324,12 +376,13 @@ class DiagnosticsFragment : Fragment() {
                             ),
                         ),
                     )
-                } catch (t: Throwable) {
+                  } catch (t: Throwable) {
                     CrashLog.record("diag share", t)
                     Toast.makeText(
                         ctx, R.string.action_failed,
                         Toast.LENGTH_LONG,
                     ).show()
+                  }
                 }
             }
         }

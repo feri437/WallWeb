@@ -279,6 +279,11 @@ object ConfigCatalog {
     private var pingJob: Job? = null
     private var countryRetryJob: Job? = null
     private var riskFillJob: Job? = null
+    // First grouped catalog auto real-delay (Farham
+    // 2026-12-13): once per process, requested by the
+    // Configs tab; pending while the first load runs.
+    @Volatile private var firstRealPingPending = false
+    @Volatile private var firstRealPingDone = false
     @Volatile private var lastRiskFillAtMs: Long = 0
     private val listeners =
         mutableSetOf<() -> Unit>()
@@ -1333,11 +1338,8 @@ object ConfigCatalog {
                 // may own the flag by now.
                 clearLoading(loadingToken)
                 publish()
-                // Disk-restored catalogs skip the load
-                // pipeline's risk stage; fill unknown
-                // IP-risk badges in the background.
                 if (checked.isNotEmpty()) {
-                    ensureRiskFill(app)
+                    maybeFirstRealPing(app)
                 }
                 onDone()
             }
@@ -1944,7 +1946,7 @@ object ConfigCatalog {
                     deadlineMs = minOf(
                         deadlineMs,
                         System.currentTimeMillis() +
-                            if (connectFast) 6_000 else 90_000,
+                            if (connectFast) 6_000 else 8_000,
                     ),
                 ) { partialInfos ->
                     val merged = mergeIpInfos(current, partialInfos)
@@ -2377,6 +2379,45 @@ object ConfigCatalog {
     @Volatile private var lastRadarMs: Long = 0L
 
     /**
+     * First time the grouped configs appear, take a
+     * real delay for them automatically (Farham
+     * 2026-12-13) — TCP numbers alone are not ping.
+     * Once per process; later refreshes stay manual.
+     */
+    fun requestFirstRealPing(context: Context) {
+        if (firstRealPingDone) return
+        firstRealPingPending = true
+        maybeFirstRealPing(context.applicationContext)
+    }
+
+    private fun maybeFirstRealPing(app: Context) {
+        if (!firstRealPingPending || firstRealPingDone) {
+            return
+        }
+        if (loading || pinging || checked.isEmpty()) return
+        val anyAlive = checked.any {
+            it.alive && !it.excludedExit &&
+                !it.groupCountryCode.equals(
+                    "IR", ignoreCase = true,
+                )
+        }
+        if (!anyAlive) return
+        firstRealPingPending = false
+        firstRealPingDone = true
+        DiagLog.log(
+            "config first real delay auto",
+            "grouped=${checked.count { it.groupCountryCode != null }} " +
+                "alive=${checked.count { it.alive }}",
+        )
+        if (!realPingAll(app)) {
+            // A race lost to another ping/load: allow
+            // the next tab entry to retry once.
+            firstRealPingDone = false
+            firstRealPingPending = true
+        }
+    }
+
+    /**
      * Cyber Radar, bounded (v1.0.7, Narcic lesson):
      * while the app is open on Home and disconnected,
      * keep the head of the catalog warm with ONE
@@ -2667,7 +2708,7 @@ object ConfigCatalog {
             .mapNotNull { item ->
                 item.serverIp?.let { it to item.ipInfo }
             }.toMap()
-        if (unknownRisk.isNotEmpty() &&
+        if (false && unknownRisk.isNotEmpty() &&
             deadlineMs - System.currentTimeMillis() > 3_000
         ) {
             val filled = IpInfoLookup.fillRiskBatch(
@@ -3030,7 +3071,14 @@ object ConfigCatalog {
      * with a cooldown so tab re-entry cannot hammer
      * the providers. Never refetches the config list.
      */
+    @Suppress("UNREACHABLE_CODE", "UNUSED_PARAMETER")
     fun ensureRiskFill(context: Context) {
+        // ipin.io-only health (v1.0.9): no official
+        // ipin API access exists, so background fills
+        // can never produce the score — they only
+        // burned data/battery and delayed first load.
+        // Type/native still fill on detail lookup.
+        return
         val app = context.applicationContext
         appContext = app
         synchronized(lock) {

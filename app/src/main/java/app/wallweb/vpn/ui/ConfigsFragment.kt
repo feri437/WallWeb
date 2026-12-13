@@ -668,8 +668,13 @@ class ConfigsFragment : Fragment() {
 
     private fun entryRender(view: View) {
         when {
-            ConfigCatalog.loading || ConfigCatalog.pinging ->
+            ConfigCatalog.loading || ConfigCatalog.pinging -> {
+                (context?.applicationContext ?: appContext)
+                    ?.let {
+                        ConfigCatalog.requestFirstRealPing(it)
+                    }
                 render(view)
+            }
             ConfigCatalog.loaded -> {
                 DiagLog.log(
                     "configs tab entry reuse",
@@ -677,15 +682,21 @@ class ConfigsFragment : Fragment() {
                         "alive=${ConfigCatalog.counters.alive} " +
                         "no fetch",
                 )
-                // Unknown IP-risk badges fill in the
-                // background (no config-list refetch).
+                // First grouped appearance: automatic
+                // real delay once (Farham 2026-12-13).
                 (context?.applicationContext ?: appContext)
-                    ?.let { ConfigCatalog.ensureRiskFill(it) }
+                    ?.let {
+                        ConfigCatalog.requestFirstRealPing(it)
+                    }
                 render(view)
             }
             retainedAutoLoadAttempted -> render(view)
             else -> {
                 retainedAutoLoadAttempted = true
+                (context?.applicationContext ?: appContext)
+                    ?.let {
+                        ConfigCatalog.requestFirstRealPing(it)
+                    }
                 load(forceFetch = false, fromUser = false)
             }
         }
@@ -1724,12 +1735,33 @@ class ConfigsFragment : Fragment() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = (8 * density).toInt() }
             setOnClickListener {
-                item.serverIp?.let { ip ->
-                    (ctx.getSystemService(Context.CLIPBOARD_SERVICE)
-                        as? ClipboardManager)?.setPrimaryClip(
-                        ClipData.newPlainText("IP", ip),
-                    )
+                val ip = item.ipInfo?.ip
+                    ?.takeIf { it.isNotBlank() }
+                    ?: item.serverIp
+                if (ip == null) {
+                    Toast.makeText(
+                        ctx, R.string.action_failed,
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    return@setOnClickListener
                 }
+                val clipboard = ctx.getSystemService(
+                    Context.CLIPBOARD_SERVICE,
+                ) as? ClipboardManager
+                if (clipboard == null) {
+                    Toast.makeText(
+                        ctx, R.string.action_failed,
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    return@setOnClickListener
+                }
+                clipboard.setPrimaryClip(
+                    ClipData.newPlainText("IP", ip),
+                )
+                Toast.makeText(
+                    ctx, R.string.ip_copied_for_ipin,
+                    Toast.LENGTH_LONG,
+                ).show()
                 try {
                     ctx.startActivity(
                         Intent(

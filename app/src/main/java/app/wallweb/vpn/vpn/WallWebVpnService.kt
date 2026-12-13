@@ -57,7 +57,7 @@ import app.wallweb.vpn.byedpi.ByeDpiProcess
 import app.wallweb.vpn.byedpi.ByeDpiLearner
 import app.wallweb.vpn.byedpi.ByeDpiStrategies
 import app.wallweb.vpn.engine.ProbeResult
-import app.wallweb.vpn.engine.sortedByLocationRisk
+import app.wallweb.vpn.engine.sortedByLocationBest
 import app.wallweb.vpn.configs.IpInfoLookup
 import app.wallweb.vpn.tor.TorEngine
 import app.wallweb.vpn.vpngate.VpnGateFeed
@@ -2499,8 +2499,8 @@ class WallWebVpnService : VpnService() {
      *   tested sequentially (parallel Aether instances would share one
      *   identity/config — not safe), each with its FULL per-method
      *   budget, results published live; a sheet shows connected methods
-     *   + pings and the user taps one; no tap within [CHOICE_TIMEOUT_MS]
-     *   connects the fastest automatically.
+     *   + pings and the user taps one; no timeout auto-pick:
+     *   the user chooses, or cancels.
      *
      * Budgets are never fair-share divided. Outside Iran probes nested
      * routes first (60 s each) and only probes the WARP-nearest fallback
@@ -2568,12 +2568,13 @@ class WallWebVpnService : VpnService() {
             // exit-IP risk, ping tiebreak — never the
             // learned/fastest method by default.
             val lowestRiskId = if (targetAllMethods) {
+                // Best speed/ping (Farham 2026-12-13).
                 results.filter { it.success }
                     .minWithOrNull(
                         compareBy<RouteProbeUi> {
-                            it.ipRiskScore ?: Int.MAX_VALUE
-                        }.thenBy {
                             it.pingMs ?: Long.MAX_VALUE
+                        }.thenBy {
+                            it.ipRiskScore ?: Int.MAX_VALUE
                         },
                     )?.candidateId
             } else {
@@ -2743,13 +2744,8 @@ class WallWebVpnService : VpnService() {
                 // gets a parallel head start instead of
                 // starting after every faster method
                 // failed. Ask mode keeps its own test.
-                val raceTor = if (
-                    sessionTargetCountry != null || !askMode
-                ) {
+                val raceTor =
                     ordered.firstOrNull { it.id == "tor" }
-                } else {
-                    null
-                }
                 if (raceMasque != null && raceConfig != null &&
                     !stale(generation) &&
                     deadline - System.currentTimeMillis() >
@@ -2802,16 +2798,21 @@ class WallWebVpnService : VpnService() {
                                 ).copy(fellBack = fellBack)
                             }
                         }
-                        if (askMode &&
-                            sessionTargetCountry == null
-                        ) {
-                            listOf(
+                        if (askMode) {
+                            // Ask / picked country: EVERY
+                            // protocol is tested (Farham
+                            // 2026-12-13) — no first-win
+                            // shortcut in the race.
+                            listOfNotNull(
                                 masqueDeferred.await(),
                                 configDeferred.await(),
+                                torDeferred?.await(),
                             )
                         } else {
                             var winner: ProbeResult? = null
                             var winnerAtMs = 0L
+                            val raceStartedAtMs =
+                                System.currentTimeMillis()
                             // Target mode grace <=1 s, and
                             // only when the winner's IP
                             // risk is unknown: then a
@@ -2829,7 +2830,17 @@ class WallWebVpnService : VpnService() {
                             // not cut off the other racer.
                             var graceMs = 0L
                             fun noteWinner(r: ProbeResult) {
-                                if (winner != null ||
+                                // MASQUE priority (Farham:
+                                // Aether MASQUE is faster):
+                                // a MASQUE success replaces
+                                // an earlier config/Tor win
+                                // inside the grace window.
+                                val replaces = winner != null &&
+                                    winner!!.candidate.id !in
+                                        MASQUE_IDS &&
+                                    r.candidate.id in MASQUE_IDS
+                                if ((winner != null &&
+                                        !replaces) ||
                                     !r.success ||
                                     ExitPolicy.isExcluded(
                                         r.exitCountry,
@@ -2848,11 +2859,17 @@ class WallWebVpnService : VpnService() {
                                 winnerAtMs =
                                     System.currentTimeMillis()
                                 graceMs = if (
-                                    sessionTargetCountry !=
-                                        null &&
-                                    r.ipRiskScore == null
+                                    r.candidate.id !in
+                                        MASQUE_IDS &&
+                                    !masqueDeferred.isCompleted
                                 ) {
-                                    1_000L
+                                    // Wait for MASQUE up to
+                                    // 10 s from race start
+                                    // before accepting a
+                                    // config/Tor win.
+                                    (raceStartedAtMs + 10_000L -
+                                        winnerAtMs)
+                                        .coerceAtLeast(0L)
                                 } else {
                                     0L
                                 }
@@ -3023,25 +3040,25 @@ class WallWebVpnService : VpnService() {
                         }
                     }
                     publish()
-                    // Instant picked-country connect
-                    // (v1.0.2): a proven target exit from
-                    // the race connects now (lowest risk
-                    // of the racers) instead of testing
-                    // every remaining method for minutes.
-                    if ((!askMode ||
-                            sessionTargetCountry != null) &&
-                        anySuccess
-                    ) {
+                    // Auto (not ask / not picked
+                    // country): race winner connects
+                    // now. Ask and picked-country test
+                    // every remaining protocol first.
+                    if (!askMode && anySuccess) {
                         val raceWinner = probed
                             .filter { it.success }
                             .let { wins ->
                                 if (
                                     sessionTargetCountry != null
                                 ) {
-                                    wins.sortedByLocationRisk()
+                                    wins.sortedByLocationBest()
                                         .firstOrNull()
                                 } else {
-                                    wins.firstOrNull()
+                                    // MASQUE priority.
+                                    wins.firstOrNull {
+                                        it.candidate.id in
+                                            MASQUE_IDS
+                                    } ?: wins.firstOrNull()
                                 }
                             }
                         if (raceWinner != null) {
@@ -3097,27 +3114,6 @@ class WallWebVpnService : VpnService() {
                 val candidate = ordered[index]
                 index++
                 if (stale(generation)) break
-                // Instant picked-country connect
-                // (v1.0.2): proven target exit already
-                // in hand — do not test the rest.
-                if (sessionTargetCountry != null &&
-                    anySuccess
-                ) {
-                    DiagLog.log(
-                        "target instant win",
-                        "skipping ${candidate.id}, " +
-                            "proven exit already found",
-                    )
-                    results += RouteProbeUi(
-                        candidateId = candidate.id,
-                        methodNameRes = candidate.plainNameRes,
-                        success = false,
-                        failureReasonRes =
-                            R.string.probe_fail_not_needed,
-                    )
-                    publish()
-                    continue
-                }
                 // h2 already failed in this generation (as
                 // the h3 fallback, or in the primary ladder
                 // moments ago): re-probing it here only
@@ -3173,7 +3169,8 @@ class WallWebVpnService : VpnService() {
                 // last resort when everything else fails.
                 // Target-country mode tests every method:
                 // known-failing skip would break that.
-                if (askMode && sessionTargetCountry == null &&
+                if (false && askMode &&
+                    sessionTargetCountry == null &&
                     ordered.size > 1 &&
                     candidate.id != learnedBestId
                 ) {
@@ -3550,7 +3547,10 @@ class WallWebVpnService : VpnService() {
 
         var probed = probeLadder(candidates, primaryDeadline, fellBack = false)
         if (stale(generation)) return PickOutcome()
-        if (probed.none { it.success } && fallbackCandidates.isNotEmpty()) {
+        if ((probed.none { it.success } ||
+                sessionAskAfterTest) &&
+            fallbackCandidates.isNotEmpty()
+        ) {
             DiagLog.log(
                 "primary routes failed, probing fallback",
                 "location=$locationKind elapsed=${System.currentTimeMillis() - startedAt}ms"
@@ -3577,7 +3577,7 @@ class WallWebVpnService : VpnService() {
                 }
                 .mapNotNull { it.exitIp }
                 .distinct()
-            if (unknownIps.isNotEmpty() &&
+            if (false && unknownIps.isNotEmpty() &&
                 !stale(generation)
             ) {
                 // Instant connect (v1.0.2): risk fill
@@ -3650,7 +3650,7 @@ class WallWebVpnService : VpnService() {
                 "location risk ranking",
                 "country=$sessionTargetCountry order=" +
                     rankedProbed.filter { it.success }
-                        .sortedByLocationRisk()
+                        .sortedByLocationBest()
                         .joinToString(",") {
                             "${it.candidate.id}:" +
                                 "risk=${it.ipRiskScore}:" +
@@ -3662,7 +3662,7 @@ class WallWebVpnService : VpnService() {
         val successes = rankedProbed.filter { it.success }
             .let {
                 if (sessionTargetCountry != null) {
-                    it.sortedByLocationRisk()
+                    it.sortedByLocationBest()
                 } else {
                     it.sortedBy { r -> r.latencyMs }
                 }
@@ -3687,14 +3687,17 @@ class WallWebVpnService : VpnService() {
             choiceDeferred = deferred
             publish(awaiting = true)
             DiagLog.log("awaiting user method pick", "results=${results.map { it.candidateId to it.pingMs }}")
-            val picked = withTimeoutOrNull(CHOICE_TIMEOUT_MS) { deferred.await() }
+            // No timeout auto-pick (Farham 2026-12-13):
+            // ask mode means the USER chooses; the sheet
+            // Cancel / disconnect ends this wait via the
+            // generation going stale.
+            val picked = deferred.await()
             choiceDeferred = null
             if (stale(generation)) return PickOutcome()
             if (picked == null || results.none { it.candidateId == picked && it.success }) {
-                choiceTimedOut = true
-                // Fastest overall (ByeDPI ping is not comparable to a tunnel
-                // ping, so auto-pick prefers Aether when it connected).
-                successes.firstOrNull()?.candidate?.id ?: "byedpi"
+                // Cancelled pick: connect nothing.
+                publish()
+                return PickOutcome()
             } else {
                 picked
             }
@@ -12083,7 +12086,6 @@ class WallWebVpnService : VpnService() {
         private const val MONITOR_STABLE_STREAK = 6
         private const val NETWORK_DEBOUNCE_MS = 2_500L
         private const val SWITCH_COOLDOWN_MS = 60_000L
-        private const val CHOICE_TIMEOUT_MS = 30_000L
         private const val RESTART_BUDGET_MS = 45_000L
         private const val MIN_ROUTE_BUDGET_MS = 8_000L
         private const val OPENVPN_RECONNECT_GRACE_MS = 90_000L
