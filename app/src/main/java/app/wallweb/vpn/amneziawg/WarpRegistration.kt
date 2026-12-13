@@ -668,6 +668,21 @@ object WarpRegistration {
         // device.
         var sent = false
         var socket: Socket? = null
+        // Hard-deadline watchdog (all-cores audit):
+        // soTimeout bounds one read, so a trickling
+        // response (or slow-drip handshake) overshot
+        // the registration deadline by seconds per
+        // phase. Closing the socket at the deadline
+        // fails whichever phase is parked.
+        val watchdog = Thread {
+            try {
+                val waitMs = deadlineMs -
+                    System.currentTimeMillis()
+                if (waitMs > 0) Thread.sleep(waitMs)
+                runCatching { socket?.close() }
+            } catch (_: InterruptedException) {
+            }
+        }.apply { isDaemon = true; start() }
         return try {
             val address = if (ip != null) {
                 InetAddress.getByName(ip)
@@ -755,6 +770,7 @@ object WarpRegistration {
                 CallResult.PreSendFailure
             }
         } finally {
+            watchdog.interrupt()
             runCatching { socket?.close() }
         }
     }

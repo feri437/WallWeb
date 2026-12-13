@@ -185,6 +185,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Diagnostics back arrow: close to the origin tab.
+     *  One-shot — a queued second tap must not fall
+     *  through to openSettings and land on Settings. */
+    fun closeDiagnosticsScreen() {
+        if (showingDiagnostics) closeDiagnostics()
+    }
+
     private fun closeDiagnostics() {
         val origin = diagnosticsOriginTabId ?: currentTabId
         showingDiagnostics = false

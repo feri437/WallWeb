@@ -73,6 +73,10 @@ class SettingsFragment : Fragment() {
             CoroutineScope(SupervisorJob() + Dispatchers.Main)
         private var dnsPingRunning = false
         private var dnsPingListener: (() -> Unit)? = null
+        // Bumped by clear-memory: a ping already in
+        // flight must not resurrect the DNS auto-pick
+        // the user just cleared when it lands.
+        private var dnsPingEpoch = 0
 
         // Installed version cannot change within a
         // process; getPackageInfo is a binder call paid
@@ -82,12 +86,37 @@ class SettingsFragment : Fragment() {
     }
 
     private var myDnsPingListener: (() -> Unit)? = null
+    // Clear-memory (smart section) also clears the DNS
+    // auto-pick; the DNS list must re-render or its
+    // Auto row keeps naming the cleared resolver.
+    private var renderDnsListAction: (() -> Unit)? = null
+
+    // One dialog at a time, dismissed with the view:
+    // untracked dialogs stacked on a rapid double-tap
+    // and leaked/lost their window on rotation, and
+    // their callbacks then ran against a dead fragment.
+    private var activeDialog: AlertDialog? = null
+    private var lastDnsTapMs: Long = 0
+
+    private fun trackDialog(dialog: AlertDialog): AlertDialog {
+        activeDialog = dialog
+        dialog.setOnDismissListener {
+            if (activeDialog === dialog) activeDialog = null
+        }
+        return dialog
+    }
+
+    private fun dialogShowing(): Boolean =
+        activeDialog?.isShowing == true
 
     override fun onDestroyView() {
+        activeDialog?.dismiss()
+        activeDialog = null
         if (dnsPingListener === myDnsPingListener) {
             dnsPingListener = null
         }
         myDnsPingListener = null
+        renderDnsListAction = null
         super.onDestroyView()
     }
 
@@ -169,8 +198,17 @@ class SettingsFragment : Fragment() {
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            startDnsOnlyService()
-        } else {
+            // Consent may return after a session started
+            // another way (tile/notification): never send
+            // START_DNS over a live tunnel.
+            if (VpnState.state.value ==
+                ConnectionState.DISCONNECTED
+            ) {
+                startDnsOnlyService()
+            }
+        } else if (VpnState.state.value ==
+            ConnectionState.DISCONNECTED
+        ) {
             context?.let {
                 Toast.makeText(it, R.string.vpn_permission_denied, Toast.LENGTH_LONG).show()
             }
@@ -294,6 +332,9 @@ class SettingsFragment : Fragment() {
             isChecked = Prefs.presenceEnabled()
             setOnCheckedChangeListener { _, checked ->
                 Prefs.setPresenceEnabled(checked)
+                if (checked) {
+                    app.wallweb.vpn.Presence.resetBackoff()
+                }
             }
         }
         view.findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(
@@ -310,6 +351,7 @@ class SettingsFragment : Fragment() {
             getString(R.string.about_text, version)
 
         view.findViewById<View>(R.id.licenses_button).setOnClickListener {
+            if (dialogShowing()) return@setOnClickListener
             // Scrollable + tappable source URLs: the plain
             // setMessage form showed ~2 KB of dead text with
             // links the user could neither tap nor copy.
@@ -328,11 +370,13 @@ class SettingsFragment : Fragment() {
             val scroll = android.widget.ScrollView(ctx).apply {
                 addView(textView)
             }
-            AlertDialog.Builder(ctx)
-                .setTitle(R.string.settings_licenses)
-                .setView(scroll)
-                .setPositiveButton(android.R.string.ok, null)
-                .show()
+            trackDialog(
+                AlertDialog.Builder(ctx)
+                    .setTitle(R.string.settings_licenses)
+                    .setView(scroll)
+                    .setPositiveButton(android.R.string.ok, null)
+                    .show(),
+            )
         }
 
         view.findViewById<View>(R.id.error_log_button).setOnClickListener {
@@ -369,11 +413,13 @@ class SettingsFragment : Fragment() {
         renderTorValue()
         view.findViewById<View>(R.id.tor_transport_button)
             .setOnClickListener {
+                if (dialogShowing()) return@setOnClickListener
                 val options = torOptions
                 val current = options.indexOfFirst {
                     it.first == Prefs.torTransport
                 }.coerceAtLeast(0)
-                AlertDialog.Builder(requireContext())
+                trackDialog(
+                    AlertDialog.Builder(requireContext())
                     .setTitle(R.string.tor_transport)
                     .setSingleChoiceItems(
                         options.map { it.second }.toTypedArray(),
@@ -387,7 +433,8 @@ class SettingsFragment : Fragment() {
                         dialog.dismiss()
                     }
                     .setNegativeButton(android.R.string.cancel, null)
-                    .show()
+                    .show(),
+                )
             }
 
         view.findViewById<View>(R.id.always_on_button).setOnClickListener {
@@ -521,10 +568,11 @@ class SettingsFragment : Fragment() {
                             ?: ("https://github.com/" +
                                 app.wallweb.vpn.Config.GITHUB_REPO +
                                 "/releases")
-                        if (isAdded &&
+                        if (isAdded && !dialogShowing() &&
                             activity?.isFinishing != true
                         ) {
-                            AlertDialog.Builder(requireContext())
+                            trackDialog(
+                                AlertDialog.Builder(requireContext())
                                 .setTitle(R.string.settings_update)
                                 .setMessage(
                                     getString(R.string.update_available, result.latestVersion)
@@ -547,7 +595,8 @@ class SettingsFragment : Fragment() {
                                     }
                                 }
                                 .setNegativeButton(android.R.string.cancel, null)
-                                .show()
+                                .show(),
+                            )
                         }
                     }
                     is UpdateChecker.Result.Failed -> {
@@ -791,20 +840,34 @@ class SettingsFragment : Fragment() {
             }
         }
         clearMemoryButton.setOnClickListener {
-            AlertDialog.Builder(requireContext())
-                .setTitle(R.string.settings_clear_memory)
-                .setMessage(R.string.settings_clear_memory_confirm)
-                .setPositiveButton(R.string.error_log_clear) { _, _ ->
-                    Prefs.clearConnectionMemory()
-                    renderMemory()
-                    Toast.makeText(
-                        requireContext(),
-                        R.string.settings_memory_cleared,
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                }
-                .setNegativeButton(android.R.string.cancel, null)
-                .show()
+            if (dialogShowing()) return@setOnClickListener
+            val ctx = context ?: return@setOnClickListener
+            trackDialog(
+                AlertDialog.Builder(ctx)
+                    .setTitle(R.string.settings_clear_memory)
+                    .setMessage(
+                        R.string.settings_clear_memory_confirm,
+                    )
+                    .setPositiveButton(
+                        R.string.error_log_clear,
+                    ) { _, _ ->
+                        dnsPingEpoch++
+                        Prefs.clearConnectionMemory()
+                        if (isAdded) {
+                            renderMemory()
+                            renderDnsListAction?.invoke()
+                        }
+                        Toast.makeText(
+                            ctx,
+                            R.string.settings_memory_cleared,
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                    .setNegativeButton(
+                        android.R.string.cancel, null,
+                    )
+                    .show(),
+            )
         }
     }
 
@@ -943,6 +1006,7 @@ class SettingsFragment : Fragment() {
             }
         }
         renderDnsList()
+        renderDnsListAction = { renderDnsList() }
         // Completion of a retained ping re-renders
         // whichever Settings view is visible then.
         val pingDone = {
@@ -966,6 +1030,7 @@ class SettingsFragment : Fragment() {
             // for the new network, not current timings.
             val pingNetworkKey =
                 NetworkIdentity.snapshot(appCtx).key
+            val pingEpoch = dnsPingEpoch
             pingButton.isEnabled = false
             pingButton.setText(R.string.dns_pinging)
             dnsPingScope.launch {
@@ -1022,8 +1087,13 @@ class SettingsFragment : Fragment() {
                 // instead of silently keeping a resolver
                 // that just failed its real transport
                 // (effective() then falls back to Cloudflare).
-                Prefs.dnsAutoPickedId = newPick
-                if (Prefs.dnsServiceId == DnsServices.AUTO_ID &&
+                // Epoch guard: clear-memory during the ping
+                // already cleared the pick on purpose.
+                if (pingEpoch == dnsPingEpoch) {
+                    Prefs.dnsAutoPickedId = newPick
+                }
+                if (pingEpoch == dnsPingEpoch &&
+                    Prefs.dnsServiceId == DnsServices.AUTO_ID &&
                     newPick != previousPick &&
                     VpnState.state.value !=
                     ConnectionState.DISCONNECTED
@@ -1089,23 +1159,58 @@ class SettingsFragment : Fragment() {
         }
 
         dnsOnlyButton.setOnClickListener {
+            // Double-tap guard: the second tap landed
+            // after the state flipped and re-enabled DNS
+            // the user had just disabled (or vice versa).
+            val nowMs =
+                android.os.SystemClock.elapsedRealtime()
+            if (nowMs - lastDnsTapMs < 700) {
+                return@setOnClickListener
+            }
+            lastDnsTapMs = nowMs
+            val ctx = context ?: return@setOnClickListener
             val active = VpnState.dnsOnlyActive()
             when {
                 active -> {
-                    val intent = Intent(requireContext(), WallWebVpnService::class.java)
-                        .setAction(WallWebVpnService.ACTION_STOP)
-                    requireContext().startService(intent)
+                    try {
+                        val intent = Intent(
+                            ctx, WallWebVpnService::class.java,
+                        ).setAction(
+                            WallWebVpnService.ACTION_STOP,
+                        )
+                        ctx.startService(intent)
+                    } catch (t: Throwable) {
+                        CrashLog.record(
+                            "startService STOP dns", t,
+                        )
+                        Toast.makeText(
+                            ctx, R.string.action_failed,
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
                 }
                 VpnState.state.value != ConnectionState.DISCONNECTED -> {
                     // Full VPN/connecting: say what to do,
                     // not just «connected».
                     Toast.makeText(
-                        requireContext(), R.string.dns_only_busy,
+                        ctx, R.string.dns_only_busy,
                         Toast.LENGTH_LONG,
                     ).show()
                 }
                 else -> {
-                    val prepareIntent = VpnService.prepare(requireContext())
+                    val prepareIntent = try {
+                        VpnService.prepare(ctx)
+                    } catch (t: Throwable) {
+                        CrashLog.record(
+                            "dns VpnService.prepare", t,
+                        )
+                        Toast.makeText(
+                            ctx,
+                            R.string.error_connect_failed,
+                            Toast.LENGTH_LONG,
+                        ).show()
+                        return@setOnClickListener
+                    }
                     if (prepareIntent != null) {
                         dnsPermissionLauncher.launch(prepareIntent)
                     } else {
@@ -1118,6 +1223,12 @@ class SettingsFragment : Fragment() {
 
     private fun startDnsOnlyService() {
         val ctx = context ?: return
+        if (VpnState.state.value !=
+            ConnectionState.DISCONNECTED
+        ) {
+            return
+        }
+        lastDnsTapMs = android.os.SystemClock.elapsedRealtime()
         try {
             val intent = Intent(ctx, WallWebVpnService::class.java)
                 .setAction(WallWebVpnService.ACTION_START_DNS)
@@ -1137,15 +1248,20 @@ class SettingsFragment : Fragment() {
 
     /** «گزارش خطا» viewer: read crash.log, copy/share/clear. Never crashes. */
     private fun showErrorLog() {
+        if (dialogShowing()) return
         val ctx = context ?: return
         try {
             val log = CrashLog.read(ctx)
             if (log.isBlank()) {
-                AlertDialog.Builder(ctx)
-                    .setTitle(R.string.settings_error_log)
-                    .setMessage(R.string.error_log_empty)
-                    .setPositiveButton(android.R.string.ok, null)
-                    .show()
+                trackDialog(
+                    AlertDialog.Builder(ctx)
+                        .setTitle(R.string.settings_error_log)
+                        .setMessage(R.string.error_log_empty)
+                        .setPositiveButton(
+                            android.R.string.ok, null,
+                        )
+                        .show(),
+                )
                 return
             }
             val textView = TextView(ctx).apply {
@@ -1172,13 +1288,15 @@ class SettingsFragment : Fragment() {
                 setPaddingRelative(pad, pad, pad, pad)
             }
             val scroll = android.widget.ScrollView(ctx).apply { addView(textView) }
-            AlertDialog.Builder(ctx)
+            trackDialog(
+                AlertDialog.Builder(ctx)
                 .setTitle(R.string.settings_error_log)
                 .setView(scroll)
                 .setPositiveButton(R.string.error_log_copy) { _, _ ->
                     // Pre-share warning (v0.7.23 H2), same
                     // as the diagnostics screen.
-                    AlertDialog.Builder(ctx)
+                    trackDialog(
+                        AlertDialog.Builder(ctx)
                         .setTitle(R.string.diag_share_warning_title)
                         .setMessage(R.string.diag_share_warning)
                         .setPositiveButton(
@@ -1190,7 +1308,7 @@ class SettingsFragment : Fragment() {
                         ) as? android.content.ClipboardManager
                         clipboard?.setPrimaryClip(
                             app.wallweb.vpn.DiagLog.sensitiveClip(
-                                "WallWeb error log",
+                                ctx.getString(R.string.error_log_subject),
                                 // Tail-capped (v0.7.8): the
                                 // 256 KB log in one clip /
                                 // EXTRA_TEXT risked
@@ -1200,7 +1318,7 @@ class SettingsFragment : Fragment() {
                                         .redactForShare(log),
                                     app.wallweb.vpn.DiagLog
                                         .SHARE_LOG_BYTES,
-                                    getString(
+                                    ctx.getString(
                                         R.string.log_truncated_note,
                                     ),
                                 ),
@@ -1218,10 +1336,12 @@ class SettingsFragment : Fragment() {
                         .setNegativeButton(
                             android.R.string.cancel, null,
                         )
-                        .show()
+                        .show(),
+                    )
                 }
                 .setNeutralButton(R.string.error_log_share) { _, _ ->
-                    AlertDialog.Builder(ctx)
+                    trackDialog(
+                        AlertDialog.Builder(ctx)
                         .setTitle(R.string.diag_share_warning_title)
                         .setMessage(R.string.diag_share_warning)
                         .setPositiveButton(
@@ -1230,7 +1350,10 @@ class SettingsFragment : Fragment() {
                     try {
                         val send = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
-                            putExtra(Intent.EXTRA_SUBJECT, "WallWeb error log")
+                            putExtra(
+                                Intent.EXTRA_SUBJECT,
+                                ctx.getString(R.string.error_log_subject),
+                            )
                             putExtra(
                                 Intent.EXTRA_TEXT,
                                 app.wallweb.vpn.DiagLog.capTail(
@@ -1238,13 +1361,13 @@ class SettingsFragment : Fragment() {
                                         .redactForShare(log),
                                     app.wallweb.vpn.DiagLog
                                         .SHARE_LOG_BYTES,
-                                    getString(
+                                    ctx.getString(
                                         R.string.log_truncated_note,
                                     ),
                                 ),
                             )
                         }
-                        startActivity(Intent.createChooser(send, getString(R.string.error_log_share)))
+                        ctx.startActivity(Intent.createChooser(send, ctx.getString(R.string.error_log_share)))
                     } catch (t: Throwable) {
                         CrashLog.record("error log share", t)
                         Toast.makeText(
@@ -1256,10 +1379,12 @@ class SettingsFragment : Fragment() {
                         .setNegativeButton(
                             android.R.string.cancel, null,
                         )
-                        .show()
+                        .show(),
+                    )
                 }
                 .setNegativeButton(R.string.error_log_clear) { _, _ ->
-                    AlertDialog.Builder(ctx)
+                    trackDialog(
+                        AlertDialog.Builder(ctx)
                         .setTitle(R.string.diag_clear_logs)
                         .setMessage(R.string.diag_clear_confirm)
                         .setPositiveButton(R.string.diag_clear_logs) {
@@ -1268,9 +1393,11 @@ class SettingsFragment : Fragment() {
                         .setNegativeButton(
                             android.R.string.cancel, null,
                         )
-                        .show()
+                        .show(),
+                    )
                 }
-                .show()
+                .show(),
+            )
             scroll.post {
                 scroll.fullScroll(View.FOCUS_DOWN)
             }

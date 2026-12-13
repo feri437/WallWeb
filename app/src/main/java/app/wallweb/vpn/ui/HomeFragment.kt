@@ -65,6 +65,10 @@ class HomeFragment : Fragment() {
     // the first new heartbeat lands, so it hides first.
     private var lastOnlineAtMs: Long = 0
     private var lastConnectTapMs: Long = 0
+    // Target-country button under the method row: its
+    // label must follow picks made elsewhere on this
+    // screen (suggestion apply clears target mode).
+    private var targetButton: Button? = null
 
     /** Effective selection, same fallback Protocols hero
      *  and Connect use: a stored method whose core did
@@ -737,6 +741,15 @@ class HomeFragment : Fragment() {
             // One TalkBack stop for the whole card (icon and
             // chevron are decorative); without this the row
             // read as disconnected text fragments.
+            // Keep the target button label in sync: a
+            // suggestion apply / method pick clears
+            // target mode without touching that button.
+            context?.let { ctx ->
+                val label = TargetCountryPicker.label(ctx)
+                if (targetButton?.text != label) {
+                    targetButton?.text = label
+                }
+            }
             val rowDescription =
                 getString(R.string.selected_location) + ": " +
                     locationValue.text + ". " + hint.text
@@ -751,12 +764,11 @@ class HomeFragment : Fragment() {
         (locationRow.parent as? android.widget.LinearLayout)
             ?.let { parent ->
                 val idx = parent.indexOfChild(locationRow)
-                parent.addView(
-                    TargetCountryPicker.button(view.context) {
-                        refreshLocationRow()
-                    },
-                    idx + 1,
-                )
+                val button = TargetCountryPicker.button(
+                    view.context,
+                ) { refreshLocationRow() }
+                targetButton = button
+                parent.addView(button, idx + 1)
             }
         if (savedInstanceState?.getBoolean(KEY_PROBE_SHEET) == true) {
             view.post { if (isAdded) showProbeResultsSheet() }
@@ -802,6 +814,13 @@ class HomeFragment : Fragment() {
             // already be tried first under the current selection.
             suggestionButton.visibility = View.GONE
             if (VpnState.state.value != ConnectionState.DISCONNECTED) return
+            // Target-country mode overrides the selected
+            // method at connect: a method suggestion here
+            // quoted a ladder Connect will not run (and
+            // hid as "already first" when the stored
+            // method matched, though target mode would
+            // test every method for the picked country).
+            if (Prefs.targetCountry != null) return
             val snapshot = NetworkIdentity.snapshot(ctx)
             val best = Prefs.bestForNetwork(snapshot.key) ?: return
             val bestId = best.record.candidateId
@@ -1007,6 +1026,18 @@ class HomeFragment : Fragment() {
             // Tap follows the row's effective selection,
             // not a stored core-missing id the row does
             // not show.
+            // In target-country mode the row names the
+            // target, so its tap reopens that picker —
+            // not the stored chain/config picker, whose
+            // pick target mode would have overridden.
+            if (Prefs.targetCountry != null) {
+                context?.let { ctx ->
+                    TargetCountryPicker.show(ctx) {
+                        refreshLocationRow()
+                    }
+                }
+                return@setOnClickListener
+            }
             when (effectiveLocation().id) {
                 "chain" -> act?.openCountryPicker(chain = true)
                 "config" -> act?.openCountryPicker(chain = false)
@@ -1489,6 +1520,7 @@ class HomeFragment : Fragment() {
                             Prefs.selectedLocationId,
                             Prefs.warpMode,
                             Prefs.byeDpiEnabled.toString(),
+                            Prefs.targetCountry.orEmpty(),
                         ).joinToString("|")
                         if (memoryKey != lastMemoryKey) {
                             lastMemoryKey = memoryKey
@@ -1780,6 +1812,7 @@ class HomeFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        targetButton = null
         choiceSheet?.dismiss()
         choiceSheet = null
         choiceSheetKey = null

@@ -688,3 +688,22 @@ func TestLiveDNSCrypt(t *testing.T) {
 		}
 	}
 }
+
+// A padding-only authenticated plaintext unpads to an
+// empty response; decryptResponse must reject it instead
+// of letting callers index resp[2] and panic the helper.
+func TestDecryptResponsePaddingOnly(t *testing.T) {
+	key := make([]byte, 32)
+	clientNonce := make([]byte, 12)
+	nonce24 := append(append([]byte{}, clientNonce...),
+		make([]byte, 12)...)
+	sealed := boxSeal(2, key, nonce24, []byte{0x80, 0, 0, 0})
+	raw := append([]byte("r6fnvWj8"), nonce24...)
+	raw = append(raw, sealed...)
+	cert := &dnscryptCert{esVersion: 2}
+	if _, err := decryptResponse(
+		cert, key, clientNonce, raw,
+	); err == nil {
+		t.Fatal("padding-only response accepted")
+	}
+}

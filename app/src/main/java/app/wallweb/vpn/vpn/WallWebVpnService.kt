@@ -614,16 +614,29 @@ class WallWebVpnService : VpnService() {
             DiagLog.log("stored location core missing, using auto",
                 "location=$sessionLocationId")
             sessionLocationId = "auto"
+            // Not selectLocation(): that now also leaves
+            // target-country mode, which must survive a
+            // core-missing stored method. Keep the legacy
+            // chain flag in sync by hand instead.
             Prefs.selectedLocationId = "auto"
+            Prefs.configChainEnabled = false
         }
-        sessionChainCountry = Prefs.chainCountry
-        sessionConfigCountry = Prefs.configCountry
         // Country pins apply only to their own location
-        // (v0.7.26): a stale Gate/Tor pin silently
-        // constrained Auto/Foreign candidates.
+        // (v0.7.26 Gate/Tor; chain/config/VPNBook too):
+        // Auto/Foreign ladders include the direct-config
+        // candidate, so a stale config-country pin from
+        // an earlier explicit pick silently constrained
+        // it to that country while Home showed plain
+        // Auto/Foreign with no country. Target-country
+        // mode re-pins every method below.
+        sessionChainCountry = Prefs.chainCountry
+            .takeIf { sessionLocationId == "chain" }
+        sessionConfigCountry = Prefs.configCountry
+            .takeIf { sessionLocationId == "config" }
         sessionVpnGateCountry = Prefs.vpnGateCountry
             .takeIf { sessionLocationId == "vpngate" }
         sessionVpnBookCountry = Prefs.vpnBookCountry
+            .takeIf { sessionLocationId == "vpnbook" }
         sessionTorExitCountry = Prefs.torExitCountry
             .takeIf { sessionLocationId == "tor" }
         // Target-country mode overrides every method pin:
@@ -649,12 +662,45 @@ class WallWebVpnService : VpnService() {
         sessionAskAfterTest = Prefs.askAfterTest
         sessionPrivateDns = privateDnsActive()
         sessionDnsAutoPickedId = Prefs.dnsAutoPickedId
+        publishDnsSessionSnapshot()
+        app.wallweb.vpn.tor.TorEngine.sessionTransport =
+            Prefs.torTransport
+    }
+
+    /** Picked country of this session, for learning
+     *  records: target-country mode first, else the
+     *  selected method's own pin. Probe failures already
+     *  recorded it; monitor/failover failures recorded
+     *  null, so a degraded pinned method was never
+     *  demoted in its own country bucket (scoring
+     *  filters failures by picked country). */
+    private fun sessionPickedCountry(): String? =
+        (sessionTargetCountry ?: when (sessionLocationId) {
+            "chain" -> sessionChainCountry
+            "config" -> sessionConfigCountry
+            "vpngate" -> sessionVpnGateCountry
+            "vpnbook" -> sessionVpnBookCountry
+            "tor" -> sessionTorExitCountry
+            else -> null
+        })?.uppercase()
+
+    private fun publishDnsSessionSnapshot() {
         app.wallweb.vpn.dns.DnsServices.sessionSelectedId =
             sessionDnsServiceId
         app.wallweb.vpn.dns.DnsServices.sessionAutoPickedId =
             sessionDnsAutoPickedId
         app.wallweb.vpn.dns.DnsServices.sessionSnapshotSet =
             true
+    }
+
+    /** Final teardown: session snapshots (DNS / Tor
+     *  transport / split) must not outlive the session
+     *  — diagnostics cores and the next placeholder
+     *  read live Settings once no session owns them. */
+    private fun clearSessionSnapshots() {
+        app.wallweb.vpn.dns.DnsServices.clearSessionSnapshot()
+        app.wallweb.vpn.tor.TorEngine.clearSessionTransport()
+        SplitTunnel.clearSession()
     }
 
     @Volatile private var connectGeneration = 0
@@ -761,10 +807,28 @@ class WallWebVpnService : VpnService() {
         // component alive for every transition; the
         // tile still observes live while listening.
         scope.launch {
-            VpnState.state.collect {
+            // State alone misses in-place failover:
+            // CONNECTED stays CONNECTED while
+            // reconnecting flips in info, and the tile
+            // kept reading Connected with the shade
+            // closed. Watch both, deduped so 1/s stats
+            // emissions do not rebind the tile.
+            var lastTileKey: String? = null
+            fun tileKey(): String =
+                VpnState.state.value.name + "|" +
+                    VpnState.info.value.reconnecting + "|" +
+                    VpnState.info.value.dnsOnly
+            fun refreshTileIfChanged() {
+                val key = tileKey()
+                if (key == lastTileKey) return
+                lastTileKey = key
                 app.wallweb.vpn.WallWebTileService
                     .requestRefresh(this@WallWebVpnService)
             }
+            launch {
+                VpnState.info.collect { refreshTileIfChanged() }
+            }
+            VpnState.state.collect { refreshTileIfChanged() }
         }
     }
 
@@ -1373,6 +1437,23 @@ class WallWebVpnService : VpnService() {
                 // Split is not in the persisted session;
                 // restore it from prefs like killSwitch.
                 SplitTunnel.captureSession()
+                // Smart routing / DNS / ask-after-test /
+                // Tor transport are not persisted either
+                // (settings audit): reuseSessionSnapshot
+                // skipped captureSessionSnapshot, so a
+                // sticky/always-on restore silently ran
+                // with smart routing OFF (field default),
+                // Cloudflare DNS (null snapshot) and ask
+                // mode off, whatever Settings said.
+                // Restore them from prefs like killSwitch.
+                sessionSmartRouting = Prefs.smartRouting
+                sessionDnsServiceId = Prefs.dnsServiceId
+                sessionDnsAutoPickedId = Prefs.dnsAutoPickedId
+                publishDnsSessionSnapshot()
+                sessionAskAfterTest = Prefs.askAfterTest
+                sessionPrivateDns = privateDnsActive()
+                app.wallweb.vpn.tor.TorEngine.sessionTransport =
+                    Prefs.torTransport
                 startForegroundSafe(connected = false)
                 startTunnel(
                     internal = true,
@@ -4444,6 +4525,15 @@ class WallWebVpnService : VpnService() {
         fun superseded(): Boolean =
             generation != connectGeneration
         if (superseded()) return
+        // Route tokens at entry (all-cores audit): each
+        // stop is atomic against its route generation,
+        // so a session started after entry is never
+        // captured by a loser-stop below.
+        val torToken = torEngine.sessionToken
+        val openVpnToken = openVpnRoute.sessionToken
+        val sstpToken = sstpRoute.sessionToken
+        val softEtherToken = softEtherRoute.sessionToken
+        val xrayToken = xrayProcess.sessionToken
         try {
             if (winner?.kind?.isAether != true &&
                 winner?.kind != CandidateKind.XRAY_CHAIN
@@ -4462,36 +4552,38 @@ class WallWebVpnService : VpnService() {
         if (superseded()) return
         try {
             if (winner?.kind != CandidateKind.TOR) {
-                torEngine.stop()
-                torProven = false
+                torEngine.stopIfCurrent(torToken)
+                if (!superseded()) torProven = false
             }
         } catch (_: Throwable) {
         }
         if (superseded()) return
         try {
             if (winner?.kind?.isOpenVpn != true) {
-                openVpnRoute.stop(waitMs = 3_000)
+                openVpnRoute.stopIfCurrent(
+                    openVpnToken, waitMs = 3_000,
+                )
             }
         } catch (_: Throwable) {
         }
         if (superseded()) return
         try {
             if (winner?.kind != CandidateKind.SSTP_VPNGATE) {
-                sstpRoute.stop()
+                sstpRoute.stopIfCurrentToken(sstpToken)
             }
         } catch (_: Throwable) {
         }
         if (superseded()) return
         try {
             if (winner?.kind != CandidateKind.SOFTETHER_VPNGATE) {
-                softEtherRoute.stop()
+                softEtherRoute.stopIfCurrentToken(softEtherToken)
             }
         } catch (_: Throwable) {
         }
         if (superseded()) return
         try {
             if (winner?.kind?.isXrayConfig != true) {
-                xrayProcess.stop()
+                xrayProcess.stopIfCurrent(xrayToken)
             }
         } catch (_: Throwable) {
         }
@@ -5533,6 +5625,7 @@ class WallWebVpnService : VpnService() {
                 if (activeByeDpi) {
                     Prefs.recordFailure(
                         activeNetworkKey, "byedpi", sessionLocationId,
+                        sessionPickedCountry(),
                     )
                     scheduleReconnect(
                         noticeRes = R.string.notice_quality_switching,
@@ -5787,6 +5880,7 @@ class WallWebVpnService : VpnService() {
                         Prefs.recordFailure(
                             activeNetworkKey, active.id,
                             sessionLocationId,
+                            sessionPickedCountry(),
                         )
                         // Penalize degraded endpoint
                         // (v0.7.32) or ranking reselects it
@@ -5837,6 +5931,7 @@ class WallWebVpnService : VpnService() {
                     // (new bridges / next servers).
                     Prefs.recordFailure(
                         activeNetworkKey, active.id, sessionLocationId,
+                        sessionPickedCountry(),
                     )
                     scheduleReconnect(
                         noticeRes = R.string.notice_quality_switching,
@@ -5882,6 +5977,8 @@ class WallWebVpnService : VpnService() {
         if (current != null) {
             Prefs.recordFailure(
                 activeNetworkKey, current.id, effectiveBucket,
+                if (activeFellBack) null
+                else sessionPickedCountry(),
             )
         }
         // Keep the exit class by foreignExit flag (masque_foreign is
@@ -5892,7 +5989,8 @@ class WallWebVpnService : VpnService() {
                 (current?.foreignExit != true || it.foreignExit)
         }
         val rankedIds = Prefs.rankCandidates(
-            activeNetworkKey, effectiveBucket, others.map { it.id }
+            activeNetworkKey, effectiveBucket, others.map { it.id },
+            if (activeFellBack) null else sessionPickedCountry(),
         )
         val rankedOthers = rankedIds.mapNotNull { id ->
             others.firstOrNull { it.id == id }
@@ -6004,6 +6102,8 @@ class WallWebVpnService : VpnService() {
                 stopRoute(candidate)
                 Prefs.recordFailure(
                     activeNetworkKey, candidate.id, effectiveBucket,
+                    if (activeFellBack) null
+                    else sessionPickedCountry(),
                 )
                 if (System.currentTimeMillis() >= failoverDeadlineMs) {
                     deadlineExceeded = true
@@ -6499,28 +6599,58 @@ class WallWebVpnService : VpnService() {
             if (::softEtherRoute.isInitialized) softEtherRoute else null
         val xrayToStop =
             if (::xrayProcess.isInitialized) xrayProcess else null
+        // Route tokens captured NOW (all-cores audit):
+        // the connectGeneration check-then-stop below
+        // raced a new session starting between check
+        // and stop; stopIfCurrent makes each stop
+        // atomic against the route's own generation.
+        val torToken = torToStop?.sessionToken
+        val openVpnToken = openVpnToStop?.sessionToken
+        val sstpToken = sstpToStop?.sessionToken
+        val softEtherToken = softEtherToStop?.sessionToken
+        val xrayToken = xrayToStop?.sessionToken
         if (::aether.isInitialized) aether.stopAsync()
         if (::amneziaWg.isInitialized) amneziaWg.stopAsync()
         Thread({
             try {
-                if (connectGeneration == teardownGen) {
-                    try { torToStop?.stop() } catch (_: Throwable) {}
-                }
-                if (connectGeneration == teardownGen) {
+                if (connectGeneration == teardownGen &&
+                    torToken != null
+                ) {
                     try {
-                        openVpnToStop?.stop(waitMs = 3_000)
+                        torToStop?.stopIfCurrent(torToken)
                     } catch (_: Throwable) {}
                 }
-                if (connectGeneration == teardownGen) {
-                    try { sstpToStop?.stop() } catch (_: Throwable) {}
-                }
-                if (connectGeneration == teardownGen) {
+                if (connectGeneration == teardownGen &&
+                    openVpnToken != null
+                ) {
                     try {
-                        softEtherToStop?.stop()
+                        openVpnToStop?.stopIfCurrent(
+                            openVpnToken, waitMs = 3_000,
+                        )
                     } catch (_: Throwable) {}
                 }
-                if (connectGeneration == teardownGen) {
-                    try { xrayToStop?.stop() } catch (_: Throwable) {}
+                if (connectGeneration == teardownGen &&
+                    sstpToken != null
+                ) {
+                    try {
+                        sstpToStop?.stopIfCurrentToken(sstpToken)
+                    } catch (_: Throwable) {}
+                }
+                if (connectGeneration == teardownGen &&
+                    softEtherToken != null
+                ) {
+                    try {
+                        softEtherToStop?.stopIfCurrentToken(
+                            softEtherToken,
+                        )
+                    } catch (_: Throwable) {}
+                }
+                if (connectGeneration == teardownGen &&
+                    xrayToken != null
+                ) {
+                    try {
+                        xrayToStop?.stopIfCurrent(xrayToken)
+                    } catch (_: Throwable) {}
                 }
                 try { byeToStop?.stop() } catch (_: Throwable) {}
             } finally {
@@ -6537,6 +6667,7 @@ class WallWebVpnService : VpnService() {
             // keeps it on purpose (no teardown there);
             // user Disconnect already dropped it above.
             stopBlockingTun()
+            clearSessionSnapshots()
         }
         if (stopService) {
             // DNS helper stop in teardown (v0.7.23):
@@ -9068,6 +9199,7 @@ class WallWebVpnService : VpnService() {
 
     override fun onDestroy() {
         cancelled.set(true)
+        clearSessionSnapshots()
         try {
             val cm = getSystemService(ConnectivityManager::class.java)
             networkCallback?.let { cm?.unregisterNetworkCallback(it) }
@@ -9198,6 +9330,17 @@ class WallWebVpnService : VpnService() {
     private fun updateSpeedNotificationLocked(
         upBps: Long, downBps: Long, totalUp: Long, totalDown: Long,
     ) {
+        // Re-checked under notifLock: the caller's check
+        // ran before the lock, so a failover that set
+        // reconnecting and posted its notification while
+        // this write waited could be overwritten by the
+        // stale connected/speed text.
+        if (VpnState.state.value !=
+            ConnectionState.CONNECTED ||
+            VpnState.info.value.reconnecting
+        ) {
+            return
+        }
         try {
             val info = VpnState.info.value
             val method = info.methodNameRes?.let {
@@ -9257,14 +9400,6 @@ class WallWebVpnService : VpnService() {
 
     /** Reconnecting/failover notification (never frozen stale speeds). */
     private fun updateReconnectNotification(attempt: Int, total: Int) {
-        // A stale reconnect write must not overwrite the
-        // live connected notification (exhaustion's
-        // blocking state is CONNECTING, so it passes).
-        if (VpnState.state.value ==
-            ConnectionState.CONNECTED
-        ) {
-            return
-        }
         synchronized(notifLock) {
             updateReconnectNotificationLocked(attempt, total)
         }
@@ -9273,6 +9408,24 @@ class WallWebVpnService : VpnService() {
     private fun updateReconnectNotificationLocked(
         attempt: Int, total: Int,
     ) {
+        // A stale reconnect write must not overwrite the
+        // live connected notification — but in-place
+        // failover keeps state CONNECTED with
+        // reconnecting=true, and the old CONNECTED guard
+        // dropped exactly that write: the notification
+        // froze on Connected + stale speed/ping while
+        // Home showed reconnecting (stats writes are
+        // suppressed while reconnecting). Checked under
+        // notifLock so a recovery that already landed
+        // (reconnecting=false) wins the race.
+        val inPlaceFailover = VpnState.state.value ==
+            ConnectionState.CONNECTED &&
+            VpnState.info.value.reconnecting
+        if (VpnState.state.value ==
+            ConnectionState.CONNECTED && !inPlaceFailover
+        ) {
+            return
+        }
         try {
             lastNotifText = null
             val text = if (attempt > 0 && total > 0) {
@@ -9288,7 +9441,19 @@ class WallWebVpnService : VpnService() {
             manager?.notify(
                 NOTIF_ID,
                 buildNotification(
-                    connected = false, textOverride = text,
+                    // In-place failover: Disconnect label,
+                    // matching Home's button for the same
+                    // CONNECTED state; ladder reconnect
+                    // (CONNECTING) keeps Cancel.
+                    connected = inPlaceFailover,
+                    // No stale exit in the title: the old
+                    // tunnel is down, its country is history.
+                    titleOverride = if (inPlaceFailover) {
+                        getString(R.string.app_name)
+                    } else {
+                        null
+                    },
+                    textOverride = text,
                     progress = true,
                 ),
             )

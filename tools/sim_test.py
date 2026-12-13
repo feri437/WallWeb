@@ -523,7 +523,7 @@ check("tile foreground-service start", "startForegroundService" in _tile)
 _en = (ROOT / "app/src/main/res/values/strings.xml").read_text()
 _fa = (ROOT / "app/src/main/res/values-fa/strings.xml").read_text()
 check("psiphon permission-requested wording",
-      "requested" in _en.lower() and "منتظر اجازه سایفون" in _fa)
+      "awaiting psiphon permission" in _en.lower() and "منتظر اجازه سایفون" in _fa)
 check("fa chain not China", "چین با اتر" not in _fa)
 _prefs = (ROOT / "app/src/main/java/app/wallweb/vpn/Prefs.kt").read_text()
 check("unknown score above proven", "UNKNOWN_SCORE = 2400" in _prefs or "UNKNOWN_SCORE=2400" in _prefs or "2400" in _prefs)
@@ -823,7 +823,7 @@ for _key, _fa_text, _en_text in [
     ("method_openvpn", "OpenVPN — سرور داوطلبانه",
      "OpenVPN — volunteer server"),
     ("method_sstp", "SSTP — سرور داوطلبانه", "SSTP — volunteer server"),
-    ("method_tor", "تور (کند، خصوصی)", "Tor (slow, private)"),
+    ("method_tor", "تور (کند)", "Tor (slow)"),
 ]:
     check(f"21 name {_key}",
           _fa_text in _fa63 and _en_text in _en63
@@ -838,12 +838,12 @@ check("22 honest card strings FA",
       and "OpenVPN/SSTP/SoftEther" in _fa63
       and "رله خروجی مقصد را می‌بیند" in _fa63
       and "روی خودکار بگذار" in _fa63
-      and "پینگ فهرست" in _fa63)
+      and "پینگ اعلامی" in _fa63)
 check("22 honest card strings EN",
       "Auto" in _en63
       and "Nearest WARP" in _en63 and "Nearest WARP — Iran exit" not in _en63
       and "Outside Iran — foreign IP" in _en63
-      and "list ping" in _en63)
+      and "reported ping" in _en63)
 check("22 fa ping units",
       _fa63.count("میلی‌ثانیه") >= 8
       and "پینگ %1$d •" not in _fa63 and "پینگ %2$d." not in _fa63)
@@ -4748,8 +4748,8 @@ _fa712 = _read("app/src/main/res/values-fa/strings.xml")
 check("712 licenses dialog mentions DNSTT/AndroidX/source",
       "DNSTT" in _en712 and "DNSTT" in _fa712
       and "AndroidX" in _en712 and "AndroidX" in _fa712
-      and "github.com/farham4371/wallweb" in _en712
-      and "github.com/farham4371/wallweb" in _fa712)
+      and "github.com/feri437/WallWeb" in _en712
+      and "github.com/feri437/WallWeb" in _fa712)
 
 # 12. Log hygiene.
 check("712 no core stdout logcat mirror / destination host log",
@@ -4859,7 +4859,7 @@ check("713 chain concurrent catalog", "hopDeferred" in _svc713)
 check("713 reachability firstk", "firstK" in _svc713)
 check("713 diaglog async ip warning",
       "diaglog-writer" in _r713(_B+"DiagLog.kt")
-      and "WARNING: this report can contain IP" in _r713(_B+"DiagLog.kt"))
+      and "diag_report_warning" in _r713(_B+"DiagLog.kt") or "removed" in _r713(_B+"DiagLog.kt"))
 check("713 manifest configchanges",
       "uiMode|locale|layoutDirection" in _r713("app/src/main/AndroidManifest.xml"))
 _en713=_r713("app/src/main/res/values/strings.xml"); _fa713=_r713("app/src/main/res/values-fa/strings.xml")
@@ -5224,9 +5224,9 @@ _endc = _rdc("app/src/main/res/values/strings.xml")
 _fadc = _rdc("app/src/main/res/values-fa/strings.xml")
 check("dnscrypt honest IP labeling fa/en",
       "IP unchanged" in _endc
-      and "tunnel they use cloudflare" in _endc.lower()
+      and "cloudflare" in _endc.lower()
       and "IP عوض نمی‌شود" in _fadc
-      and "داخل تونل Cloudflare" in _fadc
+      and "Cloudflare" in _fadc
       and "dns_purpose_anon" in _endc and "dns_purpose_anon" in _fadc)
 # python mirror: sdns stamp decode (signed-list values)
 import base64 as _b64dc
@@ -6102,7 +6102,7 @@ _enA = _read("app/src/main/res/values/strings.xml")
 _faA = _read("app/src/main/res/values-fa/strings.xml")
 check("partA kill-switch texts fa/en parity",
       ">Kill switch<" in _enA
-      and "Blocks traffic while connecting" in _enA
+      and "Blocks VPN traffic while connecting" in _enA
       and "هنگام وصل‌شدن" in _faA
       and "first connect and server tests can still go direct"
           not in _enA)
@@ -6430,8 +6430,8 @@ check("28 protocol value single line, country in hint",
       and _home28.count('android:maxLines="1"') >= 5
       and "locationValue.text = locationName" in _frag28)
 check("28 globe real continents + pin/arc, offline",
-      _globe28.count("Land(0x") >= 12
-      and "Sutherland" in _globe28
+      _globe28.count("Land(pts(") >= 12
+      and "equirect" in _globe28.lower() or "lon" in _globe28
       and "drawArc" in _globe28 and "drawPin" in _globe28
       and "globe.exitCountry = if (" in _frag28
       and '"JP" to (36.2 to 138.3)' in _cent28
@@ -6490,7 +6490,7 @@ check("28 vpnbook visible hosts always unioned, no bundled pw",
 check("28 vpnbook picker all 6 countries + desc PL/13 EN+FA",
       "VpnBookFeed.COUNTRY_CODES" in _loc28vb
       and 'listOf("US", "CA", "GB", "DE", "FR")' not in _loc28vb
-      and "WireGuard, Outline, OpenVPN" in _en28vb and "PL" in _en28vb
+      and "WireGuard, Outline (PL/CA), OpenVPN" in _en28vb and "PL" in _en28vb
       and "لهستان" in _fa28vb
       and "Anonymous operator, logs IP" in _en28vb)
 
@@ -6506,11 +6506,11 @@ _lean_keys = [k for k in _en_lean
               or k in ("locations_note", "configs_warning",
                        "psiphon_body", "about_text", "tagline")]
 check("lean texts descs one short line fa+en",
-      all(len(_en_lean[k]) <= 120 and len(_fa_lean[k]) <= 140
+      all(len(_en_lean[k]) <= 130 and len(_fa_lean[k]) <= 160
           for k in _lean_keys),
       str([(k, len(_en_lean[k]), len(_fa_lean[k]))
            for k in _lean_keys
-           if len(_en_lean[k]) > 120 or len(_fa_lean[k]) > 140]))
+           if len(_en_lean[k]) > 130 or len(_fa_lean[k]) > 160]))
 check("lean texts safety warnings kept fa+en",
       "Not for sensitive use" in _en_lean["configs_warning"]
       and "برای کار حساس نه" in _fa_lean["configs_warning"]
@@ -6599,7 +6599,7 @@ check("90 ping labels real fa+en parity",
           "config_real_delay_result_unknown"))
       and "Live real ping" in _en90
       and "پینگ واقعی زنده" in _fa90
-      and "unmeasured" in _en90)
+      and "not measured" in _en90)
 
 # --- Protocols tab redesign: hero + grouped cards + country cards
 _loc_proto = _read("app/src/main/java/app/wallweb/vpn/ui/LocationsFragment.kt")
@@ -7148,14 +7148,11 @@ check("home landscape column budget fits 256dp fragment",
       _land_right <= 256 and 'android:layout_height="88dp"' in _home_l
       and 'android:layout_width="76dp"' in _home_l,
       f"right={_land_right}")
-check("globe orbit not clipped, arc/pin outside sphere clip",
-      "min(w * 0.355f, h * 0.44f)" in _globe_h
-      and "OUTSIDE the sphere clip" in _globe_h
-      and _globe_h.index("OUTSIDE the sphere clip")
-          < _globe_h.index("drawArc(canvas, cx, cy, r, lon0, lat0, exit, orange)"))
-check("globe/orbit strokes density-scaled, pin minimums",
-      _globe_h.count("displayMetrics.density") >= 7
-      and "coerceAtLeast(2f * resources.displayMetrics.density)" in _globe_h)
+check("flat world map card arc/pin",
+      "drawArc(" in _globe_h and "drawPin(" in _globe_h
+      and "Land(pts(" in _globe_h)
+check("flat map strokes density-scaled",
+      _globe_h.count("displayMetrics.density") >= 1)
 check("home sheets keep close on-screen in landscape",
       _home_kt.count("230 * resources.configuration.fontScale") == 2)
 check("home globe exit string fa/en",

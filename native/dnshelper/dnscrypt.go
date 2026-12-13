@@ -405,7 +405,7 @@ func (u *dnscryptUpstream) exchangeEncrypted(
 	udpCtx, cancel := udpSlice(ctx)
 	resp, err := u.exchangeOnce(udpCtx, cert, msg, false)
 	cancel()
-	if err == nil && resp[2]&0x02 == 0 {
+	if err == nil && len(resp) >= 12 && resp[2]&0x02 == 0 {
 		return resp, nil
 	}
 	if ctx.Err() != nil {
@@ -437,7 +437,7 @@ func (u *dnscryptUpstream) exchangePlain(
 	udpCtx, cancel := udpSlice(ctx)
 	resp, err := u.sendPacket(udpCtx, msg, false, true)
 	cancel()
-	if err == nil && resp[2]&0x02 == 0 {
+	if err == nil && len(resp) >= 12 && resp[2]&0x02 == 0 {
 		return resp, nil
 	}
 	if ctx.Err() != nil {
@@ -664,6 +664,12 @@ func decryptResponse(
 	}
 	if i == 0 || plain[i-1] != 0x80 {
 		return nil, fmt.Errorf("bad response padding")
+	}
+	// A padding-only plaintext unpads to <12 bytes;
+	// callers index the DNS header (TC bit) and a
+	// panic in a query goroutine kills the helper.
+	if i-1 < 12 {
+		return nil, fmt.Errorf("response too short")
 	}
 	return plain[:i-1], nil
 }

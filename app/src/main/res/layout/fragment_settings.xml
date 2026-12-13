@@ -1553,6 +1553,12 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
                 android:lineSpacingMultiplier="1.2" />
+            <TextView
+                style="@style/TextAppearance.WallWeb.Caption"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="@string/developed_by" />
             <LinearLayout
                 android:id="@+id/licenses_button"
                 android:contentDescription="@string/settings_licenses"

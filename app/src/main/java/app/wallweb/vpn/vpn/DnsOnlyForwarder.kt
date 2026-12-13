@@ -413,12 +413,18 @@ class DnsOnlyForwarder(
         repeat(counts) {
             off = skip(off)
             if (off + 10 > response.size) return
-            val ttl = (Tun2Socks.i32(response, off + 4).toLong()
-                and 0xFFFFFFFFL)
-            val aged = (ttl - ageSec).coerceAtLeast(0)
-            for (i in 0..3) {
-                response[off + 4 + i] =
-                    (aged shr (24 - 8 * i)).toByte()
+            // Skip the EDNS OPT pseudo-record (all-cores
+            // audit): its "TTL" carries extended rcode /
+            // version / DO flag — aging it corrupted the
+            // flags. Tun2Socks.ageDnsTtls already skips.
+            if (Tun2Socks.u16(response, off) != 41) {
+                val ttl = (Tun2Socks.i32(response, off + 4).toLong()
+                    and 0xFFFFFFFFL)
+                val aged = (ttl - ageSec).coerceAtLeast(0)
+                for (i in 0..3) {
+                    response[off + 4 + i] =
+                        (aged shr (24 - 8 * i)).toByte()
+                }
             }
             off += 10 + Tun2Socks.u16(response, off + 8)
         }
@@ -668,7 +674,7 @@ class DnsOnlyForwarder(
         var answered = false
     }
     private val tcpDnsFlows =
-        java.util.concurrent.ConcurrentHashMap<Long, TcpDnsFlow>()
+        java.util.concurrent.ConcurrentHashMap<String, TcpDnsFlow>()
 
     private fun handleTcpDns(
         packet: ByteArray, ihl: Int, totalLength: Int,
@@ -689,8 +695,11 @@ class DnsOnlyForwarder(
         val payloadStart = ihl + dataOffset
         val payloadLen =
             (totalLength - payloadStart).coerceAtLeast(0)
-        val key = (srcIp.toLong() shl 32) or
-            (srcPort.toLong() and 0xFFFF)
+        // Key includes the queried resolver (all-cores
+        // audit): same client port to primary AND
+        // secondary collided into one flow, and the
+        // second SYN overwrote the first flow's state.
+        val key = "$srcIp:$srcPort>$dstIp"
         if (flags and 0x04 != 0) { // RST
             tcpDnsFlows.remove(key)
             return

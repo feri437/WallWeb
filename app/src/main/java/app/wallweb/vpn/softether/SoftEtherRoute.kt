@@ -358,7 +358,7 @@ class SoftEtherRoute(
                 .coerceAtLeast(250).toInt()
             val input = BufferedInputStream(tls.inputStream, 32_768)
             val output = tls.outputStream
-            val session = Session(server, input, output, deadline, tls)
+            val session = Session(server, input, output, deadline, tls, gen)
 
             // --- HTTP duplex POST + PACK hello/login/welcome ---
             if (!session.handshake(hostFqdn)) {
@@ -553,7 +553,7 @@ class SoftEtherRoute(
     }
 
     private fun stopIfCurrent(gen: Int) {
-        if (gen == generation) stop()
+        stopInternal(gen)
     }
 
     /** Bounded barrier on the reader's TUN write (same fd-reuse
@@ -569,14 +569,32 @@ class SoftEtherRoute(
     }
 
     fun stopIfCurrentToken(token: Int) {
-        synchronized(stateLock) {
-            if (token != generation) return
-        }
-        stop()
+        stopInternal(token)
     }
 
     fun stop() {
-        synchronized(stateLock) { generation++ }
+        stopInternal(null)
+    }
+
+    private fun stopInternal(expectedGen: Int?) {
+        // Token check + generation bump + field capture
+        // atomically (all-cores audit): check-then-stop
+        // let a new session start in the gap and be
+        // captured/killed by this stop.
+        var sock: Socket? = null
+        var fd: ParcelFileDescriptor? = null
+        synchronized(stateLock) {
+            if (expectedGen != null &&
+                expectedGen != generation
+            ) {
+                return
+            }
+            generation++
+            sock = socket
+            socket = null
+            fd = tunFd
+            tunFd = null
+        }
         val wasConnected = isConnected
         isConnected = false
         running.set(false)
@@ -584,10 +602,6 @@ class SoftEtherRoute(
         if (wasConnected) {
             disconnectedSinceMs = System.currentTimeMillis()
         }
-        val sock = socket
-        socket = null
-        val fd = tunFd
-        tunFd = null
         // Close the socket FIRST: unblocks the reader and any
         // pump stuck in a write; the server sees the TLS close.
         try { sock?.close() } catch (_: Throwable) {}
@@ -839,6 +853,7 @@ class SoftEtherRoute(
         private val output: OutputStream,
         private val deadline: Long,
         private val sock: SSLSocket,
+        private val gen: Int,
     ) {
         var failure: String? = null
         /** Handshake phase for failure logging/timeouts. */
@@ -1289,7 +1304,11 @@ class SoftEtherRoute(
                                         )
                                         // TUN address is fixed;
                                         // die for failover.
-                                        stop()
+                                        // Generation-checked
+                                        // (all-cores audit): a
+                                        // stale reader must not
+                                        // stop its replacement.
+                                        stopIfCurrent(gen)
                                     } else {
                                         leaseSeconds =
                                             lease.leaseSeconds
@@ -1322,7 +1341,7 @@ class SoftEtherRoute(
                                             "on renew",
                                         "host=${server.hostName}",
                                     )
-                                    stop()
+                                    stopIfCurrent(gen)
                                 }
                             }
                         }

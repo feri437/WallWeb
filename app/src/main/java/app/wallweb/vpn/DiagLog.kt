@@ -359,10 +359,12 @@ object DiagLog {
         }
         val sb = StringBuilder()
         sb.append("WallWeb ").append(version).append(" — diagnostic report\n")
+        // Header must match redactForShare below:
+        // secrets/IPs/hostnames are masked before the
+        // report leaves the phone.
         sb.append(
-            "WARNING: this report can contain IP addresses " +
-                "and server hostnames. Share only with " +
-                "someone you trust.\n",
+            context.getString(R.string.diag_report_warning) +
+                "\n",
         )
         sb.append(
             "Android ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})" +
@@ -377,22 +379,34 @@ object DiagLog {
         } catch (_: Throwable) {
             "[... earlier log truncated ...]"
         }
-        sb.append("\n--- Connection log ---\n")
+        sb.append(
+            "\n--- " +
+                context.getString(R.string.diag_log_title) +
+                " ---\n",
+        )
         // Cap BEFORE redaction: regexes over the full
         // 128+256 KB logs to share 60 KB was pure waste.
         sb.append(
             redactForShare(
                 capTail(
-                    read(context).ifBlank { "(empty)" },
+                    read(context).ifBlank {
+                        context.getString(R.string.log_empty)
+                    },
                     SHARE_LOG_BYTES / 2, note,
                 ),
             ),
         )
-        sb.append("\n\n--- Error log ---\n")
+        sb.append(
+            "\n\n--- " +
+                context.getString(R.string.settings_error_log) +
+                " ---\n",
+        )
         sb.append(
             redactForShare(
                 capTail(
-                    CrashLog.read(context).ifBlank { "(empty)" },
+                    CrashLog.read(context).ifBlank {
+                        context.getString(R.string.log_empty)
+                    },
                     SHARE_LOG_BYTES / 2, note,
                 ),
             ),

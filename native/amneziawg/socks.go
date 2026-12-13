@@ -264,11 +264,15 @@ func proxyBoth(a, b net.Conn) {
 		done <- struct{}{}
 	}()
 	<-done
-	// Give the other direction a short grace to flush, then
-	// the deferred closes in the caller finish the job.
+	// One direction EOF'd (half-close): the other may
+	// still be streaming a long response — the old 2 s
+	// grace truncated any download that outlived it
+	// after the client half-closed. Wait for it, with
+	// a generous zombie cap; a vanished peer surfaces
+	// as a copy error long before that.
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Minute):
 	}
 }
 
@@ -384,6 +388,19 @@ func (s *socksServer) udpAssociate(control net.Conn) {
 						time.Now().Add(90 * time.Second))
 					m, _, err := sess.conn.ReadFrom(rbuf)
 					if err != nil {
+						// Reader death must retire the
+						// session (all-cores audit):
+						// left in the map, outbound
+						// packets kept sess.last fresh
+						// so idle-reap never fired,
+						// while replies were lost
+						// forever (reader gone).
+						mu.Lock()
+						if sessions[dst] == sess {
+							delete(sessions, dst)
+						}
+						mu.Unlock()
+						sess.conn.Close()
 						return
 					}
 					mu.Lock()

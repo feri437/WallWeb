@@ -41,6 +41,14 @@ object Presence {
     @Volatile private var consecutiveFailures = 0
     @Volatile private var nextAttemptAtMs = 0L
 
+    /** Opt-out turned back on: a failure backoff
+     *  earned before the opt-out must not park the
+     *  first heartbeats after re-enabling. */
+    fun resetBackoff() {
+        consecutiveFailures = 0
+        nextAttemptAtMs = 0L
+    }
+
     /** One heartbeat; returns the online count or null. Blocking:
      *  call from IO. */
     fun heartbeat(): Int? {

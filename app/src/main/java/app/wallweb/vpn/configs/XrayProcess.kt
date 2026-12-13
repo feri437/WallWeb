@@ -190,6 +190,17 @@ class XrayProcess(private val context: Context) {
         }
     }
 
+    /** Generation token for stop-if-current (all-cores
+     *  audit): an async teardown must not stop the core
+     *  a newer session started on this shared object. */
+    val sessionToken: Int get() = generation.get()
+
+    @Synchronized
+    fun stopIfCurrent(token: Int) {
+        if (token != generation.get()) return
+        stop()
+    }
+
     @Synchronized
     fun stop() {
         // Invalidate the current reader thread first: its EOF (from

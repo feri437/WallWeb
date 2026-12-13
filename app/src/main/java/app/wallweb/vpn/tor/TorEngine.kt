@@ -98,14 +98,27 @@ class TorEngine(private val context: Context) {
     @Volatile private var exitLookupAtMs = 0L
     @Volatile private var exitLookupFailedAtMs = 0L
 
-    private val rawListener = RawEventListener { keyword, data ->
+    // Per-session raw-event listener (all-cores audit):
+    // one shared listener let an in-flight event from a
+    // dead control connection stamp circuitEstablished /
+    // bootstrapPct=100 onto the NEXT session after its
+    // reset. Each attempt registers a listener capturing
+    // its generation and ignores events once stale.
+    @Volatile
+    private var activeRawListener: RawEventListener? = null
+
+    private fun rawListenerFor(
+        generation: Int,
+    ): RawEventListener = RawEventListener { keyword, data ->
         try {
-            if (keyword == "STATUS_CLIENT" && data != null &&
+            if (generation == sessionGeneration.get() &&
+                keyword == "STATUS_CLIENT" && data != null &&
                 data.contains("CIRCUIT_ESTABLISHED")
             ) {
                 circuitEstablished.set(true)
             }
-            if (keyword == "NOTICE" && data != null && data.contains("BOOTSTRAP")) {
+            if (generation == sessionGeneration.get() &&
+                keyword == "NOTICE" && data != null && data.contains("BOOTSTRAP")) {
                 parseBootstrapPct(data)?.let { bootstrapPct = it }
             }
         } catch (_: Throwable) {
@@ -141,6 +154,15 @@ class TorEngine(private val context: Context) {
         // pin reads as Auto, never as an RU/CN exit.
         @Suppress("NAME_SHADOWING")
         val exitCountryCode = exitCountryCode
+            // Shape gate (all-cores audit): the code is
+            // interpolated into torrc/SETCONF as {code};
+            // anything but exactly two ASCII letters is
+            // Auto, never config text.
+            ?.takeIf {
+                it.length == 2 && it.all { c ->
+                    c in 'a'..'z' || c in 'A'..'Z'
+                }
+            }
             ?.takeUnless { ExitPolicy.isExcluded(it) }
         exitCountry = exitCountryCode
         try {
@@ -235,7 +257,7 @@ class TorEngine(private val context: Context) {
         // MoatFetcher's rank-4 preference (WebTunnel ->
         // obfs4 -> Snowflake -> meek_lite -> dnstt), applied
         // on fetch and on cache read.
-        val pref = try {
+        val pref = sessionTransport ?: try {
             app.wallweb.vpn.Prefs.torTransport
         } catch (_: Throwable) { "auto" }
         val ordered = if (pref == "auto") options else
@@ -338,7 +360,13 @@ class TorEngine(private val context: Context) {
         cancelled: AtomicBoolean,
         progress: Progress,
     ): TunnelProbe {
-        sessionGeneration.incrementAndGet()
+        // Bump under stateLock (all-cores audit): stop's
+        // token-check + capture holds the same lock, so a
+        // stopIfCurrent can never slip between the check
+        // and the capture and kill this new session.
+        val generation = synchronized(stateLock) {
+            sessionGeneration.incrementAndGet()
+        }
         bootstrapPct = 0
         circuitEstablished.set(false)
         // 1) Pluggable transport (unless direct).
@@ -378,8 +406,10 @@ class TorEngine(private val context: Context) {
             return TunnelProbe(success = false)
         }
         control = conn
+        val listener = rawListenerFor(generation)
+        activeRawListener = listener
         try {
-            conn.addRawEventListener(rawListener)
+            conn.addRawEventListener(listener)
             conn.setEvents(listOf("STATUS_CLIENT", "NOTICE", "WARN"))
         } catch (t: Throwable) {
             Log.w(TAG, "tor setEvents failed", t)
@@ -798,36 +828,56 @@ class TorEngine(private val context: Context) {
     }
 
     fun stopIfCurrent(token: Int) {
-        synchronized(stateLock) {
-            if (token != sessionGeneration.get()) return
-        }
-        stop()
+        stopInternal(expectedToken = token)
     }
 
     /** Stop Tor + PT. Safe from any thread; never throws. */
     fun stop() {
-        clearExitLookupCache()
-        // Capture-and-null first: a reconnect may start a new session
-        // while this stop runs on a teardown thread. Identity
-        // (captured instances + PT token + generation) makes
-        // every later step safe against that newer session
-        // (v0.7.8): the PT stop is token-checked and the
-        // state reset at the end is generation-checked.
-        val capturedGeneration = sessionGeneration.get()
-        val capturedControl = control
-        if (control === capturedControl) control = null
-        val conn = connection
-        if (connection === conn) connection = null
-        val capturedBound = boundService
-        if (boundService === capturedBound) boundService = null
-        val capturedPt = ptTransport
-        val capturedPtToken = ptToken
-        if (ptTransport == capturedPt && ptToken == capturedPtToken) {
+        stopInternal(expectedToken = null)
+    }
+
+    private fun stopInternal(expectedToken: Int?) {
+        // Token check + capture-and-null atomically under
+        // stateLock (all-cores audit): the old
+        // check-then-stop released the lock between, so a
+        // new session could start in the gap and this
+        // stop captured and killed ITS control/PT. A
+        // reconnect may still start while the shutdown
+        // below runs — identity (captured instances + PT
+        // token + generation) keeps every later step safe
+        // against that newer session (v0.7.8).
+        var capturedGeneration = 0
+        var capturedControl: TorControlConnection? = null
+        var conn: ServiceConnection? = null
+        var capturedPt: String? = null
+        var capturedPtToken = 0L
+        var capturedListener: RawEventListener? = null
+        synchronized(stateLock) {
+            if (expectedToken != null &&
+                expectedToken != sessionGeneration.get()
+            ) {
+                return
+            }
+            capturedGeneration = sessionGeneration.get()
+            capturedControl = control
+            conn = connection
+            capturedPt = ptTransport
+            capturedPtToken = ptToken
+            capturedListener = activeRawListener
+            control = null
+            connection = null
+            boundService = null
             ptTransport = null
             ptToken = 0L
+            activeRawListener = null
         }
+        clearExitLookupCache()
         try {
-            capturedControl?.removeRawEventListener(rawListener)
+            if (capturedListener != null) {
+                capturedControl?.removeRawEventListener(
+                    capturedListener,
+                )
+            }
         } catch (_: Throwable) {
         }
         try {
@@ -1064,6 +1114,23 @@ class TorEngine(private val context: Context) {
     }
 
     companion object {
+        // Session snapshot (settings audit): the Tor
+        // transport choice was read live from Prefs at
+        // every Tor attempt, so changing it mid-session
+        // (Settings toast: "next connect") silently
+        // re-aimed the running session's failover /
+        // reconnect Tor attempt. The service publishes
+        // its connect-time choice here, like the DNS
+        // snapshot; null = no session, read Prefs.
+        // (Merged into this companion by all-cores
+        // audit: a second companion object does not
+        // compile.)
+        @Volatile var sessionTransport: String? = null
+
+        fun clearSessionTransport() {
+            sessionTransport = null
+        }
+
         private const val TAG = "TorEngine"
         private const val MOAT_FETCH_BUDGET_MS = 45_000L
         // 5: WebTunnel, obfs4, Snowflake, meek_lite, dnstt.

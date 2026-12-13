@@ -35,6 +35,10 @@ class WallWebTileService : TileService() {
     private var observeJob: Job? = null
     private var lastClickMs: Long = 0
     private var lastClickAction: String? = null
+    // Last painted tile key: info emissions land ~1/s
+    // (stats) while listening; only a state/reconnecting
+    // flip changes the tile.
+    private var lastTileKey: String? = null
 
     override fun onStartListening() {
         super.onStartListening()
@@ -42,12 +46,19 @@ class WallWebTileService : TileService() {
         // leak the previous scope/collector (duplicate refreshes).
         observeJob?.cancel()
         scope?.cancel()
+        // Fresh bind: paint even if the key matches the
+        // previous listening session's last paint.
+        lastTileKey = null
         refresh()
         // Observe live state for as long as the tile is listening;
         // cancelled in onStopListening so nothing leaks.
         val listeningScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         scope = listeningScope
         observeJob = listeningScope.launch {
+            // Info too: in-place failover flips
+            // reconnecting without a state change, and
+            // the tile kept reading Connected.
+            launch { VpnState.info.collect { refresh() } }
             VpnState.state.collect { refresh() }
         }
     }
@@ -141,6 +152,14 @@ class WallWebTileService : TileService() {
     private fun refresh() {
         val tile = qsTile ?: return
         val state = VpnState.state.value
+        // In-place failover/reconnect: state stays
+        // CONNECTED, Home/notification say connecting —
+        // the tile must not claim Connected over a dead
+        // tunnel. Tap still stops (state CONNECTED).
+        val reconnecting = VpnState.info.value.reconnecting
+        val key = state.name + "|" + reconnecting
+        if (key == lastTileKey) return
+        lastTileKey = key
         tile.state = when (state) {
             ConnectionState.CONNECTED -> Tile.STATE_ACTIVE
             ConnectionState.CONNECTING -> Tile.STATE_ACTIVE
@@ -149,10 +168,13 @@ class WallWebTileService : TileService() {
         tile.label = getString(R.string.app_name)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.subtitle = getString(
-                when (state) {
-                    ConnectionState.CONNECTED -> R.string.tile_connected
-                    ConnectionState.CONNECTING -> R.string.tile_connecting
-                    ConnectionState.DISCONNECTED -> R.string.tile_disconnected
+                when {
+                    reconnecting -> R.string.tile_connecting
+                    state == ConnectionState.CONNECTED ->
+                        R.string.tile_connected
+                    state == ConnectionState.CONNECTING ->
+                        R.string.tile_connecting
+                    else -> R.string.tile_disconnected
                 },
             )
         }
@@ -160,11 +182,13 @@ class WallWebTileService : TileService() {
         // TalkBack on the tile: name + state in one label
         // (subtitle alone is not read on every OEM shade).
         val stateLabel = getString(
-            when (state) {
-                ConnectionState.CONNECTED -> R.string.tile_connected
-                ConnectionState.CONNECTING -> R.string.tile_connecting
-                ConnectionState.DISCONNECTED ->
-                    R.string.tile_disconnected
+            when {
+                reconnecting -> R.string.tile_connecting
+                state == ConnectionState.CONNECTED ->
+                    R.string.tile_connected
+                state == ConnectionState.CONNECTING ->
+                    R.string.tile_connecting
+                else -> R.string.tile_disconnected
             },
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

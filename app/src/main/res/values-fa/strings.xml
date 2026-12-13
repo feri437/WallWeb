@@ -5,7 +5,7 @@
     <string name="home_globe_exit">خروجی: %1$s</string>
     <string name="home_operator">اپراتور: %1$s</string>
     <string name="settings_presence">تعداد آنلاین</string>
-    <string name="settings_presence_desc">شمارش ناشناس. هر ۳۰ ثانیه در خانه شناسه هش‌شده؛ سرور IP را می‌بیند و ۹۰ ثانیه نگه می‌دارد. خاموش: هیچی.</string>
+    <string name="settings_presence_desc">شمارش ناشناس. هر ۳۰ ثانیه از خانه شناسه هش‌شده فرستاده می‌شود؛ سرور IP تو را می‌بیند و شناسه را ۹۰ ثانیه نگه می‌دارد. خاموش: چیزی فرستاده نمی‌شود.</string>
     <string name="tagline">وی‌پی‌ان رایگان</string>
 
     <string name="nav_home">خانه</string>
@@ -22,8 +22,8 @@
 
     <string name="loc_auto">خودکار</string>
     <string name="loc_warp">وارپ نزدیک</string>
-    <string name="loc_auto_desc">اول نزدیک‌ترین خروجی؛ اگر نشد خارجی و تور</string>
-    <string name="loc_warp_desc">سریع‌ترین؛ سایت تحریمی شاید باز نشود</string>
+    <string name="loc_auto_desc">اول نزدیک‌ترین؛ ممکن است خارجی، کانفیگ/سرور عمومی و در آخر تور استفاده شود</string>
+    <string name="loc_warp_desc">سریع؛ سایت تحریمی شاید باز نشود</string>
     <string name="locations_note">سرویس‌های رایگان. کانفیگ عمومی: تب کانفیگ‌ها.</string>
     <string name="protocols_subtitle">روش‌های رایگان — یکی را انتخاب کن، در خانه وصل شو</string>
     <string name="protocols_selected">%1$s</string>
@@ -40,6 +40,7 @@
     <string name="language_en">English</string>
     <string name="settings_dns">DNS تحریم‌شکن</string>
     <string name="settings_about">درباره</string>
+    <string name="developed_by">توسعه داده شده توسط ⁦@Mr_f_ho⁩</string>
     <string name="about_text">وال‌وب %1$s — رایگان و متن‌باز (AGPL-3.0).</string>
     <string name="vpn_permission_denied">اجازه وی‌پی‌ان داده نشد.</string>
     <string name="notif_channel_name">وضعیت وی‌پی‌ان</string>
@@ -57,33 +58,33 @@
     <string name="update_download">دانلود</string>
     <string name="update_failed">بررسی به‌روزرسانی ممکن نشد. بعداً دوباره تلاش کن.</string>
     <string name="loc_foreign">خارج از ایران — IP خارجی</string>
-    <string name="loc_foreign_desc">فقط خروجی خارجی؛ وگرنه نزدیک‌ترین، با اطلاع</string>
+    <string name="loc_foreign_desc">خروجی خارجی؛ ممکن است کانفیگ/سرور عمومی یا تور استفاده شود. وگرنه نزدیک‌ترین، با اطلاع</string>
     <string name="loc_psiphon">سایفون</string>
     <string name="loc_tor">تور</string>
     <string name="settings_mode">حالت اتصال</string>
-    <string name="settings_mode_desc">روی خودکار بگذار. وایرگارد / ماسک همان انتقال WARP را اجباری می‌کنند.</string>
+    <string name="settings_mode_desc">روی خودکار بگذار. وایرگارد/ماسک فقط همان روش وارپ را استفاده می‌کند.</string>
     <string name="mode_auto">خودکار</string>
     <string name="mode_wg">وایرگارد</string>
     <string name="mode_masque">ماسک</string>
     <string name="finding_best">در حال پیدا کردن بهترین اتصال…</string>
     <string name="method_wg">وایرگارد</string>
-    <string name="method_amneziawg">امنیزیا وایرگارد (وارپ استتاری)</string>
-    <string name="loc_amneziawg">امنیزیا وایرگارد — وارپ استتاری</string>
+    <string name="method_amneziawg">AmneziaWG (وارپ استتاری)</string>
+    <string name="loc_amneziawg">AmneziaWG — وارپ استتاری</string>
     <string name="loc_amneziawg_desc">پشتیبان وارپ استتاری؛ خروجی معمولاً ایران</string>
     <string name="method_byedpi">ByeDPI</string>
     <string name="current_method">روش اتصال: %1$s</string>
     <string name="route_path">گوشی ← %1$s ← %2$s</string>
 
     <string name="settings_kill_switch">کیل‌سوییچ</string>
-    <string name="settings_kill_switch_desc">هنگام وصل‌شدن یا اتصال دوباره ترافیک مسدود است. قفل کامل: Always-on پایین.</string>
+    <string name="settings_kill_switch_desc">هنگام وصل‌شدن یا اتصال دوباره ترافیک VPN مسدود است. قفل کامل: VPN همیشه‌روشن پایین.</string>
     <string name="notice_kill_switch_blocking">تا بالا آمدن تونل مسدود است. برای مستقیم: قطع اتصال.</string>
     <string name="notice_reconnect_unprotected">در حال اتصال دوباره — تا برگشتن تونل ممکن است ترافیک مستقیم برود.</string>
-    <string name="notice_private_dns">DNS خصوصی روشن است و شاید DNS انتخابی را دور بزند. در تنظیمات شبکه خاموشش کن.</string>
+    <string name="notice_private_dns">DNS خصوصی روشن است و شاید DNS انتخابی را دور بزند. در تنظیمات شبکه اندروید خاموشش کن.</string>
     <string name="error_connect_failed">اتصال ممکن نشد. اینترنتت را چک کن و دوباره تلاش کن.</string>
     <string name="error_tun_failed">تونل وی‌پی‌ان روی این گوشی شروع نشد.</string>
     <string name="notif_connecting">وال‌وب در حال اتصال است…</string>
     <string name="settings_licenses">مجوزهای متن‌باز</string>
-    <string name="licenses_body">وال‌وب رایگان و متن‌باز است (AGPL-3.0).\n\nهسته اتصال: اتر (CluvexStudio) با مجوز AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nحالت سبک: ByeDPI ciadpi (hufrea) با مجوز MIT — https://github.com/hufrea/byedpi\n\nسرورهای داوطلبانه: VPN Gate (دانشگاه تسوکوبا) — https://www.vpngate.net\nهسته OpenVPN3 با مجوز MPL-2.0 و mbedTLS (Apache-2.0)، Asio (Boost-1.0)، fmt (MIT)، lz4 (BSD-2-Clause). کلاینت SSTP اقتباس از Open SSTP Client (KOBAYASHI Ittoku، MIT). کلاینت SoftEther پیاده‌سازی خود وال‌وب از پروتکل SoftEther SSL-VPN است (پروژه SoftEtherVPN، Apache-2.0).\n\nتور (BSD-3-Clause) با tor-android/jtorctl (Guardian Project)؛ انتقال‌های پل با IPtProxy (MIT) — Lyrebird (GPL-3.0)، Snowflake (BSD-3-Clause)، DNSTT. پل‌ها هنگام استفاده از سرویس Moat پروژه تور گرفته می‌شوند و داخل برنامه نیستند.\n\nAndroidX و Kotlin و Material و coroutines با مجوز Apache-2.0.\n\nفونت: وزیرمتن، مجوز SIL Open Font 1.1.\n\nمتن کامل مجوزها داخل برنامه (assets/licenses) هست. سورس وال‌وب: https://github.com/farham4371/wallweb\n\nکمک‌برنامه DNS رمزنگاری‌شده: quic-go (MIT)، golang.org/x/crypto (BSD-3-Clause).\n\nبخش کانفیگ‌ها: هسته Xray (XTLS، MPL-2.0) — https://github.com/XTLS/Xray-core. لیست‌های عمومی کانفیگ هنگام استفاده از 0xRadikal و Alirewa و morpheusadam و Mahdi0024 و lagzian و mahdibland و free18 و 4n0nymou3 + آینه‌ها (گیت‌هاب) گرفته می‌شوند و داخل برنامه نیستند. داده IP: DB-IP.com (CC BY 4.0، آفلاین)، IP2Location.io، RIPE NCC (RIPEstat)، ipwho.is، freeipapi.com.\n\nلیست سرورها: لیست VPN Gate وقتی سایت اصلی در دسترس نیست ممکن است از آینه عمومی (GeorgeXie2333/vpngate-list-mirror از راه jsDelivr/Fastly/GitHub) بیاید؛ سرورها باز هم با اتصال واقعی بررسی می‌شوند. DNS راه‌انداز (پیدا کردن آدرس سرورها قبل از اتصال) اول DNS رمزنگاری‌شده کلودفلر، گوگل، AdGuard، LibreDNS، NextDNS و Control D را بدون SNI مسابقه می‌دهد؛ AliDNS و DNSPod فقط آخرین راه‌اند و بعد از آن‌ها DNS ساده است.\n\nوارپ استتاری: AmneziaWG (amnezia-vpn/amneziawg-go) با مجوز MIT — https://github.com/amnezia-vpn/amneziawg-go</string>
+    <string name="licenses_body">وال‌وب رایگان و متن‌باز است (AGPL-3.0).\n\nهسته اتصال: اتر (CluvexStudio) با مجوز AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nحالت سبک: ByeDPI ciadpi (hufrea) با مجوز MIT — https://github.com/hufrea/byedpi\n\nسرورهای داوطلبانه: VPN Gate (دانشگاه تسوکوبا) — https://www.vpngate.net\nهسته OpenVPN3 با مجوز MPL-2.0 و mbedTLS (Apache-2.0)، Asio (Boost-1.0)، fmt (MIT)، lz4 (BSD-2-Clause). کلاینت SSTP اقتباس از Open SSTP Client (KOBAYASHI Ittoku، MIT). کلاینت SoftEther پیاده‌سازی خود وال‌وب از پروتکل SoftEther SSL-VPN است (پروژه SoftEtherVPN، Apache-2.0).\n\nتور (BSD-3-Clause) با tor-android/jtorctl (Guardian Project)؛ انتقال‌های پل با IPtProxy (MIT) — Lyrebird (GPL-3.0)، Snowflake (BSD-3-Clause)، DNSTT. پل‌ها هنگام استفاده از سرویس Moat پروژه تور گرفته می‌شوند و داخل برنامه نیستند.\n\nAndroidX و Kotlin و Material و coroutines با مجوز Apache-2.0.\n\nفونت: وزیرمتن، مجوز SIL Open Font 1.1.\n\nمتن کامل مجوزها داخل برنامه (assets/licenses) هست. سورس وال‌وب: https://github.com/feri437/WallWeb\n\nکمک‌برنامه DNS رمزنگاری‌شده: quic-go (MIT)، golang.org/x/crypto (BSD-3-Clause).\n\nبخش کانفیگ‌ها: هسته Xray (XTLS، MPL-2.0) — https://github.com/XTLS/Xray-core. لیست‌های عمومی کانفیگ هنگام استفاده از 0xRadikal و Alirewa و morpheusadam و Mahdi0024 و lagzian و mahdibland و free18 و 4n0nymou3 + آینه‌ها (گیت‌هاب) گرفته می‌شوند و داخل برنامه نیستند. داده IP: DB-IP.com (CC BY 4.0، آفلاین)، IP2Location.io، RIPE NCC (RIPEstat)، ipwho.is، freeipapi.com.\n\nلیست سرورها: لیست VPN Gate وقتی سایت اصلی در دسترس نیست ممکن است از آینه عمومی (GeorgeXie2333/vpngate-list-mirror از راه jsDelivr/Fastly/GitHub) بیاید؛ سرورها باز هم با اتصال واقعی بررسی می‌شوند. DNS راه‌انداز (پیدا کردن آدرس سرورها قبل از اتصال) اول DNS رمزنگاری‌شده کلودفلر، گوگل، AdGuard، LibreDNS، NextDNS و Control D را بدون SNI مسابقه می‌دهد؛ AliDNS و DNSPod فقط آخرین راه‌اند و بعد از آن‌ها DNS ساده است.\n\nوارپ استتاری: AmneziaWG (amnezia-vpn/amneziawg-go) با مجوز MIT — https://github.com/amnezia-vpn/amneziawg-go</string>
 
     <string name="dns_purpose_public">عمومی</string>
     <string name="dns_purpose_gaming">بازی</string>
@@ -92,7 +93,7 @@
     <string name="dns_purpose_security">امنیتی</string>
     <string name="dns_purpose_encrypted">DNS رمزنگاری‌شده</string>
     <string name="dns_purpose_anon">رمزنگاری‌شده، رزولور IP تو را نمی‌بیند</string>
-    <string name="settings_dns_desc2">ایرانی / رمزنگاری‌شده در حالت فقط-DNS کار می‌کنند؛ داخل تونل Cloudflare است.</string>
+    <string name="settings_dns_desc2">انتخاب ایرانی/رمزنگاری‌شده فقط برای حالت فقط-DNS است؛ داخل تونل Cloudflare استفاده می‌شود.</string>
     <string name="dns_auto">خودکار (سریع‌ترین)</string>
     <string name="dns_ping_test">تست پینگ DNS</string>
     <string name="dns_pinging">در حال تست…</string>
@@ -111,10 +112,10 @@
     <string name="method_openvpn">OpenVPN — سرور داوطلبانه</string>
 
     <string name="settings_smart_routing">مسیریابی هوشمند</string>
-    <string name="settings_smart_routing_desc">سایت ایرانی مستقیم؛ خارجی از تونل.</string>
+    <string name="settings_smart_routing_desc">سایت ایرانی در مسیر نزدیک مستقیم؛ خارجی از تونل.</string>
     <string name="settings_byedpi">حالت سبک ByeDPI</string>
     <string name="settings_byedpi_desc">فقط خودکار؛ شبکه‌ات را یاد می‌گیرد.</string>
-    <string name="byedpi_probing">در حال تست استراتژی‌های ByeDPI روی شبکه شما…</string>
+    <string name="byedpi_probing">در حال تست استراتژی‌های ByeDPI روی شبکه‌ات…</string>
 
     <string name="settings_error_log">گزارش خطا</string>
     <string name="settings_error_log_desc">اگر برنامه خراب شد این گزارش را بفرست.</string>
@@ -151,7 +152,7 @@
     <string name="diag_fix_tunnel">تونل نشد. حالت دیگری امتحان کن یا گزارش بفرست.</string>
     <string name="diag_fix_vpngate">لیست گرفته نشد (شاید فیلتر است). لیست ذخیره‌شده نمایش داده می‌شود.</string>
     <string name="diag_byedpi_ok">یک روش روی این شبکه جواب می‌دهد</string>
-    <string name="diag_byedpi_none">هیچ روشی اینجا جواب نداد (طبیعی است)</string>
+    <string name="diag_byedpi_none">هیچ روشی اینجا جواب نداد (روی شبکه‌های سخت‌گیر طبیعی است)</string>
     <string name="diag_skip_connected">هنگام اتصال رد شد</string>
     <string name="diag_skip_connecting">هنگام وصل‌شدن رد شد</string>
     <string name="diag_log_title">گزارش اتصال</string>
@@ -160,8 +161,8 @@
     <string name="home_open_diag">عیب‌یابی</string>
     <string name="error_no_internet">اتصال اینترنت نیست. وای‌فای یا اینترنت سیم‌کارت را چک کن و دوباره تلاش کن.</string>
     <string name="error_all_routes_failed">هیچ مسیری وصل نشد. دوباره تلاش کن، حالت را عوض کن یا عیب‌یابی را باز کن.</string>
-    <string name="stage_trying_route">امتحان %1$s (%2$d از %3$d)…</string>
-    <string name="stage_fallback_route">خارجی نشد — امتحان %1$s (%2$d از %3$d)…</string>
+    <string name="stage_trying_route">در حال امتحان %1$s (%2$d از %3$d)…</string>
+    <string name="stage_fallback_route">خارجی نشد — در حال امتحان %1$s (%2$d از %3$d)…</string>
     <string name="notice_fell_back_nearest">خارجی نشد — نزدیک‌ترین خروجی وصل شد.</string>
     <string name="error_connect_timeout">اتصال طول کشید. دوباره تلاش کن یا عیب‌یابی را باز کن.</string>
     <string name="vpngate_failed_no_cache">لیست گرفته نشد. «به‌روزرسانی» را بزن.</string>
@@ -171,7 +172,7 @@
     <string name="vpngate_partial_list">لیست ناقص (%1$d سرور) — «به‌روزرسانی» را بزن.</string>
     <string name="vpngate_cached_list">لیست ذخیره‌شده نمایش داده می‌شود (%1$d سرور).</string>
 
-    <string name="suggestion_fastest">سریع‌ترین قبلی: %1$s · پینگ واقعی %2$d میلی‌ثانیه — بزن تا بذارم</string>
+    <string name="suggestion_fastest">سریع‌ترین قبلی: %1$s · پینگ واقعی %2$d میلی‌ثانیه — برای استفاده بزن</string>
     <string name="suggestion_applied">سریع‌ترین روش انتخاب شد ✓</string>
     <string name="last_used">آخرین اتصال: %1$s — پینگ واقعی %2$d میلی‌ثانیه</string>
     <string name="quality_excellent">کیفیت اتصال: عالی</string>
@@ -206,18 +207,18 @@
     <string name="settings_ask_after_test">بعد از تست، خودم روش را انتخاب کنم</string>
     <string name="settings_ask_after_test_desc">پینگ واقعی را می‌بینی، خودت انتخاب می‌کنی.</string>
     <string name="probe_results_title">روش‌های تست‌شده</string>
-    <string name="probe_choose_title">با کدام روش وصل شوم؟</string>
+    <string name="probe_choose_title">یک روش انتخاب کن</string>
     <string name="probe_choose_desc">روی شبکه‌ات تست شدند. یکی را بزن.</string>
     <string name="probe_recommended">پیشنهادی</string>
     <string name="probe_winner">انتخاب‌شده</string>
     <string name="probe_ping_exit">خروجی %1$s</string>
     <string name="probe_ping_only">پینگ واقعی %1$d میلی‌ثانیه</string>
     <string name="probe_ping_at_test">هنگام تست</string>
-    <string name="probe_sheet_note">وصل‌شده = پینگ زنده؛ بقیه = پینگ تست + سنش.</string>
+    <string name="probe_sheet_note">وصل‌شده: پینگ زنده. بقیه: پینگ هنگام تست، با سنش.</string>
     <string name="probe_close">بستن</string>
     <string name="probe_failed">وصل نشد</string>
     <string name="probe_fail_timeout">در زمان مقرر جواب نداد</string>
-    <string name="probe_fail_dns_resolve">نام سرور کانفیگ به‌صورت امن پیدا نشد</string>
+    <string name="probe_fail_dns_resolve">آدرس سرور پیدا نشد</string>
     <string name="probe_fail_core">هسته شروع نشد</string>
     <string name="probe_fail_exit_ir">خروجی هنوز ایران بود</string>
     <string name="probe_fail_skipped">تست نشد (وقت تمام شد)</string>
@@ -227,7 +228,7 @@
     <string name="notice_choice_timeout">روشی انتخاب نشد، سریع‌ترین روش خودکار وصل شد.</string>
 
     <string name="loc_vpngate">کشورهای VPN Gate</string>
-    <string name="loc_vpngate_desc">سرور داوطلبانه — گرداننده سایت‌ها را می‌بیند؛ برای کار حساس نه</string>
+    <string name="loc_vpngate_desc">سرور داوطلبانه — گرداننده سایت‌هایی که می‌روی را می‌بیند؛ برای کار حساس نه</string>
     <string name="loc_tor_desc">کند؛ رله خروجی مقصد را می‌بیند — تماس/بازی/UDP نه</string>
     <string name="loc_psiphon_desc">هنوز فعال نیست</string>
     <string name="tile_connected">متصل</string>
@@ -238,7 +239,7 @@
     <string name="settings_always_on_button">باز کردن تنظیمات VPN</string>
     <string name="method_sstp">SSTP — سرور داوطلبانه</string>
     <string name="method_softether">SoftEther — سرور داوطلبانه</string>
-    <string name="method_tor">تور (کند، خصوصی)</string>
+    <string name="method_tor">تور (کند)</string>
     <string name="vpngate_best_any">بهترین سرور (هر کشوری)</string>
     <string name="vpngate_selected">%1$s انتخاب شد — در خانه «اتصال» را بزن</string>
     <string name="vpngate_no_smart_routing">همه ترافیک از سرور داوطلبانه می‌رود (بدون مسیریابی هوشمند).</string>
@@ -252,7 +253,7 @@
     <string name="error_tor_failed">تور روی این شبکه وصل نشد. بعداً دوباره تلاش کن یا عیب‌یابی را باز کن.</string>
     <string name="error_openvpn_failed">سرورهای VPN Gate وصل نشدند. کشور دیگری انتخاب کن یا بعداً دوباره تلاش کن.</string>
     <string name="psiphon_title">سایفون — هنوز فعال نیست</string>
-    <string name="psiphon_body">منتظر اجازه سایفون (درخواست 2026-12-12). تا آن موقع برنامه رسمی سایفون را استفاده کن.</string>
+    <string name="psiphon_body">منتظر اجازه سایفون. تا آن موقع برنامه رسمی سایفون را استفاده کن.</string>
     <string name="psiphon_get_official">دریافت برنامهٔ رسمی سایفون</string>
     <string name="diag_openvpn">هسته OpenVPN (VPN Gate)</string>
     <string name="diag_tor">تور (هسته، پل‌ها، اتصال)</string>
@@ -291,10 +292,10 @@
     <string name="configs_continent_africa">آفریقا</string>
     <string name="configs_continent_oceania">اقیانوسیه</string>
     <string name="configs_continent_other">سایر</string>
-    <string name="configs_meta_ping">پینگ %1$dms</string>
+    <string name="configs_meta_ping">پینگ واقعی %1$dms</string>
     <string name="configs_meta_tcp">TCP %1$dms</string>
-    <string name="configs_speed_percent">سرعت %1$d%%</string>
-    <string name="configs_speed_unknown">سرعت —</string>
+    <string name="configs_speed_percent">%1$d٪ سریع‌ترین</string>
+    <string name="configs_speed_unknown">سرعت نامعلوم</string>
     <string name="configs_subtitle">سرورهای عمومی، دسته‌بندی‌شده بر اساس کشور</string>
     <string name="configs_warning_short">سرور عمومی — برای کار حساس مناسب نیست</string>
     <string name="configs_sources_short">منابع و داده IP</string>
@@ -315,11 +316,11 @@
     <string name="config_ir_no_connect">خروجی ایران — بدون اتصال</string>
     <string name="config_excluded_no_connect">خروجی روسیه/چین — فیلتر شده، بدون اتصال</string>
     <string name="config_detail">جزئیات IP</string>
-    <string name="config_real_delay">تأخیر واقعی</string>
+    <string name="config_real_delay">تست پینگ واقعی</string>
     <string name="config_real_delay_running">در حال تست…</string>
-    <string name="config_real_delay_result">تأخیر واقعی: %1$d میلی‌ثانیه</string>
+    <string name="config_real_delay_result">پینگ واقعی: %1$d میلی‌ثانیه</string>
     <string name="config_real_delay_failed">ناموفق — این کانفیگ ترافیک رد نمی‌کند.</string>
-    <string name="config_real_delay_untested">تأخیر واقعی تست نشد — دوباره تلاش کن.</string>
+    <string name="config_real_delay_untested">پینگ واقعی تست نشد — دوباره تلاش کن.</string>
     <string name="ip_type_datacenter">دیتاسنتر</string>
     <string name="ip_type_residential">خانگی</string>
     <string name="ip_type_mobile">موبایل</string>
@@ -334,12 +335,12 @@
     <string name="ip_location">موقعیت</string>
     <string name="ip_network_range">بازه شبکه</string>
     <string name="ip_type_label">نوع IP</string>
-    <string name="ip_native">احتمالاً بومی (Native)</string>
+    <string name="ip_native">احتمالاً بومی</string>
     <string name="ip_non_native">احتمالاً غیربومی</string>
     <string name="ip_risk_note">برآورد از نشانه‌های عمومی، نه تضمین.</string>
     <string name="error_config_invalid">این لینک کانفیگ معتبر نیست.</string>
     <string name="error_config_failed">وصل نشد. یکی دیگر انتخاب کن.</string>
-    <string name="notice_config_public">با سرور عمومی وصل شدی — صاحبش معلوم نیست.</string>
+    <string name="notice_config_public">با سرور عمومی وصل شدی — صاحبش معلوم نیست و سایت‌هایی که می‌روی را می‌بیند.</string>
     <string name="diag_configs">کانفیگ‌های V2Ray (منابع + لینک‌ها)</string>
     <string name="diag_configs_ok">%1$d کانفیگ از منابع، %2$d زنده بعد از چک لینک‌ها</string>
     <string name="diag_configs_fail">منابع در دسترس نیستند. اول با خودکار وصل شو.</string>
@@ -350,7 +351,7 @@
     <string name="diag_method_ok">%1$s: وصل شد، پینگ واقعی %2$d میلی‌ثانیه، خروجی %3$s</string>
     <string name="diag_method_fail">%1$s: روی این شبکه وصل نشد</string>
     <string name="diag_method_skip">%1$s: رد شد (از قبل وصل است / در دسترس نیست)</string>
-    <string name="diag_ip_risk">چک تمیزی IP (مثل ipin)</string>
+    <string name="diag_ip_risk">چک ریسک IP</string>
     <string name="diag_ip_risk_ok">ارائه‌دهنده‌های داده IP در دسترس‌اند</string>
     <string name="diag_ip_risk_fail">داده IP در دسترس نیست — نشان ریسک شاید نباشد.</string>
     <string name="diag_ip_risk_partial">داده IP رسید، ریسک نامشخص — قبولی کامل نیست</string>
@@ -387,21 +388,21 @@
     <string name="method_status_age_minutes">%1$d دقیقه پیش</string>
     <string name="method_status_age_hours">%1$d ساعت پیش</string>
     <string name="method_status_age_days">%1$d روز پیش</string>
-    <string name="vpngate_list_ping">پینگ فهرست (سنجیده‌نشده) %1$d ms</string>
+    <string name="vpngate_list_ping">پینگ اعلامی %1$d ms</string>
     <string name="config_udp_real_ping">UDP · پینگ واقعی</string>
     <string name="error_dns_helper_missing">هسته DNS رمزنگاری‌شده نیست. DNS دیگری انتخاب کن.</string>
     <string name="error_dns_only_failed">DNS در دسترس نیست. اینترنت یا DNS دیگری را چک کن.</string>
     <string name="loc_chain">پروکسی زنجیره‌ای</string>
-    <string name="loc_chain_desc">اتر، بعد کانفیگ عمومی — صاحبش سایت‌ها را می‌بیند</string>
+    <string name="loc_chain_desc">اتر، بعد کانفیگ عمومی — صاحبش سایت‌هایی که می‌روی را می‌بیند</string>
     <string name="loc_config">اتصال کانفیگ</string>
-    <string name="loc_config_desc">کانفیگ عمومی — صاحبش سایت‌ها را می‌بیند</string>
+    <string name="loc_config_desc">کانفیگ عمومی — صاحبش سایت‌هایی که می‌روی را می‌بیند</string>
     <string name="loc_vpnbook">VPNBook — سرور رایگان</string>
     <string name="loc_vpnbook_desc">اپراتور ناشناس، آی‌پی و زمان اتصال را ثبت می‌کند؛ برای کار حساس نه. فقط دستی</string>
     <string name="method_config_chain">پروکسی زنجیره‌ای</string>
     <string name="method_config_direct">اتصال کانفیگ</string>
     <string name="method_vpnbook">VPNBook — سرور رایگان</string>
     <string name="target_country_title">کشور خروجی — همه روش‌ها</string>
-    <string name="target_country_hint">اتصال همه روش‌ها را برای این کشور تست می‌کند و سریع‌ترین را همان‌جا وصل می‌کند. کشور دیگری نه.</string>
+    <string name="target_country_hint">روش‌هایی را که می‌توانند از آن کشور خارج شوند تست می‌کند؛ سریع‌ترین وصل می‌شود. کشور دیگری نه.</string>
     <string name="target_country_off">کشور خروجی: خاموش (روش انتخابی)</string>
     <string name="target_country_on">کشور خروجی: %1$s — همه روش‌ها</string>
     <string name="country_picker_chain_title">کشور پروکسی زنجیره‌ای</string>
@@ -425,7 +426,7 @@
     <string name="configs_locating">پیدا کردن کشورها… %1$d دسته، %2$d مانده</string>
     <string name="configs_finishing">دسته‌بندی و چک IP…</string>
     <string name="vpnbook_title">کشور VPNBook</string>
-    <string name="vpnbook_desc">WireGuard و Outline و OpenVPN (آمریکا، کانادا، بریتانیا، آلمان، فرانسه، لهستان). اپراتور ناشناس، آی‌پی و زمان را ثبت می‌کند؛ حساس نه.</string>
+    <string name="vpnbook_desc">WireGuard، Outline (لهستان/کانادا)، OpenVPN — آمریکا، کانادا، بریتانیا، آلمان، فرانسه، لهستان. اپراتور ناشناس، آی‌پی و زمان را ثبت می‌کند؛ برای کار حساس نه.</string>
     <string name="vpnbook_best_any">بهترین سرور (هر کشوری)</string>
     <string name="vpnbook_selected">%1$s انتخاب شد — در خانه «اتصال» را بزن</string>
     <string name="notice_vpnbook_trust">با VPNBook وصل شدی — اپراتور ناشناس، برای کار حساس نه.</string>
@@ -463,7 +464,7 @@
     <string name="method_vpnbook_wg">VPNBook WireGuard</string>
     <string name="method_vpnbook_outline">VPNBook Outline</string>
     <string name="notice_warp2_ir">با وارپ ×۲ وصل شدی — خروجی این بار هم ایران است.</string>
-    <string name="vpnbook_wg_title">WireGuard (سریع‌ترین، کانفیگ ۷ روزه)</string>
+    <string name="vpnbook_wg_title">WireGuard (کانفیگ ۷ روزه)</string>
     <string name="vpnbook_wg_desc">در vpnbook.com کانفیگ بساز و اینجا بچسبان. ۷ روز اعتبار دارد، بعدش یکی تازه بساز.</string>
     <string name="vpnbook_wg_open_site">باز کردن صفحه WireGuard در VPNBook</string>
     <string name="vpnbook_wg_import">چسباندن کانفیگ WireGuard</string>
@@ -489,7 +490,7 @@
     <string name="diag_psiphon">سایفون</string>
     <string name="configs_search_hint">جستجو: نام، کشور…</string>
     <string name="diag_share_warning_title">گزارش فرستاده شود؟</string>
-    <string name="diag_share_warning">رمزها حذف شده‌اند؛ مرحله‌ها و زمان‌ها می‌مانند. فقط برای فرد مورد اعتماد بفرست.</string>
+    <string name="diag_share_warning">رمزها، IPها و نام سرورها حذف شده‌اند؛ مرحله‌ها و زمان‌ها می‌مانند. فقط برای فرد مورد اعتماد بفرست.</string>
     <string name="diag_share_confirm">ادامه</string>
     <string name="diag_copy_report">کپی گزارش</string>
     <string name="diag_clear_logs">پاک کردن گزارش‌ها</string>
@@ -507,17 +508,17 @@
     <string name="ping_real_ms">واقعی %1$d ms</string>
     <string name="ping_tcp_ms">TCP %1$d ms</string>
     <string name="notif_alerts_channel">هشدارهای اتصال</string>
-    <string name="notif_alerts_desc">هشدار افت کیفیت، جابه‌جایی مسیر، آپدیت و رفرش</string>
+    <string name="notif_alerts_desc">هشدار افت کیفیت، جابه‌جایی مسیر، به‌روزرسانی و تازه‌سازی کانفیگ‌ها</string>
     <string name="notif_degraded">کیفیت اتصال افت کرد</string>
     <string name="notif_failover">در حال جابه‌جایی به مسیر بهتر…</string>
-    <string name="notif_update_available">آپدیت آماده است: %1$s</string>
+    <string name="notif_update_available">به‌روزرسانی آماده است: %1$s</string>
     <string name="notif_configs_refreshed">کانفیگ‌ها تازه شدند: %1$d زنده در %2$d کشور</string>
     <string name="notif_reconnect">اتصال دوباره</string>
     <string name="smart_learning_note">فقط روی همین گوشی — چیزی فرستاده نمی‌شود.</string>
     <string name="tor_transport">انتقال Tor</string>
     <string name="tor_transport_desc">اول این امتحان می‌شود؛ بقیه جایگزین می‌مانند.</string>
     <string name="tor_transport_auto">خودکار (پیشنهادی)</string>
-    <string name="settings_subtitle">ظاهر، اتصال و حریم خصوصی — همه در یک جا</string>
+    <string name="settings_subtitle">ظاهر، اتصال، حریم خصوصی</string>
     <string name="settings_appearance">ظاهر برنامه</string>
     <string name="settings_theme">تم</string>
     <string name="theme_system">سیستم</string>
@@ -528,13 +529,13 @@
     <string name="settings_support">پشتیبانی و درباره</string>
     <string name="probe_ping_live">زنده</string>
     <string name="last_used_no_ping">آخرین اتصال: %1$s</string>
-    <string name="suggestion_fastest_no_ping">سریع‌ترین قبلی: %1$s. بزن تا بذارم</string>
+    <string name="suggestion_fastest_no_ping">سریع‌ترین قبلی: %1$s. برای استفاده بزن</string>
     <string name="settings_memory_line_no_ping">%1$s: %2$s — %3$d ثانیه (×%4$d)</string>
     <string name="method_status_success_no_ping">%1$s • ×%2$d</string>
     <string name="dns_ping_ms">DNS ‏%1$d میلی‌ثانیه</string>
     <string name="diag_https_single_ms">چک HTTPS ‏%1$d میلی‌ثانیه</string>
     <string name="diag_method_ok_no_ping">%1$s: وصل شد، خروجی %2$s</string>
-    <string name="config_real_delay_result_unknown">تأخیر واقعی: — (هنوز اندازه‌گیری نشده)</string>
+    <string name="config_real_delay_result_unknown">پینگ واقعی: — (هنوز اندازه‌گیری نشده)</string>
     <string name="home_protocol_pick_hint">برای عوض کردن بزن</string>
     <string name="configs_no_results">چیزی پیدا نشد — جستجو یا کشور را عوض کن</string>
     <string name="configs_chain_on">زنجیره‌ای روشن — اول اتر، بعد کانفیگ</string>
@@ -551,8 +552,8 @@
     <string name="settings_split_only">فقط انتخابی‌ها</string>
     <string name="settings_split_choose">انتخاب برنامه‌ها</string>
     <string name="settings_split_summary_all">همه برنامه‌ها از VPN رد می‌شوند.</string>
-    <string name="settings_split_summary_bypass">%1$d برنامه انتخابی مستقیم وصل می‌شود؛ بقیه از VPN رد می‌شوند.</string>
-    <string name="settings_split_summary_only">فقط %1$d برنامه انتخابی از VPN رد می‌شود؛ بقیه مستقیم وصل می‌شوند.</string>
+    <string name="settings_split_summary_bypass">%1$d برنامه انتخابی مستقیم؛ بقیه از VPN رد می‌شوند.</string>
+    <string name="settings_split_summary_only">فقط %1$d برنامه انتخابی از VPN رد می‌شوند؛ بقیه مستقیم.</string>
     <string name="settings_split_summary_empty">هنوز برنامه‌ای انتخاب نشده — تا وقتی انتخاب کنی، همه از VPN رد می‌شوند.</string>
     <string name="settings_split_search">جستجوی برنامه</string>
     <string name="settings_split_loading">در حال آوردن برنامه‌ها…</string>
@@ -560,4 +561,9 @@
     <string name="settings_split_clear">پاک کردن انتخاب‌ها</string>
     <string name="settings_split_missing">انتخاب شده، ولی در این گوشی پیدا نشد</string>
     <string name="settings_split_picked_count">%1$d انتخاب شده</string>
+    <string name="diag_report_copied">گزارش کپی شد ✓</string>
+    <string name="diag_report_subject">گزارش عیب‌یابی وال‌وب</string>
+    <string name="error_log_subject">گزارش خطای وال‌وب</string>
+    <string name="diag_report_warning">رمزها، IPها و نام سرورها حذف شده‌اند. فقط برای فرد مورد اعتماد بفرست.</string>
+    <string name="log_empty">(خالی)</string>
 </resources>

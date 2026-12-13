@@ -42,6 +42,14 @@ class AmneziaWgProcess(private val context: Context) {
     private val logLock = Any()
     private val recentLog = ArrayDeque<String>()
 
+    // Log-drain generation (all-cores audit, same as
+    // AetherProcess): a stopped core's buffered lines
+    // must not land in the next core's tail — a stale
+    // "proven" line would make provenEndpoint() report
+    // the OLD endpoint as the new core's proven one.
+    @Volatile
+    private var logGeneration = 0
+
     val isRunning: Boolean
         get() = process?.let {
             runCatching { it.exitValue() }.isFailure
@@ -480,6 +488,7 @@ class AmneziaWgProcess(private val context: Context) {
             )
             return false
         }
+        logGeneration++
         synchronized(logLock) { recentLog.clear() }
         // Shared port with Aether: reap either core's orphan.
         if (!CorePidFile.reapOrphanAny(
@@ -536,8 +545,9 @@ class AmneziaWgProcess(private val context: Context) {
                 context, "amneziawg", started,
                 Config.AETHER_SOCKS_PORT, "libamneziawg.so",
             )
+            val generation = logGeneration
             Thread({
-                try { drainLog(started) } catch (_: Throwable) {}
+                try { drainLog(started, generation) } catch (_: Throwable) {}
             }, "amneziawg-log").apply { isDaemon = true }.start()
             true
         } catch (t: Throwable) {
@@ -619,12 +629,15 @@ class AmneziaWgProcess(private val context: Context) {
         }
     }
 
-    private fun drainLog(proc: Process) {
+    private fun drainLog(proc: Process, generation: Int) {
         try {
             // Bounded lines (cores audit PART A): a core
             // printing one endless line must not OOM the
             // app through readLine.
             boundedLines(proc.inputStream) { line ->
+                if (generation != logGeneration) {
+                    return@boundedLines
+                }
                 synchronized(logLock) {
                     recentLog.addLast(line)
                     while (recentLog.size > MAX_LOG_LINES) {
@@ -635,9 +648,14 @@ class AmneziaWgProcess(private val context: Context) {
         } catch (_: Throwable) {
         }
         val code = runCatching { proc.exitValue() }.getOrNull()
-        val expected = process !== proc ||
-            intentionalStops.remove(proc)
-        if (code != null && process === proc) process = null
+        // Identity check + clear under the start/stop
+        // monitor (all-cores audit): a stale drain must
+        // not null a fresh core's reference.
+        val expected = synchronized(this) {
+            val wasCurrent = process === proc
+            if (code != null && wasCurrent) process = null
+            !wasCurrent || intentionalStops.remove(proc)
+        }
         Log.i(TAG, "AmneziaWG exited (code=$code expected=$expected)")
         if (!expected) {
             CrashLog.note(

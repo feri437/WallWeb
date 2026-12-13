@@ -123,10 +123,12 @@
             </LinearLayout>
         </LinearLayout>
 
+        <!-- Flat world-map card (same GlobeView as portrait). -->
         <app.wallweb.vpn.ui.GlobeView
             android:id="@+id/home_globe"
             android:layout_width="match_parent"
             android:layout_height="0dp"
+            android:layout_marginTop="6dp"
             android:layout_weight="1"
             android:contentDescription="@null" />
 

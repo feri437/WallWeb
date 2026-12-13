@@ -139,6 +139,18 @@ object DnsServices {
     @Volatile var sessionAutoPickedId: String? = null
     @Volatile var sessionSnapshotSet: Boolean = false
 
+    /** Session over: cores started outside a session
+     *  (diagnostics throwaway core) must read the
+     *  current Settings pick, not the last session's
+     *  snapshot. The snapshot was never cleared, so a
+     *  DNS change made while disconnected was ignored
+     *  by diagnostics until the next real connect. */
+    fun clearSessionSnapshot() {
+        sessionSnapshotSet = false
+        sessionSelectedId = null
+        sessionAutoPickedId = null
+    }
+
     fun effectiveSession(
         prefsSelectedId: String?,
         prefsAutoPickedId: String?,

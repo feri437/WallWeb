@@ -407,7 +407,7 @@ class SstpRoute(
             tls.soTimeout = minOf(2_000L, remaining())
                 .coerceAtLeast(250).toInt()
             // --- SSTP + PPP handshake (single thread until IPCP open) ---
-            val session = Session(server, cert, input, output, deadline, tls)
+            val session = Session(server, cert, input, output, deadline, tls, gen)
             if (!session.handshake()) {
                 if (gen == generation) {
                     authFailed = session.authFailed
@@ -622,7 +622,7 @@ class SstpRoute(
      *  connect thread failing late must not tear down the new
      *  session that replaced it (audit). */
     private fun stopIfCurrent(gen: Int) {
-        if (gen == generation) stop()
+        stopInternal(gen)
     }
 
     /** Bounded barrier on the reader's TUN write
@@ -642,27 +642,42 @@ class SstpRoute(
     }
 
     fun stopIfCurrentToken(token: Int) {
-        synchronized(stateLock) {
-            if (token != generation) return
-        }
-        stop()
+        stopInternal(token)
     }
 
     fun stop() {
-        synchronized(stateLock) { generation++ }
+        stopInternal(null)
+    }
+
+    private fun stopInternal(expectedGen: Int?) {
+        // Token check + generation bump + field capture
+        // atomically (all-cores audit): check-then-stop
+        // let a new session start in the gap and be
+        // captured/killed by this stop.
+        var out: OutputStream? = null
+        var sock: Socket? = null
+        var fd: ParcelFileDescriptor? = null
+        synchronized(stateLock) {
+            if (expectedGen != null &&
+                expectedGen != generation
+            ) {
+                return
+            }
+            generation++
+            out = tlsOut
+            tlsOut = null
+            sock = socket
+            socket = null
+            fd = tunFd
+            tunFd = null
+            readerThread = null
+            pumpThread = null
+        }
         val wasConnected = isConnected
         isConnected = false
         running.set(false)
         tunWriteBarrier()
         if (wasConnected) disconnectedSinceMs = System.currentTimeMillis()
-        val out = tlsOut
-        tlsOut = null
-        val sock = socket
-        socket = null
-        val fd = tunFd
-        tunFd = null
-        readerThread = null
-        pumpThread = null
         // Close the socket FIRST: a graceful-disconnect write to a
         // filtered/dead peer can block indefinitely (soTimeout does
         // not bound SSLSocket writes), hanging stop() and every
@@ -1008,6 +1023,7 @@ class SstpRoute(
         private val output: OutputStream,
         private val deadline: Long,
         private val sock: SSLSocket,
+        private val gen: Int,
     ) {
         var failure: String? = null
         /** Handshake phase for failure logging/timeouts. */
@@ -1305,7 +1321,10 @@ class SstpRoute(
                 5 -> { // Terminate-Request
                     sendPpp(PPP_LCP, configFrame(6, id, ByteArray(0)))
                     if (!postConnect) failure = "LCP_TERMINATE"
-                    else stop()
+                    // Generation-checked (all-cores audit):
+                    // a stale reader must not stop the
+                    // session that replaced this one.
+                    else stopIfCurrent(gen)
                 }
                 9 -> { // Echo-Request -> Echo-Reply with our magic
                     val data = ByteBuffer.allocate(4).putInt(magic).array()

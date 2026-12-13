@@ -118,12 +118,16 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Globe: flexible height, real world map; exit pin + arc
-         from Iran while connected (GlobeView). -->
+    <!-- Flat world-map card at the top (reference image):
+         flexible height, thin orange continent outlines +
+         glowing hubs; exit pin + arc from Iran while
+         connected (GlobeView). Card is full-width and taller
+         than the connect disc below it. -->
     <app.wallweb.vpn.ui.GlobeView
         android:id="@+id/home_globe"
         android:layout_width="match_parent"
         android:layout_height="0dp"
+        android:layout_marginTop="8dp"
         android:layout_weight="1"
         android:contentDescription="@null" />
 

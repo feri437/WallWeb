@@ -39,6 +39,12 @@ class ByeDpiProcess(private val context: Context) {
     // exactly like a network failure in every log.
     private val logLines = ArrayDeque<String>()
 
+    // Log-drain generation (all-cores audit): a stopped
+    // ciadpi's buffered lines must not pollute the next
+    // strategy's tail.
+    @Volatile
+    private var logGeneration = 0
+
     fun logTail(): List<String> =
         synchronized(logLines) { logLines.toList() }
 
@@ -141,12 +147,21 @@ class ByeDpiProcess(private val context: Context) {
             }
             // Drain output so the pipe never blocks the core;
             // keep a bounded tail for diagnostics (PART B).
+            // Bounded lines + generation guard (all-cores
+            // audit): forEachLine let one endless line OOM
+            // the supervisor, and a previous strategy's
+            // buffered lines landed in this tail.
+            logGeneration++
+            val generation = logGeneration
             synchronized(logLines) { logLines.clear() }
             val started = process
             Thread {
                 try {
-                    started?.inputStream?.bufferedReader()
-                        ?.forEachLine { line ->
+                    started?.inputStream?.let { input ->
+                        app.wallweb.vpn.boundedLines(input) { line ->
+                            if (generation != logGeneration) {
+                                return@boundedLines
+                            }
                             synchronized(logLines) {
                                 logLines.addLast(line.take(200))
                                 while (logLines.size > 20) {
@@ -154,6 +169,7 @@ class ByeDpiProcess(private val context: Context) {
                                 }
                             }
                         }
+                    }
                 } catch (_: Throwable) {
                 }
             }.apply { isDaemon = true }.start()
@@ -1362,6 +1378,23 @@ class ByeDpiProcess(private val context: Context) {
             var socket: Socket? = null
             var tls: SSLSocket? = null
             var stage = ProbeStage.SOCKS_FAIL
+            // Hard-deadline watchdog (all-cores audit):
+            // soTimeout bounds ONE read, so a trickling
+            // peer (greeting/reply/status byte every
+            // timeout-1 ms, or a slow-drip TLS handshake)
+            // held a strategy probe far past its deadline.
+            // Closing the socket at the deadline fails
+            // whichever phase is parked; interrupted on
+            // normal return so no thread lingers.
+            val watchdog = Thread {
+                try {
+                    val waitMs = deadlineMs -
+                        System.currentTimeMillis()
+                    if (waitMs > 0) Thread.sleep(waitMs)
+                    try { socket?.close() } catch (_: Throwable) {}
+                } catch (_: InterruptedException) {
+                }
+            }.apply { isDaemon = true; start() }
             try {
                 fun remainingMs(): Long =
                     deadlineMs - System.currentTimeMillis()
@@ -1490,6 +1523,7 @@ class ByeDpiProcess(private val context: Context) {
                 )
                 return Attempt(stage)
             } finally {
+                watchdog.interrupt()
                 try { tls?.close() } catch (_: Throwable) {}
                 try { socket?.close() } catch (_: Throwable) {}
             }

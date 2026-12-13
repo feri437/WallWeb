@@ -46,6 +46,10 @@ import kotlinx.coroutines.withContext
  */
 object SplitTunnelPicker {
 
+    // One picker at a time: the split-mode radio opens
+    // it and a queued choose-row tap stacked a second.
+    private var showingDialog: AlertDialog? = null
+
     private data class AppEntry(
         val packageName: String,
         val label: String,
@@ -60,6 +64,7 @@ object SplitTunnelPicker {
         onChanged: () -> Unit,
         onDismiss: () -> Unit = {},
     ) {
+        if (showingDialog?.isShowing == true) return
         val mode = SplitTunnel.fromPrefs().mode
         if (mode == SplitTunnel.Mode.ALL) return
         val picked = (
@@ -225,9 +230,18 @@ object SplitTunnelPicker {
                     R.id.split_app_check,
                 ).isChecked = isPicked
                 row.setOnClickListener {
-                    if (isPicked) {
+                    // Toggle from the CURRENT set, not the
+                    // bind-time capture: a rapid second tap
+                    // before rebind re-added instead of
+                    // unpicking.
+                    if (app.packageName in picked) {
                         picked.remove(app.packageName)
-                    } else {
+                    } else if (picked.size < 500) {
+                        // Prefs caps the stored list at
+                        // 500 (sorted): adding past it
+                        // showed picked here while the
+                        // stored list silently dropped
+                        // the alphabetically-last picks.
                         picked.add(app.packageName)
                     }
                     persist()
@@ -282,8 +296,22 @@ object SplitTunnelPicker {
             .setNeutralButton(R.string.settings_split_clear, null)
             .setPositiveButton(android.R.string.ok, null)
             .create()
-        dialog.setOnDismissListener { onDismiss() }
-        dialog.show()
+        showingDialog = dialog
+        dialog.setOnDismissListener {
+            if (showingDialog === dialog) {
+                showingDialog = null
+            }
+            onDismiss()
+        }
+        try {
+            dialog.show()
+        } catch (t: Throwable) {
+            if (showingDialog === dialog) {
+                showingDialog = null
+            }
+            CrashLog.record("split picker show", t)
+            return
+        }
         // Clear keeps the picker open (clear-then-repick
         // is one flow); the stock neutral button would
         // dismiss it.
@@ -300,7 +328,10 @@ object SplitTunnelPicker {
         scope.launch {
             val loaded = try {
                 withContext(Dispatchers.IO) {
-                    loadLauncherApps(context, picked)
+                    // Snapshot: the IO load must not
+                    // read the mutable set while Clear
+                    // (main thread) mutates it.
+                    loadLauncherApps(context, picked.toSet())
                 }
             } catch (t: Throwable) {
                 CrashLog.record("split-tunnel app list", t)

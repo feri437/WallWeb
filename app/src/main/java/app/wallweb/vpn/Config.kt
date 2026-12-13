@@ -6,7 +6,7 @@ package app.wallweb.vpn
  */
 object Config {
     /** GitHub repo for update checks. Placeholder until the public repo exists. */
-    const val GITHUB_REPO = "farham4371/wallweb"
+    const val GITHUB_REPO = "feri437/WallWeb"
 
     /** Local SOCKS5 port the Aether core listens on. */
     const val AETHER_SOCKS_PORT = 1819

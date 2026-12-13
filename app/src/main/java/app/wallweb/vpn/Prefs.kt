@@ -101,6 +101,22 @@ object Prefs {
         evict.forEach { editor.remove(it) }
     }
 
+    /** Wrong-typed stored value = default, never a
+     *  ClassCastException out of a settings getter. */
+    private fun safeBoolean(key: String, default: Boolean): Boolean =
+        try {
+            prefs.getBoolean(key, default)
+        } catch (_: Throwable) {
+            default
+        }
+
+    private fun safeString(key: String, default: String?): String? =
+        try {
+            prefs.getString(key, default)
+        } catch (_: Throwable) {
+            default
+        }
+
     fun init(context: Context) {
         prefs = context.getSharedPreferences("wallweb", Context.MODE_PRIVATE)
         synchronized(memoryLock) {
@@ -121,7 +137,9 @@ object Prefs {
 
     /** App theme: "system" | "light" | "dark" (Settings). */
     var themeMode: String
-        get() = prefs.getString("theme_mode", "system") ?: "system"
+        get() = safeString("theme_mode", "system")
+            ?.takeIf { it in setOf("system", "light", "dark") }
+            ?: "system"
         set(value) = prefs.edit().putString("theme_mode", value).apply()
 
     /** Apply [themeMode] app-wide. Called at startup (before the
@@ -187,7 +205,9 @@ object Prefs {
 
     /** WARP transport mode: "auto" | "wg" (WireGuard) | "masque". */
     var warpMode: String
-        get() = prefs.getString("warp_mode", "auto") ?: "auto"
+        get() = safeString("warp_mode", "auto")
+            ?.takeIf { it in setOf("auto", "wg", "masque") }
+            ?: "auto"
         set(value) = prefs.edit().putString("warp_mode", value).apply()
 
     val warpModeEnum: WarpMode
@@ -208,9 +228,16 @@ object Prefs {
      * chain while Home/Protocols show Tor/WARP/etc.
      */
     fun selectLocation(id: String) {
+        // An explicit method/country/config pick leaves
+        // target-country mode: that mode overrides the
+        // selected method at connect, so leaving it set
+        // made country-row, chain/config-picker, config
+        // and suggestion picks silently do nothing (only
+        // the Protocols card tap cleared it before).
         prefs.edit()
             .putString("location", id)
             .putBoolean("config_chain_enabled", id == "chain")
+            .remove("target_country")
             .apply()
     }
 
@@ -1287,6 +1314,22 @@ object Prefs {
         }
     }
 
+    /** Fingerprint of the learning stores that rank
+     *  configs (smart bonus / rotation / burnt /
+     *  proof-failed): Configs retained rows key on it,
+     *  so clear-memory in Settings or an endpoint use
+     *  during a connect cannot leave the list ranked
+     *  by learning that no longer exists (or miss the
+     *  rotation penalty just recorded). */
+    fun configLearningFingerprint(): Int =
+        listOf(
+            KEY_CONFIG_SMART, KEY_ROTATION,
+            KEY_BURNT, KEY_PROOF_FAILED,
+        ).fold(0) { acc, key ->
+            31 * acc +
+                (prefs.getString(key, null)?.hashCode() ?: 0)
+        }
+
     /** Any on-device learning store non-empty? */
     fun hasLearningMemory(): Boolean =
         prefs.all.keys.any { k ->
@@ -1301,6 +1344,8 @@ object Prefs {
                 k.startsWith("byedpi_best_") ||
                 k.startsWith("byedpi_stats_") ||
                 k.startsWith("warp_scan_best_") ||
+                k.startsWith("sstp_cert_") ||
+                k.startsWith("softether_cert_") ||
                 k == "vpnbook_proven_host"
         }
 
@@ -1348,12 +1393,12 @@ object Prefs {
 
     /** Auto-switch method when quality degrades badly (default ON). */
     var smartAutoSwitch: Boolean
-        get() = prefs.getBoolean("smart_auto_switch", true)
+        get() = safeBoolean("smart_auto_switch", true)
         set(value) = prefs.edit().putBoolean("smart_auto_switch", value).apply()
 
     /** Reconnect with the new network's fastest method on network change. */
     var smartNetworkReconnect: Boolean
-        get() = prefs.getBoolean("smart_network_reconnect", true)
+        get() = safeBoolean("smart_network_reconnect", true)
         set(value) = prefs.edit().putBoolean("smart_network_reconnect", value).apply()
 
     /**
@@ -1361,12 +1406,12 @@ object Prefs {
      * Default OFF = auto-select fastest and connect by itself.
      */
     var askAfterTest: Boolean
-        get() = prefs.getBoolean("ask_after_test", false)
+        get() = safeBoolean("ask_after_test", false)
         set(value) = prefs.edit().putBoolean("ask_after_test", value).apply()
 
     /** Lighter probing/monitoring on low battery / battery saver. */
     var batteryAware: Boolean
-        get() = prefs.getBoolean("battery_aware", true)
+        get() = safeBoolean("battery_aware", true)
         set(value) = prefs.edit().putBoolean("battery_aware", value).apply()
 
     private const val KEY_HISTORY = "conn_history_v1"
@@ -1385,27 +1430,27 @@ object Prefs {
 
     /** Selected DNS service id, or "auto" (fastest measured). */
     var dnsServiceId: String
-        get() = prefs.getString("dns_service", "auto") ?: "auto"
+        get() = safeString("dns_service", "auto") ?: "auto"
         set(value) = prefs.edit().putString("dns_service", value).apply()
 
     /** Last auto-picked (fastest measured) DNS service id. */
     var dnsAutoPickedId: String?
-        get() = prefs.getString("dns_auto_picked", null)
+        get() = safeString("dns_auto_picked", null)
         set(value) = prefs.edit().putString("dns_auto_picked", value).apply()
 
     /** Smart Iran routing: domestic traffic direct, foreign via tunnel. */
     /** Kill switch placeholder during reconnect/switch. */
     var killSwitch: Boolean
-        get() = prefs.getBoolean("kill_switch", true)
+        get() = safeBoolean("kill_switch", true)
         set(value) = prefs.edit().putBoolean("kill_switch", value).apply()
 
     var smartRouting: Boolean
-        get() = prefs.getBoolean("smart_routing", true)
+        get() = safeBoolean("smart_routing", true)
         set(value) = prefs.edit().putBoolean("smart_routing", value).apply()
 
     /** ByeDPI light mode enabled (opportunistic, not main route). */
     var byeDpiEnabled: Boolean
-        get() = prefs.getBoolean("byedpi_enabled", false)
+        get() = safeBoolean("byedpi_enabled", false)
         set(value) = prefs.edit().putBoolean("byedpi_enabled", value).apply()
 
     // ------------------------------------------------- split tunneling
@@ -1419,7 +1464,9 @@ object Prefs {
     /** "all" | "bypass" (picked go direct) | "only"
      *  (only picked ride the VPN). */
     var splitTunnelMode: String
-        get() = prefs.getString("split_tunnel_mode", "all") ?: "all"
+        get() = safeString("split_tunnel_mode", "all")
+            ?.takeIf { it in setOf("all", "bypass", "only") }
+            ?: "all"
         set(value) = prefs.edit()
             .putString(
                 "split_tunnel_mode",
@@ -2037,7 +2084,13 @@ object Prefs {
 
     /** Tor PT choice: auto|obfs4|webtunnel|snowflake|dnstt. */
     var torTransport: String
-        get() = prefs.getString("tor_transport", "auto") ?: "auto"
+        get() = safeString("tor_transport", "auto")
+            ?.takeIf {
+                it in setOf(
+                    "auto", "webtunnel", "obfs4", "snowflake",
+                    "meek_lite", "dnstt",
+                )
+            } ?: "auto"
         set(value) = prefs.edit()
             .putString("tor_transport", value).apply()
 

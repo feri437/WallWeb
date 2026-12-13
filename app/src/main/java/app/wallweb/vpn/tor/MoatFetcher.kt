@@ -72,7 +72,7 @@ object MoatFetcher {
     ) {
         TOR_PROJECT(
             "https://bridges.torproject.org/moat/circumvention/",
-            "url=https://1723079976.rsc.cdn77.org;front=www.phpmyadmin.net",
+            "url=https://1603026938.rsc.cdn77.org;front=www.phpmyadmin.net",
             IPtProxy.MeekLite,
         ),
         GUARDIAN_PROJECT(
@@ -182,8 +182,45 @@ object MoatFetcher {
      * bridgedb lines before builtin), or null when nothing usable came
      * back. Blocking — IO dispatcher. Never logs bridge lines.
      */
+    // Fetch serialization (all-cores audit): the meek
+    // Authenticator is process-global, so two concurrent
+    // fetches (diagnostics + service connect) overwrote /
+    // cleared each other's fronting config mid-request.
+    // One fetch at a time; the deadline is computed
+    // BEFORE waiting, so a queued caller never gets a
+    // fresh budget beyond its own.
+    private val fetchLock =
+        java.util.concurrent.locks.ReentrantLock()
+
     fun fetch(context: Context, budgetMs: Long): List<BridgeOption>? {
         val deadline = System.currentTimeMillis() + budgetMs
+        val acquired = try {
+            fetchLock.tryLock(
+                budgetMs.coerceAtLeast(0),
+                java.util.concurrent.TimeUnit.MILLISECONDS,
+            )
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+        if (!acquired ||
+            System.currentTimeMillis() >= deadline
+        ) {
+            if (acquired) fetchLock.unlock()
+            DiagLog.log("moat fetch skipped", "busy or out of budget")
+            return null
+        }
+        try {
+            return fetchLocked(context, deadline)
+        } finally {
+            fetchLock.unlock()
+        }
+    }
+
+    private fun fetchLocked(
+        context: Context,
+        deadline: Long,
+    ): List<BridgeOption>? {
         val tunnels = Tunnel.entries
         for ((index, tunnel) in tunnels.withIndex()) {
             if (System.currentTimeMillis() >= deadline) break

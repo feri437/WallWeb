@@ -146,6 +146,12 @@ class ConfigsFragment : Fragment() {
 
     private var adapter: ConfigAdapter? = null
 
+    // Detail dialog tracked: a double-tap stacked two,
+    // rotation leaked/lost it while its async lookups
+    // still wrote to the dead copy.
+    private var detailDialog: AlertDialog? = null
+    private var lastConnectTapMs: Long = 0
+
     // Async render (v0.7.49, configs-tab hang): grouping,
     // ranking (Prefs JSON reads), search folding and the
     // DiffUtil pass all ran on the main thread on every
@@ -656,6 +662,8 @@ class ConfigsFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        detailDialog?.dismiss()
+        detailDialog = null
         renderGen++
         renderJob?.cancel()
         myRefresh?.let { ConfigCatalog.removeListener(it) }
@@ -1060,7 +1068,12 @@ class ConfigsFragment : Fragment() {
             "|" + selectedCountry + "|" + searchQuery +
             "|" + retainedSourcesExpanded +
             "|" + retainedCollapsedContinents.sorted().joinToString(",") +
-            "|" + ConfigCatalog.loading
+            "|" + ConfigCatalog.loading +
+            // Learning stores rank these rows: clear-
+            // memory / endpoint rotation / burnt strikes
+            // recorded while this tab was away must
+            // re-rank, not paint retained rows.
+            "|" + Prefs.configLearningFingerprint()
 
     private fun render(view: View) {
         if (!isAdded) return
@@ -1624,6 +1637,7 @@ class ConfigsFragment : Fragment() {
 
     /** ipin.io-style detail card + real-delay test + connect. */
     private fun showDetail(item: CheckedConfig) {
+        if (detailDialog?.isShowing == true) return
         val ctx = context ?: return
         val density = resources.displayMetrics.density
         val container = LinearLayout(ctx).apply {
@@ -1851,6 +1865,10 @@ class ConfigsFragment : Fragment() {
             .setNeutralButton(R.string.config_real_delay, null)
             .setNegativeButton(R.string.probe_cancel, null)
             .create()
+        detailDialog = dialog
+        dialog.setOnDismissListener {
+            if (detailDialog === dialog) detailDialog = null
+        }
         dialog.show()
         // Dead/unsupported configs get no Connect button
         // (v0.6.6): it could only fail. IR exits likewise
@@ -2028,6 +2046,13 @@ class ConfigsFragment : Fragment() {
             ).show()
             return
         }
+        // Double-tap guard: state is still DISCONNECTED
+        // until the service flips it, so a second tap
+        // re-sent START_CONFIG over the fresh session
+        // (a restart/switch) or stacked consent dialogs.
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        if (nowMs - lastConnectTapMs < 700) return
+        lastConnectTapMs = nowMs
         try {
             val prepareIntent = VpnService.prepare(ctx)
             if (prepareIntent != null) {

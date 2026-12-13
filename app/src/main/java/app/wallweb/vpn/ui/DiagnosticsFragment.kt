@@ -61,7 +61,24 @@ class DiagnosticsFragment : Fragment() {
 
     private var myDiagListener: (() -> Unit)? = null
 
+    // One dialog at a time, dismissed with the view
+    // (double-tap stacking / rotation window leak).
+    private var activeDialog:
+        androidx.appcompat.app.AlertDialog? = null
+
+    private fun trackDialog(
+        dialog: androidx.appcompat.app.AlertDialog,
+    ): androidx.appcompat.app.AlertDialog {
+        activeDialog = dialog
+        dialog.setOnDismissListener {
+            if (activeDialog === dialog) activeDialog = null
+        }
+        return dialog
+    }
+
     override fun onDestroyView() {
+        activeDialog?.dismiss()
+        activeDialog = null
         if (diagListener === myDiagListener) diagListener = null
         myDiagListener = null
         super.onDestroyView()
@@ -115,7 +132,9 @@ class DiagnosticsFragment : Fragment() {
             },
         )
         backButton.setOnClickListener {
-            (activity as? MainActivity)?.openSettings()
+            backButton.isEnabled = false
+            (activity as? MainActivity)
+                ?.closeDiagnosticsScreen()
         }
 
         // Rebuild steps + button from retained state;
@@ -240,15 +259,18 @@ class DiagnosticsFragment : Fragment() {
         // redacted, but the user still confirms before
         // it leaves the phone (copy or share).
         fun confirmShare(action: () -> Unit) {
+            if (activeDialog?.isShowing == true) return
             val ctx = context ?: return
-            androidx.appcompat.app.AlertDialog.Builder(ctx)
+            trackDialog(
+                androidx.appcompat.app.AlertDialog.Builder(ctx)
                 .setTitle(R.string.diag_share_warning_title)
                 .setMessage(R.string.diag_share_warning)
                 .setPositiveButton(R.string.diag_share_confirm) {
                     _, _ -> action()
                 }
                 .setNegativeButton(android.R.string.cancel, null)
-                .show()
+                .show(),
+            )
         }
         view.findViewById<Button>(R.id.diag_copy_button).setOnClickListener {
             val ctx = context ?: return@setOnClickListener
@@ -259,12 +281,12 @@ class DiagnosticsFragment : Fragment() {
                     ) as? ClipboardManager
                     clipboard?.setPrimaryClip(
                         DiagLog.sensitiveClip(
-                            "WallWeb report",
+                            getString(R.string.diag_report_subject),
                             DiagLog.fullReport(ctx),
                         ),
                     )
                     Toast.makeText(
-                        ctx, R.string.error_log_copied,
+                        ctx, R.string.diag_report_copied,
                         Toast.LENGTH_SHORT,
                     ).show()
                 } catch (t: Throwable) {
@@ -284,17 +306,19 @@ class DiagnosticsFragment : Fragment() {
                         type = "text/plain"
                         putExtra(
                             Intent.EXTRA_SUBJECT,
-                            "WallWeb diagnostic report",
+                            getString(R.string.diag_report_subject),
                         )
                         putExtra(
                             Intent.EXTRA_TEXT,
                             DiagLog.fullReport(ctx),
                         )
                     }
-                    startActivity(
+                    ctx.startActivity(
                         Intent.createChooser(
                             send,
-                            getString(R.string.diag_share_report),
+                            ctx.getString(
+                                R.string.diag_share_report,
+                            ),
                         ),
                     )
                 } catch (t: Throwable) {
@@ -307,8 +331,12 @@ class DiagnosticsFragment : Fragment() {
             }
         }
         view.findViewById<Button>(R.id.diag_clear_button).setOnClickListener {
+            if (activeDialog?.isShowing == true) {
+                return@setOnClickListener
+            }
             val ctx = context ?: return@setOnClickListener
-            androidx.appcompat.app.AlertDialog.Builder(ctx)
+            trackDialog(
+                androidx.appcompat.app.AlertDialog.Builder(ctx)
                 .setTitle(R.string.diag_clear_logs)
                 .setMessage(R.string.diag_clear_confirm)
                 .setPositiveButton(R.string.diag_clear_logs) {
@@ -318,7 +346,8 @@ class DiagnosticsFragment : Fragment() {
                     refreshLog()
                 }
                 .setNegativeButton(android.R.string.cancel, null)
-                .show()
+                .show(),
+            )
         }
     }
 

@@ -295,7 +295,11 @@ class OpenVpnRoute(
             )
             return false
         }
-        val gen = generation.incrementAndGet()
+        // Bump under stateLock (all-cores audit): stop's
+        // token-check + capture holds the same lock.
+        val gen = synchronized(stateLock) {
+            generation.incrementAndGet()
+        }
         this.server = vpnGateServer
         this.hostLabel = hostLabel
         this.countryShort = countryShort
@@ -668,16 +672,30 @@ class OpenVpnRoute(
      */
     /** Stop only if [token] is still current (v0.7.13). */
     fun stopIfCurrent(token: Int, waitMs: Long = 0) {
-        synchronized(stateLock) {
-            if (token != generation.get()) return
-        }
-        stop(waitMs)
+        stopInternal(token, waitMs)
     }
 
     fun stop(waitMs: Long = 0) {
-        synchronized(stateLock) { generation.incrementAndGet() }
-        val currentEngine = engine
-        val currentThread = thread
+        stopInternal(null, waitMs)
+    }
+
+    private fun stopInternal(expectedToken: Int?, waitMs: Long) {
+        // Token check + generation bump + engine/thread
+        // capture atomically (all-cores audit): the old
+        // check-then-stop let a new session start in the
+        // gap and be captured/killed by this stop.
+        var currentEngine: OpenVpnEngine? = null
+        var currentThread: Thread? = null
+        synchronized(stateLock) {
+            if (expectedToken != null &&
+                expectedToken != generation.get()
+            ) {
+                return
+            }
+            generation.incrementAndGet()
+            currentEngine = engine
+            currentThread = thread
+        }
         isConnected = false
         try { currentEngine?.stop() } catch (_: Throwable) {}
         if (waitMs > 0 && currentThread != null && currentThread !== Thread.currentThread()) {

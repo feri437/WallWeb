@@ -95,6 +95,11 @@ func (b *nestedBind) receive(
 		sock := b.sock
 		gen := b.generation
 		closed := b.closed
+		// Capture remote with the socket (all-cores
+		// audit): reading b.remote after ReadFrom
+		// raced rebind's write and could attribute a
+		// packet to the NEW endpoint.
+		remote := b.remote
 		b.mu.Unlock()
 		if closed {
 			return 0, net.ErrClosed
@@ -116,7 +121,7 @@ func (b *nestedBind) receive(
 			return 0, err
 		}
 		sizes[0] = n
-		ap := b.remote
+		ap := remote
 		if ua, ok := addr.(*net.UDPAddr); ok {
 			if ip, ok2 := netip.AddrFromSlice(ua.IP); ok2 {
 				ap = netip.AddrPortFrom(

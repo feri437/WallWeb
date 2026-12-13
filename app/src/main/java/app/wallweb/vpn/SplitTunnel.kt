@@ -75,6 +75,14 @@ object SplitTunnel {
         sessionConfig = fromPrefs()
     }
 
+    /** Session over: drop the snapshot so a TUN built
+     *  before the next capture (kill-switch placeholder
+     *  armed ahead of a fresh connect) honours the
+     *  current Settings choice, not the last session's. */
+    fun clearSession() {
+        sessionConfig = null
+    }
+
     /** Session snapshot once captured, else live prefs
      *  (first TUN of a process that never captured —
      *  e.g. a placeholder armed before any connect —

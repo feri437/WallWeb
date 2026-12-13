@@ -80,6 +80,10 @@ class LocationsFragment : Fragment() {
     private var torSectionBuilt = false
     private var vpnBookSectionBuilt = false
     private var locationsListRef: RecyclerView? = null
+    // Target-country button at the top: label synced in
+    // updateSections (a method-card tap clears target
+    // mode without touching the button).
+    private var targetButton: Button? = null
 
     // Core presence cannot change within a process, but
     // every row bind stat()ed the native libs again.
@@ -162,6 +166,7 @@ class LocationsFragment : Fragment() {
 
     override fun onDestroyView() {
         locationsListRef = null
+        targetButton = null
         torSectionBuilt = false
         vpnBookSectionBuilt = false
         pickerSheet?.dismiss()
@@ -332,12 +337,14 @@ class LocationsFragment : Fragment() {
         (view.findViewById<View>(R.id.protocols_content)
             as? LinearLayout)?.let { content ->
             val idx = content.indexOfChild(list)
-            content.addView(
-                TargetCountryPicker.button(view.context) {
-                    list.adapter?.notifyDataSetChanged()
-                },
-                if (idx >= 0) idx else 0,
-            )
+            val button = TargetCountryPicker.button(
+                view.context,
+            ) {
+                list.adapter?.notifyDataSetChanged()
+                updateSections(view)
+            }
+            targetButton = button
+            content.addView(button, if (idx >= 0) idx else 0)
         }
         setupVpnGate(view, list)
         // Tor/VPNBook rows build on first expansion in
@@ -372,6 +379,11 @@ class LocationsFragment : Fragment() {
                         Prefs.dnsServiceId,
                         Prefs.chainCountry.orEmpty(),
                         Prefs.configCountry.orEmpty(),
+                        Prefs.targetCountry.orEmpty(),
+                        Prefs.vpnGateCountry.orEmpty(),
+                        Prefs.torExitCountry.orEmpty(),
+                        Prefs.vpnBookCountry.orEmpty(),
+                        Prefs.warpMode,
                     ).joinToString("|")
                 }
                 launch {
@@ -505,10 +517,21 @@ class LocationsFragment : Fragment() {
         } else {
             Locations.all.first()
         }
-        pill.text = ctx.getString(
-            R.string.protocols_selected,
-            ctx.getString(selected.nameRes),
-        )
+        // Target-country mode overrides the method at
+        // connect: the hero must name it, not the method
+        // card that no longer decides the exit.
+        pill.text = if (Prefs.targetCountry != null) {
+            TargetCountryPicker.label(ctx)
+        } else {
+            ctx.getString(
+                R.string.protocols_selected,
+                ctx.getString(selected.nameRes),
+            )
+        }
+        val label = TargetCountryPicker.label(ctx)
+        if (targetButton?.text != label) {
+            targetButton?.text = label
+        }
     }
 
     private fun dp(ctx: android.content.Context, value: Int): Int =
@@ -559,6 +582,12 @@ class LocationsFragment : Fragment() {
             val now = android.os.SystemClock.elapsedRealtime()
             if (now - lastRowTapMs < 500) return@setOnClickListener
             lastRowTapMs = now
+            // Rows rebuild after a pick, so the fresh row
+            // at the same spot has a zeroed guard and a
+            // double-tap re-picked (duplicate toast).
+            if (!tapAllowed("country:" + title)) {
+                return@setOnClickListener
+            }
             onClick()
         }
         // Tile fill follows the row: tonal on the quiet row,
@@ -685,8 +714,14 @@ class LocationsFragment : Fragment() {
     /** Country/exit cards expand only when their method is selected. */
     private fun updateSections(view: View) {
         refreshHero(view)
+        // Country sections belong to the selected
+        // method; in target-country mode their selected
+        // rows would claim a pick Connect ignores.
+        val targetMode = Prefs.targetCountry != null
         view.findViewById<View>(R.id.vpngate_section)?.visibility =
-            if (Prefs.selectedLocationId == "vpngate") {
+            if (!targetMode &&
+                Prefs.selectedLocationId == "vpngate"
+            ) {
                 View.VISIBLE
             } else {
                 View.GONE
@@ -697,6 +732,7 @@ class LocationsFragment : Fragment() {
         val gateStatus =
             view.findViewById<TextView>(R.id.vpngate_status)
         gateStatus?.visibility = if (
+            !targetMode &&
             Prefs.selectedLocationId == "vpngate" &&
             !gateStatus.text.isNullOrBlank()
         ) {
@@ -707,11 +743,12 @@ class LocationsFragment : Fragment() {
         // Tor section only when Tor can run here: a stored
         // Tor selection on a core-missing ABI otherwise
         // expanded and re-pinned a dead method.
-        val showTor = Prefs.selectedLocationId == "tor" &&
+        val showTor = !targetMode &&
+            Prefs.selectedLocationId == "tor" &&
             coreAvailable(view.context, LocationKind.TOR)
         view.findViewById<View>(R.id.tor_section)?.visibility =
             if (showTor) View.VISIBLE else View.GONE
-        val showVpnBook =
+        val showVpnBook = !targetMode &&
             Prefs.selectedLocationId == "vpnbook"
         view.findViewById<View>(R.id.vpnbook_section)?.visibility =
             if (showVpnBook) View.VISIBLE else View.GONE
@@ -977,19 +1014,7 @@ class LocationsFragment : Fragment() {
             sheet.dismiss()
             val reconnect = VpnState.state.value !=
                 ConnectionState.DISCONNECTED
-            Toast.makeText(
-                ctx,
-                if (reconnect) {
-                    ctx.getString(
-                        R.string.country_picker_reconnecting, label,
-                    )
-                } else {
-                    ctx.getString(
-                        R.string.country_picker_selected, label,
-                    )
-                },
-                Toast.LENGTH_LONG,
-            ).show()
+            var dispatched = false
             if (reconnect) {
                 // Change location while connected (v0.7.14):
                 // restart the session aimed at the picked
@@ -1003,9 +1028,25 @@ class LocationsFragment : Fragment() {
                         app.wallweb.vpn.vpn.WallWebVpnService.ACTION_START,
                     )
                     ctx.startService(intent)
+                    dispatched = true
                 } catch (_: Throwable) {
                 }
             }
+            Toast.makeText(
+                ctx,
+                when {
+                    dispatched -> ctx.getString(
+                        R.string.country_picker_reconnecting, label,
+                    )
+                    reconnect -> ctx.getString(
+                        R.string.applies_next_connect,
+                    )
+                    else -> ctx.getString(
+                        R.string.country_picker_selected, label,
+                    )
+                },
+                Toast.LENGTH_LONG,
+            ).show()
         }
 
         // Stable rows (v0.6.5): progressive publishes update
@@ -2358,6 +2399,7 @@ class LocationsFragment : Fragment() {
             // must not wear the selected fill + bold while
             // Connect falls back to Auto.
             val selected = available &&
+                Prefs.targetCountry == null &&
                 location.id == Prefs.selectedLocationId
             holder.itemView.setBackgroundResource(
                 if (selected) R.drawable.bg_card_selected
@@ -2583,8 +2625,16 @@ class LocationsFragment : Fragment() {
             // DNS service); a missing pill made this card
             // visibly shorter than its group neighbours.
             val dnsCtx = holder.itemView.context
+            // Name the measured auto-pick too (Settings
+            // parity): "Auto" alone hid which resolver
+            // is actually in effect.
             holder.status.text =
                 DnsServices.byId(Prefs.dnsServiceId)?.name
+                    ?: DnsServices.byId(Prefs.dnsAutoPickedId)
+                        ?.let { picked ->
+                            dnsCtx.getString(R.string.dns_auto) +
+                                " • " + picked.name
+                        }
                     ?: dnsCtx.getString(R.string.dns_auto)
             holder.status.setBackgroundResource(
                 if (dnsActive) {

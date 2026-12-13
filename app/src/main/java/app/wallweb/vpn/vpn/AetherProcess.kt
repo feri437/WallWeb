@@ -51,6 +51,17 @@ class AetherProcess(private val context: Context) {
     private val logLock = Any()
     private val recentLog = ArrayDeque<String>()
 
+    // Log-drain generation (all-cores audit): a stopped
+    // core's drain thread can still deliver buffered lines
+    // after the next core started — polluting the fresh
+    // tail, stamping tunnelValidatedAtMs for a core that
+    // has not validated, and invalidating the NEW
+    // carrier's lastconn cache. Only the current
+    // generation may write or act; the tail of a stopped
+    // core still lands until the next start bumps it.
+    @Volatile
+    private var logGeneration = 0
+
     val isRunning: Boolean
         get() = process?.let { runCatching { it.exitValue() }.isFailure } ?: false
 
@@ -104,6 +115,7 @@ class AetherProcess(private val context: Context) {
         // cleared, so a failed candidate's tail (shown in
         // diagnostics / "all routes failed") mixed lines
         // from every previous core and misled the read.
+        logGeneration++
         synchronized(logLock) { recentLog.clear() }
         tunnelValidatedAtMs = 0
         // Shared port with AmneziaWG: reap either orphan.
@@ -233,8 +245,9 @@ class AetherProcess(private val context: Context) {
                 context, "aether", started,
                 Config.AETHER_SOCKS_PORT, "libaether.so",
             )
+            val generation = logGeneration
             Thread({
-                try { drainLog(started) } catch (_: Throwable) {}
+                try { drainLog(started, generation) } catch (_: Throwable) {}
             }, "aether-log").apply { isDaemon = true }.start()
             true
         } catch (t: Throwable) {
@@ -564,12 +577,15 @@ class AetherProcess(private val context: Context) {
         }
     }
 
-    private fun drainLog(proc: Process) {
+    private fun drainLog(proc: Process, generation: Int) {
         try {
             // Bounded lines (cores audit PART A): a core
             // printing one endless line must not OOM the
             // app through readLine.
             boundedLines(proc.inputStream) { line ->
+                if (generation != logGeneration) {
+                    return@boundedLines
+                }
                 // No logcat mirror (core audit): ring buffer
                 // + DiagLog only; core stdout can carry
                 // gateway/endpoint detail any adb reader sees.
@@ -612,9 +628,16 @@ class AetherProcess(private val context: Context) {
             // stream closed on process exit
         }
         val code = runCatching { proc.exitValue() }.getOrNull()
-        val expected = process !== proc ||
-            intentionalStops.remove(proc)
-        if (code != null && process === proc) process = null
+        // Identity check + clear under the start/stop
+        // monitor (all-cores audit): unsynchronized, a
+        // stale drain could null the reference a fresh
+        // start had just assigned, making isRunning lie
+        // and stop() miss the live core.
+        val expected = synchronized(this) {
+            val wasCurrent = process === proc
+            if (code != null && wasCurrent) process = null
+            !wasCurrent || intentionalStops.remove(proc)
+        }
         // Normal restart/stop is not an error (v0.7.14):
         // only an exit of the CURRENT process is noted.
         Log.i(TAG, "Aether exited (code=$code expected=$expected)")

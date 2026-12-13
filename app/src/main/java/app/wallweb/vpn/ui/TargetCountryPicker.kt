@@ -35,6 +35,10 @@ import java.util.Locale
  */
 object TargetCountryPicker {
 
+    // One sheet at a time: a rapid double-tap on the
+    // entry button (Home + Protocols) stacked two.
+    private var showingSheet: BottomSheetDialog? = null
+
     private fun dp(ctx: Context, v: Int): Int =
         (v * ctx.resources.displayMetrics.density).toInt()
 
@@ -52,7 +56,12 @@ object TargetCountryPicker {
     }
 
     fun show(ctx: Context, onPicked: () -> Unit) {
+        if (showingSheet?.isShowing == true) return
         val sheet = BottomSheetDialog(ctx)
+        showingSheet = sheet
+        sheet.setOnDismissListener {
+            if (showingSheet === sheet) showingSheet = null
+        }
         val pad = dp(ctx, 16)
         val content = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -126,20 +135,7 @@ object TargetCountryPicker {
             onPicked()
             val reconnect = VpnState.state.value !=
                 ConnectionState.DISCONNECTED
-            Toast.makeText(
-                ctx,
-                if (reconnect) {
-                    ctx.getString(
-                        R.string.country_picker_reconnecting,
-                        text,
-                    )
-                } else {
-                    ctx.getString(
-                        R.string.country_picker_selected, text,
-                    )
-                },
-                Toast.LENGTH_LONG,
-            ).show()
+            var dispatched = false
             if (reconnect) {
                 try {
                     ctx.startService(
@@ -152,9 +148,29 @@ object TargetCountryPicker {
                                 .WallWebVpnService.ACTION_START,
                         ),
                     )
+                    dispatched = true
                 } catch (_: Throwable) {
                 }
             }
+            // Never claim "reconnecting" when the restart
+            // could not even be dispatched: the pick then
+            // applies on the next connect, say so.
+            Toast.makeText(
+                ctx,
+                when {
+                    dispatched -> ctx.getString(
+                        R.string.country_picker_reconnecting,
+                        text,
+                    )
+                    reconnect -> ctx.getString(
+                        R.string.applies_next_connect,
+                    )
+                    else -> ctx.getString(
+                        R.string.country_picker_selected, text,
+                    )
+                },
+                Toast.LENGTH_LONG,
+            ).show()
         }
 
         fun row(
@@ -267,7 +283,11 @@ object TargetCountryPicker {
                 ) = Unit
             },
         )
-        sheet.show()
+        try {
+            sheet.show()
+        } catch (_: Throwable) {
+            if (showingSheet === sheet) showingSheet = null
+        }
     }
 
     /** Full-width button opening the picker. */

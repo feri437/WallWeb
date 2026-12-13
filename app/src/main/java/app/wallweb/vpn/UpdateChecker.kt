@@ -81,7 +81,16 @@ object UpdateChecker {
                 if (release.optBoolean("draft")) continue
                 val tag = release.optString("tag_name")
                     .removePrefix("v").trim()
-                if (tag.isEmpty()) continue
+                // Numeric dotted core only: a tag like
+                // "release-2026" parsed as version
+                // 0.2026 and was offered as an update
+                // forever.
+                if (!tag.matches(
+                        Regex("""\d+(\.\d+)*(-.+)?"""),
+                    )
+                ) {
+                    continue
+                }
                 val prerelease = release.optBoolean("prerelease") ||
                     isPrereleaseTag(tag)
                 if (prerelease && !currentIsPrerelease) continue
@@ -126,10 +135,15 @@ object UpdateChecker {
             }
             val abis = android.os.Build.SUPPORTED_ABIS
                 .map { it.lowercase() }
-            val apkUrl = apkCandidates.firstOrNull { (name, _) ->
+            // A debug APK in the release assets must
+            // not win over the release build.
+            val releaseApks = apkCandidates.filter {
+                "debug" !in it.first
+            }.ifEmpty { apkCandidates }
+            val apkUrl = releaseApks.firstOrNull { (name, _) ->
                 abis.any { abi -> abi in name }
             }?.second
-                ?: apkCandidates.firstOrNull { (name, _) ->
+                ?: releaseApks.firstOrNull { (name, _) ->
                     "arm64" !in name && "armeabi" !in name &&
                         "x86" !in name
                 }?.second
