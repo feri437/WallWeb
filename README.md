@@ -33,6 +33,16 @@ source ~/workspace/tools/env.sh   # JDK 17 + Android SDK
 ./tools-fetch-tor.sh        # libtor.so + geoip (tor-android AAR, pinned)
 ```
 
+## Verify a release APK
+
+Package: `app.wallweb.vpn`  
+Signing certificate SHA-256: `c8240e906df61fc0ec91087f8b2841fa5c12f88d6948f44e447ce659446b5328`
+
+Only trust a WallWeb APK signed with that certificate. A new sideloaded
+build may show Play Protect's "App scan recommended" prompt until Google
+has scanned that exact build; choosing **Scan app** is the legitimate way
+to build reputation. Never disable Play Protect to install WallWeb.
+
 ## License
 
 AGPL-3.0 — see [LICENSE](LICENSE). Bundled Vazirmatn font is SIL OFL 1.1
