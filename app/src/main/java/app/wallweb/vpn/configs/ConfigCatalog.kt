@@ -162,6 +162,54 @@ object ConfigCatalog {
     }
 
     /**
+     * Connect-path staleness (field failure: a US config
+     * worked for hours, died, and the next connect burned
+     * its whole tries cap proof-failing against a disk
+     * catalog restored with an old savedAt — the manual-
+     * refresh-only contract meant nothing ever refetched,
+     * so every reconnect replayed the same rotten pool).
+     * Tab entry still never auto-refreshes; only an
+     * explicit connect may, and only when the catalog is
+     * older than the source-cache freshness window the
+     * load pipeline already uses (3 h), or when every
+     * proof in the first phase failed (see the service).
+     */
+    const val STALE_CONNECT_AGE_MS: Long =
+        3L * 60 * 60 * 1000
+    const val VERY_STALE_CONNECT_AGE_MS: Long =
+        24L * 60 * 60 * 1000
+
+    /** Age of the current catalog by its fetch/save
+     *  stamp; null = stamp unknown (legacy cache). */
+    fun catalogAgeMs(
+        nowMs: Long = System.currentTimeMillis(),
+    ): Long? = counters.savedAtMs
+        .takeIf { it > 0 }
+        ?.let { (nowMs - it).coerceAtLeast(0) }
+
+    /** True when a connect should not trust this pool
+     *  for a full tries phase: older than
+     *  [STALE_CONNECT_AGE_MS], or a cache restore whose
+     *  age is unknown (unknown age is never fresh). */
+    fun isStaleForConnect(
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        if (checked.isEmpty()) return false
+        val age = catalogAgeMs(nowMs)
+        return age == null && counters.fromCache ||
+            age != null && age > STALE_CONNECT_AGE_MS
+    }
+
+    fun isVeryStaleForConnect(
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        if (checked.isEmpty()) return false
+        val age = catalogAgeMs(nowMs)
+        return age == null && counters.fromCache ||
+            age != null && age > VERY_STALE_CONNECT_AGE_MS
+    }
+
+    /**
      * Single-flight (v0.6.5): load()/loadBlocking()/
      * ensureLoadedBlocking() serialize on this lock, so a UI
      * load, a connect probe and diagnostics can never run
@@ -1101,6 +1149,11 @@ object ConfigCatalog {
         // it reuses memory/disk/cached sources and NEVER
         // downloads the 12 sources (manual-refresh-only).
         allowFetch: Boolean = true,
+        // Connect-path stale refresh: a fetch that comes
+        // back empty (sources filtered/down) must not wipe
+        // the stale-but-maybe-working catalog the connect
+        // still has to fall back on.
+        keepExistingOnEmpty: Boolean = false,
     ): List<CheckedConfig> {
         // Lock wait is bounded by the caller's deadline
         // (v0.6.6): a stuck in-flight load must not park a
@@ -1124,7 +1177,7 @@ object ConfigCatalog {
         try {
             return loadBlockingLocked(
                 context, forceFetch, deadlineMs, clearCaches,
-                allowFetch,
+                allowFetch, keepExistingOnEmpty,
             )
         } finally {
             loadLock.unlock()
@@ -1137,6 +1190,7 @@ object ConfigCatalog {
         deadlineMs: Long,
         clearCaches: Boolean = forceFetch,
         allowFetch: Boolean = true,
+        keepExistingOnEmpty: Boolean = false,
     ): List<CheckedConfig> {
         appContext = context.applicationContext
         // Reuse/restore BEFORE claiming a generation:
@@ -1168,6 +1222,17 @@ object ConfigCatalog {
             )
             return emptyList()
         }
+        // Snapshot for keepExistingOnEmpty BEFORE the
+        // generation claim clears loadComplete and the
+        // pipeline clears the reserve pools: an empty
+        // connect-refresh restores exactly this state.
+        val keptSnapshot = if (keepExistingOnEmpty) {
+            snapshot()
+        } else {
+            null
+        }
+        val keptLoaded = loaded
+        val keptLoadComplete = loadComplete
         val (generation, loadingToken) = synchronized(lock) {
             loadComplete = false
             // Loading flag here (v0.7.5), not only in
@@ -1253,7 +1318,25 @@ object ConfigCatalog {
                         System.currentTimeMillis()
                     },
                 )
-                if (fresh.configs.isEmpty()) {
+                if (fresh.configs.isEmpty() &&
+                    keptSnapshot != null &&
+                    keptSnapshot.checked.isNotEmpty()
+                ) {
+                    // Connect-refresh came back empty:
+                    // restore the pre-refresh catalog
+                    // whole (list, counters, reserves,
+                    // completeness) — the stale pool is
+                    // still the connect's fallback, and
+                    // its old savedAt keeps it honestly
+                    // stale for the next attempt.
+                    counters = keptSnapshot.counters
+                    checked = keptSnapshot.checked
+                    reserveItems = keptSnapshot.reserve
+                    chainReserveItems =
+                        keptSnapshot.chainReserve
+                    loaded = keptLoaded
+                    loadComplete = keptLoadComplete
+                } else if (fresh.configs.isEmpty()) {
                     // Publish the empty result (v0.7.1):
                     // derived counters (total/alive/
                     // unchecked/…) reset with the list in
@@ -1272,6 +1355,17 @@ object ConfigCatalog {
             }
             if (fresh.configs.isEmpty()) {
                 DiagLog.log("config counters", counters.logLine())
+                if (keptSnapshot != null &&
+                    keptSnapshot.checked.isNotEmpty()
+                ) {
+                    DiagLog.log(
+                        "config catalog refresh empty, kept existing",
+                        "kept=${keptSnapshot.checked.size} " +
+                            "ageMs=${catalogAgeMs()}",
+                    )
+                    publish()
+                    return keptSnapshot.checked
+                }
                 return emptyList()
             }
             // Truncation tracked across every stage
@@ -1762,6 +1856,67 @@ object ConfigCatalog {
         }
     }
 
+    /**
+     * Force-refresh the catalog for an explicit connect
+     * whose pool is stale or just proof-failed end to
+     * end (see [isStaleForConnect]). Blocking, IO.
+     * Unlike the manual Refresh button this keeps the
+     * host->IP / ipinfo caches (connect budget + data:
+     * the fresh list and its TCP recheck are what
+     * matter, country/risk for known hosts is reused)
+     * and never wipes the existing catalog on an empty
+     * fetch. An already-running load is waited for
+     * instead of stacking a second pipeline behind it.
+     * Returns true when a non-empty catalog is present
+     * afterwards (fresh, or the kept stale fallback).
+     */
+    fun refreshForConnectBlocking(
+        context: Context,
+        deadlineMs: Long,
+        reason: String,
+    ): Boolean {
+        appContext = context.applicationContext
+        DiagLog.log(
+            "config catalog connect refresh",
+            "reason=$reason ageMs=${catalogAgeMs()} " +
+                "fromCache=${counters.fromCache} " +
+                "savedAtMs=${counters.savedAtMs} " +
+                "total=${checked.size} " +
+                "budgetMs=${deadlineMs - System.currentTimeMillis()}",
+        )
+        if (loading) {
+            while (loading &&
+                System.currentTimeMillis() < deadlineMs
+            ) {
+                try {
+                    Thread.sleep(150)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+            DiagLog.log(
+                "config catalog connect refresh waited load",
+                "total=${checked.size} " +
+                    "complete=$loadComplete ageMs=${catalogAgeMs()}",
+            )
+            return checked.isNotEmpty()
+        }
+        val result = loadBlocking(
+            context, forceFetch = true,
+            deadlineMs = deadlineMs,
+            clearCaches = false,
+            keepExistingOnEmpty = true,
+        )
+        DiagLog.log(
+            "config catalog connect refresh done",
+            "reason=$reason total=${result.size} " +
+                "complete=$loadComplete " +
+                "fromCache=${counters.fromCache} " +
+                "ageMs=${catalogAgeMs()}",
+        )
+        return result.isNotEmpty()
+    }
+
     /** Real-ping every alive config (v2rayNG style). */
     fun realPingAll(context: Context, onDone: () -> Unit = {}): Boolean {
         synchronized(lock) {
@@ -2016,6 +2171,55 @@ object ConfigCatalog {
             }
         }
         return refill
+    }
+
+    /**
+     * Mark a row dead on connect-proof evidence (direct
+     * proof timeout / IR exit): the row leaves the
+     * catalog at once (realDelayFailed is dropped by
+     * the cap) and its country slot backfills from the
+     * reserve, so the very next try — and the Configs
+     * tab — stop offering a config the tunnel just
+     * proved dead. Before this, only the 24 h
+     * proof-failed endpoint memory knew, while the row
+     * stayed "alive" with its old ping on screen and
+     * led the pool again whenever it was the last
+     * resort. Catalog-local only: a later refresh
+     * re-checks the endpoint from scratch (the durable
+     * guard is the route-scoped proof-failed memory).
+     * No burnt strike here — the connect path records
+     * its own, and double-striking would burn IP/SNI
+     * on a single failure.
+     */
+    fun markConnectProofFailed(item: CheckedConfig) {
+        val now = System.currentTimeMillis()
+        mutateCheckedCurrent { current ->
+            current.map {
+                if (it.config.dedupeKey ==
+                    item.config.dedupeKey
+                ) {
+                    it.copy(
+                        realDelayMs = null,
+                        realDelayAtMs = now,
+                        realDelayFailed = true,
+                        throughputKbps = null,
+                        throughputAtMs = 0,
+                    )
+                } else {
+                    it
+                }
+            }
+        }
+        val refill = takeReserveRefill()
+        if (refill.isNotEmpty()) {
+            mutateCheckedCurrent { cur -> cur + refill }
+            DiagLog.log(
+                "config catalog proof-dead backfill",
+                "dead=${item.config.name} " +
+                    "refill=${refill.map { it.config.name }}",
+            )
+        }
+        scheduleSaveToDisk()
     }
 
     /** Merge one config's fresh real-delay result. */

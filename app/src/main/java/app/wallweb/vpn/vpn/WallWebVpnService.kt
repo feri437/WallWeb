@@ -6127,6 +6127,12 @@ class WallWebVpnService : VpnService() {
         deadlineMs: Long =
             System.currentTimeMillis() + 240_000,
         proofBudgetMs: Long = 25_000,
+        // Per-probe cap inside the proof budget: a dead
+        // endpoint hangs the trace for the whole cap, so
+        // direct failover probes cap at 3 s (a working
+        // config proves in ~2 s even cold); chain keeps
+        // 4 s for the extra hop.
+        probeTimeoutMs: Long = 4_000,
     ): ConfigTryResult {
         if (!xrayProcess.binaryPresent()) {
             DiagLog.log("config stage failed", "xray binary missing")
@@ -6250,7 +6256,7 @@ class WallWebVpnService : VpnService() {
             val remaining = deadline -
                 System.currentTimeMillis()
             val attempt = TunnelProber.probeOnce(
-                timeoutMs = minOf(4_000L, remaining)
+                timeoutMs = minOf(probeTimeoutMs, remaining)
                     .coerceAtLeast(500).toInt(),
                 port = Config.XRAY_SOCKS_PORT,
                 fastAccept = true,
@@ -6261,7 +6267,7 @@ class WallWebVpnService : VpnService() {
             }
             if (!xrayProcess.isRunning) break
             val delayMs = minOf(
-                300L,
+                150L,
                 deadline - System.currentTimeMillis(),
             )
             if (delayMs <= 0) break
@@ -6385,11 +6391,80 @@ class WallWebVpnService : VpnService() {
         return shape * 2 + if (config.port == 443) 0 else 1
     }
 
-    /** Catalog pool re-ordered TCP/443-shape first. */
+    /**
+     * Catalog pool re-ordered TCP/443-shape first, with
+     * proof-retry diversity. The plain transport sort
+     * undid candidatesFor's diversity cap: the first
+     * tries could all share one server IP / SNI / source
+     * (same provider, same burnt name) as long as they
+     * shared the best shape, so one dead provider burned
+     * the whole tries cap. Now the head is greedy over
+     * the shape-sorted pool with caps of 1 per server IP,
+     * 1 per SNI/host, 2 per /24 and 2 per source;
+     * [alreadyTried] seeds the counts, because the pool
+     * is re-read between attempts and a fresh greedy pass
+     * would happily pick the same IP again under a
+     * different endpoint. Deferred rows keep their shape
+     * order in the tail — diversity reorders the head,
+     * it never drops a candidate.
+     */
     private fun tcpFirstPool(
         pool: List<CheckedConfig>,
-    ): List<CheckedConfig> =
-        pool.sortedBy { configTransportRank(it.config) }
+        alreadyTried: List<CheckedConfig> = emptyList(),
+    ): List<CheckedConfig> {
+        val sorted = pool.sortedBy {
+            configTransportRank(it.config)
+        }
+        fun ipKey(item: CheckedConfig): String =
+            item.serverIp ?: item.config.server.lowercase()
+        fun subnetKey(item: CheckedConfig): String {
+            val ip = item.serverIp ?: return ipKey(item)
+            val parts = ip.split(".")
+            return if (parts.size == 4) {
+                parts.take(3).joinToString(".")
+            } else {
+                ip
+            }
+        }
+        fun sniKey(item: CheckedConfig): String =
+            item.config.sni.lowercase()
+                .ifEmpty {
+                    item.config.host.lowercase()
+                        .ifEmpty {
+                            item.config.server.lowercase()
+                        }
+                }
+        val perIp = mutableMapOf<String, Int>()
+        val perSubnet = mutableMapOf<String, Int>()
+        val perSni = mutableMapOf<String, Int>()
+        val perSource = mutableMapOf<String, Int>()
+        fun bump(item: CheckedConfig) {
+            perIp[ipKey(item)] =
+                (perIp[ipKey(item)] ?: 0) + 1
+            perSubnet[subnetKey(item)] =
+                (perSubnet[subnetKey(item)] ?: 0) + 1
+            perSni[sniKey(item)] =
+                (perSni[sniKey(item)] ?: 0) + 1
+            perSource[item.config.source] =
+                (perSource[item.config.source] ?: 0) + 1
+        }
+        alreadyTried.forEach { bump(it) }
+        val head = mutableListOf<CheckedConfig>()
+        val tail = mutableListOf<CheckedConfig>()
+        for (item in sorted) {
+            val crowded = (perIp[ipKey(item)] ?: 0) >= 1 ||
+                (perSni[sniKey(item)] ?: 0) >= 1 ||
+                (perSubnet[subnetKey(item)] ?: 0) >= 2 ||
+                (perSource[item.config.source] ?: 0) >= 2
+            if (head.size < 10 && crowded) {
+                tail += item
+            } else {
+                head += item
+                bump(item)
+            }
+        }
+        return head + tail
+    }
 
     /**
      * «اتصال کانفیگ» / «پروکسی زنجیره‌ای» method probe
@@ -6528,12 +6603,51 @@ class WallWebVpnService : VpnService() {
             "config method catalog",
             ConfigCatalog.counters.logLine(),
         )
+        // Stale-pool policy: a catalog restored from disk
+        // with an old savedAt (or aged in memory) gets a
+        // SHORT first phase, then one force-refresh and a
+        // fresh phase inside the same method budget —
+        // instead of burning the full tries cap on rotten
+        // rows and failing every reconnect the same way.
+        val staleCatalog = ConfigCatalog.isStaleForConnect()
+        val veryStaleCatalog =
+            ConfigCatalog.isVeryStaleForConnect()
+        var catalogRefreshed = false
+        DiagLog.log(
+            "config method catalog age",
+            "ageMs=${ConfigCatalog.catalogAgeMs()} " +
+                "stale=$staleCatalog veryStale=$veryStaleCatalog " +
+                "fromCache=${ConfigCatalog.counters.fromCache}",
+        )
         var candidates = tcpFirstPool(
             ConfigCatalog.candidatesFor(
                 country,
                 scope = if (chainEffective) "chain" else "direct",
             ),
         )
+        if (candidates.isEmpty() && !chain &&
+            !stale(generation) &&
+            deadline - System.currentTimeMillis() >= 55_000
+        ) {
+            // Empty pool is not a verdict when the catalog
+            // may simply be old/thin: refresh once, then
+            // judge. (Chain keeps its hop interplay and
+            // fails as before.)
+            catalogRefreshed = true
+            ConfigCatalog.refreshForConnectBlocking(
+                this,
+                deadlineMs = minOf(
+                    deadline - 35_000,
+                    System.currentTimeMillis() + 100_000,
+                ),
+                reason = "empty-pool",
+            )
+            candidates = tcpFirstPool(
+                ConfigCatalog.candidatesFor(
+                    country, scope = "direct",
+                ),
+            )
+        }
         if (candidates.isEmpty()) {
             hopDeferred?.cancel()
             if (chain) {
@@ -6588,7 +6702,8 @@ class WallWebVpnService : VpnService() {
         // attempts proof-failed one-by-one on the phone;
         // race the head in one Xray batch first so a
         // proven candidate leads the try loop.
-        if (!chainEffective &&
+        if (!chainEffective && !veryStaleCatalog &&
+            !catalogRefreshed &&
             head.none { it.freshThroughputKbps() != null } &&
             head.none { it.freshRealDelayMs() != null } &&
             System.currentTimeMillis() < deadline - 30_000 &&
@@ -6616,41 +6731,135 @@ class WallWebVpnService : VpnService() {
             }
         }
         var lastFailure: Int? = null
-        // v0.7.16: up to 10 tries, pool re-read between
-        // attempts so candidates published by the still-
-        // running catalog load join the queue (SG had 2
-        // alive at tap time and both proof-failed).
-        val maxTries = 10
+        // Tries run in phases (pool re-read between
+        // attempts, v0.7.16). Phase 1 on the current
+        // catalog: 10 tries / 45 s when fresh, but only
+        // 4 / 22 s when stale and 2 / 14 s when very
+        // stale — a rotten pool must fail over to a
+        // catalog refresh, not eat the method budget.
+        // Phase 2 after the one refresh: 8 tries / 45 s
+        // on the fresh pool. Chain keeps 10 tries inside
+        // the method budget (hop startup is part of it)
+        // and never refreshes under a live hop; a
+        // chain->direct flip re-arms the direct phase.
+        fun directPhaseTries(): Int = when {
+            catalogRefreshed -> 8
+            veryStaleCatalog -> 2
+            staleCatalog -> 4
+            else -> 10
+        }
+        fun directPhaseCapMs(): Long = when {
+            catalogRefreshed -> 45_000L
+            veryStaleCatalog -> 14_000L
+            staleCatalog -> 22_000L
+            else -> 45_000L
+        }
+        var phaseTryLimit = if (chainEffective) {
+            10
+        } else {
+            directPhaseTries()
+        }
+        var phaseCapMs = directPhaseCapMs()
+        var phaseAttempts = 0
+        var maxTries = phaseTryLimit
         // v0.7.22: dedupe tries by ENDPOINT (IP+port+
         // protocol), not full outbound — attempts 1-2 on
-        // the phone were the same endpoint. Direct tries
-        // are capped at 45 s total so proof-dead candidates
-        // cannot burn ~70 s; chain keeps its budget (hop
-        // startup is part of it).
+        // the phone were the same endpoint.
         val triedEndpoints = mutableSetOf<String>()
-        val triesStartedAt = System.currentTimeMillis()
-        // Direct phase cap (45 s) runs from the phase
-        // start: a chain->direct flip mid-loop gets its
-        // own direct window instead of an already-expired
-        // cap. Chain phase keeps the method budget.
-        var phaseStartedAt = triesStartedAt
+        val triedItems = mutableListOf<CheckedConfig>()
+        var phaseStartedAt = System.currentTimeMillis()
         var attemptCount = 0
-        while (attemptCount < maxTries) {
-            if (stale(generation)) break
-            if (System.currentTimeMillis() >= deadline) break
-            if (!chainEffective &&
-                System.currentTimeMillis() - phaseStartedAt >=
-                45_000L
+        var directProofFailures = 0
+        var consecutiveProofTimeouts = 0
+
+        /**
+         * One catalog refresh per connect, then a fresh
+         * phase. Triggers: stale catalog, or >=2 direct
+         * proof failures (all-fail evidence even on a
+         * fresh catalog), or an exhausted/empty pool.
+         * Needs enough budget left for refresh + tries;
+         * the refresh deadline reserves 35 s for phase 2.
+         * Returns true when a new phase was armed.
+         */
+        fun tryRefreshCatalog(reason: String): Boolean {
+            if (catalogRefreshed || chainEffective ||
+                stale(generation)
             ) {
+                return false
+            }
+            val remainingMs =
+                deadline - System.currentTimeMillis()
+            if (remainingMs < 55_000) {
+                DiagLog.log(
+                    "config method refresh skipped",
+                    "reason=$reason remainingMs=$remainingMs",
+                )
+                return false
+            }
+            if (!staleCatalog && directProofFailures < 2 &&
+                reason != "pool-exhausted"
+            ) {
+                return false
+            }
+            catalogRefreshed = true
+            DiagLog.log(
+                "config method stale refresh",
+                "reason=$reason tries=$attemptCount " +
+                    "proofFailures=$directProofFailures " +
+                    "ageMs=${ConfigCatalog.catalogAgeMs()}",
+            )
+            ConfigCatalog.refreshForConnectBlocking(
+                this@WallWebVpnService,
+                deadlineMs = minOf(
+                    deadline - 35_000,
+                    System.currentTimeMillis() + 100_000,
+                ),
+                reason = reason,
+            )
+            if (stale(generation)) return false
+            phaseStartedAt = System.currentTimeMillis()
+            phaseAttempts = 0
+            phaseTryLimit = directPhaseTries()
+            phaseCapMs = directPhaseCapMs()
+            maxTries = attemptCount + phaseTryLimit
+            consecutiveProofTimeouts = 0
+            return true
+        }
+
+        while (true) {
+            if (stale(generation)) break
+            val nowMs = System.currentTimeMillis()
+            if (nowMs >= deadline - 4_000) break
+            // Never start a try the phase cap would
+            // truncate mid-proof: a cut-off proof is not
+            // evidence against the endpoint.
+            val phaseExhausted =
+                phaseAttempts >= phaseTryLimit ||
+                    (!chainEffective &&
+                        phaseCapMs -
+                        (nowMs - phaseStartedAt) < 5_000)
+            if (phaseExhausted) {
                 DiagLog.log(
                     "config method tries cap",
                     "method=${candidate.id} tries=$attemptCount " +
-                        "elapsedMs=" +
-                        "${System.currentTimeMillis() - phaseStartedAt}",
+                        "phaseAttempts=$phaseAttempts/" +
+                        "$phaseTryLimit elapsedMs=" +
+                        "${nowMs - phaseStartedAt} " +
+                        "refreshed=$catalogRefreshed",
                 )
-                break
+                if (!tryRefreshCatalog(
+                        if (staleCatalog) {
+                            "stale-phase-exhausted"
+                        } else {
+                            "all-fail"
+                        },
+                    )
+                ) {
+                    break
+                }
+                continue
             }
-            val poolNow = tcpFirstPool(
+            var poolNow = tcpFirstPool(
                 ConfigCatalog.candidatesFor(
                     country,
                     scope = if (chainEffective) {
@@ -6659,24 +6868,52 @@ class WallWebVpnService : VpnService() {
                         "direct"
                     },
                 ),
-            ).ifEmpty {
+                alreadyTried = triedItems,
+            )
+            if (poolNow.isEmpty() && chain && !chainEffective) {
                 // Direct fallback with an empty direct
                 // pool: chain-scope rows tried direct as
                 // a last resort (proof decides).
-                if (chain && !chainEffective) {
-                    tcpFirstPool(
-                        ConfigCatalog.candidatesFor(
-                            country, scope = "chain",
-                        ),
-                    )
-                } else {
-                    emptyList()
-                }
+                poolNow = tcpFirstPool(
+                    ConfigCatalog.candidatesFor(
+                        country, scope = "chain",
+                    ),
+                    alreadyTried = triedItems,
+                )
+            }
+            if (poolNow.size < 3 && catalogRefreshed &&
+                !chainEffective && country != null
+            ) {
+                // Post-refresh pinned pool can be thin
+                // while country lookup still lags the
+                // pipeline: hint-grouped rows of the
+                // pinned country join the queue — exit
+                // proof still enforces the country.
+                val hinted = tcpFirstPool(
+                    ConfigCatalog.candidatesFor(
+                        null, scope = "direct",
+                    ).filter {
+                        it.groupCountryCode.equals(
+                            country, ignoreCase = true,
+                        )
+                    },
+                    alreadyTried = triedItems,
+                )
+                poolNow = (poolNow + hinted)
+                    .distinctBy { it.endpointKey }
             }
             val item = poolNow.firstOrNull {
                 it.endpointKey !in triedEndpoints
-            } ?: break
+            }
+            if (item == null) {
+                if (!tryRefreshCatalog("pool-exhausted")) {
+                    break
+                }
+                continue
+            }
             triedEndpoints += item.endpointKey
+            triedItems += item
+            phaseAttempts++
             // Last-resort pick (already proof-failed):
             // its failure must NOT refresh the 24 h
             // timestamp, or a thin country stays
@@ -6701,20 +6938,35 @@ class WallWebVpnService : VpnService() {
                 generation = generation,
                 expectedCountry = country,
                 hopAlreadyUp = hopUp,
-                // Direct tries cap is a HARD deadline
+                // Direct phase cap is a HARD deadline
                 // (v0.7.23): it used to be checked only
                 // between attempts, so resolve+proof of
-                // the last try ran far past 45 s.
+                // the last try ran far past the cap.
                 deadlineMs = if (chainEffective) {
                     deadline
                 } else {
-                    minOf(deadline, phaseStartedAt + 45_000L)
+                    minOf(
+                        deadline, phaseStartedAt + phaseCapMs,
+                    )
                 },
-                // First candidate gets a short proof
-                // (v0.7.14): a dead head config burned
-                // 25 s on the phone before attempt 2
-                // connected in 2 s.
-                proofBudgetMs = if (index == 0) 6_000 else 8_000,
+                // Faster failover: first candidate 6 s
+                // cold (v0.7.14: a dead head burned 25 s
+                // before attempt 2 connected in 2 s),
+                // then 5 s, and 4 s once two proofs in a
+                // row timed out (rotten pool / filtered
+                // network — move on, refresh is coming).
+                // Chain keeps 8 s for the extra hop.
+                proofBudgetMs = when {
+                    chainEffective -> 8_000
+                    index == 0 && !catalogRefreshed -> 6_000
+                    consecutiveProofTimeouts >= 2 -> 4_000
+                    else -> 5_000
+                },
+                probeTimeoutMs = if (chainEffective) {
+                    4_000
+                } else {
+                    3_000
+                },
             )
             hopUp = outcome.hopUp
             val probe = outcome.probe
@@ -6782,13 +7034,32 @@ class WallWebVpnService : VpnService() {
             // is dead direct.
             val hopDiedThisTry = chainEffective &&
                 !aether.isRunning
-            if (!stale(generation) && !wasProofFailed &&
+            val proofEvidence = !stale(generation) &&
                 !hopDiedThisTry &&
                 (outcome.failureReasonRes ==
                     R.string.probe_fail_timeout ||
                     outcome.failureReasonRes ==
                     R.string.probe_fail_exit_ir)
+            if (outcome.failureReasonRes ==
+                R.string.probe_fail_timeout
             ) {
+                consecutiveProofTimeouts++
+            } else {
+                consecutiveProofTimeouts = 0
+            }
+            if (proofEvidence && !chainEffective) {
+                directProofFailures++
+                // Dead marking: drop the row from the
+                // catalog now (reserve backfills its
+                // slot) instead of leaving it "alive"
+                // with a stale ping to lead the next
+                // pool. Even a last-resort re-failure
+                // marks the catalog row — only the 24 h
+                // endpoint memory keeps its no-refresh
+                // rule below.
+                ConfigCatalog.markConnectProofFailed(item)
+            }
+            if (proofEvidence && !wasProofFailed) {
                 Prefs.recordProofFailedEndpoints(
                     item.endpointKeys,
                     if (chainEffective) "chain" else "direct",
@@ -6816,6 +7087,13 @@ class WallWebVpnService : VpnService() {
                 phaseStartedAt = System.currentTimeMillis()
                 chainHopDeadAtMs = phaseStartedAt
                 chainHopDeadNetwork = activeNetworkKey
+                // Fresh direct phase (stale-aware limits,
+                // refresh still available on all-fail).
+                phaseAttempts = 0
+                phaseTryLimit = directPhaseTries()
+                phaseCapMs = directPhaseCapMs()
+                maxTries = attemptCount + phaseTryLimit
+                consecutiveProofTimeouts = 0
                 DiagLog.log(
                     "chain hop died mid-try, direct fallback",
                     "attempt=${index + 1}/$maxTries",
@@ -6827,7 +7105,10 @@ class WallWebVpnService : VpnService() {
         DiagLog.log(
             "config method failed",
             "method=${candidate.id} country=${country ?: "best"} " +
-                "tries=$attemptCount reason=$lastFailure",
+                "tries=$attemptCount reason=$lastFailure " +
+                "proofFailures=$directProofFailures " +
+                "refreshed=$catalogRefreshed " +
+                "catalogAgeMs=${ConfigCatalog.catalogAgeMs()}",
         )
         return ProbeResult(
             candidate, success = false,
