@@ -1,0 +1,1 @@
+Instant parallel MASQUE + config race, MASQUE foreign exit fix, shorter connect tests.

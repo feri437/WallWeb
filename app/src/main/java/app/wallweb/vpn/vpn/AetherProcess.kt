@@ -207,8 +207,24 @@ class AetherProcess(private val context: Context) {
             // costs CPU/battery and floods the ring.
             "--log-level", "warning",
         )
+        // v1.0.1: do NOT pass --exit-loc to the core.
+        // Its settle step re-reads the exit itself and,
+        // when that read fails ("exit location could
+        // not be read"), tears down a validated tunnel
+        // and reconnects in a loop for the whole route
+        // budget (US/CA target log: 2-3 min per method,
+        // never serving SOCKS). Exit policy is enforced
+        // by the app proof instead (warp=on + exit
+        // country / allowlist / target / RU-CN reject in
+        // tryCandidateOnce + probeLadder), and a
+        // wrong-exit gateway is retried fresh by the
+        // service. [exitLoc] still keys the gateway
+        // cache above, so policies never share rings.
         if (exitLoc != null) {
-            args += listOf("--exit-loc", exitLoc)
+            DiagLog.log(
+                "aether exit policy app-proof",
+                "exitLoc=$exitLoc (not passed to core)",
+            )
         }
         Log.i(TAG, "starting Aether: ${args.drop(1).joinToString(" ")}")
         return try {

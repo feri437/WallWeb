@@ -765,14 +765,14 @@ object AutoBestPolicy {
      * immediately in auto mode, so this cap is only reached when
      * everything is failing.
      */
-    const val TOTAL_BUDGET_MS: Long = 1_200_000
+    const val TOTAL_BUDGET_MS: Long = 240_000
 
     /**
      * Ask-after-test total cap: every method gets its full budget
      * (Aether 75+75+60 + OpenVPN 45 + Tor 150 = 405 s) plus winner
      * restart. Only reached when the user opted into testing everything.
      */
-    const val ASK_TOTAL_BUDGET_MS: Long = 1_350_000
+    const val ASK_TOTAL_BUDGET_MS: Long = 360_000
 
     /**
      * Outside-Iran primary window: all foreign routes (nested WARP
@@ -782,5 +782,5 @@ object AutoBestPolicy {
      * Learning puts the proven foreign route first, so the common
      * case connects in seconds, not at this cap.
      */
-    const val FOREIGN_PRIMARY_BUDGET_MS: Long = 960_000
+    const val FOREIGN_PRIMARY_BUDGET_MS: Long = 180_000
 }
