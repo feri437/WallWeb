@@ -43,6 +43,13 @@ build may show Play Protect's "App scan recommended" prompt until Google
 has scanned that exact build; choosing **Scan app** is the legitimate way
 to build reputation. Never disable Play Protect to install WallWeb.
 
+Maintainers: verify every public APK before publishing (package,
+certificate, permissions, whole-APK SHA-256 for the release notes):
+
+```bash
+python3 tools/release_verify.py dist/WallWeb.apk
+```
+
 ## License
 
 AGPL-3.0 — see [LICENSE](LICENSE). Bundled Vazirmatn font is SIL OFL 1.1

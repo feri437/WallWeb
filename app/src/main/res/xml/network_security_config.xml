@@ -1,7 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- HTTPS only everywhere (v0.7.23): the VPN Gate feed and its
-     mirrors are HTTPS, and IP data moved from HTTP ip-api.com to
-     HTTPS providers, so no cleartext exception remains. -->
+<!-- HTTPS only everywhere, system trust anchors only
+     (v0.7.61): no cleartext exception and no user-installed
+     CA trust for the app's own HTTPS. Volunteer VPN servers
+     are authenticated separately by certificate pinning in
+     code; they never widen this config. -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false" />
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
 </network-security-config>

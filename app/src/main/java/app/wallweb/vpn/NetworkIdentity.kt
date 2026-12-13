@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiInfo
-import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
@@ -14,9 +13,10 @@ import java.net.Inet6Address
 /**
  * Identity + health of the physical network underneath the VPN.
  *
- * SSID is used when Android exposes it (ACCESS_WIFI_STATE; on newer Android
- * it may still be redacted without location permission, in which case all
- * Wi-Fi networks share the honest "wifi" key rather than guessing). Mobile
+ * SSID is used only when Android already exposes it in transportInfo.
+ * WallWeb requests neither location nor ACCESS_WIFI_STATE (v0.7.61), so
+ * on current Android it is normally redacted and all Wi-Fi networks share
+ * the honest "wifi" key rather than guessing. Mobile
  * networks are keyed by carrier. This is only for on-device learning memory;
  * nothing leaves the phone.
  */
@@ -368,19 +368,14 @@ object NetworkIdentity {
 
     private fun wifiSsid(context: Context, caps: NetworkCapabilities): String? {
         // API 31+: transport info carries WifiInfo (SSID may be redacted).
+        // No WifiManager fallback: that needed ACCESS_WIFI_STATE and,
+        // without location permission, still returned a redacted SSID
+        // on current Android. Permission minimization (v0.7.61).
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val info = caps.transportInfo as? WifiInfo
-            cleanSsid(info?.ssid)?.let { return it }
+            return cleanSsid(info?.ssid)
         }
-        return try {
-            @Suppress("DEPRECATION")
-            val wifi = context.applicationContext
-                .getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            @Suppress("DEPRECATION")
-            cleanSsid(wifi?.connectionInfo?.ssid)
-        } catch (_: Throwable) {
-            null
-        }
+        return null
     }
 
     private fun cleanSsid(raw: String?): String? {

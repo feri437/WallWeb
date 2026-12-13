@@ -72,3 +72,57 @@ They are usually not using a secret APK flag. The common reasons are:
   Developer Console (full distribution) if Farham accepts $25 + ID.
 - Never: installer spoofing, verifier disabling, telling users to turn
   off Play Protect, debug/public keys, or package/key churn.
+
+## Final audit v0.7.61 (2026-12-13, no bypass)
+
+Re-checked against Google's current Play Protect help and Android
+developer-verification docs. The screenshot prompt is the
+never-scanned/unknown-app recommendation: Google explicitly says a
+developer may be asked to send **each new version** for scanning, and
+appeals are for a harmful classification — they do not remove the
+unknown-app scan prompt.
+
+**No remaining code change can guarantee removal.** The last
+legitimate in-code reductions were applied anyway:
+
+- Removed `ACCESS_WIFI_STATE` and the `WifiManager` SSID fallback.
+  Without location permission (not requested) current Android redacts
+  SSID, so the permission bought nothing; `transportInfo` is still
+  read if the system already exposes it. Remaining permissions:
+  INTERNET, ACCESS_NETWORK_STATE, FOREGROUND_SERVICE,
+  FOREGROUND_SERVICE_SPECIAL_USE, POST_NOTIFICATIONS (+ the AndroidX
+  dynamic-receiver permission). Merged manifest re-checked: no
+  SMS/accessibility/notification-listener/install-packages/
+  QUERY_ALL_PACKAGES/location/contacts/camera/mic.
+- Network security config now states system trust anchors only:
+  no cleartext, no user-installed CA trust for app HTTPS. Volunteer
+  server certs remain separately pinned in code.
+- Actual APK signing verified: RSA-4096, v3 scheme (AGP omits v2 at
+  minSdk 29; v4 needs a `.idsig` sidecar a sideload install does not
+  use), same certificate fingerprint above, targetSdk 35,
+  non-debuggable, arm64 native cores 16 KB-aligned, RELRO + NX stack.
+- Added `tools/release_verify.py`: run it on every public APK before
+  publishing. It fails on package/certificate mismatch or any
+  sensitive permission, and prints the whole-APK SHA-256 needed for
+  the GitHub release, a VirusTotal upload, a harmful-classification
+  appeal, and Android Developer Console registration.
+
+What remains is outside the code and cannot be done by the agent:
+1. **Scan app** once per exact public build (Google-side reputation).
+2. Publish each build + SHA-256 from the one GitHub repo so installs
+   and scans accumulate on one identity; keep the same key forever.
+3. **Android Developer Console** registration by Farham himself:
+   full distribution ($25 + government ID, register
+   `app.wallweb.vpn` + certificate SHA-256 above) for public
+   distribution, or limited distribution (free, no ID, hobbyist,
+   max 50 authorized devices — not public distribution). This is
+   the sanctioned route as verification expands globally in 2027;
+   it still does not guarantee today's scan prompt disappears.
+4. Appeal only if Play Protect ever classifies a build as
+   harmful/blocked (package + VirusTotal APK SHA-256); do not appeal
+   the unknown-app prompt.
+
+Rejected as bypasses, not implemented: installer-source spoofing,
+disabling/weakening the verifier, telling users to turn off Play
+Protect, debug/public/shared keys, package/key churn to chase a
+cleaner reputation, and hiding permissions or native cores.
