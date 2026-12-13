@@ -626,6 +626,10 @@ class WallWebVpnService : VpnService() {
     @Volatile private var activeFellBack: Boolean = false
     /** True while Tor is up and proven (kept across probe -> winner). */
     private var torProven = false
+    /** Tor riding the MASQUE/WARP hop (MSN lesson
+     *  v1.0.10): the hop core must stay alive with Tor
+     *  and die with it, like the config chain. */
+    @Volatile private var torOverWarp = false
     /**
      * Last OpenVPN server that proved CONNECTED + HTTPS. The ask-mode
      * winner restart tries it FIRST instead of re-probing the pool
@@ -5741,7 +5745,7 @@ class WallWebVpnService : VpnService() {
      * through Tor SOCKS, bounded by [budgetMs]. On success Tor stays
      * running (no TUN yet) until the winner is known. IO dispatcher.
      */
-    private fun probeTor(candidate: Candidate, budgetMs: Long, generation: Int = connectGeneration): ProbeResult {
+    private suspend fun probeTor(candidate: Candidate, budgetMs: Long, generation: Int = connectGeneration): ProbeResult {
         val attemptStartedAt = System.currentTimeMillis()
         DiagLog.log(
             "trying route ${candidate.id}",
@@ -5754,9 +5758,26 @@ class WallWebVpnService : VpnService() {
                 connectDurationMs = 0,
             )
         }
-        val probe = torEngine.connect(
+        // MSN-GUARD combined-core lesson (v1.0.10):
+        // explicit Tor only — direct bridges first
+        // (phone-proven, fastest), and if they fail,
+        // Tor over the MASQUE/WARP hop. Never in the
+        // parallel Auto/location race: MASQUE already
+        // races there on the same Aether core/port, and
+        // a second owner would fight it. Reserve the
+        // fallback window up front so direct attempts
+        // cannot eat it all.
+        val explicitTor = sessionLocationId == "tor"
+        val torDeadlineMs = attemptStartedAt + budgetMs
+        val directBudgetMs = if (explicitTor && budgetMs >= 90_000) {
+            budgetMs - TOR_OVER_WARP_RESERVE_MS
+        } else {
+            budgetMs
+        }
+        torOverWarp = false
+        var probe = torEngine.connect(
             exitCountryCode = sessionTorExitCountry,
-            budgetMs = budgetMs,
+            budgetMs = directBudgetMs,
             cancelled = cancelledFor(generation),
         ) { stageRes, pct ->
             // A superseded Tor bootstrap must not paint
@@ -5772,6 +5793,53 @@ class WallWebVpnService : VpnService() {
                     attemptMethodRes = candidate.plainNameRes,
                     torBootstrapPct = pct,
                 )
+            }
+        }
+        if (!probe.success && explicitTor && !stale(generation) &&
+            torDeadlineMs - System.currentTimeMillis() >= 35_000
+        ) {
+            DiagLog.log(
+                "tor direct failed, trying tor over warp",
+                "remainingMs=${torDeadlineMs - System.currentTimeMillis()}",
+            )
+            val hop = startChainFirstHop(generation, torDeadlineMs)
+            if (hop != null && !stale(generation)) {
+                val torBudgetMs =
+                    torDeadlineMs - System.currentTimeMillis()
+                if (torBudgetMs >= 25_000) {
+                    torOverWarp = true
+                    probe = torEngine.connect(
+                        exitCountryCode = sessionTorExitCountry,
+                        budgetMs = torBudgetMs,
+                        cancelled = cancelledFor(generation),
+                        progress = { stageRes, pct ->
+                            if (!stale(generation)) {
+                                VpnState.updateInfo {
+                                    it.copy(
+                                        stage = when (stageRes) {
+                                            R.string.stage_tor_bridges ->
+                                                ConnectStage.TOR_BRIDGES
+                                            R.string.stage_tor_starting ->
+                                                ConnectStage.TOR_STARTING
+                                            else ->
+                                                ConnectStage.TOR_BOOTSTRAP
+                                        },
+                                        attemptMethodRes =
+                                            candidate.plainNameRes,
+                                        torBootstrapPct = pct,
+                                    )
+                                }
+                            }
+                        },
+                        upstreamSocksPort = Config.AETHER_SOCKS_PORT,
+                    )
+                    if (!probe.success) {
+                        torOverWarp = false
+                        stopRoute(hop)
+                    }
+                } else {
+                    stopRoute(hop)
+                }
             }
         }
         // Foreign/Auto Tor must prove a non-IR exit (v0.6.3);
@@ -5826,13 +5894,17 @@ class WallWebVpnService : VpnService() {
         return result.copy(
             aetherToken = if (
                 kind.isAether ||
-                kind == CandidateKind.XRAY_CHAIN
+                kind == CandidateKind.XRAY_CHAIN ||
+                (kind == CandidateKind.TOR && torOverWarp)
             ) {
                 aether.processToken
             } else {
                 result.aetherToken
             },
-            amneziaToken = if (kind.isAmneziaCore) {
+            amneziaToken = if (
+                kind.isAmneziaCore ||
+                (kind == CandidateKind.TOR && torOverWarp)
+            ) {
                 amneziaWg.processToken
             } else {
                 result.amneziaToken
@@ -5884,15 +5956,24 @@ class WallWebVpnService : VpnService() {
                         softEtherRoute.stopIfCurrentToken(token)
                     }
                 }
-            kind == CandidateKind.TOR ->
+            kind == CandidateKind.TOR -> {
                 result.routeToken?.let { token ->
                     stops += {
                         torEngine.stopIfCurrent(token)
                         if (torEngine.sessionToken == token) {
                             torProven = false
+                            torOverWarp = false
                         }
                     }
                 }
+                // Tor-over-WARP hop dies with Tor.
+                result.aetherToken?.let { token ->
+                    stops += { aether.stopIfProcess(token) }
+                }
+                result.amneziaToken?.let { token ->
+                    stops += { amneziaWg.stopIfProcess(token) }
+                }
+            }
             kind.isXrayConfig -> {
                 result.xrayToken?.let { token ->
                     stops += { xrayProcess.stopIfCurrent(token) }
@@ -5932,12 +6013,17 @@ class WallWebVpnService : VpnService() {
         val softEtherToken = softEtherRoute.sessionToken
         val xrayToken = xrayProcess.sessionToken
         val stops = mutableListOf<() -> Unit>()
+        val torWinnerOverWarp =
+            winner?.kind == CandidateKind.TOR && torOverWarp
         if (winner?.kind?.isAether != true &&
-            winner?.kind != CandidateKind.XRAY_CHAIN
+            winner?.kind != CandidateKind.XRAY_CHAIN &&
+            !torWinnerOverWarp
         ) {
             stops += { aether.stopIfProcess(aetherToken) }
         }
-        if (winner?.kind?.isAmneziaCore != true) {
+        if (winner?.kind?.isAmneziaCore != true &&
+            !torWinnerOverWarp
+        ) {
             stops += { amneziaWg.stopIfProcess(amneziaToken) }
         }
         if (winner?.kind != CandidateKind.TOR) {
@@ -5945,6 +6031,7 @@ class WallWebVpnService : VpnService() {
                 torEngine.stopIfCurrent(torToken)
                 if (torEngine.sessionToken == torToken) {
                     torProven = false
+                    torOverWarp = false
                 }
             }
         }
@@ -6466,7 +6553,9 @@ class WallWebVpnService : VpnService() {
                     CandidateKind.WARP_IN_WARP,
                     CandidateKind.WG_VPNBOOK ->
                         !amneziaWg.isRunning
-                    CandidateKind.TOR -> !torEngine.isAlive
+                    CandidateKind.TOR -> !torEngine.isAlive ||
+                        (torOverWarp && !aether.isRunning &&
+                            !amneziaWg.isRunning)
                     CandidateKind.OPENVPN_VPNGATE,
                     CandidateKind.OPENVPN_VPNBOOK ->
                         !openVpnRoute.isRunning ||
@@ -6945,7 +7034,9 @@ class WallWebVpnService : VpnService() {
                     )
                 }
                 val coreDied = when (activeKind) {
-                    CandidateKind.TOR -> !torEngine.isAlive
+                    CandidateKind.TOR -> !torEngine.isAlive ||
+                        (torOverWarp && !aether.isRunning &&
+                            !amneziaWg.isRunning)
                     // OpenVPN core reconnects internally; dead =
                     // thread gone, or auth/decrypt latched failed
                     // (renegotiation will not heal those).
@@ -8088,6 +8179,7 @@ class WallWebVpnService : VpnService() {
         try { tunFd?.close() } catch (_: Throwable) {}
         tunFd = null
         torProven = false
+        torOverWarp = false
         // Core stops can block (process wait, Tor control
         // SHUTDOWN) and teardown may run on the main thread:
         // stop cores async, IN PARALLEL. TUN is already
@@ -11980,6 +12072,9 @@ class WallWebVpnService : VpnService() {
         private const val TUN_ADDRESS_V6 = "fd00::2"
         private const val TUN_MTU = 1400
         private const val MONITOR_INTERVAL_MS = 10_000L
+        /** Explicit-Tor reserve for the Tor-over-WARP
+         *  fallback: hop (~20 s) + Tor bootstrap/proof. */
+        private const val TOR_OVER_WARP_RESERVE_MS = 60_000L
         private const val MONITOR_INTERVAL_BATTERY_MS = 30_000L
         // v0.7.19 stable stretch: 6 clean cycles (~1 min
         // at fast cadence) -> 30 s cycle (60 s screen-off

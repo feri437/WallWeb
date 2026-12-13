@@ -70,6 +70,8 @@ class TorEngine(private val context: Context) {
     private val sessionGeneration =
         java.util.concurrent.atomic.AtomicInteger(0)
     @Volatile private var geoIpReady: Boolean = false
+    /** Tor-over-WARP upstream SOCKS port (0 = direct). */
+    @Volatile private var upstreamSocksPort: Int = 0
     private val circuitEstablished = AtomicBoolean(false)
 
     val isBound: Boolean get() = boundService != null
@@ -135,8 +137,16 @@ class TorEngine(private val context: Context) {
         exitCountryCode: String?,
         budgetMs: Long,
         cancelled: AtomicBoolean,
+        // MSN-GUARD lesson (v1.0.10): Tor over WARP.
+        // When >0, Tor dials its guard through this
+        // local SOCKS5 (the MASQUE/WARP hop) with no
+        // bridges: PT processes dial directly and would
+        // not ride the hop, so upstream mode is plain
+        // Tor inside WARP only.
+        upstreamSocksPort: Int = 0,
         progress: Progress,
     ): TunnelProbe {
+        this.upstreamSocksPort = upstreamSocksPort
         connectThread = Thread.currentThread()
         clearExitLookupCache()
         // Reconnect hygiene (PART C audit): a second connect
@@ -176,7 +186,19 @@ class TorEngine(private val context: Context) {
             }
             geoIpReady = ensureGeoIp()
             progress.onProgress(R.string.stage_tor_bridges, null)
-            val initialOptions = bridgeOptions(deadline, cancelled)
+            val initialOptions = if (upstreamSocksPort > 0) {
+                DiagLog.log(
+                    "tor over warp",
+                    "upstreamSocksPort=$upstreamSocksPort direct guard",
+                )
+                listOf(
+                    BridgeOption(
+                        BridgeOption.DIRECT, emptyList(), "warp",
+                    ),
+                )
+            } else {
+                bridgeOptions(deadline, cancelled)
+            }
             if (initialOptions.isNullOrEmpty() || cancelled.get()) {
                 DiagLog.log("tor: no bridges available")
                 return TunnelProbe(success = false)
@@ -191,7 +213,7 @@ class TorEngine(private val context: Context) {
                 val remaining = deadline - System.currentTimeMillis()
                 // Refetch only if, after the fetch budget, at least
                 // one minimum transport attempt still fits (audit).
-                if (refetched ||
+                if (refetched || upstreamSocksPort > 0 ||
                     remaining < REFETCH_MIN_REMAINING_MS + MIN_ATTEMPT_MS
                 ) {
                     return probe
@@ -998,6 +1020,13 @@ class TorEngine(private val context: Context) {
             "Log notice file ${logFile.absolutePath}",
         )
         if (geoIpReady) lines += "GeoIPFile ${geoip.absolutePath}"
+        if (upstreamSocksPort > 0) {
+            // Tor over WARP: guard dials through the
+            // local MASQUE/WARP SOCKS hop. Direct only
+            // (UseBridges 0 below); exit country rules
+            // still apply on top.
+            lines += "Socks5Proxy 127.0.0.1:$upstreamSocksPort"
+        }
         if (option.transport == BridgeOption.DIRECT) {
             lines += "UseBridges 0"
         } else {
