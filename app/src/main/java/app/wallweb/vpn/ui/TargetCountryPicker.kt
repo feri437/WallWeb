@@ -23,11 +23,12 @@ import com.google.android.material.bottomsheet.BottomSheetDialog
 import java.util.Locale
 
 /**
- * Target-country picker (Home + Protocols): pick ONE
- * exit country; Connect then tests every method that
- * can exit there and connects the lowest-IP-risk proven one
- * in that country only (Candidates.forCountry).
- * "Off" returns to the normal selected-method connect.
+ * Location picker (Home + Protocols): pick ONE exit
+ * country without changing the selected protocol.
+ * Connect pins that protocol to the country; only
+ * Auto/Foreign test every method (their own ladders)
+ * and rank by lowest IP risk.
+ * "Off" returns to any allowed exit for the protocol.
  * Countries with configs come first (count shown);
  * every other ISO country follows (Aether/VPN Gate/
  * Tor can exit where no config exists). RU/CN never

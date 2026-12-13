@@ -2133,6 +2133,7 @@ class ConfigsFragment : Fragment() {
                     !ExitPolicy.isExcluded(it)
             }
             ?.let { cc ->
+                Prefs.targetCountry = cc
                 if (chain) {
                     Prefs.chainCountry = cc
                 } else {

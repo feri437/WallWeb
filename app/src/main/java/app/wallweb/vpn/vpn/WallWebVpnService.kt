@@ -1855,12 +1855,14 @@ class WallWebVpnService : VpnService() {
         }
         val location = Locations.byId(sessionLocationId)
         val mode = sessionWarpMode
-        // Target country: all methods, that exit only,
-        // NO fallback ladder (another country would
-        // break the pick). Normal: selected method.
-        val candidates = sessionTargetCountry?.let {
-            Candidates.forCountry(it, mode)
-        } ?: Candidates.forSelection(location.kind, mode)
+        // Location never changes the selected protocol:
+        // it only pins that protocol's exit country.
+        // Auto/Foreign keep their multi-method ladders.
+        // No fallback ladder with a country pick (another
+        // country would break the pick).
+        val candidates = Candidates.forSelectionAndCountry(
+            location.kind, mode, sessionTargetCountry,
+        )
         val fallbackCandidates = if (
             sessionTargetCountry != null
         ) {
@@ -2447,12 +2449,16 @@ class WallWebVpnService : VpnService() {
         extraResults: List<RouteProbeUi> = emptyList(),
         generation: Int = connectGeneration,
     ): PickOutcome {
-        // Target-country connect tests ALL methods for
-        // that country (ask-style probing) then connects
-        // the fastest proven one automatically; the
-        // pick sheet waits only in explicit ask mode.
-        val askMode = sessionAskAfterTest ||
-            sessionTargetCountry != null
+        // A country pick does not change the protocol.
+        // Only Auto/Foreign (multi-method by definition)
+        // test every method for that country and rank by
+        // IP risk; an explicit protocol connects on its
+        // first proven exit in the picked country.
+        val targetAllMethods = sessionTargetCountry != null &&
+            locationKind in setOf(
+                LocationKind.AUTO, LocationKind.FOREIGN,
+            )
+        val askMode = sessionAskAfterTest || targetAllMethods
         val startedAt = System.currentTimeMillis()
         val hardDeadline = startedAt + when {
             sessionTargetCountry != null ->
@@ -2496,9 +2502,7 @@ class WallWebVpnService : VpnService() {
             // Choose-a-location: recommended = lowest
             // exit-IP risk, ping tiebreak — never the
             // learned/fastest method by default.
-            val lowestRiskId = if (
-                sessionTargetCountry != null
-            ) {
+            val lowestRiskId = if (targetAllMethods) {
                 results.filter { it.success }
                     .minWithOrNull(
                         compareBy<RouteProbeUi> {

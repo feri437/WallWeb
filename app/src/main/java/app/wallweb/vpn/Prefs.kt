@@ -228,16 +228,14 @@ object Prefs {
      * chain while Home/Protocols show Tor/WARP/etc.
      */
     fun selectLocation(id: String) {
-        // An explicit method/country/config pick leaves
-        // target-country mode: that mode overrides the
-        // selected method at connect, so leaving it set
-        // made country-row, chain/config-picker, config
-        // and suggestion picks silently do nothing (only
-        // the Protocols card tap cleared it before).
+        // Protocol and exit country are independent
+        // (v1.0.3): picking a protocol keeps the picked
+        // location, and picking a location never changes
+        // the protocol. Connect pins the selected
+        // protocol to that country.
         prefs.edit()
             .putString("location", id)
             .putBoolean("config_chain_enabled", id == "chain")
-            .remove("target_country")
             .apply()
     }
 
@@ -1645,12 +1643,13 @@ object Prefs {
 
     /**
      * Unified target country (Home/Protocols picker):
-     * when set, Connect tests ALL methods constrained
-     * to this exit country only and connects the
-     * fastest proven one there — no other-country
-     * fallback. Null = normal selected-method connect.
-     * IR allowed (nearest-exit methods); RU/CN never
-     * (ExitPolicy via countryPin).
+     * when set, Connect keeps the selected protocol and
+     * constrains it to this exit country only — no
+     * other-country or other-protocol fallback. Only
+     * Auto/Foreign test every method, because those
+     * selections are multi-method ladders themselves.
+     * Null = selected protocol, any allowed exit.
+     * IR allowed; RU/CN never (ExitPolicy).
      */
     var targetCountry: String?
         get() = countryPin("target_country", allowIr = true)

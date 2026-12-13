@@ -655,6 +655,46 @@ object Candidates {
     }
 
     /**
+     * Selected protocol + optional exit country (v1.0.3):
+     * choosing a location NEVER changes the protocol.
+     * Auto/Foreign are themselves multi-method ladders, so
+     * a country only pins their existing ladder. Every
+     * explicit protocol keeps exactly its own routes, each
+     * pinned to the picked exit; no other protocol is
+     * tested or substituted when it cannot exit there.
+     */
+    fun forSelectionAndCountry(
+        location: LocationKind,
+        mode: WarpMode,
+        country: String?,
+    ): List<Candidate> {
+        val cc = country?.uppercase()
+            ?: return forSelection(location, mode)
+        if (location == LocationKind.AUTO ||
+            location == LocationKind.FOREIGN
+        ) {
+            return forCountry(cc, mode)
+        }
+        return forSelection(location, mode).map { candidate ->
+            candidate.copy(
+                // Aether routes hunt/cache by the picked
+                // exit; other cores use their session pin
+                // plus the central target-country proof.
+                exitLoc = if (candidate.kind.isAether ||
+                    candidate.kind ==
+                    CandidateKind.WARP_IN_WARP
+                ) {
+                    cc
+                } else {
+                    candidate.exitLoc
+                },
+                foreignExit = cc != "IR",
+                targetCountry = cc,
+            )
+        }
+    }
+
+    /**
      * Fallback ladder if the selected location's routes all fail.
      * Outside Iran falls back to WARP nearest (same manual mode); other
      * locations already are the nearest routes, so no second ladder.

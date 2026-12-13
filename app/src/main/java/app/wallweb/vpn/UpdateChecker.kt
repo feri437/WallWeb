@@ -22,7 +22,10 @@ import java.net.URL
 object UpdateChecker {
 
     sealed class Result {
-        data class UpToDate(val currentVersion: String) : Result()
+        data class UpToDate(
+            val currentVersion: String,
+            val latestPublished: String,
+        ) : Result()
         data class UpdateAvailable(
             val latestVersion: String,
             val downloadUrl: String?,
@@ -140,13 +143,7 @@ object UpdateChecker {
             val releaseApks = apkCandidates.filter {
                 "debug" !in it.first
             }.ifEmpty { apkCandidates }
-            val apkUrl = releaseApks.firstOrNull { (name, _) ->
-                abis.any { abi -> abi in name }
-            }?.second
-                ?: releaseApks.firstOrNull { (name, _) ->
-                    "arm64" !in name && "armeabi" !in name &&
-                        "x86" !in name
-                }?.second
+            val apkUrl = pickApkUrl(releaseApks, abis)
             val releaseUrl = json.optString("html_url")
                 .ifEmpty { null }
                 ?.takeIf { isAllowedUpdateUrl(it) }
@@ -154,7 +151,7 @@ object UpdateChecker {
             if (isNewer(chosenTag, currentVersion)) {
                 Result.UpdateAvailable(chosenTag, apkUrl, releaseUrl)
             } else {
-                Result.UpToDate(currentVersion)
+                Result.UpToDate(currentVersion, chosenTag)
             }
         } catch (e: CancellationException) {
             throw e
@@ -166,6 +163,43 @@ object UpdateChecker {
             } catch (_: Throwable) {
             }
         }
+    }
+
+    /**
+     * Pick the APK for this device (v1.0.3). Release
+     * assets are named universal/arm64/arm32, while
+     * Android ABIs are arm64-v8a/armeabi-v7a — the old
+     * substring match missed both, and its fallback
+     * could hand an arm64 phone the arm32 APK (first
+     * asset alphabetically). Exact arch first, then
+     * universal/no-arch, never another arch.
+     */
+    internal fun pickApkUrl(
+        candidates: List<Pair<String, String>>,
+        abis: List<String>,
+    ): String? {
+        fun archOf(name: String): String? = when {
+            "arm64" in name -> "arm64"
+            "armeabi" in name || "arm32" in name -> "arm32"
+            "x86_64" in name -> "x86_64"
+            "x86" in name -> "x86"
+            else -> null
+        }
+        for (abi in abis) {
+            val want = when {
+                abi.startsWith("arm64") -> "arm64"
+                abi.startsWith("armeabi") -> "arm32"
+                abi == "x86_64" -> "x86_64"
+                abi.startsWith("x86") -> "x86"
+                else -> continue
+            }
+            candidates.firstOrNull { (name, _) ->
+                archOf(name) == want
+            }?.let { return it.second }
+        }
+        return candidates.firstOrNull { (name, _) ->
+            "universal" in name || archOf(name) == null
+        }?.second
     }
 
     /** GitHub hosts only for update download/release URLs. */

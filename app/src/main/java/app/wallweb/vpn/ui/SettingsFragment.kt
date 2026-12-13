@@ -346,7 +346,8 @@ class SettingsFragment : Fragment() {
                 Prefs.byeDpiEnabled = checked
                 val relevant =
                     Prefs.selectedLocationId == "auto" &&
-                        Prefs.targetCountry == null
+                        (Prefs.targetCountry == null ||
+                            Prefs.targetCountry == "IR")
                 val handled = relevant && context?.let { ctx ->
                     SwitchDispatch.switchNow(
                         ctx,
@@ -492,9 +493,8 @@ class SettingsFragment : Fragment() {
             Prefs.warpMode = newMode
             // Instant switch where the carrier mode
             // actually drives the ladder.
-            val relevant = Prefs.targetCountry != null ||
-                Prefs.selectedLocationId in
-                    listOf("auto", "warp", "foreign")
+            val relevant = Prefs.selectedLocationId in
+                listOf("auto", "warp", "foreign")
             val handled = relevant && context?.let { ctx ->
                 SwitchDispatch.switchNow(
                     ctx, ctx.getString(R.string.loc_warp),
@@ -588,7 +588,15 @@ class SettingsFragment : Fragment() {
               try {
                 when (val result = UpdateChecker.check(version)) {
                     is UpdateChecker.Result.UpToDate -> {
-                        updateStatus.setText(R.string.up_to_date)
+                        // Name both versions: a manually
+                        // installed build newer than the
+                        // latest published release otherwise
+                        // reads as a broken checker.
+                        updateStatus.text = getString(
+                            R.string.up_to_date,
+                            result.currentVersion,
+                            result.latestPublished,
+                        )
                     }
                     is UpdateChecker.Result.UpdateAvailable -> {
                         updateStatus.text =

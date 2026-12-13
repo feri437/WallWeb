@@ -54,7 +54,7 @@
     <string name="current_version">v%1$s</string>
     <string name="check_update">بررسی به‌روزرسانی</string>
     <string name="checking_update">در حال بررسی…</string>
-    <string name="up_to_date">آخرین نسخه را داری ✓</string>
+    <string name="up_to_date">آخرین نسخه ✓ (تو: %1$s، منتشرشده: %2$s)</string>
     <string name="update_available">نسخه جدید %1$s آماده است</string>
     <string name="update_download">دانلود</string>
     <string name="update_failed">بررسی به‌روزرسانی ممکن نشد. بعداً دوباره تلاش کن.</string>
@@ -408,9 +408,9 @@
     <string name="method_config_direct">اتصال کانفیگ</string>
     <string name="method_vpnbook">VPNBook — سرور رایگان</string>
     <string name="target_country_title">یک موقعیت انتخاب کن</string>
-    <string name="target_country_hint">همه روش‌هایی که از آن کشور وصل می‌شوند تست می‌شوند؛ کم‌ریسک‌ترین IP انتخاب می‌شود.</string>
+    <string name="target_country_hint">پروتکلت عوض نمی‌شود؛ فقط کشور خروجی تغییر می‌کند.</string>
     <string name="target_country_off">یک موقعیت انتخاب کن</string>
-    <string name="target_country_subtitle">کم‌ریسک‌ترین IP آن کشور</string>
+    <string name="target_country_subtitle">همان پروتکل، از آن کشور</string>
     <string name="target_country_any">هر کشوری — روش انتخابی</string>
     <string name="target_country_on">اتصال از %1$s</string>
     <string name="country_picker_chain_title">کشور پروکسی زنجیره‌ای</string>

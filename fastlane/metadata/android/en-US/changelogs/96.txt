@@ -1,0 +1,1 @@
+Choosing a location no longer changes your protocol: the selected protocol is pinned to that exit country. Update check now shows installed vs published version and downloads the right architecture.

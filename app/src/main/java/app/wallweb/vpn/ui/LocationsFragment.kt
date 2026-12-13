@@ -226,11 +226,9 @@ class LocationsFragment : Fragment() {
                     return@onSelectLabel
                 }
                 val changed =
-                    Prefs.selectedLocationId != location.id ||
-                        Prefs.targetCountry != null
-                // Picking a method leaves target-country
-                // mode (that mode tests ALL methods).
-                Prefs.targetCountry = null
+                    Prefs.selectedLocationId != location.id
+                // Protocol and location are independent:
+                // picking a protocol keeps the location.
                 Prefs.selectLocation(location.id)
                 list.adapter?.notifyDataSetChanged()
                 updateSections(view)
@@ -325,7 +323,8 @@ class LocationsFragment : Fragment() {
                 // instantly there, saved-next elsewhere.
                 val relevant =
                     Prefs.selectedLocationId == "auto" &&
-                        Prefs.targetCountry == null
+                        (Prefs.targetCountry == null ||
+                            Prefs.targetCountry == "IR")
                 val handled = relevant && context?.let { ctx ->
                     SwitchDispatch.switchNow(
                         ctx,
@@ -526,26 +525,15 @@ class LocationsFragment : Fragment() {
         } else {
             Locations.all.first()
         }
-        // Target-country mode overrides the method at
-        // connect: the hero must name it, not the method
-        // card that no longer decides the exit.
+        // Location is shown on its own button and never
+        // replaces the selected protocol in the hero.
         pill.setCompoundDrawablesRelativeWithIntrinsicBounds(
-            if (Prefs.targetCountry != null) {
-                R.drawable.ic_location
-            } else {
-                0
-            },
-            0, 0, 0,
+            0, 0, 0, 0,
         )
-        pill.compoundDrawablePadding = dp(ctx, 6)
-        pill.text = if (Prefs.targetCountry != null) {
-            TargetCountryPicker.label(ctx)
-        } else {
-            ctx.getString(
-                R.string.protocols_selected,
-                ctx.getString(selected.nameRes),
-            )
-        }
+        pill.text = ctx.getString(
+            R.string.protocols_selected,
+            ctx.getString(selected.nameRes),
+        )
         val label = TargetCountryPicker.label(ctx)
         if (targetButton?.text != label) {
             targetButton?.text = label
@@ -733,13 +721,10 @@ class LocationsFragment : Fragment() {
     private fun updateSections(view: View) {
         refreshHero(view)
         // Country sections belong to the selected
-        // method; in target-country mode their selected
-        // rows would claim a pick Connect ignores.
-        val targetMode = Prefs.targetCountry != null
+        // protocol; choosing a location does not hide
+        // or change that protocol.
         view.findViewById<View>(R.id.vpngate_section)?.visibility =
-            if (!targetMode &&
-                Prefs.selectedLocationId == "vpngate"
-            ) {
+            if (Prefs.selectedLocationId == "vpngate") {
                 View.VISIBLE
             } else {
                 View.GONE
@@ -750,7 +735,6 @@ class LocationsFragment : Fragment() {
         val gateStatus =
             view.findViewById<TextView>(R.id.vpngate_status)
         gateStatus?.visibility = if (
-            !targetMode &&
             Prefs.selectedLocationId == "vpngate" &&
             !gateStatus.text.isNullOrBlank()
         ) {
@@ -761,12 +745,12 @@ class LocationsFragment : Fragment() {
         // Tor section only when Tor can run here: a stored
         // Tor selection on a core-missing ABI otherwise
         // expanded and re-pinned a dead method.
-        val showTor = !targetMode &&
+        val showTor =
             Prefs.selectedLocationId == "tor" &&
             coreAvailable(view.context, LocationKind.TOR)
         view.findViewById<View>(R.id.tor_section)?.visibility =
             if (showTor) View.VISIBLE else View.GONE
-        val showVpnBook = !targetMode &&
+        val showVpnBook =
             Prefs.selectedLocationId == "vpnbook"
         view.findViewById<View>(R.id.vpnbook_section)?.visibility =
             if (showVpnBook) View.VISIBLE else View.GONE
@@ -1012,6 +996,9 @@ class LocationsFragment : Fragment() {
             // re-pick and restart the tunnel again.
             if (picked) return
             picked = true
+            // One location truth: a country picked inside
+            // a protocol is the location; protocol stays.
+            Prefs.targetCountry = code
             if (chain) {
                 Prefs.chainCountry = code
                 Prefs.selectLocation("chain")
@@ -1457,6 +1444,7 @@ class LocationsFragment : Fragment() {
                         val changed = Prefs.vpnBookCountry != code ||
                             Prefs.selectedLocationId != "vpnbook"
                         Prefs.vpnBookCountry = code
+                        Prefs.targetCountry = code
                         Prefs.selectLocation("vpnbook")
                         locationsList.adapter?.notifyDataSetChanged()
                         refreshHero(view)
@@ -1552,6 +1540,7 @@ class LocationsFragment : Fragment() {
                         Prefs.vpnBookCountry != config.countryCode ||
                             Prefs.selectedLocationId != "vpnbook"
                     Prefs.vpnBookCountry = config.countryCode
+                    Prefs.targetCountry = config.countryCode
                     Prefs.selectLocation("vpnbook")
                     locationsList.adapter
                         ?.notifyDataSetChanged()
@@ -1789,6 +1778,7 @@ class LocationsFragment : Fragment() {
                     ).show()
                 } else {
                     Prefs.vpnBookCountry = config.countryCode
+                    Prefs.targetCountry = config.countryCode
                     Prefs.selectLocation("vpnbook")
                     val name = app.wallweb.vpn.CountryNames
                         .shortName(
@@ -1953,6 +1943,7 @@ class LocationsFragment : Fragment() {
                     val changed = Prefs.torExitCountry != code ||
                         Prefs.selectedLocationId != "tor"
                     Prefs.torExitCountry = code
+                    Prefs.targetCountry = code
                     Prefs.selectLocation("tor")
                     locationsList.adapter?.notifyDataSetChanged()
                     refreshHero(view)
@@ -2013,6 +2004,7 @@ class LocationsFragment : Fragment() {
                     val changed = Prefs.vpnGateCountry != null ||
                         Prefs.selectedLocationId != "vpngate"
                     Prefs.vpnGateCountry = null
+                    Prefs.targetCountry = null
                     Prefs.selectLocation("vpngate")
                     locationsList.adapter?.notifyDataSetChanged()
                     refreshHero(view)
@@ -2072,6 +2064,7 @@ class LocationsFragment : Fragment() {
                                 country.countryShort ||
                                 Prefs.selectedLocationId != "vpngate"
                         Prefs.vpnGateCountry = country.countryShort
+                        Prefs.targetCountry = country.countryShort
                         Prefs.selectLocation("vpngate")
                         locationsList.adapter?.notifyDataSetChanged()
                         refreshHero(view)
@@ -2462,7 +2455,6 @@ class LocationsFragment : Fragment() {
             // must not wear the selected fill + bold while
             // Connect falls back to Auto.
             val selected = available &&
-                Prefs.targetCountry == null &&
                 location.id == Prefs.selectedLocationId
             holder.itemView.setBackgroundResource(
                 if (selected) R.drawable.bg_card_selected

@@ -662,11 +662,7 @@ class HomeFragment : Fragment() {
 
         fun refreshLocationRow() {
             val location = effectiveLocation()
-            val iconRes = if (Prefs.targetCountry != null) {
-                R.drawable.ic_location
-            } else {
-                location.iconRes
-            }
+            val iconRes = location.iconRes
             if (lastLocationIconRes != iconRes) {
                 lastLocationIconRes = iconRes
                 locationIcon.setImageResource(iconRes)
@@ -685,11 +681,9 @@ class HomeFragment : Fragment() {
             // wraps mid-name: "Config connection \u2022 Japan"
             // used to break awkwardly); country + tap hint ride
             // the smaller hint line below it.
-            val locationName = if (target != null) {
-                getString(R.string.target_country_title)
-            } else {
-                getString(location.nameRes)
-            }
+            // Location never replaces the protocol name;
+            // the country rides the hint/target button.
+            val locationName = getString(location.nameRes)
             if (locationValue.text != locationName) {
                 locationValue.text = locationName
             }
@@ -750,9 +744,7 @@ class HomeFragment : Fragment() {
             // One TalkBack stop for the whole card (icon and
             // chevron are decorative); without this the row
             // read as disconnected text fragments.
-            // Keep the target button label in sync: a
-            // suggestion apply / method pick clears
-            // target mode without touching that button.
+            // Keep the separate location button in sync.
             context?.let { ctx ->
                 val label = TargetCountryPicker.label(ctx)
                 if (targetButton?.text != label) {
@@ -767,9 +759,8 @@ class HomeFragment : Fragment() {
             }
         }
         refreshLocationRow()
-        // Target-country entry on Home, under the method
-        // row: pick a country, Connect tests all methods
-        // for that exit only.
+        // Location entry on Home, under the protocol
+        // row: pick a country without changing protocol.
         (locationRow.parent as? android.widget.LinearLayout)
             ?.let { parent ->
                 val idx = parent.indexOfChild(locationRow)
@@ -823,20 +814,21 @@ class HomeFragment : Fragment() {
             // already be tried first under the current selection.
             suggestionButton.visibility = View.GONE
             if (VpnState.state.value != ConnectionState.DISCONNECTED) return
-            // Target-country mode overrides the selected
-            // method at connect: a method suggestion here
-            // quoted a ladder Connect will not run (and
-            // hid as "already first" when the stored
-            // method matched, though target mode would
-            // test every method for the picked country).
-            if (Prefs.targetCountry != null) return
+            // A location pick keeps the selected protocol,
+            // so a method suggestion remains meaningful:
+            // applying it changes protocol only, not country.
             val snapshot = NetworkIdentity.snapshot(ctx)
             val best = Prefs.bestForNetwork(snapshot.key) ?: return
             val bestId = best.record.candidateId
             val bestRes = methodNameRes(bestId) ?: return
-            val currentLadder = Candidates.forSelection(
-                Locations.byId(Prefs.selectedLocationId).kind, Prefs.warpModeEnum
-            ).map { it.id }
+            val currentLadder =
+                Candidates.forSelectionAndCountry(
+                    Locations.byId(
+                        Prefs.selectedLocationId,
+                    ).kind,
+                    Prefs.warpModeEnum,
+                    Prefs.targetCountry,
+                ).map { it.id }
             // "Already first" means head of the ladder, not merely
             // present somewhere in it.
             // Chain/direct also need the Configs-tab toggle
@@ -992,11 +984,12 @@ class HomeFragment : Fragment() {
                 targetByeDpi?.let { Prefs.byeDpiEnabled = it }
                 targetLocation?.let { Prefs.selectLocation(it) }
                 targetMode?.let { Prefs.warpMode = it }
-                // Restore the country that produced
-                // this record (v0.7.39): applying the
-                // method with a different pin quoted
-                // another country's ping.
-                best.record.exitCountry?.let { cc ->
+                // Restore the record's country only when
+                // no location is picked: applying a
+                // protocol suggestion must not move the
+                // user's chosen location.
+                if (Prefs.targetCountry == null) {
+                    best.record.exitCountry?.let { cc ->
                     when (bestId) {
                         "config_chain" -> Prefs.chainCountry = cc
                         "config_direct" -> Prefs.configCountry = cc
@@ -1008,6 +1001,7 @@ class HomeFragment : Fragment() {
                             Prefs.vpnGateCountry = cc
                         "tor" -> Prefs.torExitCountry = cc
                         else -> Unit
+                    }
                     }
                 }
                 refreshLocationRow()
@@ -1033,18 +1027,8 @@ class HomeFragment : Fragment() {
             // Tap follows the row's effective selection,
             // not a stored core-missing id the row does
             // not show.
-            // In target-country mode the row names the
-            // target, so its tap reopens that picker —
-            // not the stored chain/config picker, whose
-            // pick target mode would have overridden.
-            if (Prefs.targetCountry != null) {
-                context?.let { ctx ->
-                    TargetCountryPicker.show(ctx) {
-                        refreshLocationRow()
-                    }
-                }
-                return@setOnClickListener
-            }
+            // This row is the protocol; location has its
+            // own button below and never hijacks this tap.
             when (effectiveLocation().id) {
                 "chain" -> act?.openCountryPicker(chain = true)
                 "config" -> act?.openCountryPicker(chain = false)

@@ -54,7 +54,7 @@
     <string name="current_version">v%1$s</string>
     <string name="check_update">Check for updates</string>
     <string name="checking_update">Checking…</string>
-    <string name="up_to_date">You are on the latest version ✓</string>
+    <string name="up_to_date">Latest ✓ (you: %1$s, published: %2$s)</string>
     <string name="update_available">New version %1$s is available</string>
     <string name="update_download">Download</string>
     <string name="update_failed">Could not check for updates. Try again later.</string>
@@ -408,9 +408,9 @@
     <string name="method_config_direct">Config connection</string>
     <string name="method_vpnbook">VPNBook — free server</string>
     <string name="target_country_title">Choose a location</string>
-    <string name="target_country_hint">We test every method that can connect from there and use the lowest IP risk.</string>
+    <string name="target_country_hint">Your protocol stays the same; only the exit country changes.</string>
     <string name="target_country_off">Choose a location</string>
-    <string name="target_country_subtitle">Lowest IP risk in that country</string>
+    <string name="target_country_subtitle">Same protocol, that exit country</string>
     <string name="target_country_any">Any country — use selected method</string>
     <string name="target_country_on">Connecting from %1$s</string>
     <string name="country_picker_chain_title">Proxy chain country</string>
