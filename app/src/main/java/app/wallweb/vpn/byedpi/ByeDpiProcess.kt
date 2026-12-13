@@ -728,6 +728,17 @@ class ByeDpiProcess(private val context: Context) {
                 String, Pair<String, Long>,
             >()
 
+        // Negative DoH cache (idle audit): a failed
+        // resolve was retried on EVERY judged probe
+        // (monitor cycle) and every strategy — three
+        // DoH endpoint attempts each time on a network
+        // where DoH is filtered, exactly where ByeDPI
+        // runs. The hostname-SOCKS fallback still
+        // probes meanwhile; DoH is retried after 5 min
+        // (same order as the 10 min positive cache).
+        private val dohFailCache =
+            java.util.concurrent.ConcurrentHashMap<String, Long>()
+
         private fun resolveJudgedHosts(
             deadlineMs: Long,
             profiles: List<ServiceProfiles.Profile> =
@@ -739,16 +750,25 @@ class ByeDpiProcess(private val context: Context) {
                 }
             }.distinct().filter { host ->
                 val cached = dohCache[host]
-                cached == null ||
+                val stale = cached == null ||
                     System.currentTimeMillis() - cached.second >
                     10 * 60_000L
+                val recentlyFailed =
+                    System.currentTimeMillis() -
+                        (dohFailCache[host] ?: 0L) < 5 * 60_000L
+                stale && !recentlyFailed
             }
             if (hosts.isEmpty()) return
             val threads = hosts.map { host ->
                 Thread {
-                    resolveViaDoh(host, deadlineMs)?.let { ip ->
+                    val ip = resolveViaDoh(host, deadlineMs)
+                    if (ip != null) {
                         dohCache[host] =
                             ip to System.currentTimeMillis()
+                        dohFailCache.remove(host)
+                    } else {
+                        dohFailCache[host] =
+                            System.currentTimeMillis()
                     }
                 }.apply { isDaemon = true; start() }
             }

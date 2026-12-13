@@ -297,22 +297,25 @@ object DnsHelperProcess {
             port to token
         }
         if (currentPort <= 0 || currentToken == null) return null
-        if (msg.size > 4096) return null
+        if (msg.isEmpty() || msg.size > 4096) return null
+        // u16 frame field + soTimeout arithmetic:
+        // an unbounded timeoutMs truncated/overflowed.
+        val boundedTimeoutMs = timeoutMs.coerceIn(100, 30_000)
         return try {
             Socket().use { socket ->
                 socket.connect(
                     InetSocketAddress("127.0.0.1", currentPort),
                     1_000,
                 )
-                socket.soTimeout = timeoutMs + 1_000
+                socket.soTimeout = boundedTimeoutMs + 1_000
                 val frameLen = 16 + 1 + 2 + msg.size
                 val frame = ByteArray(2 + frameLen)
                 frame[0] = (frameLen shr 8).toByte()
                 frame[1] = frameLen.toByte()
                 currentToken.copyInto(frame, 2)
                 frame[18] = group.toByte()
-                frame[19] = (timeoutMs shr 8).toByte()
-                frame[20] = timeoutMs.toByte()
+                frame[19] = (boundedTimeoutMs shr 8).toByte()
+                frame[20] = boundedTimeoutMs.toByte()
                 msg.copyInto(frame, 21)
                 socket.getOutputStream().apply {
                     write(frame)

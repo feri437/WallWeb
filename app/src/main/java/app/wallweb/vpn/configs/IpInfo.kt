@@ -140,7 +140,26 @@ object IpInfoLookup {
      * too, not just the config list — stale country/risk data
      * must not survive an explicit refresh.
      */
+    // In-memory LRU over the per-IP disk cache:
+    // batchLookup read+parsed one file per distinct
+    // IP (up to 1500) on every load, and fill/lookup
+    // re-read them again. Bounded 512; TTL still
+    // judged by fetchedAt in cached().
+    private val memoryCache =
+        object : LinkedHashMap<String, IpInfo>(
+            128, 0.75f, true,
+        ) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, IpInfo>,
+            ): Boolean = size > 512
+        }
+
+    private fun memoryPut(info: IpInfo) {
+        synchronized(memoryCache) { memoryCache[info.ip] = info }
+    }
+
     fun clearCaches(context: Context) {
+        synchronized(memoryCache) { memoryCache.clear() }
         for (dir in listOf("hostip", CACHE_DIR)) {
             try {
                 File(context.filesDir, dir).listFiles()
@@ -154,7 +173,9 @@ object IpInfoLookup {
 
     /** Write via temp file + rename: no torn cache on kill. */
     private fun writeAtomic(file: File, text: String) {
-        file.parentFile?.mkdirs()
+        file.parentFile?.let {
+            if (!it.exists()) it.mkdirs()
+        }
         // Unique temp name (v0.6.6): concurrent writers to
         // the same target must not share/truncate one tmp.
         val tmp = File(
@@ -181,7 +202,9 @@ object IpInfoLookup {
      * showed as "null").
      */
     private fun cleanField(value: String?): String? =
-        value?.trim()?.takeIf {
+        // Cap: provider fields retained in catalog +
+        // disk cache; a junk 100 KB "org" must not ride.
+        value?.trim()?.take(256)?.takeIf {
             it.isNotEmpty() && it != "-" &&
                 !it.equals("null", ignoreCase = true)
         }
@@ -570,7 +593,9 @@ object IpInfoLookup {
     ): Pair<Boolean, String?>? {
         return try {
             val file = hostCacheFile(context, host)
-            if (!file.exists()) return null
+            if (!file.exists() || file.length() > 256) {
+                return null
+            }
             val parts = file.readText().trim().split("|")
             if (parts.size != 2) return null
             val atMs = parts[1].toLongOrNull() ?: return null
@@ -610,15 +635,37 @@ object IpInfoLookup {
     fun pruneExpired(context: Context) {
         try {
             val now = System.currentTimeMillis()
-            for (dirName in listOf("hostip", CACHE_DIR)) {
+            // Per-dir TTL (hostip entries expire in
+            // 10 min/24 h, not 7 d) + count cap: one
+            // file per host/IP grew unbounded between
+            // prunes (batch = up to 1500 IPs + hosts).
+            val dirs = listOf(
+                "hostip" to 24L * 3600 * 1000,
+                CACHE_DIR to CACHE_TTL_MS,
+            )
+            for ((dirName, ttlMs) in dirs) {
                 val dir = File(context.filesDir, dirName)
-                dir.listFiles()?.forEach { file ->
-                    if (now - file.lastModified() > CACHE_TTL_MS) {
+                val files = dir.listFiles() ?: continue
+                val alive = files.filter { file ->
+                    if (now - file.lastModified() > ttlMs) {
                         try {
                             file.delete()
                         } catch (_: Throwable) {
                         }
+                        false
+                    } else {
+                        true
                     }
+                }
+                if (alive.size > 3_000) {
+                    alive.sortedBy { it.lastModified() }
+                        .take(alive.size - 3_000)
+                        .forEach { file ->
+                            try {
+                                file.delete()
+                            } catch (_: Throwable) {
+                            }
+                        }
                 }
             }
         } catch (_: Throwable) {
@@ -626,8 +673,22 @@ object IpInfoLookup {
     }
 
     fun cached(context: Context, ip: String): IpInfo? {
+        synchronized(memoryCache) {
+            memoryCache[ip]?.let { info ->
+                val ageMs = System.currentTimeMillis() -
+                    info.fetchedAtMs
+                if (info.fetchedAtMs > 0 &&
+                    ageMs in -60_000..CACHE_TTL_MS
+                ) {
+                    return info
+                }
+                memoryCache.remove(ip)
+            }
+        }
         val file = cacheFile(context, ip)
-        if (!file.exists()) return null
+        if (!file.exists() || file.length() > 65_536) {
+            return null
+        }
         if (System.currentTimeMillis() - file.lastModified() > CACHE_TTL_MS) {
             return null
         }
@@ -649,6 +710,7 @@ object IpInfoLookup {
             ) {
                 null
             } else {
+                memoryPut(info)
                 info
             }
         } catch (_: Throwable) {
@@ -820,6 +882,7 @@ object IpInfoLookup {
         ))
         try {
             writeAtomic(cacheFile(context, ip), info.toJson().toString())
+            memoryPut(info)
         } catch (_: Throwable) {
         }
         DiagLog.log(
@@ -884,8 +947,10 @@ object IpInfoLookup {
     ): BatchLookupResult {
         var truncated = false
         val result = mutableMapOf<String, IpInfo>()
-        val missing = mutableListOf<String>()
-        for (ip in ips.distinct()) {
+        // Distinct once: missingAll()/logs re-distincted
+        // the input on every provider pass.
+        val distinctIps = ips.distinct()
+        for (ip in distinctIps) {
             // Offline DB-IP country first (v0.7.21): instant,
             // no rate limit; online providers only fill the
             // gaps (IPv6/ZZ) and risk/type on demand. This
@@ -950,9 +1015,6 @@ object IpInfoLookup {
                     cachedInfo
                 }
             }
-            // A cached entry without a country still needs the
-            // providers — country is the grouping key (v0.6.4).
-            if (cachedInfo?.countryCode == null) missing += ip
         }
         if (result.isNotEmpty()) onProgress(result.toMap())
         // v0.7.23: the cleartext ip-api /batch stage is
@@ -966,7 +1028,7 @@ object IpInfoLookup {
         // HTTPS. Country-only partials keep risk honestly
         // unknown. Each provider only sees IPs still missing
         // a country, alive-first via [ips] order.
-        fun missingAll(): List<String> = ips.distinct()
+        fun missingAll(): List<String> = distinctIps
             .filter { result[it]?.countryCode == null }
         fun missingCapped(): List<String> =
             missingAll().take(MAX_FALLBACK_IPS)
@@ -1111,15 +1173,31 @@ object IpInfoLookup {
             // lookups finished. Merge+publish every
             // chunk of hits so country groups/chips
             // appear within seconds and fill in live.
+            // Delta progress: chunk = only new hits.
+            // Cumulative maps re-merged + re-wrote every
+            // earlier IP's cache file on every chunk
+            // (O(n^2/20) file writes) and re-published
+            // the whole catalog each time.
+            val mergedKeys = mutableSetOf<String>()
             val found = parallelCountryLookup(
                 stillMissing, deadlineMs, provider,
             ) { chunk ->
-                mergeCountryFallback(context, result, chunk)
-                onProgress(result.toMap())
+                mergedKeys += chunk.keys
+                val delta = mergeCountryFallback(
+                    context, result, chunk,
+                )
+                if (delta.isNotEmpty()) onProgress(delta)
             }
             providerHits[providerName] = found.size
-            mergeCountryFallback(context, result, found)
-            onProgress(result.toMap())
+            val remainder = found.filterKeys {
+                it !in mergedKeys
+            }
+            if (remainder.isNotEmpty()) {
+                val delta = mergeCountryFallback(
+                    context, result, remainder,
+                )
+                if (delta.isNotEmpty()) onProgress(delta)
+            }
         }
         if (missingAll().isNotEmpty() &&
             System.currentTimeMillis() >= deadlineMs
@@ -1136,9 +1214,9 @@ object IpInfoLookup {
         val withCountry = result.values.count { it.countryCode != null }
         DiagLog.log(
             "ip batch lookup",
-            "ips=${ips.distinct().size} resolved=${result.size} " +
+            "ips=${distinctIps.size} resolved=${result.size} " +
                 "country=$withCountry " +
-                "unknown=${ips.distinct().size - withCountry} " +
+                "unknown=${distinctIps.size - withCountry} " +
                 "truncated=$truncated",
         )
         return BatchLookupResult(result, truncated)
@@ -1187,6 +1265,7 @@ object IpInfoLookup {
         val pool = java.util.concurrent.Executors
             .newFixedThreadPool(16)
         val out = mutableMapOf<String, IpInfo>()
+        val pending = mutableMapOf<String, IpInfo>()
         try {
             val futures = targets.map { ip ->
                 ip to pool.submit(
@@ -1214,15 +1293,18 @@ object IpInfoLookup {
                 }
                 if (info != null) {
                     out[ip] = info
-                    if (out.size % 20 == 0) {
-                        onProgress(out.toMap())
+                    pending[ip] = info
+                    // Delta chunk (see batchLookup).
+                    if (pending.size >= 20) {
+                        onProgress(pending.toMap())
+                        pending.clear()
                     }
                 }
             }
         } finally {
             pool.shutdownNow()
         }
-        if (out.isNotEmpty()) onProgress(out.toMap())
+        if (pending.isNotEmpty()) onProgress(pending.toMap())
         DiagLog.log(
             "ip risk fill",
             "targets=${targets.size} filled=" +
@@ -1294,6 +1376,7 @@ object IpInfoLookup {
                         cacheFile(context, ip),
                         filled.toJson().toString(),
                     )
+                    memoryPut(filled)
                 } catch (_: Throwable) {
                 }
                 return filled
@@ -1322,6 +1405,7 @@ object IpInfoLookup {
                     cacheFile(context, ip),
                     attempted.toJson().toString(),
                 )
+                memoryPut(attempted)
             } catch (_: Throwable) {
             }
             return attempted
@@ -1392,6 +1476,7 @@ object IpInfoLookup {
         ))
         try {
             writeAtomic(cacheFile(context, ip), info.toJson().toString())
+            memoryPut(info)
         } catch (_: Throwable) {
         }
         return info
@@ -1432,6 +1517,7 @@ object IpInfoLookup {
                 )
             }
             val out = mutableMapOf<String, CountryHit>()
+            val pending = mutableMapOf<String, CountryHit>()
             for ((ip, future) in futures) {
                 val hit = try {
                     // isDone first (v0.7.23).
@@ -1454,12 +1540,12 @@ object IpInfoLookup {
                 }
                 if (hit != null) {
                     out[ip] = hit
-                    // v0.7.16: batch publishes (was per-IP:
-                    // 282 full UI renders flooded the main
-                    // thread and the Configs tab stayed on
-                    // the Unknown snapshot on the phone).
-                    if (out.size % 20 == 0) {
-                        onChunk(out.toMap())
+                    pending[ip] = hit
+                    // v0.7.16: batch publishes (was per-IP).
+                    // Delta chunk only (see batchLookup).
+                    if (pending.size >= 20) {
+                        onChunk(pending.toMap())
+                        pending.clear()
                     }
                 }
             }
@@ -1474,7 +1560,8 @@ object IpInfoLookup {
         context: Context,
         result: MutableMap<String, IpInfo>,
         found: Map<String, CountryHit>,
-    ) {
+    ): Map<String, IpInfo> {
+        val delta = mutableMapOf<String, IpInfo>()
         for ((ip, hit) in found) {
             val existing = result[ip]
             // Name travels with the fallback code too
@@ -1507,12 +1594,19 @@ object IpInfoLookup {
                 isHosting = false,
                 fetchedAtMs = System.currentTimeMillis(),
             )
+            if (existing == info) continue
             result[ip] = info
+            delta[ip] = info
             try {
-                writeAtomic(cacheFile(context, ip), info.toJson().toString())
+                writeAtomic(
+                    cacheFile(context, ip),
+                    info.toJson().toString(),
+                )
+                memoryPut(info)
             } catch (_: Throwable) {
             }
         }
+        return delta
     }
 
     private fun cacheFile(context: Context, ip: String): File =
@@ -1688,7 +1782,7 @@ object IpInfoLookup {
                         null
                     } else {
                         HttpBody.readText(
-                            conn, deadlineMs, 1024 * 1024,
+                            conn, deadlineMs, 512 * 1024,
                         )
                     }
                 }

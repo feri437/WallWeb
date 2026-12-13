@@ -300,28 +300,26 @@ internal object DnsResponseCheck {
     private fun isPublicAnswerV6(
         response: ByteArray, offset: Int,
     ): Boolean {
-        val bytes = (0 until 16).map {
-            response[offset + it].toInt() and 0xFF
-        }
-        if (bytes.all { it == 0 }) return true // block
-        if (bytes.dropLast(1).all { it == 0 } &&
-            bytes[15] == 1
-        ) {
+        fun b(i: Int) = response[offset + i].toInt() and 0xFF
+        // Index checks, no 16-element list per AAAA
+        // record on the forwarding hot path.
+        if ((0 until 16).all { b(it) == 0 }) return true
+        if ((0 until 15).all { b(it) == 0 } && b(15) == 1) {
             return false // loopback
         }
-        val first = bytes[0]
-        val second = bytes[1]
+        val first = b(0)
+        val second = b(1)
         return when {
             first == 0xFF -> false // multicast
             first == 0xFE && (second and 0xC0) == 0x80 ->
                 false // link-local fe80::/10
             (first and 0xFE) == 0xFC -> false // ULA fc00::/7
             first == 0x20 && second == 0x01 &&
-                bytes[2] == 0x0D && bytes[3] == 0xB8 ->
+                b(2) == 0x0D && b(3) == 0xB8 ->
                 false // documentation
             // IPv4-mapped ::ffff:a.b.c.d judged by v4.
-            bytes.take(10).all { it == 0 } &&
-                bytes[10] == 0xFF && bytes[11] == 0xFF ->
+            (0 until 10).all { b(it) == 0 } &&
+                b(10) == 0xFF && b(11) == 0xFF ->
                 isPublicAnswerV4(response, offset + 12)
             else -> true
         }
@@ -409,7 +407,7 @@ object DnsPing {
 
     fun measureMs(serverIp: String, samples: Int = 3, timeoutMs: Int = 2_000): Long? {
         val times = mutableListOf<Long>()
-        repeat(samples) {
+        repeat(samples.coerceIn(1, 10)) {
             val elapsed = singleQueryMs(serverIp, timeoutMs)
             if (elapsed != null) times.add(elapsed)
         }
@@ -458,7 +456,7 @@ object DnsPing {
         val url = service.dohUrl ?: return null
         val ip = service.dohIp ?: service.primary
         val times = mutableListOf<Long>()
-        repeat(samples) {
+        repeat(samples.coerceIn(1, 10)) {
             val query = buildQuery("cloudflare.com")
             val started = System.currentTimeMillis()
             val body = DohIp.post(url, ip, query, timeoutMs)
@@ -491,7 +489,7 @@ object DnsPing {
         if (group != null) {
             if (!DnsHelperProcess.available()) return null
             val times = mutableListOf<Long>()
-            repeat(samples) {
+            repeat(samples.coerceIn(1, 10)) {
                 val query = buildQuery("cloudflare.com")
                 val started = System.currentTimeMillis()
                 val result = DnsHelperProcess.query(
@@ -528,20 +526,21 @@ object DnsPing {
 
     private fun buildQuery(hostname: String): ByteArray {
         val id = Random.nextInt(0x10000)
-        val out = mutableListOf<Byte>()
-        out.add((id shr 8).toByte()); out.add(id.toByte())
-        out.add(0x01); out.add(0x00) // RD
-        out.add(0); out.add(1)       // QDCOUNT
-        out.add(0); out.add(0)       // ANCOUNT
-        out.add(0); out.add(0)       // NSCOUNT
-        out.add(0); out.add(0)       // ARCOUNT
+        val out = java.io.ByteArrayOutputStream(32)
+        out.write(id shr 8); out.write(id and 0xFF)
+        out.write(0x01); out.write(0x00) // RD
+        out.write(0); out.write(1)       // QDCOUNT
+        out.write(0); out.write(0)       // ANCOUNT
+        out.write(0); out.write(0)       // NSCOUNT
+        out.write(0); out.write(0)       // ARCOUNT
         hostname.split(".").forEach { label ->
-            out.add(label.length.toByte())
-            label.toByteArray(Charsets.US_ASCII).forEach { out.add(it) }
+            val bytes = label.toByteArray(Charsets.US_ASCII)
+            out.write(bytes.size)
+            out.write(bytes, 0, bytes.size)
         }
-        out.add(0)                   // root
-        out.add(0); out.add(1)       // QTYPE A
-        out.add(0); out.add(1)       // QCLASS IN
+        out.write(0)                   // root
+        out.write(0); out.write(1)     // QTYPE A
+        out.write(0); out.write(1)     // QCLASS IN
         return out.toByteArray()
     }
 }
@@ -570,12 +569,25 @@ object DohIp {
     private fun factoryFor(
         host: String,
     ): javax.net.ssl.SSLSocketFactory {
-        if (factories.size > 16) factories.clear()
-        return factories.getOrPut(host) {
-            val defaultFactory =
-                javax.net.ssl.SSLSocketFactory.getDefault()
-                    as javax.net.ssl.SSLSocketFactory
-            object : javax.net.ssl.SSLSocketFactory() {
+        // computeIfAbsent (getOrPut on a ConcurrentHashMap
+        // is not atomic) + hard cap: hosts are a fixed
+        // service set, anything past 32 is not cached.
+        factories[host]?.let { return it }
+        if (factories.size >= 32) {
+            return makeFactory(host)
+        }
+        return factories.computeIfAbsent(host) {
+            makeFactory(it)
+        }
+    }
+
+    private fun makeFactory(
+        host: String,
+    ): javax.net.ssl.SSLSocketFactory {
+        val defaultFactory =
+            javax.net.ssl.SSLSocketFactory.getDefault()
+                as javax.net.ssl.SSLSocketFactory
+        return object : javax.net.ssl.SSLSocketFactory() {
                 override fun getDefaultCipherSuites() =
                     defaultFactory.defaultCipherSuites
                 override fun getSupportedCipherSuites() =
@@ -609,10 +621,9 @@ object DohIp {
                 override fun createSocket(
                     address: InetAddress, port: Int,
                     localAddress: InetAddress, localPort: Int,
-                ) = defaultFactory.createSocket(
-                    address, port, localAddress, localPort,
-                )
-            }
+            ) = defaultFactory.createSocket(
+                address, port, localAddress, localPort,
+            )
         }
     }
 

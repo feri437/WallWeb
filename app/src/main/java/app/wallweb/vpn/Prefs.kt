@@ -23,11 +23,99 @@ object Prefs {
     @Volatile private var cachedFailuresRaw: String? = null
     @Volatile private var cachedFailures: List<FailureRecord> = emptyList()
 
+    // Parsed-object caches for the JSON learning stores
+    // (burnt/rotation already had them; config-smart,
+    // proof-failed and vpngate re-parsed their whole
+    // JSON on every ranking/read). All access under
+    // memoryLock: writers mutate the cached object in
+    // place, readers must not race that mutation, and
+    // the raw/obj pair can never tear (the old
+    // unsynchronized burnt/rotation cache could pair
+    // one write's raw with another's object).
+    @Volatile private var cachedSmartRaw: String? = null
+    @Volatile private var cachedSmart: JSONObject? = null
+    @Volatile private var cachedProofRaw: String? = null
+    @Volatile private var cachedProof: JSONObject? = null
+    @Volatile private var cachedVpnGateRaw: String? = null
+    @Volatile private var cachedVpnGate:
+        Map<String, VpnGateServerMemory>? = null
+
+    private fun smartObjLocked(): JSONObject {
+        val raw = prefs.getString(KEY_CONFIG_SMART, null) ?: "{}"
+        val cached = cachedSmart
+        if (cached != null && raw == cachedSmartRaw) return cached
+        val obj = try {
+            JSONObject(raw)
+        } catch (_: Throwable) {
+            JSONObject()
+        }
+        cachedSmartRaw = raw
+        cachedSmart = obj
+        return obj
+    }
+
+    private fun proofObjLocked(): JSONObject {
+        val raw = prefs.getString(KEY_PROOF_FAILED, null) ?: "{}"
+        val cached = cachedProof
+        if (cached != null && raw == cachedProofRaw) return cached
+        val obj = try {
+            JSONObject(raw)
+        } catch (_: Throwable) {
+            JSONObject()
+        }
+        cachedProofRaw = raw
+        cachedProof = obj
+        return obj
+    }
+
+    private fun saveProofLocked(obj: JSONObject) {
+        val raw = obj.toString()
+        cachedProofRaw = raw
+        cachedProof = obj
+        prefs.edit().putString(KEY_PROOF_FAILED, raw).apply()
+    }
+
+    /** Cap a per-network/per-host key namespace: these
+     *  keys (best:/byedpi_best_/warp_scan_best_/cert
+     *  pins) accumulated one entry per network/host
+     *  forever — only byedpi_stats was capped. Only
+     *  runs when [newKey] is actually new, so the
+     *  prefs.all copy is not paid per write. Evicts
+     *  oldest by trailing |timestamp when present. */
+    private fun pruneKeyNamespaceLocked(
+        editor: SharedPreferences.Editor,
+        prefix: String,
+        newKey: String,
+        maxKeys: Int,
+    ) {
+        if (prefs.contains(newKey)) return
+        val keys = prefs.all.keys.filter {
+            it.startsWith(prefix) && it != newKey
+        }
+        if (keys.size < maxKeys) return
+        val evict = keys.sortedBy { key ->
+            prefs.getString(key, null)
+                ?.substringAfterLast('|', "")
+                ?.toLongOrNull() ?: 0L
+        }.take(keys.size - maxKeys + 1)
+        evict.forEach { editor.remove(it) }
+    }
+
     fun init(context: Context) {
         prefs = context.getSharedPreferences("wallweb", Context.MODE_PRIVATE)
         synchronized(memoryLock) {
             cachedHistoryRaw = null
             cachedFailuresRaw = null
+            cachedBurntRaw = null
+            cachedBurnt = null
+            cachedRotationRaw = null
+            cachedRotation = null
+            cachedSmartRaw = null
+            cachedSmart = null
+            cachedProofRaw = null
+            cachedProof = null
+            cachedVpnGateRaw = null
+            cachedVpnGate = null
         }
     }
 
@@ -177,7 +265,7 @@ object Prefs {
         }
         // Legacy v0.2.2 single-winner entry (also the pre-SSID wifi key).
         for (key in legacyKeys(networkKey)) {
-            val raw = prefs.getString("best:$key", null) ?: continue
+            val raw = prefs.getString("best:${key.take(256)}", null) ?: continue
             val parts = raw.split("|")
             if (parts.size != 3) continue
             val atMs = parts[2].toLongOrNull() ?: continue
@@ -190,9 +278,16 @@ object Prefs {
     }
 
     fun rememberBest(networkKey: String, candidateId: String, latencyMs: Long) {
-        prefs.edit()
-            .putString("best:$networkKey", "$candidateId|$latencyMs|${System.currentTimeMillis()}")
-            .apply()
+        synchronized(memoryLock) {
+            val key = "best:${networkKey.take(256)}"
+            val editor = prefs.edit().putString(
+                key,
+                "${candidateId.take(256)}|$latencyMs|" +
+                    System.currentTimeMillis(),
+            )
+            pruneKeyNamespaceLocked(editor, "best:", key, 50)
+            editor.apply()
+        }
     }
 
     fun recordSuccess(
@@ -274,11 +369,17 @@ object Prefs {
         if (raw == cachedHistoryRaw) return@synchronized cachedHistory
         val parsed = try {
             val array = JSONArray(raw)
-            (0 until array.length()).mapNotNull { i ->
+            // Read cap = write cap: a legacy/corrupt
+            // oversized array parsed (and retained)
+            // whole; only the newest MAX_HISTORY count.
+            val start = maxOf(0, array.length() - MAX_HISTORY)
+            (start until array.length()).mapNotNull { i ->
                 val o = array.optJSONObject(i) ?: return@mapNotNull null
                 ConnectionRecord(
-                    o.optString("net"), o.optString("label"), o.optString("cand"),
-                    o.optString("loc"),
+                    o.optString("net").take(256),
+                    o.optString("label").take(256),
+                    o.optString("cand").take(256),
+                    o.optString("loc").take(256),
                     // pv<2 = mixed TCP/cold-HTTPS era: the
                     // success counts, its ping does not.
                     if (o.optInt("pv", 0) >= 2) {
@@ -305,10 +406,13 @@ object Prefs {
         if (raw == cachedFailuresRaw) return@synchronized cachedFailures
         val parsed = try {
             val array = JSONArray(raw)
-            (0 until array.length()).mapNotNull { i ->
+            val start = maxOf(0, array.length() - MAX_HISTORY)
+            (start until array.length()).mapNotNull { i ->
                 val o = array.optJSONObject(i) ?: return@mapNotNull null
                 FailureRecord(
-                    o.optString("net"), o.optString("cand"), o.optString("loc"),
+                    o.optString("net").take(256),
+                    o.optString("cand").take(256),
+                    o.optString("loc").take(256),
                     o.optLong("at", 0), o.optInt("bucket", -1),
                     o.optString("exit").ifEmpty { null },
                 ).takeIf { it.candidateId.isNotEmpty() && it.atMs > 0 }
@@ -333,7 +437,13 @@ object Prefs {
                 .put("exit", r.exitCountry ?: ""))
         }
         val raw = array.toString()
-        prefs.edit().putString(KEY_HISTORY, raw).commit()
+        // apply(), not commit(): learning records are
+        // written per probe success/failure and commit
+        // fsynced the whole prefs file on the caller
+        // thread each time. Losing the last record to
+        // a process kill is acceptable; session state
+        // (savePersistedSession) still commits.
+        prefs.edit().putString(KEY_HISTORY, raw).apply()
         cachedHistoryRaw = raw
         cachedHistory = records
     }
@@ -348,7 +458,7 @@ object Prefs {
                 .put("exit", r.exitCountry ?: ""))
         }
         val raw = array.toString()
-        prefs.edit().putString(KEY_FAILURES, raw).commit()
+        prefs.edit().putString(KEY_FAILURES, raw).apply()
         cachedFailuresRaw = raw
         cachedFailures = records
     }
@@ -665,21 +775,37 @@ object Prefs {
         val ip: String = "",
     )
 
-    fun vpnGateMemory(): Map<String, VpnGateServerMemory> = try {
-        val raw = prefs.getString("vpngate_servers", null) ?: return emptyMap()
-        val obj = JSONObject(raw)
-        obj.keys().asSequence().associateWith { host ->
-            val o = obj.optJSONObject(host) ?: JSONObject()
-            VpnGateServerMemory(
-                o.optInt("ok"), o.optInt("fail"),
-                o.optLong("lastOk"), o.optLong("lastFail"),
-                o.optBoolean("udp", true), o.optLong("lastAuthFail"),
-                o.optLong("lastDead"), o.optString("ip"),
-            )
+    fun vpnGateMemory(): Map<String, VpnGateServerMemory> =
+        synchronized(memoryLock) {
+            try {
+                val raw = prefs.getString("vpngate_servers", null)
+                    ?: return@synchronized emptyMap()
+                val cached = cachedVpnGate
+                if (cached != null && raw == cachedVpnGateRaw) {
+                    return@synchronized cached
+                }
+                val obj = JSONObject(raw)
+                val parsed = obj.keys().asSequence()
+                    .associateWith { host ->
+                        val o = obj.optJSONObject(host)
+                            ?: JSONObject()
+                        VpnGateServerMemory(
+                            o.optInt("ok"), o.optInt("fail"),
+                            o.optLong("lastOk"),
+                            o.optLong("lastFail"),
+                            o.optBoolean("udp", true),
+                            o.optLong("lastAuthFail"),
+                            o.optLong("lastDead"),
+                            o.optString("ip").take(64),
+                        )
+                    }
+                cachedVpnGateRaw = raw
+                cachedVpnGate = parsed
+                parsed
+            } catch (_: Throwable) {
+                emptyMap()
+            }
         }
-    } catch (_: Throwable) {
-        emptyMap()
-    }
 
     fun recordVpnGateResult(
         host: String, udp: Boolean, ok: Boolean,
@@ -717,7 +843,10 @@ object Prefs {
                     }
                 hosts.take(obj.length() - 200).forEach { obj.remove(it) }
             }
-            prefs.edit().putString("vpngate_servers", obj.toString()).apply()
+            val raw = obj.toString()
+            cachedVpnGateRaw = null
+            cachedVpnGate = null
+            prefs.edit().putString("vpngate_servers", raw).apply()
         } catch (_: Throwable) {
         }
         }
@@ -735,17 +864,25 @@ object Prefs {
     // self-signed certs, so first-seen fingerprint is pinned and a
     // change fails that server). Cleared with connection memory.
     fun sstpCertPin(host: String): String? = try {
-        prefs.getString("sstp_cert_$host", null)
+        prefs.getString("sstp_cert_${host.take(253)}", null)
     } catch (_: Throwable) {
         null
     }
 
     fun pinSstpCert(host: String, fingerprint: String) {
         try {
-            prefs.edit().putString(
-                "sstp_cert_$host",
-                "$fingerprint|${System.currentTimeMillis()}",
-            ).apply()
+            synchronized(memoryLock) {
+                val key = "sstp_cert_${host.take(253)}"
+                val editor = prefs.edit().putString(
+                    key,
+                    "${fingerprint.take(128)}|" +
+                        System.currentTimeMillis(),
+                )
+                pruneKeyNamespaceLocked(
+                    editor, "sstp_cert_", key, 200,
+                )
+                editor.apply()
+            }
         } catch (_: Throwable) {
         }
     }
@@ -753,19 +890,25 @@ object Prefs {
     // SoftEther certificate pins: same TOFU policy as SSTP,
     // separate namespace (same volunteer, own first-seen proof).
     fun softEtherCertPin(host: String): String? = try {
-        prefs.getString("softether_cert_$host", null)
+        prefs.getString("softether_cert_${host.take(253)}", null)
     } catch (_: Throwable) {
         null
     }
 
     fun pinSoftEtherCert(host: String, fingerprint: String) {
         try {
-            prefs.edit()
-                .putString(
-                    "softether_cert_$host",
-                    "$fingerprint|${System.currentTimeMillis()}",
+            synchronized(memoryLock) {
+                val key = "softether_cert_${host.take(253)}"
+                val editor = prefs.edit().putString(
+                    key,
+                    "${fingerprint.take(128)}|" +
+                        System.currentTimeMillis(),
                 )
-                .apply()
+                pruneKeyNamespaceLocked(
+                    editor, "softether_cert_", key, 200,
+                )
+                editor.apply()
+            }
         } catch (_: Throwable) {
         }
     }
@@ -775,17 +918,19 @@ object Prefs {
     // chain candidate selection for 24 h, across restarts
     // (phone log: 7 TCP-alive proof-dead tries, same
     // endpoint twice). Success clears the endpoint.
-    fun proofFailedEndpoints(): Set<String> = try {
-        val now = System.currentTimeMillis()
-        val obj = JSONObject(
-            prefs.getString(KEY_PROOF_FAILED, null) ?: "{}",
-        )
-        obj.keys().asSequence().filter { key ->
-            now - obj.optLong(key) in 0..PROOF_FAILED_TTL_MS
-        }.toSet()
-    } catch (_: Throwable) {
-        emptySet()
-    }
+    fun proofFailedEndpoints(): Set<String> =
+        synchronized(memoryLock) {
+            try {
+                val now = System.currentTimeMillis()
+                val obj = proofObjLocked()
+                obj.keys().asSequence().filter { key ->
+                    now - obj.optLong(key) in
+                        0..PROOF_FAILED_TTL_MS
+                }.toSet()
+            } catch (_: Throwable) {
+                emptySet()
+            }
+        }
 
     fun recordProofFailedEndpoint(endpointKey: String) =
         recordProofFailedEndpoints(listOf(endpointKey), null)
@@ -805,10 +950,7 @@ object Prefs {
         synchronized(memoryLock) {
             try {
                 val now = System.currentTimeMillis()
-                val obj = JSONObject(
-                    prefs.getString(KEY_PROOF_FAILED, null)
-                        ?: "{}",
-                )
+                val obj = proofObjLocked()
                 for (key in endpointKeys) {
                     obj.put(
                         if (scope == null) key
@@ -827,9 +969,7 @@ object Prefs {
                         .take(obj.length() - 500)
                         .forEach { obj.remove(it) }
                 }
-                prefs.edit().putString(
-                    KEY_PROOF_FAILED, obj.toString(),
-                ).apply()
+                saveProofLocked(obj)
             } catch (_: Throwable) {
             }
         }
@@ -844,10 +984,10 @@ object Prefs {
     ) {
         synchronized(memoryLock) {
             try {
-                val obj = JSONObject(
-                    prefs.getString(KEY_PROOF_FAILED, null)
-                        ?: return,
-                )
+                if (prefs.getString(KEY_PROOF_FAILED, null) == null) {
+                    return
+                }
+                val obj = proofObjLocked()
                 var changed = false
                 for (key in endpointKeys) {
                     for (scoped in listOf(
@@ -859,11 +999,7 @@ object Prefs {
                         }
                     }
                 }
-                if (changed) {
-                    prefs.edit().putString(
-                        KEY_PROOF_FAILED, obj.toString(),
-                    ).apply()
-                }
+                if (changed) saveProofLocked(obj)
             } catch (_: Throwable) {
             }
         }
@@ -891,7 +1027,7 @@ object Prefs {
     @Volatile private var cachedBurntRaw: String? = null
     @Volatile private var cachedBurnt: JSONObject? = null
 
-    private fun burntObj(): JSONObject {
+    private fun burntObjLocked(): JSONObject {
         val raw = prefs.getString(KEY_BURNT, null) ?: "{}"
         val cached = cachedBurnt
         if (cached != null && raw == cachedBurntRaw) {
@@ -915,46 +1051,75 @@ object Prefs {
         }
 
     /** Currently burnt reputation keys. */
-    fun burntKeys(): Set<String> = try {
-        val now = System.currentTimeMillis()
-        val obj = burntObj()
-        obj.keys().asSequence().filter { key ->
-            val e = obj.optJSONObject(key)
-            e != null && e.optInt("n") >= BURNT_STRIKES &&
-                now - e.optLong("at") in 0..burntTtlMs(key)
-        }.toSet()
-    } catch (_: Throwable) {
-        emptySet()
+    fun burntKeys(): Set<String> = synchronized(memoryLock) {
+        try {
+            val now = System.currentTimeMillis()
+            val obj = burntObjLocked()
+            obj.keys().asSequence().filter { key ->
+                val e = obj.optJSONObject(key)
+                e != null && e.optInt("n") >= BURNT_STRIKES &&
+                    now - e.optLong("at") in 0..burntTtlMs(key)
+            }.toSet()
+        } catch (_: Throwable) {
+            emptySet()
+        }
     }
 
     /** Add one strike per key (proof/download failure). */
-    fun recordBurntStrikes(keys: Collection<String>) {
-        if (keys.isEmpty()) return
+    fun recordBurntStrikes(keys: Collection<String>) =
+        applyBurntOutcomes(listOf(true to keys))
+
+    /** Success proves the IP/SNI alive: clear its strikes. */
+    fun clearBurntKeys(keys: Collection<String>) =
+        applyBurntOutcomes(listOf(false to keys))
+
+    /**
+     * Batch burnt outcomes in order (true = strike,
+     * false = clear): ONE parse/serialize/prefs write
+     * for the whole batch. The real-ping batch called
+     * record/clear per result — up to ~364 whole-JSON
+     * parses + whole-prefs-file writes per ping-all.
+     * Order preserved: a key struck then cleared (or
+     * vice versa) ends as the last op left it, exactly
+     * as the sequential calls did.
+     */
+    fun applyBurntOutcomes(
+        ops: List<Pair<Boolean, Collection<String>>>,
+    ) {
+        if (ops.all { it.second.isEmpty() }) return
         synchronized(memoryLock) {
             try {
                 val now = System.currentTimeMillis()
-                val obj = JSONObject(
-                    prefs.getString(KEY_BURNT, null) ?: "{}",
-                )
-                for (key in keys) {
-                    val e = obj.optJSONObject(key)
-                    // Strikes decay: a strike older than
-                    // 24 h no longer stacks toward burnt.
-                    val prior = if (e != null &&
-                        now - e.optLong("at") in
-                        0..24L * 3600 * 1000
-                    ) {
-                        e.optInt("n")
-                    } else {
-                        0
+                val obj = burntObjLocked()
+                var changed = false
+                for ((strike, keys) in ops) {
+                    for (key in keys) {
+                        if (strike) {
+                            val e = obj.optJSONObject(key)
+                            // Strikes decay: a strike older
+                            // than 24 h no longer stacks.
+                            val prior = if (e != null &&
+                                now - e.optLong("at") in
+                                0..24L * 3600 * 1000
+                            ) {
+                                e.optInt("n")
+                            } else {
+                                0
+                            }
+                            obj.put(
+                                key,
+                                JSONObject()
+                                    .put("n", prior + 1)
+                                    .put("at", now),
+                            )
+                            changed = true
+                        } else if (obj.has(key)) {
+                            obj.remove(key)
+                            changed = true
+                        }
                     }
-                    obj.put(
-                        key,
-                        JSONObject()
-                            .put("n", prior + 1)
-                            .put("at", now),
-                    )
                 }
+                if (!changed) return
                 val stale = obj.keys().asSequence().filter {
                     val e = obj.optJSONObject(it)
                     e == null ||
@@ -980,33 +1145,6 @@ object Prefs {
         }
     }
 
-    /** Success proves the IP/SNI alive: clear its strikes. */
-    fun clearBurntKeys(keys: Collection<String>) {
-        if (keys.isEmpty()) return
-        synchronized(memoryLock) {
-            try {
-                val raw = prefs.getString(KEY_BURNT, null)
-                    ?: return
-                val obj = JSONObject(raw)
-                var changed = false
-                for (key in keys) {
-                    if (obj.has(key)) {
-                        obj.remove(key)
-                        changed = true
-                    }
-                }
-                if (changed) {
-                    val next = obj.toString()
-                    cachedBurntRaw = next
-                    cachedBurnt = obj
-                    prefs.edit()
-                        .putString(KEY_BURNT, next).apply()
-                }
-            } catch (_: Throwable) {
-            }
-        }
-    }
-
     // Endpoint rotation memory (rank 2): when each
     // IP/SNI/domain was first seen and last actually
     // used. Ranking prefers fresh endpoints (newly seen,
@@ -1015,7 +1153,7 @@ object Prefs {
     @Volatile private var cachedRotationRaw: String? = null
     @Volatile private var cachedRotation: JSONObject? = null
 
-    private fun rotationObj(): JSONObject {
+    private fun rotationObjLocked(): JSONObject {
         val raw = prefs.getString(KEY_ROTATION, null) ?: "{}"
         val cached = cachedRotation
         if (cached != null && raw == cachedRotationRaw) {
@@ -1056,9 +1194,7 @@ object Prefs {
         if (keys.isEmpty()) return
         synchronized(memoryLock) {
             try {
-                val obj = JSONObject(
-                    prefs.getString(KEY_ROTATION, null) ?: "{}",
-                )
+                val obj = rotationObjLocked()
                 val now = System.currentTimeMillis()
                 var changed = false
                 for (key in keys) {
@@ -1084,9 +1220,7 @@ object Prefs {
         if (keys.isEmpty()) return
         synchronized(memoryLock) {
             try {
-                val obj = JSONObject(
-                    prefs.getString(KEY_ROTATION, null) ?: "{}",
-                )
+                val obj = rotationObjLocked()
                 val now = System.currentTimeMillis()
                 for (key in keys) {
                     val e = obj.optJSONObject(key)
@@ -1113,8 +1247,9 @@ object Prefs {
      */
     fun endpointRotationPenalties(
         keyLists: List<List<String>>,
-    ): List<Long> = try {
-        val obj = rotationObj()
+    ): List<Long> = synchronized(memoryLock) {
+        try {
+        val obj = rotationObjLocked()
         val now = System.currentTimeMillis()
         keyLists.map { keys ->
             var penalty = 0L
@@ -1147,8 +1282,9 @@ object Prefs {
             }
             penalty.coerceIn(-300, 900)
         }
-    } catch (_: Throwable) {
-        keyLists.map { 0L }
+        } catch (_: Throwable) {
+            keyLists.map { 0L }
+        }
     }
 
     /** Any on-device learning store non-empty? */
@@ -1176,6 +1312,12 @@ object Prefs {
         cachedBurnt = null
         cachedRotationRaw = null
         cachedRotation = null
+        cachedSmartRaw = null
+        cachedSmart = null
+        cachedProofRaw = null
+        cachedProof = null
+        cachedVpnGateRaw = null
+        cachedVpnGate = null
         val editor = prefs.edit()
         // ALL learning stores (v0.7.39): config smart
         // history, ByeDPI learner, WARP scan best and
@@ -1267,37 +1409,40 @@ object Prefs {
         set(value) = prefs.edit().putBoolean("byedpi_enabled", value).apply()
 
     fun byeDpiBest(networkKey: String): String? =
-        prefs.getString("byedpi_best_$networkKey", null)
+        prefs.getString("byedpi_best_${networkKey.take(256)}", null)
 
     fun rememberByeDpiBest(networkKey: String, strategy: String) {
-        prefs.edit().putString("byedpi_best_$networkKey", strategy).apply()
+        synchronized(memoryLock) {
+            val key = "byedpi_best_${networkKey.take(256)}"
+            val editor = prefs.edit()
+                .putString(key, strategy.take(512))
+            pruneKeyNamespaceLocked(
+                editor, "byedpi_best_", key, 50,
+            )
+            editor.apply()
+        }
     }
 
     /** Expire the remembered strategy on failure
      *  (v0.7.13): a dead winner was retried first on
      *  every connect forever. */
     fun forgetByeDpiBest(networkKey: String) {
-        prefs.edit().remove("byedpi_best_$networkKey").apply()
+        prefs.edit().remove("byedpi_best_${networkKey.take(256)}").apply()
     }
 
     /** ByeDPI learner stats JSON per network (v0.7.38). */
     fun byeDpiStatsJson(networkKey: String): String? =
-        prefs.getString("byedpi_stats_$networkKey", null)
+        prefs.getString("byedpi_stats_${networkKey.take(256)}", null)
 
     fun saveByeDpiStatsJson(networkKey: String, json: String) {
         synchronized(memoryLock) {
+            val key = "byedpi_stats_${networkKey.take(256)}"
             val editor = prefs.edit()
-                .putString("byedpi_stats_$networkKey", json)
-            // Cap tracked networks (v0.7.39): per-network
-            // keys accumulated unbounded.
-            val keys = prefs.all.keys.filter {
-                it.startsWith("byedpi_stats_") &&
-                    it != "byedpi_stats_$networkKey"
-            }
-            if (keys.size >= 20) {
-                keys.take(keys.size - 19)
-                    .forEach { editor.remove(it) }
-            }
+                .putString(key, json.take(65_536))
+            // Cap tracked networks (v0.7.39).
+            pruneKeyNamespaceLocked(
+                editor, "byedpi_stats_", key, 20,
+            )
             editor.apply()
         }
     }
@@ -1310,7 +1455,7 @@ object Prefs {
      */
     fun warpScanBest(networkKey: String): String? {
         val raw = prefs.getString(
-            "warp_scan_best_$networkKey", null,
+            "warp_scan_best_${networkKey.take(256)}", null,
         ) ?: return null
         val endpoint = raw.substringBefore('|')
         val atMs = raw.substringAfter('|', "")
@@ -1327,10 +1472,18 @@ object Prefs {
         networkKey: String,
         endpoint: String,
     ) {
-        prefs.edit().putString(
-            "warp_scan_best_$networkKey",
-            "$endpoint|${System.currentTimeMillis()}",
-        ).apply()
+        synchronized(memoryLock) {
+            val key = "warp_scan_best_${networkKey.take(256)}"
+            val editor = prefs.edit().putString(
+                key,
+                "${endpoint.take(128)}|" +
+                    System.currentTimeMillis(),
+            )
+            pruneKeyNamespaceLocked(
+                editor, "warp_scan_best_", key, 50,
+            )
+            editor.apply()
+        }
     }
 
     /** Selected VPN Gate country (ISO code), null = best server overall. */
@@ -1396,7 +1549,8 @@ object Prefs {
             .putBoolean("config_chain_enabled", value).apply()
 
     fun forgetBest(networkKey: String) {
-        prefs.edit().remove("best:$networkKey").apply()
+        prefs.edit()
+            .remove("best:${networkKey.take(256)}").apply()
     }
 
     // ------------------------------------------------- session restore
@@ -1491,9 +1645,13 @@ object Prefs {
      *  connect clears the session instead of looping. */
     fun noteRestoreAttempt(): Boolean {
         val now = System.currentTimeMillis()
+        // Future stamps (clock moved back) used to be
+        // kept forever, growing the string per attempt.
         val recent = (prefs.getString("restore_attempts", "")
-            ?: "").split(",").mapNotNull { it.toLongOrNull() }
-            .filter { now - it < 600_000 } + now
+            ?: "").take(256).split(",")
+            .mapNotNull { it.toLongOrNull() }
+            .filter { now - it in 0..600_000 }
+            .takeLast(9) + now
         prefs.edit().putString(
             "restore_attempts", recent.joinToString(","),
         ).commit()
@@ -1574,10 +1732,8 @@ object Prefs {
         synchronized(memoryLock) {
             try {
                 val now = System.currentTimeMillis()
-                val obj = JSONObject(
-                    prefs.getString(KEY_CONFIG_SMART, null) ?: "{}",
-                )
-                val key = endpointKey
+                val obj = smartObjLocked()
+                val key = endpointKey.take(512)
                 val e = obj.optJSONObject(key) ?: JSONObject()
                 val bucket = NetworkIdentity.timeBucket(now)
                 // Decay stored counts to now BEFORE
@@ -1625,8 +1781,11 @@ object Prefs {
                         }.take(obj.length() - 800)
                         .forEach { obj.remove(it) }
                 }
+                val raw = obj.toString()
+                cachedSmartRaw = raw
+                cachedSmart = obj
                 prefs.edit().putString(
-                    KEY_CONFIG_SMART, obj.toString(),
+                    KEY_CONFIG_SMART, raw,
                 ).apply()
             } catch (_: Throwable) {
             }
@@ -1651,10 +1810,9 @@ object Prefs {
      */
     fun configSmartBonuses(
         requests: List<Triple<String, String?, String>>,
-    ): List<Long> = try {
-        val obj = JSONObject(
-            prefs.getString(KEY_CONFIG_SMART, null) ?: "{}",
-        )
+    ): List<Long> = synchronized(memoryLock) {
+        try {
+        val obj = smartObjLocked()
         val now = System.currentTimeMillis()
         val bucket = NetworkIdentity.timeBucket(now)
         // Country ok/bad sums + protocol bonus sums, one scan.
@@ -1719,8 +1877,9 @@ object Prefs {
             }
             bonus.coerceIn(-600, 900)
         }
-    } catch (_: Throwable) {
-        requests.map { 0L }
+        } catch (_: Throwable) {
+            requests.map { 0L }
+        }
     }
 
     /**
@@ -1729,10 +1888,10 @@ object Prefs {
      * summed per endpoint), needs 2+ successes
      * (v0.7.39 — was cumulative forever).
      */
-    fun smartCountrySuggestion(): String? = try {
-        val obj = JSONObject(
-            prefs.getString(KEY_CONFIG_SMART, null) ?: "{}",
-        )
+    fun smartCountrySuggestion(): String? =
+        synchronized(memoryLock) {
+            try {
+        val obj = smartObjLocked()
         val now = System.currentTimeMillis()
         val score = mutableMapOf<String, Double>()
         val okSum = mutableMapOf<String, Double>()
@@ -1773,9 +1932,10 @@ object Prefs {
                 }
             }
             ?.takeIf { it.value > 0 }?.key
-    } catch (_: Throwable) {
-        null
-    }
+            } catch (_: Throwable) {
+                null
+            }
+        }
 
     /** Tor PT choice: auto|obfs4|webtunnel|snowflake|dnstt. */
     var torTransport: String

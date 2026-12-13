@@ -72,6 +72,12 @@ class SettingsFragment : Fragment() {
             CoroutineScope(SupervisorJob() + Dispatchers.Main)
         private var dnsPingRunning = false
         private var dnsPingListener: (() -> Unit)? = null
+
+        // Installed version cannot change within a
+        // process; getPackageInfo is a binder call paid
+        // on every Settings entry. Null = not read yet
+        // (a failed read stays uncached and retries).
+        private var cachedInstalledVersion: String? = null
     }
 
     private var myDnsPingListener: (() -> Unit)? = null
@@ -247,13 +253,15 @@ class SettingsFragment : Fragment() {
         // Real installed version; never a stale hardcoded fallback
         // and never the literal "null" in the UI. (BuildConfig
         // generation is off in this project, so package info it is.)
-        val installedVersion: String? = try {
-            requireContext().packageManager
-                .getPackageInfo(requireContext().packageName, 0)
-                .versionName?.takeIf { it.isNotBlank() }
-        } catch (e: Exception) {
-            null
-        }
+        val installedVersion: String? =
+            cachedInstalledVersion ?: try {
+                requireContext().packageManager
+                    .getPackageInfo(requireContext().packageName, 0)
+                    .versionName?.takeIf { it.isNotBlank() }
+                    ?.also { cachedInstalledVersion = it }
+            } catch (e: Exception) {
+                null
+            }
         val version: String =
             installedVersion ?: getString(R.string.version_unknown)
         view.findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(
@@ -929,8 +937,15 @@ class SettingsFragment : Fragment() {
             }
         }
 
+        var lastDnsButtonKey: String? = null
         fun renderDnsOnlyButton() {
             val active = VpnState.dnsOnlyActive()
+            // Collectors below fire on every 1/s stats
+            // emission; only a state/active flip changes
+            // this button, so skip the rest.
+            val key = "$active|${VpnState.state.value}"
+            if (key == lastDnsButtonKey) return
+            lastDnsButtonKey = key
             // Label + enabled state must match the tap:
             // a full tunnel used to show "Enable DNS only"
             // and answer with a disconnect-first toast.

@@ -509,7 +509,7 @@ object XrayConfigBuilder {
                         // prefix and whitelist sane tokens
                         // (letters/digits plus . / _ -), so a
                         // garbage token cannot reach the core.
-                        val alpn = config.alpn.split(",")
+                        val alpn = config.alpn.split(",").take(8)
                             .map { it.trim().removePrefix("+").trim() }
                             .filter {
                                 it.matches(
@@ -593,7 +593,7 @@ object XrayConfigBuilder {
         config: V2RayConfig,
         dialerProxyTag: String?,
     ): JSONObject {
-        val alpn = config.alpn.split(",")
+        val alpn = config.alpn.split(",").take(8)
             .map { it.trim().removePrefix("+").trim() }
             .filter {
                 it.matches(

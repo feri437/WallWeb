@@ -68,10 +68,25 @@ object ConfigCatalog {
         /** Best FRESH real ping in the country (stale
          *  measures never pose as the country's current
          *  ping), null = untested/stale. */
+        // Cached: getters ran filter+min / count on
+        // every access, incl. inside sort comparators
+        // (aliveCount) and per row render. Freshness
+        // is 6 h, group lifetime is one publish.
+        @Volatile private var cachedBestPing: CheckedConfig? = null
+        @Volatile private var bestPingComputed = false
+        @Volatile private var cachedAliveCount = -1
+        @Volatile private var cachedVerifiedCount = -1
+
         val bestRealPingItem: CheckedConfig?
-            get() = items
-                .filter { it.freshRealDelayMs() != null }
-                .minByOrNull { it.freshRealDelayMs()!! }
+            get() {
+                if (bestPingComputed) return cachedBestPing
+                val best = items
+                    .filter { it.freshRealDelayMs() != null }
+                    .minByOrNull { it.freshRealDelayMs()!! }
+                cachedBestPing = best
+                bestPingComputed = true
+                return best
+            }
         val bestRealPingMs: Long?
             get() = bestRealPingItem?.freshRealDelayMs()
         val bestRealPingAtMs: Long
@@ -86,13 +101,24 @@ object ConfigCatalog {
             get() = items.firstOrNull()
         val bestThroughputKbps: Long?
             get() = bestRankedItem?.freshThroughputKbps()
-        val aliveCount: Int get() = items.count { it.alive }
+        val aliveCount: Int
+            get() {
+                if (cachedAliveCount < 0) {
+                    cachedAliveCount = items.count { it.alive }
+                }
+                return cachedAliveCount
+            }
         /** Verified-country rows only (v0.7.25): picker
          *  counts must match what pinned connect can use;
          *  hint-only rows are provisional grouping. */
         val verifiedCount: Int
-            get() = items.count {
-                it.alive && it.countryCode != null
+            get() {
+                if (cachedVerifiedCount < 0) {
+                    cachedVerifiedCount = items.count {
+                        it.alive && it.countryCode != null
+                    }
+                }
+                return cachedVerifiedCount
             }
     }
 
@@ -335,6 +361,33 @@ object ConfigCatalog {
         return out
     }
 
+    /**
+     * Merge IP-info delta into [items], copying only
+     * rows whose info actually changed. The old
+     * current.map { it.copy(ipInfo = ...) } copied
+     * EVERY row (1500 CheckedConfigs) on every
+     * progressive chunk, then re-published/trimmed.
+     * Returns [items] itself when nothing changed so
+     * callers can skip the publish.
+     */
+    private fun mergeIpInfos(
+        items: List<CheckedConfig>,
+        infos: Map<String, IpInfo>,
+    ): List<CheckedConfig> {
+        if (infos.isEmpty()) return items
+        var changed = false
+        val out = items.map { item ->
+            val info = item.serverIp?.let { infos[it] }
+            if (info == null || info == item.ipInfo) {
+                item
+            } else {
+                changed = true
+                item.copy(ipInfo = info)
+            }
+        }
+        return if (changed) out else items
+    }
+
     private fun updateChecked(
         items: List<CheckedConfig>,
         generation: Int,
@@ -515,29 +568,44 @@ object ConfigCatalog {
     fun trimToCap(
         items: List<CheckedConfig>,
         cap: Int = MAX_PER_COUNTRY,
-    ): List<CheckedConfig> {
+    ): List<CheckedConfig> =
+        trimWithReserve(items, cap).first
+
+    /**
+     * Cap + next-[cap] reserve in ONE ranked pass.
+     * applyCheckedLocked used to call trimToCap twice
+     * (cap 20, then cap 40 for excess) — each call
+     * re-read every Prefs learning store, rebuilt the
+     * signals map and re-sorted, under the catalog
+     * lock, on every partial publish.
+     */
+    private fun trimWithReserve(
+        items: List<CheckedConfig>,
+        cap: Int = MAX_PER_COUNTRY,
+    ): Pair<List<CheckedConfig>, List<CheckedConfig>> {
         val keep = items.filter { it.alive && !it.realDelayFailed }
-        if (keep.isEmpty()) return keep
+        if (keep.isEmpty()) return keep to emptyList()
         val ranked = keep.sortedWith(
             ConfigRanking.comparator(rankingSignals(keep)),
         )
         val perCountry = mutableMapOf<String?, Int>()
         val seenEndpoints = mutableSetOf<String>()
-        return ranked.filter { item ->
+        val kept = mutableListOf<CheckedConfig>()
+        val excess = mutableListOf<CheckedConfig>()
+        for (item in ranked) {
             val country = item.groupCountryCode
             val count = perCountry[country] ?: 0
-            if (count >= cap) {
-                false
-            } else if (!seenEndpoints.add(
+            if (count >= cap * 2) continue
+            if (!seenEndpoints.add(
                     "$country|${item.endpointKey}",
                 )
             ) {
-                false
-            } else {
-                perCountry[country] = count + 1
-                true
+                continue
             }
+            perCountry[country] = count + 1
+            if (count < cap) kept += item else excess += item
         }
+        return kept to excess
     }
 
     /** Merge a reserve pool: fresh candidates first,
@@ -559,7 +627,8 @@ object ConfigCatalog {
     ): List<CheckedConfig> {
         val perCountry = mutableMapOf<String?, Int>()
         val seen = mutableSetOf<String>()
-        return (fresh + previous).filter { item ->
+        return (fresh.asSequence() + previous.asSequence())
+            .filter { item ->
             val key = item.config.dedupeKey
             // A row that has since failed its real ping
             // (or turned unsupported/unchecked) must not
@@ -578,7 +647,7 @@ object ConfigCatalog {
                     true
                 }
             }
-        }
+        }.toList()
     }
 
     /** Caller must hold [lock]. [pipeline] = raw list
@@ -590,7 +659,7 @@ object ConfigCatalog {
         // Every publish lands capped (see trimToCap): the
         // UI, picker, connect pool and disk only ever see
         // the trimmed catalog.
-        val items = trimToCap(rawItems)
+        val (items, rankedExcess) = trimWithReserve(rawItems)
         val keptKeys = items.map {
             it.config.dedupeKey
         }.toSet()
@@ -599,12 +668,7 @@ object ConfigCatalog {
         // pipeline publish refreshes the pool, a capped
         // publish (record*, country move, one dropped
         // row) only prunes kept keys from it.
-        val excess = if (rawItems.size > items.size) {
-            trimToCap(rawItems, MAX_PER_COUNTRY * 2)
-                .filter { it.config.dedupeKey !in keptKeys }
-        } else {
-            emptyList()
-        }
+        val excess = rankedExcess
         // An empty publish (failed fetch wiping the
         // catalog) clears both pools: stale reserves
         // must never resurrect a catalog on backfill.
@@ -638,12 +702,44 @@ object ConfigCatalog {
             }
         }
         checked = items
+        // Single-pass counters (was 4 counts over items
+        // + 3 counts + filter/group over rawItems, per
+        // publish, under lock).
+        var resolved = 0
+        var country = 0
+        var alive = 0
+        for (item in items) {
+            if (item.serverIp != null) resolved++
+            if (item.groupCountryCode != null) country++
+            if (item.alive) alive++
+        }
+        var dead = counters.dead
+        var unchecked = counters.unchecked
+        var unsupported = counters.unsupported
+        var deadReasons = counters.deadReasons
+        if (pipeline) {
+            dead = 0
+            unchecked = 0
+            unsupported = 0
+            val reasons = mutableMapOf<String, Int>()
+            for (item in rawItems) {
+                if (!item.checked) unchecked++
+                if (!item.config.isUsable) {
+                    unsupported++
+                } else if (!item.alive && item.checked) {
+                    dead++
+                    val reason = item.deadReason
+                    reasons[reason] = (reasons[reason] ?: 0) + 1
+                }
+            }
+            deadReasons = reasons
+        }
         counters = counters.copy(
             total = items.size,
-            resolved = items.count { it.serverIp != null },
-            country = items.count { it.groupCountryCode != null },
-            unknown = items.count { it.groupCountryCode == null },
-            alive = items.count { it.alive },
+            resolved = resolved,
+            country = country,
+            unknown = items.size - country,
+            alive = alive,
             // Dead excludes deadline-unchecked and
             // unsupported: neither was proven dead.
             // Only a pipeline publish (raw list incl.
@@ -651,32 +747,10 @@ object ConfigCatalog {
             // publish would reset them to zero and the
             // picker/diagnostics dead+partial labels
             // would vanish after one recorded ping.
-            dead = if (pipeline) {
-                rawItems.count {
-                    !it.alive && it.checked &&
-                        it.config.isUsable
-                }
-            } else {
-                counters.dead
-            },
-            unchecked = if (pipeline) {
-                rawItems.count { !it.checked }
-            } else {
-                counters.unchecked
-            },
-            unsupported = if (pipeline) {
-                rawItems.count { !it.config.isUsable }
-            } else {
-                counters.unsupported
-            },
-            deadReasons = if (pipeline) {
-                rawItems.filter {
-                    !it.alive && it.checked &&
-                        it.config.isUsable
-                }.groupingBy { it.deadReason }.eachCount()
-            } else {
-                counters.deadReasons
-            },
+            dead = dead,
+            unchecked = unchecked,
+            unsupported = unsupported,
+            deadReasons = deadReasons,
         )
     }
 
@@ -710,9 +784,12 @@ object ConfigCatalog {
         synchronized(saveLock) {
         try {
             val snap = snapshot()
-            // Defensive: disk only ever holds the capped
-            // catalog, whatever path published it.
-            val items = trimToCap(snap.checked)
+            // Snapshot is already capped: every publish
+            // lands via applyCheckedLocked/trimWithReserve
+            // (kept-snapshot restore was capped too).
+            // Re-trimming here re-ran ranking + Prefs
+            // reads on every debounced save.
+            val items = snap.checked
             if (items.isEmpty()) return
             // Shrink guard (v0.7.23): a partial publish
             // (deadline-cut load, half-restored list) must
@@ -733,9 +810,23 @@ object ConfigCatalog {
                 existing.exists()
             ) {
                 val existingRows = try {
-                    existing.bufferedReader().useLines { lines ->
-                        lines.count { it.isNotBlank() } - 1
+                    // Byte scan for newlines: useLines
+                    // allocated a String per saved row
+                    // just to count them.
+                    var rows = -1
+                    existing.inputStream().buffered().use { input ->
+                        val buf = ByteArray(8_192)
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read < 0) break
+                            for (i in 0 until read) {
+                                if (buf[i] == '\n'.code.toByte()) {
+                                    rows++
+                                }
+                            }
+                        }
                     }
+                    rows
                 } catch (_: Throwable) {
                     0
                 }
@@ -772,24 +863,6 @@ object ConfigCatalog {
                 .put("dead", snap.counters.dead)
                 .put("unchecked", snap.counters.unchecked)
                 .put("unsupported", snap.counters.unsupported)
-            val sb = StringBuilder()
-            sb.append(meta.toString()).append("\n")
-            for (item in items) {
-                val row = org.json.JSONObject()
-                    .put("link", item.config.link)
-                    .put("source", item.config.source)
-                    .put("serverIp", item.serverIp ?: org.json.JSONObject.NULL)
-                    .put("tcpPingMs", item.tcpPingMs ?: org.json.JSONObject.NULL)
-                    .put("tcpPingAtMs", item.tcpPingAtMs)
-                    .put("realDelayMs", item.realDelayMs ?: org.json.JSONObject.NULL)
-                    .put("realDelayAtMs", item.realDelayAtMs)
-                    .put("realDelayFailed", item.realDelayFailed)
-                    .put("throughputKbps", item.throughputKbps ?: org.json.JSONObject.NULL)
-                    .put("throughputAtMs", item.throughputAtMs)
-                    .put("checked", item.checked)
-                    .put("ipInfo", item.ipInfo?.toJson() ?: org.json.JSONObject.NULL)
-                sb.append(row.toString()).append("\n")
-            }
             val file = java.io.File(ctx.filesDir, DISK_FILE)
             // Unique tmp (v0.7.23): concurrent saves
             // (load + debounced record) never share one.
@@ -799,8 +872,31 @@ object ConfigCatalog {
                     Thread.currentThread().id + ".tmp",
             )
             try {
+                // Streamed row by row: StringBuilder +
+                // toString() + toByteArray() held three
+                // copies of the whole catalog per save.
                 java.io.FileOutputStream(tmp).use { out ->
-                    out.write(sb.toString().toByteArray())
+                    val writer = out.bufferedWriter()
+                    writer.write(meta.toString())
+                    writer.newLine()
+                    for (item in items) {
+                        val row = org.json.JSONObject()
+                            .put("link", item.config.link)
+                            .put("source", item.config.source)
+                            .put("serverIp", item.serverIp ?: org.json.JSONObject.NULL)
+                            .put("tcpPingMs", item.tcpPingMs ?: org.json.JSONObject.NULL)
+                            .put("tcpPingAtMs", item.tcpPingAtMs)
+                            .put("realDelayMs", item.realDelayMs ?: org.json.JSONObject.NULL)
+                            .put("realDelayAtMs", item.realDelayAtMs)
+                            .put("realDelayFailed", item.realDelayFailed)
+                            .put("throughputKbps", item.throughputKbps ?: org.json.JSONObject.NULL)
+                            .put("throughputAtMs", item.throughputAtMs)
+                            .put("checked", item.checked)
+                            .put("ipInfo", item.ipInfo?.toJson() ?: org.json.JSONObject.NULL)
+                        writer.write(row.toString())
+                        writer.newLine()
+                    }
+                    writer.flush()
                     // Flush to storage before the rename:
                     // a kill/power loss right after a save
                     // must not leave a torn/empty catalog
@@ -808,7 +904,7 @@ object ConfigCatalog {
                     out.channel.force(true)
                 }
                 if (!tmp.renameTo(file)) {
-                    file.writeText(sb.toString())
+                    tmp.copyTo(file, overwrite = true)
                 }
             } finally {
                 tmp.delete()
@@ -862,20 +958,14 @@ object ConfigCatalog {
         return try {
             val file = java.io.File(context.filesDir, DISK_FILE)
             if (!file.exists()) return false
-            val lines = file.readLines().filter { it.isNotBlank() }
-            if (lines.size < 2) return false
-            val meta = org.json.JSONObject(lines.first())
-            if (meta.optString("version") !=
-                ConfigSources.CATALOG_VERSION
-            ) {
-                DiagLog.log(
-                    "config catalog disk version stale",
-                    "disk=${meta.optString("version")} " +
-                        "current=${ConfigSources.CATALOG_VERSION}",
-                )
-                return false
-            }
-            val items = lines.drop(1).mapNotNull { line ->
+            // Bounded streamed restore: readLines() +
+            // filter + drop held three copies of the
+            // whole file, with no size/row cap on a
+            // corrupt file. Written catalog <=1500
+            // rows; 2000-row / 4 MB caps cover the
+            // pre-cap migration file.
+            if (file.length() > 4L * 1024 * 1024) return false
+            fun parseRow(line: String): CheckedConfig? {
                 try {
                     val row = org.json.JSONObject(line)
                     // optStringOrEmpty + validation
@@ -887,7 +977,7 @@ object ConfigCatalog {
                     if (link.isEmpty() ||
                         link.equals("null", ignoreCase = true)
                     ) {
-                        return@mapNotNull null
+                        return null
                     }
                     val source = row.optStringOrEmpty("source")
                         .takeIf {
@@ -896,14 +986,14 @@ object ConfigCatalog {
                         } ?: "?"
                     val config = V2RayConfigParser.parse(
                         link, source,
-                    ) ?: return@mapNotNull null
+                    ) ?: return null
                     val restoredIp = row
                         .optStringOrEmpty("serverIp")
                         .takeIf {
                             it.isNotEmpty() &&
                                 IpInfoLookup.isValidIpLiteral(it)
                         }
-                    CheckedConfig(
+                    return CheckedConfig(
                         config = config,
                         serverIp = restoredIp,
                         // Absent/null/non-positive = untested,
@@ -959,9 +1049,46 @@ object ConfigCatalog {
                         checked = row.optBoolean("checked", false),
                     )
                 } catch (_: Throwable) {
-                    null
+                    return null
                 }
             }
+            var meta: org.json.JSONObject? = null
+            var staleVersion: String? = null
+            val items = mutableListOf<CheckedConfig>()
+            file.bufferedReader().use { reader ->
+                var line = reader.readLine()
+                while (line != null && line.isBlank()) {
+                    line = reader.readLine()
+                }
+                if (line == null) return false
+                val parsedMeta = org.json.JSONObject(line)
+                meta = parsedMeta
+                if (parsedMeta.optString("version") !=
+                    ConfigSources.CATALOG_VERSION
+                ) {
+                    staleVersion =
+                        parsedMeta.optString("version")
+                    return@use
+                }
+                while (items.size < 2_000) {
+                    val rowLine = reader.readLine() ?: break
+                    if (rowLine.isBlank() ||
+                        rowLine.length > 16_384
+                    ) {
+                        continue
+                    }
+                    parseRow(rowLine)?.let { items += it }
+                }
+            }
+            if (staleVersion != null) {
+                DiagLog.log(
+                    "config catalog disk version stale",
+                    "disk=$staleVersion " +
+                        "current=${ConfigSources.CATALOG_VERSION}",
+                )
+                return false
+            }
+            val metaObj = meta ?: return false
             if (items.isEmpty()) return false
             // Migration (per-country cap): a pre-cap disk
             // catalog (1500 rows, dead included) is trimmed
@@ -970,7 +1097,7 @@ object ConfigCatalog {
             val trimmedItems = trimToCap(items)
             if (trimmedItems.isEmpty()) return false
             val restoredFailures = mutableMapOf<String, String>()
-            meta.optJSONObject("sourceFailures")?.let { obj ->
+            metaObj.optJSONObject("sourceFailures")?.let { obj ->
                 val keys = obj.keys()
                 while (keys.hasNext()) {
                     val k = keys.next()
@@ -978,7 +1105,7 @@ object ConfigCatalog {
                         obj.optStringOrEmpty(k)
                 }
             }
-            val restoredSavedAt = meta.optLong("savedAtMs")
+            val restoredSavedAt = metaObj.optLong("savedAtMs")
                 .takeIf {
                     it > 0 &&
                         it <= System.currentTimeMillis() + 60_000
@@ -997,16 +1124,16 @@ object ConfigCatalog {
                 reserveItems = emptyList()
                 chainReserveItems = emptyList()
                 counters = counters.copy(
-                    fetchedLines = meta.optInt("fetchedLines"),
-                    parsed = meta.optInt("parsed"),
+                    fetchedLines = metaObj.optInt("fetchedLines"),
+                    parsed = metaObj.optInt("parsed"),
                     fromCache = true,
                     cacheVersion = ConfigSources.CATALOG_VERSION,
-                    truncated = meta.optBoolean("truncated"),
+                    truncated = metaObj.optBoolean("truncated"),
                     sourceFailures = restoredFailures,
                     savedAtMs = restoredSavedAt,
-                    dead = meta.optInt("dead"),
-                    unchecked = meta.optInt("unchecked"),
-                    unsupported = meta.optInt("unsupported"),
+                    dead = metaObj.optInt("dead"),
+                    unchecked = metaObj.optInt("unchecked"),
+                    unsupported = metaObj.optInt("unsupported"),
                 )
                 applyCheckedLocked(trimmedItems)
                 loaded = true
@@ -1021,9 +1148,9 @@ object ConfigCatalog {
                 // rows a pre-cap file held (dropped by
                 // the cap) must not pin the restored
                 // catalog incomplete forever.
-                loadComplete = meta.optBoolean("complete") &&
+                loadComplete = metaObj.optBoolean("complete") &&
                     trimmedItems.none { !it.checked } &&
-                    !meta.optBoolean("truncated") &&
+                    !metaObj.optBoolean("truncated") &&
                     (restoredFailures.isEmpty() ||
                         (restoredFailures.size <= 2 &&
                             trimmedItems.size >= 200))
@@ -1448,18 +1575,16 @@ object ConfigCatalog {
             val ips = current
                 .filter { it.alive && !it.realDelayFailed }
                 .mapNotNull { it.serverIp }
+                .distinct()
             if (ips.isNotEmpty()) {
                 val batch = IpInfoLookup.batchLookup(
                     context, ips, deadlineMs = deadlineMs,
                 ) { partialInfos ->
-                    current = current.map { item ->
-                        item.copy(
-                            ipInfo = item.serverIp
-                                ?.let { partialInfos[it] }
-                                ?: item.ipInfo,
-                        )
+                    val merged = mergeIpInfos(current, partialInfos)
+                    if (merged !== current) {
+                        current = merged
+                        updateChecked(current, generation)
                     }
-                    updateChecked(current, generation)
                 }
                 if (batch.truncated) truncated = true
                 synchronized(lock) {
@@ -1467,14 +1592,11 @@ object ConfigCatalog {
                         truncated = truncated,
                     )
                 }
-                current = current.map { item ->
-                    item.copy(
-                        ipInfo = item.serverIp
-                            ?.let { batch.infos[it] }
-                            ?: item.ipInfo,
-                    )
+                val merged = mergeIpInfos(current, batch.infos)
+                if (merged !== current) {
+                    current = merged
+                    updateChecked(current, generation)
                 }
-                updateChecked(current, generation)
             }
             // Cleanliness % for the kept catalog (Farham:
             // ipin-style percent + risk on every config):
@@ -1496,24 +1618,18 @@ object ConfigCatalog {
                         System.currentTimeMillis() + 90_000,
                     ),
                 ) { partialInfos ->
-                    current = current.map { item ->
-                        item.copy(
-                            ipInfo = item.serverIp
-                                ?.let { partialInfos[it] }
-                                ?: item.ipInfo,
-                        )
+                    val merged = mergeIpInfos(current, partialInfos)
+                    if (merged !== current) {
+                        current = merged
+                        updateChecked(current, generation)
                     }
-                    updateChecked(current, generation)
                 }
                 if (filled.isNotEmpty()) {
-                    current = current.map { item ->
-                        item.copy(
-                            ipInfo = item.serverIp
-                                ?.let { filled[it] }
-                                ?: item.ipInfo,
-                        )
+                    val merged = mergeIpInfos(current, filled)
+                    if (merged !== current) {
+                        current = merged
+                        updateChecked(current, generation)
                     }
-                    updateChecked(current, generation)
                 }
             }
             DiagLog.log("config counters", counters.logLine())
@@ -2005,28 +2121,29 @@ object ConfigCatalog {
                         it.throughputKbps >=
                         ConfigRanking.USABLE_KBPS)
             }
+            // One batched Prefs write for all outcomes
+            // (was record/clear per result: whole-JSON
+            // parse + prefs-file write each).
+            val burntOps =
+                mutableListOf<Pair<Boolean, Collection<String>>>()
             for ((key, delay) in results) {
                 val item = byKey[key] ?: continue
                 when {
                     delay == null -> if (anySuccess) {
-                        app.wallweb.vpn.Prefs
-                            .recordBurntStrikes(
-                                item.reputationKeys,
-                            )
+                        burntOps += true to item.reputationKeys
                     }
                     delay.throughputKbps != null &&
                         delay.throughputKbps <
                         ConfigRanking.USABLE_KBPS ->
                         if (anyUsable) {
-                            app.wallweb.vpn.Prefs
-                                .recordBurntStrikes(
-                                    item.reputationKeys,
-                                )
+                            burntOps +=
+                                true to item.reputationKeys
                         }
-                    else -> app.wallweb.vpn.Prefs
-                        .clearBurntKeys(item.reputationKeys)
+                    else -> burntOps +=
+                        false to item.reputationKeys
                 }
             }
+            app.wallweb.vpn.Prefs.applyBurntOutcomes(burntOps)
         } catch (_: Throwable) {
         }
     }
@@ -2123,13 +2240,7 @@ object ConfigCatalog {
             )
             if (filled.isNotEmpty()) {
                 mutateChecked(generation) { cur ->
-                    cur.map { item ->
-                        item.copy(
-                            ipInfo = item.serverIp
-                                ?.let { filled[it] }
-                                ?: item.ipInfo,
-                        )
-                    }
+                    mergeIpInfos(cur, filled)
                 }
             }
         }
@@ -2311,13 +2422,7 @@ object ConfigCatalog {
                         }
                         if (filled.isNotEmpty()) {
                             mutateCheckedCurrent { cur ->
-                                cur.map { row ->
-                                    row.copy(
-                                        ipInfo = row.serverIp
-                                            ?.let { filled[it] }
-                                            ?: row.ipInfo,
-                                    )
-                                }
+                                mergeIpInfos(cur, filled)
                             }
                             scheduleSaveToDisk()
                         }
@@ -2458,10 +2563,15 @@ object ConfigCatalog {
         // exactly what the Aether first hop rescues, so
         // chain scope admits resolved usable rows even
         // when direct TCP failed (proof decides).
-        val source = if (scope == "chain") {
-            (items + chainReserve)
+        val source = if (scope == "chain" &&
+            chainReserve.isNotEmpty()
+        ) {
+            (items.asSequence() + chainReserve.asSequence())
                 .distinctBy { it.config.dedupeKey }
-        } else items
+                .toList()
+        } else {
+            items
+        }
         val pool = source.filter {
             // Direct: alive and not real-ping-failed (a
             // failed row a caller passed in raw must not

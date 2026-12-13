@@ -92,9 +92,21 @@ data class CheckedConfig(
             nowMs - throughputAtMs in -60_000..FRESH_MS
     }
 
+    // Derived caches (see V2RayConfig): endpoint/
+    // reputation/hint keys were rebuilt (lowercases,
+    // list + distinct, flag scan) on every ranking,
+    // filter and comparator access. Benign race.
+    @Volatile private var cachedReputationKeys: List<String>? = null
+    @Volatile private var cachedEndpointKey: String? = null
+    @Volatile private var cachedEndpointKeys: List<String>? = null
+    @Volatile private var cachedHint: String? = null
+    @Volatile private var hintComputed = false
+
     /** IP/SNI/domain reputation keys (burnt + rotation). */
     val reputationKeys: List<String>
-        get() = config.reputationKeys(serverIp)
+        get() = cachedReputationKeys
+            ?: config.reputationKeys(serverIp)
+                .also { cachedReputationKeys = it }
 
     companion object {
         /** Ranking freshness for config measures. */
@@ -111,9 +123,9 @@ data class CheckedConfig(
 
     /** Endpoint by resolved IP when known (v0.7.22). */
     val endpointKey: String
-        get() = config.endpointKeyFor(
+        get() = cachedEndpointKey ?: config.endpointKeyFor(
             serverIp ?: config.server.lowercase(),
-        )
+        ).also { cachedEndpointKey = it }
 
     /**
      * Canonical proof-failed forms (v0.7.23): BOTH the
@@ -123,13 +135,19 @@ data class CheckedConfig(
      * the other's memory.
      */
     val endpointKeys: List<String>
-        get() = listOf(
+        get() = cachedEndpointKeys ?: listOf(
             endpointKey, config.endpointKey,
-        ).distinct()
+        ).distinct().also { cachedEndpointKeys = it }
 
     /** Flag-hint country from the config name (provisional). */
     val hintCountryCode: String?
-        get() = ConfigSources.hintCountry(config.name)
+        get() {
+            if (hintComputed) return cachedHint
+            val hint = ConfigSources.hintCountry(config.name)
+            cachedHint = hint
+            hintComputed = true
+            return hint
+        }
 
     /**
      * Grouping key (v0.7.21): verified IP country first,
@@ -309,6 +327,13 @@ object ConfigChecker {
         try {
             val partial = java.util.Collections
                 .synchronizedList(mutableListOf<CheckedConfig>())
+            // Partial-publish throttle: every 25 rows
+            // copied the growing list and re-ran the
+            // whole catalog publish (trim+rank) — 60
+            // publishes for 1500 rows. At most ~4/s
+            // still renders progressively.
+            val lastPartialAtMs =
+                java.util.concurrent.atomic.AtomicLong(0)
             val futures = configs.map { config ->
                 pool.submit(Callable {
                     val checked = if (screenGate.stopped()) {
@@ -340,9 +365,12 @@ object ConfigChecker {
                         // countries appear while the rest
                         // still check — never after the
                         // deadline or the final publish.
-                        if (doneNow % 25 == 0 ||
+                        val nowMs = System.currentTimeMillis()
+                        if ((doneNow % 25 == 0 &&
+                                nowMs - lastPartialAtMs.get() >= 250) ||
                             doneNow == configs.size
                         ) {
+                            lastPartialAtMs.set(nowMs)
                             onPartial(synchronized(partial) {
                                 partial.toList()
                             })
@@ -395,10 +423,14 @@ object ConfigChecker {
                     }} unchecked=$unchecked " +
                     "unsupported=$unsupported",
             )
+            // Hoisted: comparator() inside the then{}
+            // built a fresh IdentityHashMap + rank rows
+            // on EVERY comparison.
+            val ranking = ConfigRanking.comparator()
             return results.sortedWith(
                 compareBy<CheckedConfig> { if (it.alive) 0 else 1 }
                     .thenBy { if (it.config.isUsable) 0 else 1 }
-                    .then { a, b -> ConfigRanking.comparator().compare(a, b) },
+                    .then { a, b -> ranking.compare(a, b) },
             )
         } finally {
             pool.shutdownNow()
@@ -741,15 +773,16 @@ object ConfigChecker {
         // instead of burning chunk slots re-probing the
         // same server under other credentials.
         val endpointOwners = mutableMapOf<String, CheckedConfig>()
-        val endpointDupes = mutableMapOf<String, MutableList<CheckedConfig>>()
+        // Dupes are only counted (never inherited, see
+        // below): retaining per-owner lists was a
+        // duplicate of the usable list for a log line.
+        var endpointDupeCount = 0
         for (item in usable) {
-            val owner = endpointOwners[item.probeKey]
-            if (owner == null) {
-                endpointOwners[item.probeKey] = item
-            } else {
-                endpointDupes.getOrPut(owner.config.dedupeKey) {
-                    mutableListOf()
-                } += item
+            if (endpointOwners.putIfAbsent(
+                    item.probeKey, item,
+                ) != null
+            ) {
+                endpointDupeCount++
             }
         }
         val probeItems = endpointOwners.values.toList()

@@ -136,8 +136,23 @@ class WallWebVpnService : VpnService() {
         return value
     }
 
-    private fun screenOff(): Boolean =
-        NetworkIdentity.screenOff(this)
+    // isInteractive is a binder IPC and the stats job
+    // asked every 1 s; cache 2 s (screen state flips
+    // are not sub-2 s critical for any caller: stats
+    // cadence, monitor skip, reconnect backoff size).
+    @Volatile private var screenOffCache = false
+    @Volatile private var screenOffCacheAtMs = 0L
+
+    private fun screenOff(): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - screenOffCacheAtMs < 2_000) {
+            return screenOffCache
+        }
+        val value = NetworkIdentity.screenOff(this)
+        screenOffCache = value
+        screenOffCacheAtMs = now
+        return value
+    }
 
     // Shutdown/whitelist verdict cache (rank 3): one
     // probe per network per 5 min; a network change
@@ -155,6 +170,34 @@ class WallWebVpnService : VpnService() {
         kotlinx.coroutines.sync.Mutex()
     @Volatile private var reconnectNetworkChanged = false
     @Volatile private var lastShutdownWakeProbeAtMs = 0L
+    // Wake signal for the flag above (idle audit): the
+    // reconnect backoff polled the flag every 1 s and
+    // the 15-min shutdown wait every 5 s, waking the
+    // CPU ~180-900x per wait, usually screen-off.
+    // Waiters now park on this deferred; the flag stays
+    // the source of truth (consumed exactly as before),
+    // the deferred only wakes them to re-check it.
+    @Volatile private var networkChangeSignal =
+        CompletableDeferred<Unit>()
+    private val networkSignalLock = Any()
+
+    private fun signalNetworkChange() {
+        reconnectNetworkChanged = true
+        networkChangeSignal.complete(Unit)
+    }
+
+    /** Fresh signal when the current one already fired
+     *  and its flag was consumed elsewhere. */
+    private fun liveNetworkSignal(): CompletableDeferred<Unit> {
+        val current = networkChangeSignal
+        if (!current.isCompleted) return current
+        return synchronized(networkSignalLock) {
+            if (networkChangeSignal.isCompleted) {
+                networkChangeSignal = CompletableDeferred()
+            }
+            networkChangeSignal
+        }
+    }
 
     private suspend fun shutdownVerdict(
         force: Boolean = false,
@@ -204,29 +247,37 @@ class WallWebVpnService : VpnService() {
      * Backoff/shutdown wait that wakes early when the
      * physical network changes under a running reconnect
      * loop. Returns true when woken by a network change.
-     * Sliced delay stays cancellable (user Disconnect /
-     * gate switch still interrupt at once).
+     * Parked on [networkChangeSignal], not polled (idle
+     * audit); still cancellable (user Disconnect / gate
+     * switch interrupt at once).
      */
     private suspend fun waitReconnectDelay(
         totalMs: Long,
         wakeOnNetworkChange: Boolean = true,
     ): Boolean {
-        var remaining = totalMs
-        while (remaining > 0) {
-            if (wakeOnNetworkChange &&
-                reconnectNetworkChanged
-            ) {
+        if (!wakeOnNetworkChange) {
+            delay(totalMs)
+            return false
+        }
+        val deadlineMs = System.currentTimeMillis() + totalMs
+        while (true) {
+            if (reconnectNetworkChanged) {
                 reconnectNetworkChanged = false
                 return true
             }
-            val slice = minOf(remaining, 1_000L)
-            delay(slice)
-            remaining -= slice
+            val remaining =
+                deadlineMs - System.currentTimeMillis()
+            if (remaining <= 0) return false
+            val signal = liveNetworkSignal()
+            // Flag may have landed while the stale signal
+            // was being replaced; re-check before parking
+            // so the wake is not lost until the deadline.
+            if (reconnectNetworkChanged) continue
+            withTimeoutOrNull(remaining) { signal.await() }
+                ?: return reconnectNetworkChanged.also {
+                    if (it) reconnectNetworkChanged = false
+                }
         }
-        return wakeOnNetworkChange &&
-            reconnectNetworkChanged.also {
-                if (it) reconnectNetworkChanged = false
-            }
     }
 
     private fun clearShutdownCache() {
@@ -299,28 +350,40 @@ class WallWebVpnService : VpnService() {
             // flapping network cannot probe-storm, and a
             // wake re-probe does not burn the recheck
             // budget that bounds the ~2 h wait.
-            var waitedMs = 0L
+            // Parked on the network-change signal (idle
+            // audit: this used to wake every 5 s for the
+            // whole 15 min). Same throttle/budget rules.
             var wokeForNetwork = false
-            while (waitedMs < SHUTDOWN_RECHECK_MS) {
-                val slice = minOf(
-                    5_000L, SHUTDOWN_RECHECK_MS - waitedMs,
-                )
-                delay(slice)
-                waitedMs += slice
+            val waitDeadlineMs =
+                System.currentTimeMillis() + SHUTDOWN_RECHECK_MS
+            while (true) {
                 if (userStopped.get() ||
                     epoch != reconnectEpoch
                 ) {
                     return null
                 }
-                if (reconnectNetworkChanged &&
-                    System.currentTimeMillis() -
-                    lastShutdownWakeProbeAtMs >= 120_000
-                ) {
-                    reconnectNetworkChanged = false
-                    lastShutdownWakeProbeAtMs =
-                        System.currentTimeMillis()
-                    wokeForNetwork = true
-                    break
+                val nowMs = System.currentTimeMillis()
+                val remainingMs = waitDeadlineMs - nowMs
+                if (remainingMs <= 0) break
+                if (reconnectNetworkChanged) {
+                    val throttleMs = 120_000 -
+                        (nowMs - lastShutdownWakeProbeAtMs)
+                    if (throttleMs <= 0) {
+                        reconnectNetworkChanged = false
+                        lastShutdownWakeProbeAtMs = nowMs
+                        wokeForNetwork = true
+                        break
+                    }
+                    // Change landed inside the throttle
+                    // window: sleep out the throttle (the
+                    // flag stays set), then wake above.
+                    delay(minOf(throttleMs, remainingMs))
+                    continue
+                }
+                val signal = liveNetworkSignal()
+                if (reconnectNetworkChanged) continue
+                withTimeoutOrNull(remainingMs) {
+                    signal.await()
                 }
             }
             if (wokeForNetwork) {
@@ -700,13 +763,70 @@ class WallWebVpnService : VpnService() {
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                 .build()
+            // Capability signature per network (idle
+            // audit): onCapabilitiesChanged also fires
+            // for signal-strength / bandwidth-estimate
+            // churn, which on mobile is frequent; each
+            // one used to cancel+relaunch the debounce
+            // job and, 2.5 s later, run a full snapshot
+            // (binder IPCs + SSID HMAC) only to find the
+            // same network key. Only changes that can
+            // move the snapshot key / captive / validated
+            // verdict schedule a check now.
+            val capsSignatures =
+                java.util.concurrent.ConcurrentHashMap<Network, String>()
+            fun capsSignature(caps: NetworkCapabilities): String {
+                val ssid = if (
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                ) {
+                    (caps.transportInfo as?
+                        android.net.wifi.WifiInfo)?.ssid
+                } else {
+                    null
+                }
+                return listOf(
+                    caps.hasCapability(
+                        NetworkCapabilities.NET_CAPABILITY_INTERNET,
+                    ),
+                    caps.hasCapability(
+                        NetworkCapabilities.NET_CAPABILITY_VALIDATED,
+                    ),
+                    caps.hasCapability(
+                        NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL,
+                    ),
+                    caps.hasTransport(
+                        NetworkCapabilities.TRANSPORT_WIFI,
+                    ),
+                    caps.hasTransport(
+                        NetworkCapabilities.TRANSPORT_CELLULAR,
+                    ),
+                    caps.hasTransport(
+                        NetworkCapabilities.TRANSPORT_ETHERNET,
+                    ),
+                    caps.hasTransport(
+                        NetworkCapabilities.TRANSPORT_VPN,
+                    ),
+                    ssid ?: "",
+                ).joinToString("|")
+            }
             val callback = object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) = scheduleNetworkCheck()
-                override fun onLost(network: Network) = scheduleNetworkCheck()
+                override fun onAvailable(network: Network) =
+                    scheduleNetworkCheck()
+                override fun onLost(network: Network) {
+                    capsSignatures.remove(network)
+                    scheduleNetworkCheck()
+                }
                 override fun onCapabilitiesChanged(
                     network: Network,
                     caps: NetworkCapabilities,
-                ) = scheduleNetworkCheck()
+                ) {
+                    val signature = capsSignature(caps)
+                    if (capsSignatures.put(network, signature) !=
+                        signature
+                    ) {
+                        scheduleNetworkCheck()
+                    }
+                }
             }
             networkCallback = callback
             cm.registerNetworkCallback(request, callback)
@@ -773,7 +893,7 @@ class WallWebVpnService : VpnService() {
             activeNetworkKey = snapshot.key
             activeNetworkLabel = snapshot.label
             clearShutdownCache()
-            reconnectNetworkChanged = true
+            signalNetworkChange()
             return
         }
         if (VpnState.info.value.dnsOnly) {
@@ -4670,36 +4790,60 @@ class WallWebVpnService : VpnService() {
                 // Rank 7: screen off + stable tunnel =
                 // no ping probe at all. Nobody watches
                 // the number; it goes stale and surfaces
-                // show — honestly. Core-process death
-                // still probes (failover), and a network
-                // change still reconnects via the watcher.
+                // show — honestly. A network change still
+                // reconnects via the watcher.
+                // Core-process death (idle audit): this
+                // used to cover only Aether/AmneziaWG and
+                // even then the cycle still ran the full
+                // probe (up to 12-20 s of TLS attempts
+                // into a dead SOCKS) before failover, and
+                // a dead ByeDPI core read as alive here
+                // (!activeByeDpi && ...). Mirror the
+                // coreDied verdict below for every kind;
+                // a known-dead core synthesizes the
+                // failure and failover starts this cycle.
                 val coreDead = when (activeKind) {
                     CandidateKind.AMNEZIAWG,
                     CandidateKind.WARP_SCAN,
                     CandidateKind.WARP_IN_WARP,
                     CandidateKind.WG_VPNBOOK ->
                         !amneziaWg.isRunning
-                    CandidateKind.TOR,
+                    CandidateKind.TOR -> !torEngine.isAlive
                     CandidateKind.OPENVPN_VPNGATE,
-                    CandidateKind.OPENVPN_VPNBOOK,
-                    CandidateKind.SSTP_VPNGATE,
-                    CandidateKind.SOFTETHER_VPNGATE,
+                    CandidateKind.OPENVPN_VPNBOOK ->
+                        !openVpnRoute.isRunning ||
+                            openVpnRoute.authFailed ||
+                            openVpnRoute.decryptFailed
+                    CandidateKind.SSTP_VPNGATE ->
+                        !sstpRoute.isRunning
+                    CandidateKind.SOFTETHER_VPNGATE ->
+                        !softEtherRoute.isRunning
                     CandidateKind.XRAY_CONFIG,
                     CandidateKind.XRAY_CHAIN,
-                    CandidateKind.OUTLINE_VPNBOOK -> false
-                    else -> !activeByeDpi && !aether.isRunning
+                    CandidateKind.OUTLINE_VPNBOOK ->
+                        !xrayProcess.isRunning ||
+                            (activeConfigChain &&
+                                !aether.isRunning)
+                    else -> if (activeByeDpi) {
+                        byeDpi?.isRunning != true
+                    } else {
+                        !aether.isRunning
+                    }
                 }
                 val screenOffSkip = isScreenOff && stable &&
                     failures == 0 && !coreDead
-                val probeSkipped = screenOffSkip ||
+                val probeSkipped = !coreDead &&
+                    (screenOffSkip ||
                     (trafficFlowing &&
                     failures == 0 &&
                     pingAgeMs < if (constrained || isScreenOff) {
                         80_000
                     } else {
                         40_000
-                    })
-                val probe = if (probeSkipped) {
+                    }))
+                val probe = if (coreDead) {
+                    TunnelProbe(success = false)
+                } else if (probeSkipped) {
                     // Skipped cycle: no measurement, no
                     // bytes; the ping state keeps its own
                     // timestamp and expires on schedule.
@@ -4908,7 +5052,24 @@ class WallWebVpnService : VpnService() {
                     // methods winner row is synced to the
                     // same value+timestamp, so it can never
                     // show 1500 while home shows 130.
-                    VpnState.updateInfo { info ->
+                    // Idle audit: a skipped cycle with
+                    // nothing to change (ping already
+                    // synced/expired on the winner row, no
+                    // weak-quality notice to clear) must
+                    // not publish at all — the copy + list
+                    // rebuild woke every info collector
+                    // every 60-120 s screen-off for a
+                    // byte-identical state.
+                    val publishNeeded = !probeSkipped ||
+                        (VpnState.info.value.noticeRes ==
+                            R.string.notice_quality_weak &&
+                            badSamples == 0) ||
+                        VpnState.info.value.probeResults.any {
+                            it.winner && it.pingMs !=
+                                VpnState.info.value.ping
+                                    .freshMs()
+                        }
+                    if (publishNeeded) VpnState.updateInfo { info ->
                         val newPing = if (probe.pingMeasured) {
                             PingState.of(
                                 probe.latencyMs,
@@ -5896,6 +6057,7 @@ class WallWebVpnService : VpnService() {
             var idleStreak = 0
             var lastRawUp = -1L
             var lastRawDown = -1L
+            var lastNotifAtMs = 0L
             while (isActive && !cancelled.get() &&
                 generation == connectGeneration
             ) {
@@ -5903,8 +6065,14 @@ class WallWebVpnService : VpnService() {
                 // (v0.7.19): 5 s cadence instead of 1 s;
                 // totals stay exact (counters, not sums
                 // of samples), only the display lags.
+                // Screen-off AND idle (idle audit):
+                // 15 s — counters unchanged, speed zero,
+                // nothing to display; the first sample
+                // after traffic resumes is still exact.
                 delay(
                     when {
+                        screenOff() && idleStreak >= 2 ->
+                            15_000
                         screenOff() -> 5_000
                         batteryConstrainedCached() -> 3_000
                         // Idle cadence (v0.7.23): counters
@@ -6041,11 +6209,26 @@ class WallWebVpnService : VpnService() {
                     // Not while reconnecting (v0.7.11 audit):
                     // the speed notification overwrote the
                     // reconnecting one during failover.
-                    if (generation == connectGeneration &&
+                    // Screen-off notification throttle
+                    // (idle audit): with traffic flowing
+                    // the speed text changed every 5 s
+                    // sample, re-posting the notification
+                    // (SystemUI wake) all night for a
+                    // shade nobody opens. 30 s screen-off;
+                    // screen-on keeps the live cadence and
+                    // the first sample after wake updates
+                    // at once (lastNotifAtMs is old then).
+                    val notifDue = !screenOff() ||
+                        System.currentTimeMillis() -
+                        lastNotifAtMs >= 30_000
+                    if (notifDue &&
+                        generation == connectGeneration &&
                         VpnState.state.value ==
                         ConnectionState.CONNECTED &&
                         !VpnState.info.value.reconnecting
                     ) {
+                        lastNotifAtMs =
+                            System.currentTimeMillis()
                         updateSpeedNotification(
                             upBps = VpnState.info.value.upBps,
                             downBps = VpnState.info.value.downBps,
@@ -8632,7 +8815,20 @@ class WallWebVpnService : VpnService() {
                 // 60 s idle cadence (v0.7.19, was 30 s);
                 // after a failure confirm in 15 s so a
                 // dead resolver still surfaces in ~75 s.
-                delay(if (failures > 0) 15_000 else 60_000)
+                // Screen-off (idle audit): 180 s — the
+                // probe is a real upstream query (and
+                // keeps the DNS helper's DoQ conn warm);
+                // a dead resolver still surfaces within
+                // ~3 min + the 15 s confirm, and real
+                // queries fail visibly to apps meanwhile
+                // either way.
+                delay(
+                    when {
+                        failures > 0 -> 15_000
+                        screenOff() -> 180_000
+                        else -> 60_000
+                    },
+                )
                 if (generation != connectGeneration ||
                     VpnState.state.value !=
                     ConnectionState.CONNECTED ||

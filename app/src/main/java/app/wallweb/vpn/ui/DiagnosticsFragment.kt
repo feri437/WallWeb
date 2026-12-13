@@ -20,6 +20,7 @@ import androidx.core.view.AccessibilityDelegateCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.fragment.app.Fragment
+import androidx.lifecycle.lifecycleScope
 import app.wallweb.vpn.CrashLog
 import app.wallweb.vpn.DiagLog
 import app.wallweb.vpn.MainActivity
@@ -31,6 +32,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * «عیب‌یابی» — step-by-step live tests with PASS/FAIL in plain words,
@@ -75,10 +77,27 @@ class DiagnosticsFragment : Fragment() {
         val runButton = view.findViewById<Button>(R.id.diag_run_button)
         val logText = view.findViewById<TextView>(R.id.diag_log_text)
 
+        var logReadGeneration = 0
         fun refreshLog() {
+            if (this@DiagnosticsFragment.view !== view) return
             val ctx = context ?: return
-            val log = DiagLog.read(ctx)
-            logText.text = log.ifBlank { getString(R.string.diag_log_empty) }
+            val appContext = ctx.applicationContext
+            val generation = ++logReadGeneration
+            // File read off the main thread: entry used
+            // to block the first frame on readText().
+            viewLifecycleOwner.lifecycleScope.launch {
+                val log = withContext(Dispatchers.IO) {
+                    DiagLog.read(appContext)
+                }
+                if (generation == logReadGeneration &&
+                    isAdded && this@DiagnosticsFragment.view === view
+                ) {
+                    val shown = log.ifBlank {
+                        getString(R.string.diag_log_empty)
+                    }
+                    if (logText.text != shown) logText.text = shown
+                }
+            }
         }
         refreshLog()
 
@@ -102,32 +121,64 @@ class DiagnosticsFragment : Fragment() {
         // Rebuild steps + button from retained state;
         // runs on entry (rotation / return mid-run
         // shows the run as it is) and on every step.
+        // Rows are reused across renders: rebuilding every
+        // step row on each step update was O(steps^2) view
+        // creation (and dropped focus) during a run.
+        val rowCache = mutableMapOf<Int, LinearLayout>()
+        val renderedSteps = mutableMapOf<Int, DiagStep>()
         fun renderAll() {
             if (!isAdded || this.view !== view) return
-            // Rebuild per step must not drop keyboard
-            // focus from the row being read.
             val focusedTitle =
                 stepsContainer.findFocus()?.tag as? Int
-            stepsContainer.removeAllViews()
             val steps = synchronized(retainedSteps) {
                 retainedSteps.values.toList()
             }
-            for (step in steps) {
-                val row = buildStepRow(stepsContainer, step)
-                stepsContainer.addView(row)
-                renderStep(row, step)
-                if (step.titleRes == focusedTitle) {
+            val liveTitles = steps.mapTo(mutableSetOf()) {
+                it.titleRes
+            }
+            for (title in rowCache.keys.toList()) {
+                if (title !in liveTitles) {
+                    rowCache.remove(title)?.let {
+                        stepsContainer.removeView(it)
+                    }
+                    renderedSteps.remove(title)
+                }
+            }
+            steps.forEachIndexed { index, step ->
+                val row = rowCache.getOrPut(step.titleRes) {
+                    buildStepRow(stepsContainer, step)
+                }
+                if (row.parent !== stepsContainer) {
+                    stepsContainer.addView(row, index)
+                } else if (stepsContainer.indexOfChild(row) !=
+                    index
+                ) {
+                    stepsContainer.removeView(row)
+                    stepsContainer.addView(row, index)
+                }
+                if (renderedSteps[step.titleRes] != step) {
+                    renderedSteps[step.titleRes] = step
+                    renderStep(row, step)
+                }
+                if (step.titleRes == focusedTitle &&
+                    stepsContainer.findFocus() == null
+                ) {
                     row.requestFocus()
                 }
             }
-            runButton.isEnabled = !retainedRunning
-            runButton.setText(
+            if (runButton.isEnabled == retainedRunning) {
+                runButton.isEnabled = !retainedRunning
+            }
+            val runLabel = getString(
                 when {
                     retainedRunning -> R.string.diag_running
                     retainedFinished -> R.string.diag_run_again
                     else -> R.string.diag_run
                 },
             )
+            if (runButton.text != runLabel) {
+                runButton.text = runLabel
+            }
             if (summaryPending && !retainedRunning) {
                 summaryPending = false
                 refreshLog()

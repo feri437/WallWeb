@@ -25,6 +25,10 @@ class MainActivity : AppCompatActivity() {
     /** Guards programmatic nav selection from re-entering the listener. */
     private var suppressNavListener = false
 
+    /** Cached in onCreate: selectNavSilently runs on every
+     *  tab switch and re-walked the view tree each time. */
+    private var bottomNav: BottomNavigationView? = null
+
     // uiMode/locale/layoutDirection in configChanges
     // (v0.7.13): handle by recreating so theme/RTL apply
     // without losing the VPN session (service-owned).
@@ -59,6 +63,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val nav = findViewById<BottomNavigationView>(R.id.bottom_nav)
+        bottomNav = nav
         nav.setOnItemSelectedListener { item ->
             if (suppressNavListener) return@setOnItemSelectedListener true
             if (!isTabId(item.itemId)) return@setOnItemSelectedListener false
@@ -206,7 +211,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun selectNavSilently(tabId: Int) {
-        val nav = findViewById<BottomNavigationView>(R.id.bottom_nav)
+        val nav = bottomNav
+            ?: findViewById<BottomNavigationView>(R.id.bottom_nav)
+                .also { bottomNav = it }
         if (nav.selectedItemId == tabId) return
         suppressNavListener = true
         try {
@@ -228,7 +235,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun show(fragment: Fragment) {
+        // Reordering lets FragmentManager run the outgoing
+        // fragment's teardown and the incoming one's setup
+        // in one optimized pass instead of interleaving
+        // lifecycle steps (cheaper tab switch, same result:
+        // no shared elements / back stack here).
         supportFragmentManager.beginTransaction()
+            .setReorderingAllowed(true)
             .replace(R.id.fragment_container, fragment)
             .commit()
     }

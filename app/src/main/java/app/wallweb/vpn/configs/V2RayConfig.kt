@@ -99,17 +99,55 @@ data class V2RayConfig(
      * Dedupe key: every outbound-affecting field, so two links that
      * would build different Xray outbounds never collapse into one.
      */
+    // Derived-value caches: dedupeKey/endpointKey/
+    // unsupportedReason were recomputed (listOf+join,
+    // lowercases, full validation + base64 decodes) on
+    // EVERY access — comparators, map keys and filters
+    // read them O(n log n) times per publish. Benign
+    // race: concurrent first reads compute the same
+    // immutable value; last write wins.
+    @Volatile private var cachedDedupeKey: String? = null
+    @Volatile private var cachedEndpointKey: String? = null
+    @Volatile private var cachedUnsupported: String? = null
+    @Volatile private var unsupportedComputed = false
+
     val dedupeKey: String
-        get() = listOf(
-            protocol, server.lowercase(), port.toString(), uuid, password,
-            method.lowercase(), alterId.toString(), network, security,
-            sni, host, path, serviceName, flow, fingerprint, publicKey,
-            shortId, spiderX, headerType, plugin, alpn, encryption,
-            pinnedPeerCertSha256, verifyPeerCertByName, xhttpMode,
-            grpcAuthority, grpcMultiMode.toString(), packetEncoding,
-            seed, allowInsecure.toString(), obfsType, obfsPassword,
-            portHopping, unsupportedHint,
-        ).joinToString("\u001F")
+        get() = cachedDedupeKey ?: buildString {
+            append(protocol); append('\u001F')
+            append(server.lowercase()); append('\u001F')
+            append(port); append('\u001F')
+            append(uuid); append('\u001F')
+            append(password); append('\u001F')
+            append(method.lowercase()); append('\u001F')
+            append(alterId); append('\u001F')
+            append(network); append('\u001F')
+            append(security); append('\u001F')
+            append(sni); append('\u001F')
+            append(host); append('\u001F')
+            append(path); append('\u001F')
+            append(serviceName); append('\u001F')
+            append(flow); append('\u001F')
+            append(fingerprint); append('\u001F')
+            append(publicKey); append('\u001F')
+            append(shortId); append('\u001F')
+            append(spiderX); append('\u001F')
+            append(headerType); append('\u001F')
+            append(plugin); append('\u001F')
+            append(alpn); append('\u001F')
+            append(encryption); append('\u001F')
+            append(pinnedPeerCertSha256); append('\u001F')
+            append(verifyPeerCertByName); append('\u001F')
+            append(xhttpMode); append('\u001F')
+            append(grpcAuthority); append('\u001F')
+            append(grpcMultiMode); append('\u001F')
+            append(packetEncoding); append('\u001F')
+            append(seed); append('\u001F')
+            append(allowInsecure); append('\u001F')
+            append(obfsType); append('\u001F')
+            append(obfsPassword); append('\u001F')
+            append(portHopping); append('\u001F')
+            append(unsupportedHint)
+        }.also { cachedDedupeKey = it }
 
     /**
      * Endpoint identity (v0.7.22, refined v0.7.23):
@@ -136,11 +174,14 @@ data class V2RayConfig(
             endpointSuffix
 
     val endpointKey: String
-        get() = endpointKeyFor(server)
+        get() = cachedEndpointKey
+            ?: endpointKeyFor(server)
+                .also { cachedEndpointKey = it }
 
     val isIpServer: Boolean
-        get() = server.matches(Regex("""\d{1,3}(\.\d{1,3}){3}""")) ||
-            server.contains(":")
+        get() = server.contains(":") ||
+            (server.count { it == '.' } == 3 &&
+                server.all { it.isDigit() || it == '.' })
 
     /**
      * IP/SNI/domain reputation keys (ACTIONABLE rank 2):
@@ -202,6 +243,14 @@ data class V2RayConfig(
 
     val unsupportedReason: String?
         get() {
+            if (unsupportedComputed) return cachedUnsupported
+            val computed = computeUnsupportedReason()
+            cachedUnsupported = computed
+            unsupportedComputed = true
+            return computed
+        }
+
+    private fun computeUnsupportedReason(): String? {
             if (port !in 1..65535) return "port out of range"
             if (server.isBlank()) return "empty server"
             if (!isValidServerHost(server)) {
@@ -726,25 +775,49 @@ data class V2RayConfig(
                 .trim().toIntOrNull()?.takeIf { it in 1..65535 }
 
         fun base64DecodedLength(value: String): Int {
-            val compact = value.trim()
+            // Arithmetic, no decode allocation: this ran
+            // a full Base64.decode (bytes + padded copy,
+            // twice on failure) per validation, incl.
+            // the ~1.6 KB mlkem segment. Same verdicts:
+            // whitespace ignored, '=' padding only at
+            // the end (<=2, total %4==0 when present),
+            // standard and URL-safe alphabets never mix.
+            var compact = value.trim()
             if (compact.isEmpty()) return -1
-            for (flags in listOf(
-                Base64.URL_SAFE or Base64.NO_WRAP,
-                Base64.DEFAULT or Base64.NO_WRAP,
-            )) {
-                try {
-                    val padded = compact +
-                        "=".repeat((4 - compact.length % 4) % 4)
-                    return Base64.decode(padded, flags).size
-                } catch (_: Throwable) {
+            if (compact.any { it.isWhitespace() }) {
+                compact = compact.filterNot { it.isWhitespace() }
+            }
+            if (compact.length % 4 == 1) return -1
+            val padding = compact.takeLastWhile { it == '=' }.length
+            if (padding > 2) return -1
+            if (padding > 0 && compact.length % 4 != 0) return -1
+            var standard = false
+            var urlSafe = false
+            for (i in 0 until compact.length - padding) {
+                when (val c = compact[i]) {
+                    in 'A'..'Z', in 'a'..'z', in '0'..'9' -> Unit
+                    '+', '/' -> standard = true
+                    '-', '_' -> urlSafe = true
+                    else -> return -1
                 }
             }
-            return -1
+            if (standard && urlSafe) return -1
+            val paddedLength =
+                compact.length + (4 - compact.length % 4) % 4
+            val addedPadding = paddedLength - compact.length
+            return paddedLength / 4 * 3 - padding - addedPadding
         }
     }
 }
 
 object V2RayConfigParser {
+
+    private const val MAX_PARSED_PER_SOURCE = 20_000
+    /** Link cap: PQ-encryption links run ~2 KB; a
+     *  longer "link" is junk whose fields (name/path/
+     *  password) would be retained in catalog + disk. */
+    private const val MAX_LINK_CHARS = 8_192
+    private const val MAX_NAME_CHARS = 200
 
     private val linkRegex = Regex(
         """(vless|vmess|trojan|ss|hysteria2|hy2)://[^\s"'<>]+""",
@@ -782,8 +855,13 @@ object V2RayConfigParser {
         val decoded = unescapeAll(
             maybeBase64Decode(unescapeAll(text)),
         )
+        // Result cap: a 3 MB body of tiny links parsed
+        // to ~100k config objects before any sample
+        // cap ran. Real bundles parse <10k; 20k keeps
+        // tier sampling honest and bounds the rest.
         return linkRegex.findAll(decoded)
             .mapNotNull { parse(it.value.trim().trimEnd(',', ';'), source) }
+            .take(MAX_PARSED_PER_SOURCE)
             .toList()
     }
 
@@ -811,7 +889,9 @@ object V2RayConfigParser {
     }
 
     fun parse(link: String, source: String): V2RayConfig? = try {
-        when {
+        if (link.length > MAX_LINK_CHARS) {
+            null
+        } else when {
             link.startsWith("vless://", true) ->
                 parseVlessLike(link, source, "vless")
             link.startsWith("trojan://", true) ->
@@ -841,7 +921,13 @@ object V2RayConfigParser {
         while (i < raw.length) {
             val c = raw[i]
             if (c == '%' && i + 2 < raw.length) {
-                val hex = raw.substring(i + 1, i + 3).toIntOrNull(16)
+                val hi = Character.digit(raw[i + 1], 16)
+                val lo = Character.digit(raw[i + 2], 16)
+                val hex = if (hi >= 0 && lo >= 0) {
+                    hi * 16 + lo
+                } else {
+                    null
+                }
                 if (hex != null) {
                     out.write(hex)
                     i += 3
@@ -865,13 +951,18 @@ object V2RayConfigParser {
 
     private fun queryParams(rawQuery: String?): Map<String, String> {
         if (rawQuery.isNullOrEmpty()) return emptyMap()
-        return rawQuery.split("&").mapNotNull { pair ->
+        // Pair/value caps: a junk query with 10k pairs
+        // built a 10k-entry map per link. Real links
+        // carry <20 params; values <4 KB (mlkem/fm).
+        return rawQuery.split("&").take(64).mapNotNull { pair ->
             val idx = pair.indexOf('=')
-            if (idx <= 0) {
+            if (idx <= 0 || idx > 64) {
                 null
             } else {
                 percentDecode(pair.substring(0, idx)).lowercase() to
-                    percentDecode(pair.substring(idx + 1))
+                    percentDecode(
+                        pair.substring(idx + 1).take(4_096),
+                    )
             }
         }.toMap()
     }
@@ -962,7 +1053,8 @@ object V2RayConfigParser {
 
     private fun fragmentName(raw: RawLink, fallback: String): String {
         val fragment = raw.fragment ?: return fallback
-        return percentDecode(fragment).trim().ifEmpty { fallback }
+        return percentDecode(fragment).trim()
+            .take(MAX_NAME_CHARS).ifEmpty { fallback }
     }
 
     private fun normalizeNetwork(network: String): String =
@@ -1154,6 +1246,7 @@ object V2RayConfigParser {
             link = link,
             protocol = "vmess",
             name = json.optStringOrEmpty("ps").trim()
+                .take(MAX_NAME_CHARS)
                 .ifEmpty { "vmess $server" },
             server = server,
             port = port,

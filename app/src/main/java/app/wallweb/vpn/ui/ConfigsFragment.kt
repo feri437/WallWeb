@@ -2032,7 +2032,7 @@ class ConfigsFragment : Fragment() {
         // Cached row views (v0.7.49): bindItem ran ~10
         // findViewById + getColor/getString lookups per
         // bind; scrolling rebinds constantly.
-        private class ItemHolder(view: View) :
+        class ItemHolder(view: View) :
             RecyclerView.ViewHolder(view) {
             val flag: TextView =
                 view.findViewById(R.id.config_flag)

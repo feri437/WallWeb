@@ -925,9 +925,10 @@ object Diagnostics {
                             R.string.diag_tor, DiagStep.Status.PASS,
                             detail = app.getString(
                                 R.string.diag_tor_ok,
-                                freshBridges.joinToString(", ") {
-                                    it.transport
-                                },
+                                freshBridges.take(12)
+                                    .joinToString(", ") {
+                                        it.transport
+                                    },
                             ),
                             techDetail = "ptPort=$ptPort options=" +
                                 fetched.orEmpty().map {
@@ -941,9 +942,10 @@ object Diagnostics {
                             R.string.diag_tor, DiagStep.Status.SKIP,
                             detail = app.getString(
                                 R.string.diag_tor_builtin,
-                                fetched.joinToString(", ") {
-                                    it.transport
-                                },
+                                fetched.take(12)
+                                    .joinToString(", ") {
+                                        it.transport
+                                    },
                             ) + "\n" + app.getString(
                                 R.string.diag_partial_label,
                             ),
@@ -959,9 +961,10 @@ object Diagnostics {
                             R.string.diag_tor, DiagStep.Status.SKIP,
                             detail = app.getString(
                                 R.string.diag_tor_cached,
-                                cached.options.joinToString(", ") {
-                                    it.transport
-                                },
+                                cached.options.take(12)
+                                    .joinToString(", ") {
+                                        it.transport
+                                    },
                             ) + "\n" + app.getString(
                                 R.string.diag_partial_label,
                             ),
@@ -1645,7 +1648,10 @@ object Diagnostics {
                 techDetail = "fromCache=${vpnBookData?.fromCache} " +
                     "profile=${vpnBookProfile != null} " +
                     "profileFromCache=${vpnBookProfile?.fromCache} " +
-                    "servers=${vpnBookData?.servers?.map { it.hostName }}",
+                    "servers=" +
+                        "${vpnBookData?.servers?.size} " +
+                        vpnBookData?.servers?.take(12)
+                            ?.map { it.hostName },
             ),
         )
 
@@ -1931,10 +1937,15 @@ object Diagnostics {
     }
 
     private fun parseTrace(body: String): Map<String, String> =
-        body.lineSequence()
+        body.lineSequence().take(32)
             .mapNotNull { line ->
                 val idx = line.indexOf('=')
-                if (idx > 0) line.substring(0, idx) to line.substring(idx + 1) else null
+                if (idx > 0) {
+                    line.substring(0, idx).take(64) to
+                        line.substring(idx + 1).take(128)
+                } else {
+                    null
+                }
             }
             .toMap()
 }

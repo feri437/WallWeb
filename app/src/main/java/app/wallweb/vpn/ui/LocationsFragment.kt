@@ -72,6 +72,43 @@ class LocationsFragment : Fragment() {
      *  fetch (up to 30 s ladder) on a hidden section. */
     private var vpnGateLoadOnce: (() -> Unit)? = null
 
+    // Tor/VPNBook country rows are built lazily on first
+    // expansion (like the VPN Gate feed): building ~25
+    // rows + reading stored WireGuard configs on the main
+    // thread for sections that stay GONE made every entry
+    // to this tab pay for methods never opened.
+    private var torSectionBuilt = false
+    private var vpnBookSectionBuilt = false
+    private var locationsListRef: RecyclerView? = null
+
+    // Core presence cannot change within a process, but
+    // every row bind stat()ed the native libs again.
+    private val coreAvailableCache =
+        mutableMapOf<LocationKind, Boolean>()
+    private fun coreAvailable(
+        ctx: android.content.Context, kind: LocationKind,
+    ): Boolean = coreAvailableCache.getOrPut(kind) {
+        CoreAvailability.locationAvailable(ctx, kind)
+    }
+
+    // methodStatusText runs per row bind; the network
+    // snapshot behind it is several binder IPCs. One
+    // snapshot serves a whole bind pass (2 s window; the
+    // 30 s poll still catches a real network switch).
+    private var cachedNetworkKey: String? = null
+    private var cachedNetworkKeyAtMs = 0L
+    private fun networkKey(ctx: android.content.Context): String {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val cached = cachedNetworkKey
+        if (cached != null && now - cachedNetworkKeyAtMs < 2_000) {
+            return cached
+        }
+        val key = NetworkIdentity.snapshot(ctx).key
+        cachedNetworkKey = key
+        cachedNetworkKeyAtMs = now
+        return key
+    }
+
     // Sheets/dialogs tracked so rotation dismisses the old
     // window (no leak) and onSaveInstanceState can reopen
     // exactly one on the recreated fragment. Untracked, a
@@ -124,6 +161,9 @@ class LocationsFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        locationsListRef = null
+        torSectionBuilt = false
+        vpnBookSectionBuilt = false
         pickerSheet?.dismiss()
         pickerSheet = null
         pickerSearch = null
@@ -179,9 +219,17 @@ class LocationsFragment : Fragment() {
             )
         }
         val list = view.findViewById<RecyclerView>(R.id.locations_list)
+        locationsListRef = list
+        // All rows are measured anyway (wrap_content inside
+        // the page scroll): fixed size skips re-measure
+        // passes when only row contents change.
+        list.setHasFixedSize(true)
         list.layoutManager = LinearLayoutManager(view.context)
         list.adapter = LocationAdapter(
             statusFor = { candidateIds -> methodStatusText(candidateIds) },
+            coreAvailableFor = { ctx, kind ->
+                coreAvailable(ctx, kind)
+            },
             onSelect = onSelectLabel@{ location ->
                 if (!tapAllowed("select:" + location.id)) {
                     return@onSelectLabel
@@ -278,8 +326,8 @@ class LocationsFragment : Fragment() {
             },
         )
         setupVpnGate(view, list)
-        setupTorExit(view, list)
-        setupVpnBook(view, list)
+        // Tor/VPNBook rows build on first expansion in
+        // updateSections, not on every tab entry.
         updateSections(view)
         // Live sync (inter-section audit): this tab used
         // to render once, so connect/disconnect/failover
@@ -438,9 +486,7 @@ class LocationsFragment : Fragment() {
         // must not read as selected here while the card
         // shows no check and Connect cannot run it.
         val stored = Locations.byId(Prefs.selectedLocationId)
-        val selected = if (
-            CoreAvailability.locationAvailable(ctx, stored.kind)
-        ) {
+        val selected = if (coreAvailable(ctx, stored.kind)) {
             stored
         } else {
             Locations.all.first()
@@ -647,22 +693,26 @@ class LocationsFragment : Fragment() {
         // Tor section only when Tor can run here: a stored
         // Tor selection on a core-missing ABI otherwise
         // expanded and re-pinned a dead method.
+        val showTor = Prefs.selectedLocationId == "tor" &&
+            coreAvailable(view.context, LocationKind.TOR)
         view.findViewById<View>(R.id.tor_section)?.visibility =
-            if (Prefs.selectedLocationId == "tor" &&
-                CoreAvailability.locationAvailable(
-                    view.context, LocationKind.TOR,
-                )
-            ) {
-                View.VISIBLE
-            } else {
-                View.GONE
-            }
+            if (showTor) View.VISIBLE else View.GONE
+        val showVpnBook =
+            Prefs.selectedLocationId == "vpnbook"
         view.findViewById<View>(R.id.vpnbook_section)?.visibility =
-            if (Prefs.selectedLocationId == "vpnbook") {
-                View.VISIBLE
-            } else {
-                View.GONE
+            if (showVpnBook) View.VISIBLE else View.GONE
+        // First expansion builds the rows (see fields).
+        val list = locationsListRef
+        if (list != null && this.view === view) {
+            if (showTor && !torSectionBuilt) {
+                torSectionBuilt = true
+                setupTorExit(view, list)
             }
+            if (showVpnBook && !vpnBookSectionBuilt) {
+                vpnBookSectionBuilt = true
+                setupVpnBook(view, list)
+            }
+        }
     }
 
     /**
@@ -1315,6 +1365,7 @@ class LocationsFragment : Fragment() {
 
     /** VPNBook country rows (all 6: US/CA/UK/DE/FR/PL + best). */
     private fun setupVpnBook(view: View, locationsList: RecyclerView) {
+        vpnBookSectionBuilt = true
         val container = view.findViewById<LinearLayout>(
             R.id.vpnbook_list,
         ) ?: return
@@ -1695,7 +1746,7 @@ class LocationsFragment : Fragment() {
         val ctx = context ?: return MethodStatus(
             "", StatusTone.NEUTRAL,
         )
-        val key = NetworkIdentity.snapshot(ctx).key
+        val key = networkKey(ctx)
         val statuses = Prefs.methodStatus(key, candidateIds)
         val best = candidateIds
             .mapNotNull { id -> statuses[id]?.let { id to it } }
@@ -1801,6 +1852,7 @@ class LocationsFragment : Fragment() {
 
     /** Tor exit country: Auto + curated list; picking one selects Tor. */
     private fun setupTorExit(view: View, locationsList: RecyclerView) {
+        torSectionBuilt = true
         // Re-entered from row clicks: no-op detached.
         val ctx = context ?: return
         val container = view.findViewById<LinearLayout>(R.id.tor_exit_list)
@@ -2100,6 +2152,8 @@ class LocationsFragment : Fragment() {
 
     private class LocationAdapter(
         private val statusFor: (List<String>) -> MethodStatus,
+        private val coreAvailableFor:
+            (android.content.Context, LocationKind) -> Boolean,
         private val onSelect: (VpnLocation) -> Unit,
         private val onUnavailable: (VpnLocation) -> Unit = {},
         private val onToggleByeDpi: () -> Unit = {},
@@ -2281,7 +2335,7 @@ class LocationsFragment : Fragment() {
             // Config/Tor/WARP cards dim with the
             // core-missing subtitle when their binary did
             // not ship for this ABI.
-            val coreAvailable = CoreAvailability.locationAvailable(
+            val coreAvailable = coreAvailableFor(
                 holder.itemView.context, location.kind,
             )
             val available = location.available && coreAvailable

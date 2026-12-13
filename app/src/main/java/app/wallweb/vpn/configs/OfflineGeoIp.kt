@@ -38,14 +38,40 @@ object OfflineGeoIp {
             return false
         }
         return try {
+            // Bounded decompression: readBytes() on a
+            // corrupt asset had no cap (725 KB expected,
+            // ~2.2 MB inflated; 4 MB ceiling).
             val raw = context.assets.open(ASSET).use { input ->
-                InflaterInputStream(input).readBytes()
+                val inflater = InflaterInputStream(input)
+                val out = java.io.ByteArrayOutputStream(
+                    2_300_000,
+                )
+                val buf = ByteArray(65_536)
+                while (true) {
+                    val read = inflater.read(buf)
+                    if (read < 0) break
+                    if (out.size() + read > 4 * 1024 * 1024) {
+                        throw IllegalStateException(
+                            "geoip asset too large",
+                        )
+                    }
+                    out.write(buf, 0, read)
+                }
+                out.toByteArray()
             }
             var pos = 0
             fun varint(): Int {
                 var result = 0
                 var shift = 0
                 while (true) {
+                    // Bounds + shift guard: corrupt data
+                    // walked pos off the array / shifted
+                    // past Int width before failing.
+                    if (pos >= raw.size || shift > 28) {
+                        throw IllegalStateException(
+                            "geoip varint corrupt",
+                        )
+                    }
                     val b = raw[pos++].toInt() and 0xFF
                     result = result or ((b and 0x7F) shl shift)
                     if (b and 0x80 == 0) return result

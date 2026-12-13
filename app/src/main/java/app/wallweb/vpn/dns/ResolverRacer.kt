@@ -94,16 +94,26 @@ object ResolverRacer {
      * 250+ threads/sockets. All races + DoH-JSON share 24 workers;
      * excess tasks queue and are cancelled at their deadline.
      */
-    private val pool = Executors.newFixedThreadPool(
-        24,
+    // Bounded queue: newFixedThreadPool's unbounded
+    // LinkedBlockingQueue retained every cancelled
+    // race task (query + endpoint captures) until a
+    // worker dequeued it — 64 hosts x ~20 tasks per
+    // catalog check. Rejected tasks are skipped by
+    // the submitters below (race continues without
+    // that transport).
+    private val pool = java.util.concurrent.ThreadPoolExecutor(
+        24, 24, 0L, TimeUnit.MILLISECONDS,
+        java.util.concurrent.ArrayBlockingQueue(384),
         ThreadFactory { runnable ->
             Thread(runnable, "wallweb-resolver").apply { isDaemon = true }
         },
+        java.util.concurrent.ThreadPoolExecutor.AbortPolicy(),
     )
 
     /** Drop positive+negative cache (manual refresh). */
     fun clearCache() {
         cache.clear()
+        unresolvedLogged.clear()
     }
 
     @Volatile
@@ -291,6 +301,9 @@ object ResolverRacer {
             // Dedupe per host per session (v0.7.14):
             // the same ~25 dead hosts logged on every
             // catalog pass and drowned the report.
+            if (unresolvedLogged.size >= 512) {
+                unresolvedLogged.clear()
+            }
             if (unresolvedLogged.add(hostname.lowercase())) {
                 DiagLog.log(
                     "resolver unresolved",
@@ -329,8 +342,12 @@ object ResolverRacer {
             java.util.concurrent.ExecutorCompletionService<Result?>(
                 pool,
             )
-        val futures = tasks.map { (_, task) ->
-            completion.submit(task)
+        val futures = tasks.mapNotNull { (_, task) ->
+            try {
+                completion.submit(task)
+            } catch (_: Throwable) {
+                null // pool queue full: skip transport
+            }
         }
         try {
             var remaining = futures.size
@@ -467,8 +484,9 @@ object ResolverRacer {
                         ?: break
                     cache.remove(oldest.key, oldest.value)
                 }
+                val cappedIps = ips.distinct().take(16)
                 cache[key] = CacheEntry(
-                    ips,
+                    cappedIps,
                     System.currentTimeMillis() + when {
                         ips.isNotEmpty() ->
                             (minOf(
@@ -478,7 +496,7 @@ object ResolverRacer {
                         else -> 5_000
                     },
                 )
-                return ips
+                return cappedIps
             } finally {
                 inFlight.remove(key, lock)
                 lock.unlock()
@@ -539,8 +557,9 @@ object ResolverRacer {
                         ?: break
                     cache.remove(oldest.key, oldest.value)
                 }
+                val cappedIps = ips.distinct().take(16)
                 cache[key] = CacheEntry(
-                    ips,
+                    cappedIps,
                     System.currentTimeMillis() + if (
                         ips.isNotEmpty()
                     ) {
@@ -548,7 +567,7 @@ object ResolverRacer {
                             .coerceAtLeast(5) * 1000
                     } else 30_000,
                 )
-                return ips
+                return cappedIps
             } finally {
                 inFlight.remove(key, lock)
                 lock.unlock()
@@ -658,8 +677,9 @@ object ResolverRacer {
             "1.0.0.1" to "/dns-query",
             "8.8.8.8" to "/resolve",
         )
-        val futures = endpoints.map { (ip, path) ->
-            pool.submit(Callable {
+        val futures = endpoints.mapNotNull { (ip, path) ->
+            try {
+                pool.submit(Callable {
                 try {
                     val url = URL(
                         "https://$ip$path?name=" +
@@ -710,7 +730,9 @@ object ResolverRacer {
                         val ips = mutableListOf<String>()
                         var minTtl: Long? = null
                         if (answers != null) {
-                            for (i in 0 until answers.length()) {
+                            for (i in 0 until minOf(
+                                answers.length(), 256,
+                            )) {
                                 val item = answers
                                     .optJSONObject(i) ?: continue
                                 val wantType =
@@ -741,7 +763,10 @@ object ResolverRacer {
                 } catch (_: Throwable) {
                     emptyList<String>() to null
                 }
-            })
+                })
+            } catch (_: Throwable) {
+                null // pool queue full
+            }
         }
         val completion =
             java.util.concurrent.ExecutorCompletionService<

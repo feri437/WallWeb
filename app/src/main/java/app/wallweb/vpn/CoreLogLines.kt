@@ -23,20 +23,36 @@ internal fun boundedLines(
     val buffer = ByteArray(maxChars)
     var length = 0
     var truncated = false
+    // Chunk scan, not byte-at-a-time read(): a chatty
+    // core's stdout was one virtual call per byte.
+    val chunk = ByteArray(8_192)
     while (true) {
-        val byte = stream.read()
-        if (byte < 0) break
-        if (byte == '\n'.code) {
-            val line = String(
-                buffer, 0, length, Charsets.UTF_8,
-            ).trimEnd('\r')
-            onLine(if (truncated) "$line…[truncated]" else line)
-            length = 0
-            truncated = false
-        } else if (length < maxChars) {
-            buffer[length++] = byte.toByte()
-        } else {
-            truncated = true
+        val read = stream.read(chunk)
+        if (read < 0) break
+        var i = 0
+        while (i < read) {
+            val nl = chunk.indexOf('\n'.code.toByte(), i)
+            val end = if (nl < 0 || nl >= read) read else nl
+            val take = minOf(end - i, maxChars - length)
+            if (take > 0) {
+                chunk.copyInto(buffer, length, i, i + take)
+                length += take
+            }
+            if (end - i > take) truncated = true
+            if (nl < 0 || nl >= read) {
+                i = read
+            } else {
+                val line = String(
+                    buffer, 0, length, Charsets.UTF_8,
+                ).trimEnd('\r')
+                onLine(
+                    if (truncated) "$line…[truncated]"
+                    else line,
+                )
+                length = 0
+                truncated = false
+                i = nl + 1
+            }
         }
     }
     if (length > 0) {

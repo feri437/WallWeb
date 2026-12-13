@@ -30,12 +30,26 @@ object Presence {
         java.util.concurrent.atomic.AtomicBoolean(false)
     private val idLock = Any()
 
+    // Failure backoff (idle audit): on a filtered /
+    // dead network every 30 s tick burned a full
+    // connect+TLS attempt (5 s timeouts, radio wake)
+    // for a count that stays hidden anyway. First
+    // failure retries next tick; repeated failures
+    // park the network attempt for 90 s (the caller
+    // still ticks and hides the stale count on its
+    // own 3-miss rule). Success resets at once.
+    @Volatile private var consecutiveFailures = 0
+    @Volatile private var nextAttemptAtMs = 0L
+
     /** One heartbeat; returns the online count or null. Blocking:
      *  call from IO. */
     fun heartbeat(): Int? {
         if (!Prefs.presenceEnabled()) return null
+        if (System.currentTimeMillis() < nextAttemptAtMs) {
+            return null
+        }
         if (!inFlight.compareAndSet(false, true)) return null
-        return try {
+        val result = try {
         val conn = URL(ENDPOINT).openConnection() as HttpURLConnection
         try {
             conn.requestMethod = "POST"
@@ -85,5 +99,16 @@ object Presence {
         } finally {
             inFlight.set(false)
         }
+        if (result != null) {
+            consecutiveFailures = 0
+            nextAttemptAtMs = 0L
+        } else if (Prefs.presenceEnabled()) {
+            consecutiveFailures++
+            if (consecutiveFailures >= 2) {
+                nextAttemptAtMs =
+                    System.currentTimeMillis() + 90_000
+            }
+        }
+        return result
     }
 }

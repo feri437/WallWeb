@@ -25,6 +25,10 @@ object CrashLog {
     private const val TAG = "CrashLog"
     private const val FILE_NAME = "crash.log"
     private const val MAX_BYTES = 256 * 1024
+    /** Per-record cap: a deep cause chain / core tail
+     *  must not write (and later read back) megabytes
+     *  in one record past the file cap. */
+    private const val MAX_RECORD_CHARS = 32 * 1024
 
     @Volatile
     private var appContext: Context? = null
@@ -57,12 +61,13 @@ object CrashLog {
             val ctx = appContext ?: return
             val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
             val sb = StringBuilder()
-            sb.append("\n==== ").append(stamp).append("  ").append(where).append(" ====\n")
+            sb.append("\n==== ").append(stamp).append("  ")
+                .append(where.take(512)).append(" ====\n")
             sb.append(deviceInfo(ctx)).append('\n')
             if (error != null) {
                 val sw = StringWriter()
                 error.printStackTrace(PrintWriter(sw))
-                sb.append(sw.toString())
+                sb.append(sw.toString().take(MAX_RECORD_CHARS))
             }
             append(ctx, sb.toString())
         } catch (_: Throwable) {
@@ -75,7 +80,7 @@ object CrashLog {
         try {
             val ctx = appContext ?: return
             val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
-            append(ctx, "\n[$stamp] $message\n")
+            append(ctx, "\n[$stamp] ${message.take(2_048)}\n")
         } catch (_: Throwable) {
         }
     }
@@ -84,7 +89,11 @@ object CrashLog {
         // Synchronized with append/clear (v0.7.8).
         synchronized(this) {
             val file = File(context.filesDir, FILE_NAME)
-            if (file.exists()) file.readText() else ""
+            if (file.exists()) {
+                DiagLog.readTailText(file, MAX_BYTES)
+            } else {
+                ""
+            }
         }
     } catch (_: Throwable) {
         ""
@@ -106,14 +115,20 @@ object CrashLog {
         // Central secret redaction (v0.7.23 H2): core
         // tails / stack messages can carry config links
         // or tokens; they never reach disk.
-        val text = DiagLog.redactSecrets(rawText)
+        val text = DiagLog.redactSecrets(
+            rawText.take(MAX_RECORD_CHARS),
+        )
         synchronized(this) {
             try {
                 val file = File(context.filesDir, FILE_NAME)
                 // Cap size: keep the newest half when over the limit.
                 if (file.exists() && file.length() > MAX_BYTES) {
-                    val old = file.readText()
-                    file.writeText(old.substring(old.length / 2))
+                    // Bounded tail read, never whole-file.
+                    file.writeText(
+                        DiagLog.readTailText(
+                            file, MAX_BYTES / 2,
+                        ),
+                    )
                 }
                 file.appendText(text)
             } catch (_: Throwable) {

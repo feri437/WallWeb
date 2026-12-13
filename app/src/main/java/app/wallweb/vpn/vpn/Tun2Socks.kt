@@ -107,7 +107,14 @@ class Tun2Socks(
     // to the cap; rejection drops the packet, never crashes.
     private fun pool(name: String, max: Int) = ThreadPoolExecutor(
         4, max, 30, TimeUnit.SECONDS, SynchronousQueue(),
-    ) { r -> Thread(r, name).apply { isDaemon = true } }
+    ) { r -> Thread(r, name).apply { isDaemon = true } }.apply {
+        // Idle audit: core threads never timed out, so
+        // 12 worker threads (3 pools x core 4) lived
+        // for the whole session even with zero traffic.
+        // They respawn on demand; SynchronousQueue
+        // hand-off is unaffected.
+        allowCoreThreadTimeOut(true)
+    }
 
     private val tcpConnectPool = pool("tun2socks-tcp-connect", 96)
     private val dnsPool = pool("tun2socks-dns", 48)
@@ -1899,12 +1906,17 @@ class Tun2Socks(
     private fun sweepLoop() {
         while (running.get()) {
             try {
-                // 100 ms only while a flow can need RTO
+                // Fast only while a flow can need RTO
                 // retransmission or FIN close (v0.7.19:
                 // this loop woke 10x/s forever, iterating
                 // every flow, even with an idle tunnel).
-                // No such flow -> 1 s idle/UDP sweep is
-                // plenty (TCP idle timeout is 300 s).
+                // Idle audit: RTO floor is 1.5 s, so
+                // 250 ms granularity loses nothing and
+                // cuts sweep wakeups during transfers
+                // 60%; with no such flow the only work
+                // is idle-close (TCP 300 s / UDP 60 s,
+                // FIN-pair 5 s), so 5 s cadence delays
+                // a close by <=5 s at most.
                 val needFast = tcpFlows.values.any { flow ->
                     !flow.closed &&
                         (flow.finSent || flow.finFromClient ||
@@ -1912,7 +1924,7 @@ class Tun2Socks(
                                 flow.unacked.isNotEmpty()
                             })
                 }
-                Thread.sleep(if (needFast) 100 else 1_000)
+                Thread.sleep(if (needFast) 250 else 5_000)
             } catch (_: InterruptedException) {
                 break
             }

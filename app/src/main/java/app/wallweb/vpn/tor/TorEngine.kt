@@ -82,6 +82,21 @@ class TorEngine(private val context: Context) {
     val sessionToken: Int get() = sessionGeneration.get()
     private val stateLock = Any()
 
+    // Exit-country lookup cache (idle audit): the
+    // monitor called currentExitCountry every cycle
+    // (10 s unstable / 60 s stable) and each call raced
+    // THREE provider HTTPS requests through Tor on top
+    // of the 5-stream probe — the pinned exit cannot
+    // drift faster than circuit rotation matters, and
+    // StrictNodes already pins it. Positive 5 min,
+    // negative 60 s (providers down must not be
+    // hammered every cycle either). Cleared on
+    // connect/stop so a new session never inherits the
+    // old circuit's country.
+    @Volatile private var exitLookupCache: String? = null
+    @Volatile private var exitLookupAtMs = 0L
+    @Volatile private var exitLookupFailedAtMs = 0L
+
     private val rawListener = RawEventListener { keyword, data ->
         try {
             if (keyword == "STATUS_CLIENT" && data != null &&
@@ -109,6 +124,7 @@ class TorEngine(private val context: Context) {
         progress: Progress,
     ): TunnelProbe {
         connectThread = Thread.currentThread()
+        clearExitLookupCache()
         // Reconnect hygiene (PART C audit): a second connect
         // over a live Tor/PT overwrote connection/ptToken,
         // leaking the old binding and PT (nobody could stop
@@ -650,6 +666,14 @@ class TorEngine(private val context: Context) {
         if (remainingMs < 500) return null
         val result = java.util.concurrent.atomic.AtomicReference<String?>(null)
         val latch = CountDownLatch(providers.size)
+        // Loser connections (idle audit): they used to
+        // run to the deadline after a winner landed,
+        // holding Tor streams + downloading bodies
+        // nobody reads. Tracked so the winner path can
+        // disconnect them at once.
+        val conns = java.util.Collections.synchronizedList(
+            mutableListOf<java.net.HttpURLConnection>(),
+        )
         for ((url, regex) in providers) {
             Thread {
                 try {
@@ -660,6 +684,7 @@ class TorEngine(private val context: Context) {
                     ).toInt()
                     val conn = java.net.URL(url)
                         .openConnection(proxy) as java.net.HttpURLConnection
+                    conns.add(conn)
                     conn.connectTimeout = providerTimeoutMs
                     conn.readTimeout = providerTimeoutMs
                     conn.setRequestProperty("User-Agent", "WallWeb-Android")
@@ -704,6 +729,13 @@ class TorEngine(private val context: Context) {
         ) {
             latch.await(100, TimeUnit.MILLISECONDS)
         }
+        if (result.get() != null) {
+            synchronized(conns) {
+                conns.forEach {
+                    try { it.disconnect() } catch (_: Throwable) {}
+                }
+            }
+        }
         return result.get()
     }
 
@@ -712,8 +744,28 @@ class TorEngine(private val context: Context) {
      *  reports loc=T1 for Tor exits, so the monitor's
      *  torDrift comparison could never fire. Bounded by
      *  [budgetMs]; null = unverified, never fabricated. */
-    fun currentExitCountry(budgetMs: Long): String? =
-        lookupExitCountry(System.currentTimeMillis() + budgetMs)
+    fun currentExitCountry(budgetMs: Long): String? {
+        val now = System.currentTimeMillis()
+        exitLookupCache?.let { cached ->
+            if (now - exitLookupAtMs < 300_000) return cached
+        }
+        if (now - exitLookupFailedAtMs < 60_000) return null
+        val found =
+            lookupExitCountry(now + budgetMs)
+        if (found != null) {
+            exitLookupCache = found
+            exitLookupAtMs = System.currentTimeMillis()
+        } else {
+            exitLookupFailedAtMs = System.currentTimeMillis()
+        }
+        return found
+    }
+
+    private fun clearExitLookupCache() {
+        exitLookupCache = null
+        exitLookupAtMs = 0L
+        exitLookupFailedAtMs = 0L
+    }
 
     fun stopIfCurrent(token: Int) {
         synchronized(stateLock) {
@@ -724,6 +776,7 @@ class TorEngine(private val context: Context) {
 
     /** Stop Tor + PT. Safe from any thread; never throws. */
     fun stop() {
+        clearExitLookupCache()
         // Capture-and-null first: a reconnect may start a new session
         // while this stop runs on a teardown thread. Identity
         // (captured instances + PT token + generation) makes

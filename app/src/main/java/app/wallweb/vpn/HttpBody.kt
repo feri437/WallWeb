@@ -42,6 +42,11 @@ object HttpBody {
             // deadlines and many fetches, dead futures and
             // their HttpURLConnection captures piled up.
             removeOnCancelPolicy = true
+            // Idle audit: core threads lived forever
+            // after the first HTTP call of the process.
+            // 60 s keepalive, respawn on next arm().
+            setKeepAliveTime(60, TimeUnit.SECONDS)
+            allowCoreThreadTimeOut(true)
         }
 
     /** One armed deadline; [close] disarms it. Closing
@@ -132,7 +137,12 @@ object HttpBody {
         maxBytes: Int,
         input: InputStream? = null,
     ): Result {
-        val out = ByteArrayOutputStream()
+        // Pre-sized (capped): default BAOS doubling
+        // copied a 3 MB source body ~2x on growth, on
+        // top of the toByteArray() + String copies.
+        val out = ByteArrayOutputStream(
+            minOf(maxBytes.coerceAtLeast(0) + 1, 65_536),
+        )
         // Body-phase watchdog (v0.7.6): armed BEFORE
         // inputStream is touched, so when this call is
         // the first network touch it also covers connect
@@ -153,13 +163,21 @@ object HttpBody {
                         }
                         val read = stream.read(buffer)
                         if (read < 0) break
-                        out.write(buffer, 0, read)
-                        if (out.size() > maxBytes) {
+                        // Store at most maxBytes+1 (the +1
+                        // proves overflow): a body past cap
+                        // is incomplete, its extra bytes
+                        // are never retained.
+                        val room = maxBytes + 1 - out.size()
+                        if (read > room) {
+                            if (room > 0) {
+                                out.write(buffer, 0, room)
+                            }
                             return@withDeadline Result(
                                 out.toByteArray(),
                                 complete = false,
                             )
                         }
+                        out.write(buffer, 0, read)
                     }
                 }
                 Result(out.toByteArray(), complete = true)

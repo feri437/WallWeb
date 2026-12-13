@@ -28,7 +28,11 @@ data class ConfigSource(
     /** raw.githubusercontent path: owner/repo/branch/path */
     val repoPath: String,
     /** Cap after REALITY/TLS-first sampling (huge bundles). */
-    val sampleCap: Int = Int.MAX_VALUE,
+    // Default cap too: uncapped sources entered merge
+    // whole (a 3 MB body = ~10k configs x6 sources
+    // retained until merge). Tier sampling keeps
+    // rare-flag rows first, so 2000 is not head-only.
+    val sampleCap: Int = 2_000,
     /** Only fetched when primary sources yield too little. */
     val fallbackOnly: Boolean = false,
 )
@@ -204,14 +208,27 @@ object ConfigSources {
     fun cached(context: Context): FetchResult? {
         val file = File(context.filesDir, CACHE_FILE)
         if (!file.exists()) return null
+        // Bounded streamed read: readLines() held the
+        // whole cache (lines + filter copy) and a
+        // corrupt/oversized file had no cap at all.
+        // Written cache is <=MAX_CONFIGS rows; old
+        // cap-3000 caches still read (3500 row cap).
+        if (file.length() > 8L * 1024 * 1024) return null
         return try {
-            val lines = file.readLines().filter { it.isNotBlank() }
-            val configs = lines.mapNotNull { line ->
-                val parts = line.split("\t", limit = 2)
-                if (parts.size == 2) {
-                    V2RayConfigParser.parse(parts[1], parts[0])
-                } else {
-                    V2RayConfigParser.parse(line, "?")
+            var lineCount = 0
+            val configs = mutableListOf<V2RayConfig>()
+            file.bufferedReader().useLines { lines ->
+                for (line in lines) {
+                    if (line.isBlank()) continue
+                    lineCount++
+                    if (lineCount > 3_500) break
+                    val parts = line.split("\t", limit = 2)
+                    val parsed = if (parts.size == 2) {
+                        V2RayConfigParser.parse(parts[1], parts[0])
+                    } else {
+                        V2RayConfigParser.parse(line, "?")
+                    }
+                    if (parsed != null) configs += parsed
                 }
             }
             // Old caches may hold configs Xray v26 cannot use;
@@ -239,7 +256,7 @@ object ConfigSources {
                     // Honest counters from cache too
                     // (v0.6.5): a cached load must not
                     // report fetched=0 parsed=0.
-                    fetchedLines = lines.size,
+                    fetchedLines = lineCount,
                     parsedTotal = configs.size,
                     failures = meta.second,
                     truncated = meta.first ||
@@ -265,8 +282,12 @@ object ConfigSources {
             var truncated = false
             var version: String? = null
             val failures = linkedMapOf<String, String>()
-            File(context.filesDir, CACHE_META).readLines()
-                .forEach { line ->
+            val metaFile = File(context.filesDir, CACHE_META)
+            if (metaFile.length() > 65_536) {
+                return Triple(false, emptyMap(), null)
+            }
+            metaFile.bufferedReader().useLines { metaLines ->
+                metaLines.take(64).forEach { line ->
                     when {
                         line == "__truncated=1" ->
                             truncated = true
@@ -285,6 +306,7 @@ object ConfigSources {
                                 }
                     }
                 }
+            }
             Triple(truncated, failures, version)
         } catch (_: Throwable) {
             Triple(false, emptyMap(), null)
@@ -515,10 +537,11 @@ object ConfigSources {
         val incomplete = truncated || failures.isNotEmpty()
         try {
             val cacheFile = File(context.filesDir, CACHE_FILE)
-            writeAtomic(
-                cacheFile,
-                merged.joinToString("\n") { "${it.source}\t${it.link}" },
-            )
+            // Streamed: joinToString held the whole
+            // ~450 KB cache as one String + write copy.
+            writeAtomicLines(cacheFile, merged.asSequence().map {
+                "${it.source}\t${it.link}"
+            })
             if (incomplete) {
                 cacheFile.setLastModified(1L)
             }
@@ -570,16 +593,23 @@ object ConfigSources {
      * merge time, and ~3/4 of configs carry no flag.
      */
     fun hintCountry(name: String): String? {
-        val cps = name.codePoints().toArray()
-        for (i in 0 until cps.size - 1) {
-            val a = cps[i]; val b = cps[i + 1]
-            if (a in 0x1F1E6..0x1F1FF &&
-                b in 0x1F1E6..0x1F1FF
+        // Surrogate-pair scan, no codePoints() IntArray:
+        // this ran per config per merge pass and inside
+        // sort comparators (O(n log n) allocations).
+        // Regional indicators U+1F1E6..U+1F1FF encode
+        // as D83C DDE6..DDFF.
+        var i = 0
+        while (i + 3 < name.length) {
+            if (name[i].code == 0xD83C &&
+                name[i + 1].code in 0xDDE6..0xDDFF &&
+                name[i + 2].code == 0xD83C &&
+                name[i + 3].code in 0xDDE6..0xDDFF
             ) {
                 return "" +
-                    (a - 0x1F1E6 + 'A'.code).toChar() +
-                    (b - 0x1F1E6 + 'A'.code).toChar()
+                    (name[i + 1].code - 0xDDE6 + 'A'.code).toChar() +
+                    (name[i + 3].code - 0xDDE6 + 'A'.code).toChar()
             }
+            i++
         }
         return null
     }
@@ -597,15 +627,7 @@ object ConfigSources {
     private fun hintTier(
         config: V2RayConfig,
         hintTotals: Map<String, Int>,
-    ): Int {
-        val hint = hintCountry(config.name) ?: return 2
-        if (hint == "IR") return 3
-        return if ((hintTotals[hint] ?: 0) <= RARE_HINT_MAX) {
-            0
-        } else {
-            1
-        }
-    }
+    ): Int = hintTierOf(hintCountry(config.name), hintTotals)
 
     /**
      * Per-source sample order: protocol/security
@@ -616,10 +638,32 @@ object ConfigSources {
      * inside each tier.
      */
     fun sampleRank(configs: List<V2RayConfig>): List<V2RayConfig> {
-        val totals = configs.mapNotNull { hintCountry(it.name) }
-            .groupingBy { it }.eachCount()
+        // Hint computed once per config, not per sort
+        // comparison (sortedBy selector runs O(n log n)).
+        val hints = java.util.IdentityHashMap<V2RayConfig, String?>()
+        val totals = mutableMapOf<String, Int>()
+        for (config in configs) {
+            val hint = hintCountry(config.name)
+            hints[config] = hint
+            if (hint != null) {
+                totals[hint] = (totals[hint] ?: 0) + 1
+            }
+        }
         return diverseRank(configs)
-            .sortedBy { hintTier(it, totals) }
+            .sortedBy { hintTierOf(hints[it], totals) }
+    }
+
+    private fun hintTierOf(
+        hint: String?,
+        hintTotals: Map<String, Int>,
+    ): Int {
+        if (hint == null) return 2
+        if (hint == "IR") return 3
+        return if ((hintTotals[hint] ?: 0) <= RARE_HINT_MAX) {
+            0
+        } else {
+            1
+        }
     }
 
     /**
@@ -644,9 +688,17 @@ object ConfigSources {
         }
         val seen = HashSet<String>()
         val deduped = usable.filter { seen.add(it.dedupeKey) }
-        val hintTotals = deduped
-            .mapNotNull { hintCountry(it.name) }
-            .groupingBy { it }.eachCount()
+        // Hint once per config: comparator + 3 merge
+        // passes used to rescan every name each time.
+        val hints = java.util.IdentityHashMap<V2RayConfig, String?>()
+        val hintTotals = mutableMapOf<String, Int>()
+        for (config in deduped) {
+            val hint = hintCountry(config.name)
+            hints[config] = hint
+            if (hint != null) {
+                hintTotals[hint] = (hintTotals[hint] ?: 0) + 1
+            }
+        }
         // Per-source diverseRank index: rank 0 of every
         // source sorts before rank 1 of any source.
         val rank = HashMap<V2RayConfig, Int>()
@@ -657,8 +709,9 @@ object ConfigSources {
             }
         }
         val ordered = deduped.sortedWith(
-            compareBy<V2RayConfig> { hintTier(it, hintTotals) }
-                .thenBy { rank[it] ?: Int.MAX_VALUE },
+            compareBy<V2RayConfig> {
+                hintTierOf(hints[it], hintTotals)
+            }.thenBy { rank[it] ?: Int.MAX_VALUE },
         )
         val result = mutableListOf<V2RayConfig>()
         val taken = HashSet<V2RayConfig>()
@@ -674,7 +727,7 @@ object ConfigSources {
                 if (result.size >= MAX_CONFIGS) break
                 if (config in taken) continue
                 val host = config.server.lowercase()
-                val hint = hintCountry(config.name)
+                val hint = hints[config]
                 if ((hostCount[host] ?: 0) >= perHost) continue
                 if (hint != null &&
                     (hintCount[hint] ?: 0) >= perHint
@@ -811,9 +864,41 @@ object ConfigSources {
         return SourceOutcome(source, emptyList(), 0, 0, failure)
     }
 
+    /** Streamed [writeAtomic] for line sequences. */
+    private fun writeAtomicLines(
+        file: File,
+        lines: Sequence<String>,
+    ) {
+        file.parentFile?.let {
+            if (!it.exists()) it.mkdirs()
+        }
+        val tmp = File(
+            file.parentFile,
+            file.name + "." + System.nanoTime() + "-" +
+                Thread.currentThread().id + ".tmp",
+        )
+        try {
+            tmp.bufferedWriter().use { writer ->
+                var first = true
+                for (line in lines) {
+                    if (!first) writer.newLine()
+                    first = false
+                    writer.write(line)
+                }
+            }
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+            }
+        } finally {
+            tmp.delete()
+        }
+    }
+
     /** Write via temp file + rename: no torn cache on kill. */
     private fun writeAtomic(file: File, text: String) {
-        file.parentFile?.mkdirs()
+        file.parentFile?.let {
+            if (!it.exists()) it.mkdirs()
+        }
         // Unique temp name (v0.6.6): concurrent writers to
         // the same target must not share/truncate one tmp.
         val tmp = File(
@@ -847,7 +932,11 @@ object ConfigSources {
                 else -> 2
             }
         val byProtocol = LinkedHashMap<String, ArrayDeque<V2RayConfig>>()
-        for (config in configs.sortedBy { securityRank(it) }) {
+        // Decorate-sort: sortedBy selector would run
+        // per comparison.
+        val decorated = configs.map { securityRank(it) to it }
+            .sortedBy { it.first }
+        for ((_, config) in decorated) {
             byProtocol.getOrPut(config.protocol) { ArrayDeque() }
                 .addLast(config)
         }

@@ -143,7 +143,12 @@ class XrayProcess(private val context: Context) {
                         // a dying predecessor must not pollute it.
                         if (generation.get() == gen) {
                             synchronized(logLines) {
-                                logLines.addLast(line)
+                                // 40 x 4 KB lines retained
+                                // per instance; tail detail
+                                // needs the head of a line.
+                                logLines.addLast(
+                                    line.take(1_024),
+                                )
                                 while (logLines.size > 40) {
                                     logLines.removeFirst()
                                 }

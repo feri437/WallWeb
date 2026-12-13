@@ -39,6 +39,12 @@ class GlobeView @JvmOverloads constructor(
 ) : View(context, attrs) {
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    // Reused scratch: onDraw allocated a Path/RectF per
+    // ring/pin/line and re-rolled 50 stars every redraw.
+    private val scratchPath = Path()
+    private val scratchRect = RectF()
+    private var cachedOrange = 0
+    private var cachedOrangeNight: Boolean? = null
     private val night: Boolean get() =
         (resources.configuration.uiMode and
             android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
@@ -93,19 +99,26 @@ class GlobeView @JvmOverloads constructor(
         // clip at the view edges when width limits (visual audit).
         val r = min(w * 0.355f, h * 0.44f)
         val dp = resources.displayMetrics.density
-        val orange = ContextCompat.getColor(context, R.color.ww_orange)
+        val isNight = night
+        if (cachedOrangeNight != isNight) {
+            cachedOrangeNight = isNight
+            cachedOrange =
+                ContextCompat.getColor(context, R.color.ww_orange)
+        }
+        val orange = cachedOrange
         val (lon0, lat0) = centre()
 
         // Stars (deterministic, dark theme only).
-        if (night) {
-            val rnd = Random(42)
+        if (isNight) {
             paint.style = Paint.Style.FILL
             paint.shader = null
-            repeat(50) {
-                paint.color = Color.argb(rnd.nextInt(50, 170), 255, 255, 255)
+            for (i in STARS.indices step 4) {
+                paint.color = Color.argb(
+                    STARS[i + 3].toInt(), 255, 255, 255,
+                )
                 canvas.drawCircle(
-                    rnd.nextFloat() * w, rnd.nextFloat() * h,
-                    (rnd.nextFloat() * 0.9f + 0.3f) * dp, paint,
+                    STARS[i] * w, STARS[i + 1] * h,
+                    STARS[i + 2] * dp, paint,
                 )
             }
         }
@@ -120,7 +133,7 @@ class GlobeView @JvmOverloads constructor(
             cx, cy, r * 1.12f,
             intArrayOf(
                 Color.argb(0, 0, 0, 0),
-                Color.argb(if (night) 70 else 45, 90, 150, 220),
+                Color.argb(if (isNight) 70 else 45, 90, 150, 220),
                 Color.argb(0, 90, 150, 220),
             ),
             floatArrayOf(0.82f, 0.94f, 1f), Shader.TileMode.CLAMP,
@@ -131,7 +144,7 @@ class GlobeView @JvmOverloads constructor(
         // Ocean sphere.
         paint.shader = RadialGradient(
             cx - r * 0.4f, cy - r * 0.45f, r * 1.65f,
-            if (night) intArrayOf(0xFF2A4A73.toInt(), 0xFF13263F.toInt(), 0xFF060D1A.toInt())
+            if (isNight) intArrayOf(0xFF2A4A73.toInt(), 0xFF13263F.toInt(), 0xFF060D1A.toInt())
             else intArrayOf(0xFFC7E0F5.toInt(), 0xFF8AB8E2.toInt(), 0xFF5588BC.toInt()),
             floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP,
         )
@@ -139,13 +152,14 @@ class GlobeView @JvmOverloads constructor(
         paint.shader = null
 
         canvas.save()
-        val clip = Path().apply { addCircle(cx, cy, r, Path.Direction.CW) }
-        canvas.clipPath(clip)
+        scratchPath.reset()
+        scratchPath.addCircle(cx, cy, r, Path.Direction.CW)
+        canvas.clipPath(scratchPath)
 
         // Lat/long graticule (under the land).
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 0.7f * dp
-        paint.color = Color.argb(if (night) 46 else 70, 255, 255, 255)
+        paint.color = Color.argb(if (isNight) 46 else 70, 255, 255, 255)
         for (lat in -60..60 step 30) {
             drawGeoLine(canvas, cx, cy, r, lon0, lat0) { t ->
                 (lon0 - 90 + t * 180) to lat.toDouble()
@@ -163,16 +177,16 @@ class GlobeView @JvmOverloads constructor(
             val path = landPath(land.points, cx, cy, r, lon0, lat0)
                 ?: continue
             paint.style = Paint.Style.FILL
-            paint.color = Color.argb(if (night) 90 else 60, 10, 30, 20)
+            paint.color = Color.argb(if (isNight) 90 else 60, 10, 30, 20)
             canvas.save()
             canvas.translate(r * 0.012f, r * 0.018f)
             canvas.drawPath(path, paint)
             canvas.restore()
-            paint.color = if (night) land.nightColor else land.dayColor
+            paint.color = if (isNight) land.nightColor else land.dayColor
             canvas.drawPath(path, paint)
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = (r * 0.008f).coerceAtLeast(0.8f * dp)
-            paint.color = if (night) 0xFF2C4A34.toInt() else 0xFF3E6B45.toInt()
+            paint.color = if (isNight) 0xFF2C4A34.toInt() else 0xFF3E6B45.toInt()
             paint.alpha = 170
             canvas.drawPath(path, paint)
             paint.alpha = 255
@@ -183,9 +197,9 @@ class GlobeView @JvmOverloads constructor(
         paint.shader = RadialGradient(
             cx - r * 0.45f, cy - r * 0.5f, r * 1.5f,
             intArrayOf(
-                Color.argb(if (night) 36 else 70, 255, 255, 255),
+                Color.argb(if (isNight) 36 else 70, 255, 255, 255),
                 Color.argb(0, 255, 255, 255),
-                Color.argb(if (night) 110 else 55, 4, 10, 24),
+                Color.argb(if (isNight) 110 else 55, 4, 10, 24),
             ),
             floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP,
         )
@@ -221,7 +235,7 @@ class GlobeView @JvmOverloads constructor(
         drawOrbit(canvas, cx, cy, r * 1.42f, r * 0.50f, -16f, orange, 190, frontOnly = true)
         paint.style = Paint.Style.FILL
         paint.color = orange
-        listOf(0.15f, 0.55f, 0.85f).forEach { t ->
+        for (t in NODE_PHASES) {
             val a = t * Math.PI * 2
             val lx = cos(a) * r * 1.42f
             val ly = sin(a) * r * 0.50f
@@ -240,7 +254,8 @@ class GlobeView @JvmOverloads constructor(
         lon0: Double, lat0: Double,
         sample: (Double) -> Pair<Double, Double>,
     ) {
-        val path = Path()
+        val path = scratchPath
+        path.reset()
         var started = false
         for (i in 0..60) {
             val (lon, lat) = sample(i / 60.0)
@@ -432,7 +447,8 @@ class GlobeView @JvmOverloads constructor(
         paint.color = color; paint.alpha = alpha
         canvas.save()
         canvas.rotate(angle, cx, cy)
-        val rect = RectF(cx - rx, cy - ry, cx + rx, cy + ry)
+        val rect = scratchRect
+        rect.set(cx - rx, cy - ry, cx + rx, cy + ry)
         if (frontOnly) canvas.drawArc(rect, 10f, 160f, false, paint)
         else canvas.drawOval(rect, paint)
         canvas.restore()
@@ -448,6 +464,23 @@ class GlobeView @JvmOverloads constructor(
     private companion object {
         fun pts(vararg v: Double): List<Pair<Double, Double>> =
             v.toList().chunked(2).map { it[0] to it[1] }
+
+        private val NODE_PHASES = floatArrayOf(0.15f, 0.55f, 0.85f)
+
+        /** Star field as (xFrac, yFrac, radiusDp, alpha)
+         *  quads, rolled once with the same seed/order the
+         *  per-draw Random(42) used. */
+        private val STARS: FloatArray = run {
+            val rnd = Random(42)
+            FloatArray(50 * 4).also { out ->
+                for (i in out.indices step 4) {
+                    out[i + 3] = rnd.nextInt(50, 170).toFloat()
+                    out[i] = rnd.nextFloat()
+                    out[i + 1] = rnd.nextFloat()
+                    out[i + 2] = rnd.nextFloat() * 0.9f + 0.3f
+                }
+            }
+        }
 
         /**
          * Simplified continent outlines as (lon, lat) pairs,
@@ -594,9 +627,22 @@ class OrbitRingView @JvmOverloads constructor(
         const val MODE_IDLE = 0
         const val MODE_CONNECTING = 1
         const val MODE_CONNECTED = 2
+
+        // (rxFrac, ryFrac, tiltDeg) per ring; static so
+        // the animation frame allocates nothing.
+        private val RINGS = floatArrayOf(
+            0.98f, 0.62f, -18f,
+            0.92f, 0.70f, 14f,
+            1.0f, 0.55f, 32f,
+        )
     }
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val scratchRect = RectF()
+    private var cachedOrange = 0
+    private var cachedGreen = 0
+    private var colorsLoaded = false
+    private var lastInvalidateMs = 0L
     private var phase = 0f
     private var animator: ValueAnimator? = null
     var mode: Int = MODE_IDLE
@@ -620,7 +666,14 @@ class OrbitRingView @JvmOverloads constructor(
             interpolator = LinearInterpolator()
             addUpdateListener {
                 phase = (it.animatedValue as Float) % 1f
-                if (isShown) invalidate()
+                // 30 fps is plenty for a slow orbit and
+                // halves redraw/battery vs vsync rate,
+                // esp. the 9 s connected loop.
+                val now = android.os.SystemClock.uptimeMillis()
+                if (isShown && now - lastInvalidateMs >= 33L) {
+                    lastInvalidateMs = now
+                    invalidate()
+                }
             }
             start()
         }
@@ -654,14 +707,18 @@ class OrbitRingView @JvmOverloads constructor(
         super.onDraw(canvas)
         val cx = width / 2f; val cy = height / 2f
         val base = min(width, height) / 2f
-        val orange = ContextCompat.getColor(context, R.color.ww_orange)
-        val green = ContextCompat.getColor(context, R.color.ww_green)
-        val color = if (mode == MODE_CONNECTED) green else orange
-        val rings = listOf(
-            Triple(0.98f, 0.62f, -18f),
-            Triple(0.92f, 0.70f, 14f),
-            Triple(1.0f, 0.55f, 32f),
-        )
+        if (!colorsLoaded) {
+            colorsLoaded = true
+            cachedOrange =
+                ContextCompat.getColor(context, R.color.ww_orange)
+            cachedGreen =
+                ContextCompat.getColor(context, R.color.ww_green)
+        }
+        val color = if (mode == MODE_CONNECTED) {
+            cachedGreen
+        } else {
+            cachedOrange
+        }
         // Horizontal reach: up to ~1.4x the disc radius where
         // the frame is wide, capped inside the view (rotated
         // extent + node glow) so nothing clips at the edges.
@@ -670,18 +727,22 @@ class OrbitRingView @JvmOverloads constructor(
             base * 1.42f,
             (width / 2f - 9f * dp).coerceAtLeast(base),
         )
-        rings.forEachIndexed { idx, (fx, fy, angle) ->
+        for (idx in RINGS.indices step 3) {
+            val fx = RINGS[idx]
+            val fy = RINGS[idx + 1]
+            val angle = RINGS[idx + 2]
             val rx = rxBase * fx; val ry = base * fy
             paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 1.4f * resources.displayMetrics.density
+            paint.strokeWidth = 1.4f * dp
             paint.color = color
             paint.alpha = if (mode == MODE_IDLE) 90 else 190
             canvas.save()
             canvas.rotate(angle, cx, cy)
-            canvas.drawOval(RectF(cx - rx, cy - ry, cx + rx, cy + ry), paint)
+            scratchRect.set(cx - rx, cy - ry, cx + rx, cy + ry)
+            canvas.drawOval(scratchRect, paint)
             canvas.restore()
             // Travelling node on each ring.
-            val a = (phase + idx * 0.37f) * Math.PI * 2
+            val a = (phase + (idx / 3) * 0.37f) * Math.PI * 2
             val lx = cos(a) * rx; val ly = sin(a) * ry
             val rad = Math.toRadians(angle.toDouble())
             val x = cx + (lx * cos(rad) - ly * sin(rad)).toFloat()

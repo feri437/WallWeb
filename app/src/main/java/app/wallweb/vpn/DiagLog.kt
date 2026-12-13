@@ -20,6 +20,14 @@ object DiagLog {
     /** Total share/clipboard budget for log text. */
     const val SHARE_LOG_BYTES = 60_000
     private const val MAX_MEMORY_LINES = 300
+    /** One line cap: stage/detail come from core tails,
+     *  config names and exception text — an unbounded
+     *  line made the 300-line memory, the 512-deep
+     *  write queue and the 128 KB file cap all
+     *  meaningless (one 5 MB line = 5 MB retained
+     *  x300/x512 and a whole-file readText to trim). */
+    private const val MAX_LINE_CHARS = 2_048
+    private const val MAX_INPUT_CHARS = 8_192
 
     /**
      * Strict IPv6 (full 8-group or ::-compressed, incl.
@@ -62,17 +70,14 @@ object DiagLog {
                             if (file.exists() &&
                                 file.length() > MAX_BYTES
                             ) {
-                                // Line-safe truncation: drop
-                                // to the next newline.
-                                val old = file.readText()
-                                val half = old.substring(
-                                    old.length / 2,
-                                )
-                                val nl = half.indexOf('\n')
+                                // Line-safe truncation via a
+                                // bounded tail read: never
+                                // readText() a file a rogue
+                                // line already blew past cap.
                                 file.writeText(
-                                    if (nl >= 0) {
-                                        half.substring(nl + 1)
-                                    } else half,
+                                    readTailText(
+                                        file, MAX_BYTES / 2,
+                                    ),
                                 )
                             }
                             file.appendText(line + "\n")
@@ -226,13 +231,20 @@ object DiagLog {
         try {
             val stamp = SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date())
             val cleanStage = redactSecrets(
-                stage.replace(Regex("[\r\n]+"), " "),
+                stage.take(MAX_INPUT_CHARS)
+                    .replace(Regex("[\r\n]+"), " "),
             )
             val cleanDetail = detail?.let {
-                redactSecrets(it.replace(Regex("[\r\n]+"), " "))
+                redactSecrets(
+                    it.take(MAX_INPUT_CHARS)
+                        .replace(Regex("[\r\n]+"), " "),
+                )
             }
-            val body = if (cleanDetail.isNullOrBlank()) cleanStage
-            else "$cleanStage — $cleanDetail"
+            val body = (if (cleanDetail.isNullOrBlank()) {
+                cleanStage
+            } else {
+                "$cleanStage — $cleanDetail"
+            }).take(MAX_LINE_CHARS)
             // Dedupe identical consecutive lines (10 s).
             synchronized(memory) {
                 val now = System.currentTimeMillis()
@@ -274,7 +286,11 @@ object DiagLog {
         val fromFile = try {
             synchronized(this) {
                 val file = File(context.filesDir, FILE_NAME)
-                if (file.exists()) file.readText().trim() else ""
+                if (file.exists()) {
+                    readTailText(file, MAX_BYTES).trim()
+                } else {
+                    ""
+                }
             }
         } catch (_: Throwable) {
             ""
@@ -312,16 +328,20 @@ object DiagLog {
      * Keeps the NEWEST part, prefixed with [note].
      */
     fun capTail(text: String, maxBytes: Int, note: String): String {
-        if (text.toByteArray(Charsets.UTF_8).size <= maxBytes) {
-            return text
-        }
+        // <=3 UTF-8 bytes per UTF-16 unit: short text
+        // fits without encoding a copy to measure it.
+        if (text.length * 3 <= maxBytes) return text
         var tail = text.takeLast(maxBytes)
         // Trim from the front until the byte budget fits
         // (multi-byte scripts), then to a line boundary.
-        while (tail.isNotEmpty() &&
-            tail.toByteArray(Charsets.UTF_8).size > maxBytes
-        ) {
-            tail = tail.drop(maxOf(1, tail.length / 8))
+        // Drop proportional to the byte excess instead
+        // of re-encoding the whole tail per 1/8 step.
+        while (tail.isNotEmpty()) {
+            val bytes = tail.toByteArray(Charsets.UTF_8).size
+            if (bytes <= maxBytes) break
+            tail = tail.drop(
+                maxOf(1, (bytes - maxBytes) / 3),
+            )
         }
         val firstNewline = tail.indexOf('\n')
         if (firstNewline in 0 until tail.length - 1) {
@@ -358,23 +378,49 @@ object DiagLog {
             "[... earlier log truncated ...]"
         }
         sb.append("\n--- Connection log ---\n")
+        // Cap BEFORE redaction: regexes over the full
+        // 128+256 KB logs to share 60 KB was pure waste.
         sb.append(
-            capTail(
-                redactForShare(
+            redactForShare(
+                capTail(
                     read(context).ifBlank { "(empty)" },
+                    SHARE_LOG_BYTES / 2, note,
                 ),
-                SHARE_LOG_BYTES / 2, note,
             ),
         )
         sb.append("\n\n--- Error log ---\n")
         sb.append(
-            capTail(
-                redactForShare(
+            redactForShare(
+                capTail(
                     CrashLog.read(context).ifBlank { "(empty)" },
+                    SHARE_LOG_BYTES / 2, note,
                 ),
-                SHARE_LOG_BYTES / 2, note,
             ),
         )
         return sb.toString()
+    }
+    /**
+     * Last [maxBytes] of [file] as text, line-aligned.
+     * Bounded allocation however large the file grew
+     * (a pre-cap rogue line / torn write): seek + read
+     * the tail only, never readText() the whole file.
+     */
+    internal fun readTailText(file: File, maxBytes: Int): String {
+        val length = file.length()
+        if (length <= 0) return ""
+        val start = maxOf(0L, length - maxBytes)
+        val bytes = ByteArray((length - start).toInt())
+        java.io.RandomAccessFile(file, "r").use { raf ->
+            raf.seek(start)
+            raf.readFully(bytes)
+        }
+        var text = String(bytes, Charsets.UTF_8)
+        if (start > 0) {
+            // Drop the partial first line (and any split
+            // multi-byte char at the seek point).
+            val nl = text.indexOf('\n')
+            if (nl >= 0) text = text.substring(nl + 1)
+        }
+        return text
     }
 }
