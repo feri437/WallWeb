@@ -575,7 +575,7 @@ class SettingsFragment : Fragment() {
             R.id.presence_switch, R.id.byedpi_switch,
             R.id.ask_after_test_switch,
             R.id.smart_auto_switch_switch, R.id.smart_network_switch,
-            R.id.battery_aware_switch,
+            R.id.battery_aware_switch, R.id.battery_profile_switch,
         )) {
             val sw = view.findViewById<
                 com.google.android.material.switchmaterial.SwitchMaterial>(id)
@@ -811,33 +811,148 @@ class SettingsFragment : Fragment() {
     // ------------------------------------------------------------- smart section
 
     private fun setupSmartSection(view: View) {
+        // Profiles: three presets over existing keys
+        // (Prefs.applyProfile). The checked chip is
+        // DERIVED from the live keys, so a manual change
+        // below honestly unselects it. Applying refreshes
+        // every control the preset touched; the guard
+        // keeps those programmatic refreshes from
+        // re-entering the profile listener / hinting
+        // once per switch.
+        var applyingProfile = false
+        val profileGroup =
+            view.findViewById<RadioGroup>(R.id.profile_group)
+        fun renderProfile() {
+            val id = when (Prefs.activeProfile()) {
+                "fast" -> R.id.profile_fast
+                "battery" -> R.id.profile_battery
+                "ask" -> R.id.profile_ask
+                else -> -1
+            }
+            applyingProfile = true
+            try {
+                if (id == -1) {
+                    profileGroup.clearCheck()
+                } else if (profileGroup.checkedRadioButtonId != id) {
+                    profileGroup.check(id)
+                }
+            } finally {
+                applyingProfile = false
+            }
+        }
+        fun refreshProfileControls() {
+            applyingProfile = true
+            try {
+                view.findViewById<
+                    com.google.android.material.switchmaterial
+                        .SwitchMaterial>(
+                    R.id.ask_after_test_switch,
+                ).isChecked = Prefs.askAfterTest
+                view.findViewById<
+                    com.google.android.material.switchmaterial
+                        .SwitchMaterial>(
+                    R.id.smart_auto_switch_switch,
+                ).isChecked = Prefs.smartAutoSwitch
+                view.findViewById<
+                    com.google.android.material.switchmaterial
+                        .SwitchMaterial>(
+                    R.id.smart_network_switch,
+                ).isChecked = Prefs.smartNetworkReconnect
+                view.findViewById<
+                    com.google.android.material.switchmaterial
+                        .SwitchMaterial>(
+                    R.id.battery_aware_switch,
+                ).isChecked = Prefs.batteryAware
+                view.findViewById<
+                    com.google.android.material.switchmaterial
+                        .SwitchMaterial>(
+                    R.id.battery_profile_switch,
+                ).isChecked = Prefs.batteryProfile
+                // Mode listener early-returns on the
+                // already-stored value, so this only
+                // repaints the segment.
+                view.findViewById<RadioGroup>(R.id.mode_group)
+                    .check(
+                        when (Prefs.warpMode) {
+                            "wg" -> R.id.mode_wg
+                            "masque" -> R.id.mode_masque
+                            else -> R.id.mode_auto
+                        },
+                    )
+            } finally {
+                applyingProfile = false
+            }
+        }
+        profileGroup.setOnCheckedChangeListener { _, checkedId ->
+            if (applyingProfile) return@setOnCheckedChangeListener
+            val profile = when (checkedId) {
+                R.id.profile_fast -> "fast"
+                R.id.profile_battery -> "battery"
+                R.id.profile_ask -> "ask"
+                else -> return@setOnCheckedChangeListener
+            }
+            if (Prefs.applyProfile(profile)) {
+                refreshProfileControls()
+                renderProfile()
+                // Location/carrier/ask apply on the next
+                // connect; battery cadence is read live
+                // by the monitor. One honest hint.
+                hintAppliesNextConnect()
+            }
+        }
+        renderProfile()
+
         view.findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(
             R.id.ask_after_test_switch
         ).apply {
             isChecked = Prefs.askAfterTest
             setOnCheckedChangeListener { _, checked ->
                 Prefs.askAfterTest = checked
-                hintAppliesNextConnect()
+                if (!applyingProfile) {
+                    renderProfile()
+                    hintAppliesNextConnect()
+                }
             }
         }
         view.findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(
             R.id.smart_auto_switch_switch
         ).apply {
             isChecked = Prefs.smartAutoSwitch
-            setOnCheckedChangeListener { _, checked -> Prefs.smartAutoSwitch = checked }
+            setOnCheckedChangeListener { _, checked ->
+                Prefs.smartAutoSwitch = checked
+                if (!applyingProfile) renderProfile()
+            }
         }
         view.findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(
             R.id.smart_network_switch
         ).apply {
             isChecked = Prefs.smartNetworkReconnect
-            setOnCheckedChangeListener { _, checked -> Prefs.smartNetworkReconnect = checked }
+            setOnCheckedChangeListener { _, checked ->
+                Prefs.smartNetworkReconnect = checked
+                if (!applyingProfile) renderProfile()
+            }
         }
         view.findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(
             R.id.battery_aware_switch
         ).apply {
             isChecked = Prefs.batteryAware
-            setOnCheckedChangeListener { _, checked -> Prefs.batteryAware = checked }
+            setOnCheckedChangeListener { _, checked ->
+                Prefs.batteryAware = checked
+                if (!applyingProfile) renderProfile()
+            }
         }
+        view.findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(
+            R.id.battery_profile_switch
+        ).apply {
+            isChecked = Prefs.batteryProfile
+            setOnCheckedChangeListener { _, checked ->
+                Prefs.batteryProfile = checked
+                // No next-connect hint: the monitor reads
+                // the toggle every cycle, live.
+                if (!applyingProfile) renderProfile()
+            }
+        }
+        setupHistorySection(view)
 
         val memoryText = view.findViewById<TextView>(R.id.memory_list_text)
         val clearMemoryButton =
@@ -946,6 +1061,162 @@ class SettingsFragment : Fragment() {
                         Toast.makeText(
                             ctx,
                             R.string.settings_memory_cleared,
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                    .setNegativeButton(
+                        android.R.string.cancel, null,
+                    )
+                    .show(),
+            )
+        }
+    }
+
+    // ------------------------------------------------------------- history + data
+
+    private fun formatBytes(bytes: Long): String {
+        val value = bytes.coerceAtLeast(0).toDouble()
+        val units = listOf("B", "KB", "MB", "GB", "TB")
+        var scaled = value
+        var unit = 0
+        while (scaled >= 1024 && unit < units.lastIndex) {
+            scaled /= 1024
+            unit++
+        }
+        return if (unit == 0) {
+            "${bytes.coerceAtLeast(0)} B"
+        } else {
+            String.format(
+                java.util.Locale.US, "%.1f %s", scaled,
+                units[unit],
+            )
+        }
+    }
+
+    private fun formatDuration(durationMs: Long): String {
+        val totalSec = (durationMs.coerceAtLeast(0) / 1000)
+        val h = totalSec / 3600
+        val m = (totalSec % 3600) / 60
+        val s = totalSec % 60
+        return if (h > 0) {
+            String.format(
+                java.util.Locale.US, "%d:%02d:%02d", h, m, s,
+            )
+        } else {
+            String.format(java.util.Locale.US, "%d:%02d", m, s)
+        }
+    }
+
+    private fun setupHistorySection(view: View) {
+        val dataText =
+            view.findViewById<TextView>(R.id.data_usage_text)
+        val listText =
+            view.findViewById<TextView>(R.id.history_list_text)
+        val clearButton =
+            view.findViewById<Button>(R.id.history_clear_button)
+        fun render() {
+            val usage = Prefs.dataUsage()
+            dataText.text = getString(
+                R.string.ww_data_today,
+                formatBytes(usage.todayUp + usage.todayDown),
+                formatBytes(usage.todayDown),
+                formatBytes(usage.todayUp),
+            ) + "\n" + getString(
+                R.string.ww_data_total,
+                formatBytes(usage.totalUp + usage.totalDown),
+                formatBytes(usage.totalDown),
+                formatBytes(usage.totalUp),
+            )
+            val history = Prefs.sessionHistory()
+            clearButton.isEnabled = history.isNotEmpty()
+            listText.text = if (history.isEmpty()) {
+                getString(R.string.ww_hist_empty)
+            } else {
+                val locale = resources.configuration
+                    .locales[0] ?: java.util.Locale.getDefault()
+                val dateFormat = java.text.SimpleDateFormat(
+                    "MM-dd HH:mm", locale,
+                )
+                // Newest first, recent 10 of the stored 50.
+                history.asReversed().take(10)
+                    .joinToString("\n") { record ->
+                        val methodRes = when (record.methodId) {
+                            "byedpi" -> R.string.method_byedpi
+                            else -> Candidates
+                                .byId(record.methodId)
+                                ?.plainNameRes
+                        }
+                        val method = methodRes
+                            ?.let { getString(it) }
+                            ?: record.methodId
+                        val country = record.exitCountry
+                            ?.let {
+                                app.wallweb.vpn.CountryNames
+                                    .shortName(it, locale)
+                            }
+                            ?.takeIf { it.isNotBlank() }
+                        val ping = if (record.pingMs > 0) {
+                            getString(
+                                R.string.ww_hist_ping,
+                                record.pingMs.toInt(),
+                            )
+                        } else {
+                            "—"
+                        }
+                        listOfNotNull(
+                            dateFormat.format(
+                                java.util.Date(record.startMs),
+                            ),
+                            method,
+                            country,
+                            ping,
+                            formatDuration(record.durationMs),
+                            "↓" + formatBytes(record.bytesDown) +
+                                " ↑" +
+                                formatBytes(record.bytesUp),
+                        ).joinToString(" • ")
+                    }
+            }
+        }
+        render()
+        // Live sync like the memory list: a segment
+        // finalized while Settings is open (disconnect
+        // from the notification/tile, failover) must
+        // appear without a tab switch. Keyed on state +
+        // session identity so 1 s stats do not re-render.
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(
+                Lifecycle.State.STARTED,
+            ) {
+                var lastKey: String? = null
+                VpnState.state.collect {
+                    val info = VpnState.info.value
+                    val key = listOf(
+                        it.name,
+                        info.methodNameRes.toString(),
+                        info.connectedSinceMs.toString(),
+                    ).joinToString("|")
+                    if (key != lastKey) {
+                        lastKey = key
+                        render()
+                    }
+                }
+            }
+        }
+        clearButton.setOnClickListener {
+            if (dialogShowing()) return@setOnClickListener
+            val ctx = context ?: return@setOnClickListener
+            trackDialog(
+                AlertDialog.Builder(ctx)
+                    .setTitle(R.string.ww_hist_clear)
+                    .setMessage(R.string.ww_hist_clear_confirm)
+                    .setPositiveButton(
+                        R.string.error_log_clear,
+                    ) { _, _ ->
+                        Prefs.clearSessionHistory()
+                        if (isAdded) render()
+                        Toast.makeText(
+                            ctx, R.string.ww_hist_cleared,
                             Toast.LENGTH_SHORT,
                         ).show()
                     }

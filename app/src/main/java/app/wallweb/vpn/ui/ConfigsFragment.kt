@@ -1115,6 +1115,9 @@ class ConfigsFragment : Fragment() {
             // recorded while this tab was away must
             // re-rank, not paint retained rows.
             "|" + Prefs.configLearningFingerprint() +
+            // Pin/unpin must re-render, not paint retained
+            // rows without the star/section change.
+            "|" + Prefs.pinnedConfigIds().hashCode() +
             "|" + resources.configuration.locales[0].toLanguageTag()
 
     private fun render(view: View) {
@@ -1136,6 +1139,7 @@ class ConfigsFragment : Fragment() {
         val queryText = searchQuery
         val sourcesExpanded = retainedSourcesExpanded
         val collapsed = retainedCollapsedContinents.toSet()
+        val pinnedIds = Prefs.pinnedConfigIds().toSet()
         val loadingIn = ConfigCatalog.loading
         val ctx = appContext ?: view.context.applicationContext
         val localeIn = try {
@@ -1150,6 +1154,7 @@ class ConfigsFragment : Fragment() {
                 computeRows(
                     ctx, snapshot, selected, queryText,
                     sourcesExpanded, loadingIn, localeIn, collapsed,
+                    pinnedIds,
                 )
             }
             if (gen != renderGen || !isAdded ||
@@ -1208,6 +1213,7 @@ class ConfigsFragment : Fragment() {
         loadingIn: Boolean,
         localeIn: java.util.Locale,
         collapsed: Set<String>,
+        pinnedIds: Set<String>,
     ): List<ConfigRow> {
         val query = normalizeSearch(queryText.trim())
         // Country-name matches resolved ONCE per render
@@ -1318,6 +1324,39 @@ class ConfigsFragment : Fragment() {
                     speedPct(best), stable(best),
                 )
             }
+        // Pinned section: the user's own picks, right
+        // under the hero, same visible set (country chip
+        // + search still apply) and same ranking inside.
+        // They also stay in their country group below,
+        // like the hero. Pins whose config is gone from
+        // the catalog simply do not render — the pin
+        // itself survives in Prefs for its return.
+        val pinnedKeys: Set<String> = if (pinnedIds.isEmpty()) {
+            emptySet()
+        } else {
+            visible.filter { pinId(it) in pinnedIds }
+                .map { it.config.dedupeKey }.toSet()
+        }
+        if (pinnedKeys.isNotEmpty()) {
+            val pinnedItems = visible
+                .filter { it.config.dedupeKey in pinnedKeys }
+                .sortedWith(rankCmp)
+            val pinnedCollapsed = PINNED_KEY in collapsed
+            rows += ConfigRow.Header(
+                PINNED_KEY,
+                ctx.getString(R.string.configs_pinned),
+                pinnedItems.size, pinnedCollapsed,
+            )
+            if (!pinnedCollapsed) {
+                rows += pinnedItems.map {
+                    ConfigRow.Item(
+                        it, countryName(it.groupCountryCode),
+                        speedPct(it), stable(it),
+                        pinned = true, inPinnedSection = true,
+                    )
+                }
+            }
+        }
         val orderedCountries = grouped.keys.sortedWith(
             compareBy<String?> { if (it == null) 1 else 0 }
                 .then { a: String?, b: String? ->
@@ -1370,7 +1409,10 @@ class ConfigsFragment : Fragment() {
                 val items = grouped[code].orEmpty().sortedWith(rankCmp)
                 val name = countryName(code)
                 rows += items.map {
-                    ConfigRow.Item(it, name, speedPct(it), stable(it))
+                    ConfigRow.Item(
+                        it, name, speedPct(it), stable(it),
+                        pinned = it.config.dedupeKey in pinnedKeys,
+                    )
                 }
             }
         }
@@ -1778,6 +1820,39 @@ class ConfigsFragment : Fragment() {
                 }
             }
         })
+
+        // Pin toggle: keeps this config in the Pinned
+        // section across refresh/restart (Prefs hash id).
+        val pinButton = Button(ctx).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (8 * density).toInt() }
+        }
+        fun paintPinButton() {
+            pinButton.text = getString(
+                if (Prefs.isConfigPinned(pinId(item))) {
+                    R.string.config_unpin
+                } else {
+                    R.string.config_pin
+                },
+            )
+        }
+        paintPinButton()
+        pinButton.setOnClickListener {
+            when (Prefs.togglePinnedConfig(pinId(item))) {
+                null -> Toast.makeText(
+                    ctx, R.string.config_pin_limit,
+                    Toast.LENGTH_LONG,
+                ).show()
+                else -> {
+                    paintPinButton()
+                    // Star/section update behind the dialog.
+                    view?.let { render(it) }
+                }
+            }
+        }
+        container.addView(pinButton)
 
         // Merged dialog state: the real-delay result and the full IP
         // lookup arrive independently and must not erase each other.
@@ -2316,6 +2391,23 @@ class ConfigsFragment : Fragment() {
         private var retainedListIndex = 0
         private var retainedListOffset = 0
         private var retainedChipScrollX = 0
+
+        /** Header key of the pinned section; rides the
+         *  continent-collapse set like any header. */
+        private const val PINNED_KEY = "pinned"
+
+        /** Pin identity: SHA-256 of the dedupeKey (which
+         *  embeds credentials — Prefs stores only this
+         *  hash). Same link after a refresh = same id. */
+        private fun pinId(item: CheckedConfig): String =
+            java.security.MessageDigest.getInstance("SHA-256")
+                .digest(
+                    item.config.dedupeKey
+                        .toByteArray(Charsets.UTF_8),
+                )
+                .joinToString("") {
+                    "%02x".format(it.toInt() and 0xff)
+                }
     }
 
     private sealed class ConfigRow {
@@ -2338,6 +2430,12 @@ class ConfigsFragment : Fragment() {
             val countryName: String,
             val speedPct: Int?,
             val stable: Boolean,
+            val pinned: Boolean = false,
+            /** Copy in the pinned section (the same config
+             *  also renders in its country group); part of
+             *  DiffUtil identity so the two copies never
+             *  match each other. */
+            val inPinnedSection: Boolean = false,
         ) : ConfigRow()
         data class Footer(val expanded: Boolean) : ConfigRow()
         data class Empty(val textRes: Int) : ConfigRow()
@@ -2371,6 +2469,8 @@ class ConfigsFragment : Fragment() {
                 view.findViewById(R.id.config_risk)
             val stable: TextView =
                 view.findViewById(R.id.config_stable)
+            val pinned: TextView =
+                view.findViewById(R.id.config_pinned)
         }
 
         inner class BestHolder(view: View) :
@@ -2401,6 +2501,7 @@ class ConfigsFragment : Fragment() {
         private var strUdp = ""
         private var strFailed = ""
         private var strIr = ""
+        private var strPinned = ""
         private val flagCache = mutableMapOf<String, String>()
 
         private fun initCaches(ctx: Context) {
@@ -2419,6 +2520,7 @@ class ConfigsFragment : Fragment() {
             strUdp = ctx.getString(R.string.config_udp_real_ping)
             strFailed = ctx.getString(R.string.config_ping_failed)
             strIr = ctx.getString(R.string.config_ir_no_connect)
+            strPinned = ctx.getString(R.string.configs_pinned)
         }
 
         private fun sameItemContents(
@@ -2474,8 +2576,10 @@ class ConfigsFragment : Fragment() {
                                                     .dedupeKey
                                         old is ConfigRow.Item &&
                                             new is ConfigRow.Item ->
-                                            old.checked.config
-                                                .dedupeKey ==
+                                            old.inPinnedSection ==
+                                                new.inPinnedSection &&
+                                                old.checked.config
+                                                    .dedupeKey ==
                                                 new.checked.config
                                                     .dedupeKey
                                         old is ConfigRow.Footer &&
@@ -2508,7 +2612,8 @@ class ConfigsFragment : Fragment() {
                                                 new.countryName &&
                                                 old.speedPct ==
                                                 new.speedPct &&
-                                                old.stable == new.stable
+                                                old.stable == new.stable &&
+                                                old.pinned == new.pinned
                                         old is ConfigRow.Best &&
                                             new is ConfigRow.Best ->
                                             sameItemContents(
@@ -2779,6 +2884,8 @@ class ConfigsFragment : Fragment() {
                 }
             holder.stable.visibility =
                 if (row.stable) View.VISIBLE else View.GONE
+            holder.pinned.visibility =
+                if (row.pinned) View.VISIBLE else View.GONE
             view.setBackgroundResource(
                 if (row.stable) {
                     R.drawable.bg_configs_row_stable
@@ -2884,6 +2991,7 @@ class ConfigsFragment : Fragment() {
                 } else {
                     ""
                 },
+                if (row.pinned) strPinned else "",
                 holder.meta.text?.toString().orEmpty(),
                 riskView.contentDescription?.toString().orEmpty(),
                 holder.source.text?.toString().orEmpty(),

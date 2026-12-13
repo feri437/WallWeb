@@ -1,5 +1,7 @@
 package app.wallweb.vpn
 
+import android.content.Intent
+import android.net.VpnService
 import android.os.Bundle
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
@@ -9,6 +11,7 @@ import app.wallweb.vpn.ui.DiagnosticsFragment
 import app.wallweb.vpn.ui.HomeFragment
 import app.wallweb.vpn.ui.LocationsFragment
 import app.wallweb.vpn.ui.SettingsFragment
+import app.wallweb.vpn.vpn.WallWebVpnService
 import com.google.android.material.bottomnavigation.BottomNavigationView
 
 class MainActivity : AppCompatActivity() {
@@ -119,6 +122,10 @@ class MainActivity : AppCompatActivity() {
         )
         if (savedInstanceState == null) {
             show(HomeFragment())
+            // Launcher shortcut (Connect/Disconnect/Configs).
+            // Only on a fresh create: on recreation the same
+            // intent would re-fire the action unasked.
+            handleShortcutIntent(intent)
         }
         // FragmentManager restores the visible fragment on recreation;
         // currentTabId/showingDiagnostics above keep nav + Back honest.
@@ -149,6 +156,74 @@ class MainActivity : AppCompatActivity() {
         // activity); a second collector here duplicated
         // every rebind request while the app was open
         // and kept collecting while stopped.
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        // singleTop: a shortcut tap while the app is open
+        // arrives here, not in onCreate.
+        handleShortcutIntent(intent)
+    }
+
+    /**
+     * Static launcher shortcuts (res/xml/shortcuts.xml).
+     * Connect goes through the same service action as the
+     * tile/widget, only-if-disconnected so a double tap can
+     * never restart a live session; without VPN consent it
+     * just lands on Home, where the connect button runs the
+     * consent flow. The extra is consumed so a later
+     * recreation cannot replay it.
+     */
+    private fun handleShortcutIntent(intent: Intent?) {
+        val action = intent?.getStringExtra(EXTRA_SHORTCUT) ?: return
+        intent.removeExtra(EXTRA_SHORTCUT)
+        when (action) {
+            SHORTCUT_CONFIGS -> transitionTo(R.id.nav_configs)
+            SHORTCUT_DISCONNECT -> {
+                if (VpnState.state.value !=
+                    ConnectionState.DISCONNECTED
+                ) {
+                    try {
+                        startService(
+                            Intent(this, WallWebVpnService::class.java)
+                                .setAction(WallWebVpnService.ACTION_STOP),
+                        )
+                    } catch (_: Throwable) {
+                    }
+                }
+                transitionTo(R.id.nav_home)
+            }
+            SHORTCUT_CONNECT -> {
+                Notifications.ensureDisconnectWatcher(this)
+                if (VpnState.state.value ==
+                    ConnectionState.DISCONNECTED &&
+                    VpnService.prepare(this) == null
+                ) {
+                    try {
+                        val start = Intent(
+                            this,
+                            WallWebVpnService::class.java,
+                        ).setAction(WallWebVpnService.ACTION_START)
+                            .putExtra(
+                                WallWebVpnService
+                                    .EXTRA_ONLY_IF_DISCONNECTED,
+                                true,
+                            )
+                        if (android.os.Build.VERSION.SDK_INT >=
+                            android.os.Build.VERSION_CODES.O
+                        ) {
+                            startForegroundService(start)
+                        } else {
+                            startService(start)
+                        }
+                    } catch (_: Throwable) {
+                        // Home below still offers Connect.
+                    }
+                }
+                transitionTo(R.id.nav_home)
+            }
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -327,5 +402,10 @@ class MainActivity : AppCompatActivity() {
         const val KEY_TAB = "current_tab"
         const val KEY_DIAGNOSTICS = "showing_diagnostics"
         const val KEY_DIAG_ORIGIN = "diagnostics_origin"
+        // Must match res/xml/shortcuts.xml extras/values.
+        const val EXTRA_SHORTCUT = "ww_shortcut_action"
+        const val SHORTCUT_CONNECT = "connect"
+        const val SHORTCUT_DISCONNECT = "disconnect"
+        const val SHORTCUT_CONFIGS = "configs"
     }
 }

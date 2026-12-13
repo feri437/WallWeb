@@ -21,18 +21,26 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
+import android.net.Uri
+import app.wallweb.vpn.CountryNames
 import app.wallweb.vpn.CrashLog
 import app.wallweb.vpn.DiagLog
 import app.wallweb.vpn.MainActivity
 import app.wallweb.vpn.R
 import app.wallweb.vpn.diag.DiagStep
 import app.wallweb.vpn.diag.Diagnostics
+import app.wallweb.vpn.diag.LeakCheck
+import app.wallweb.vpn.diag.SettingsBackup
+import app.wallweb.vpn.diag.SpeedTestRunner
+import app.wallweb.vpn.diag.TunnelSocks
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 /**
  * «عیب‌یابی» — step-by-step live tests with PASS/FAIL in plain words,
@@ -57,9 +65,25 @@ class DiagnosticsFragment : Fragment() {
         private var retainedFinished = false
         private var summaryPending = false
         private var diagListener: (() -> Unit)? = null
+
+        // Speed/leak runs outlive the view the same way
+        // diagnostics steps do (rotation mid-run).
+        private var speedRunner: SpeedTestRunner? = null
+        private var speedJob: Job? = null
+        private var speedRunning = false
+        private var speedProgressBytes = 0L
+        private var speedProgressMbps = 0.0
+        private var speedOutcome:
+            SpeedTestRunner.Outcome? = null
+        private var speedMethodRes: Int? = null
+        private var leakJob: Job? = null
+        private var leakRunning = false
+        private var leakReport: LeakCheck.Report? = null
+        private var extraListener: (() -> Unit)? = null
     }
 
     private var myDiagListener: (() -> Unit)? = null
+    private var myExtraListener: (() -> Unit)? = null
 
     // One dialog at a time, dismissed with the view
     // (double-tap stacking / rotation window leak).
@@ -81,6 +105,10 @@ class DiagnosticsFragment : Fragment() {
         activeDialog = null
         if (diagListener === myDiagListener) diagListener = null
         myDiagListener = null
+        if (extraListener === myExtraListener) {
+            extraListener = null
+        }
+        myExtraListener = null
         super.onDestroyView()
     }
 
@@ -250,6 +278,7 @@ class DiagnosticsFragment : Fragment() {
         myDiagListener = ::renderAll
         diagListener = myDiagListener
         renderAll()
+        setupSpeedLeakBackup(view)
 
         runButton.setOnClickListener {
             if (retainedRunning) return@setOnClickListener
@@ -599,5 +628,552 @@ class DiagnosticsFragment : Fragment() {
             title?.text, detail.text,
         ).filter { !it.isNullOrBlank() }
             .joinToString(" — ")
+    }
+
+    // -------------------------------------------------
+    // Speed test / leak check / settings backup cards.
+    // -------------------------------------------------
+
+    private fun setupSpeedLeakBackup(view: View) {
+        val speedResult =
+            view.findViewById<TextView>(R.id.diag_speed_result)
+        val speedDetail =
+            view.findViewById<TextView>(R.id.diag_speed_detail)
+        val speedButton =
+            view.findViewById<Button>(R.id.diag_speed_button)
+        val leakRows =
+            view.findViewById<LinearLayout>(R.id.diag_leak_rows)
+        val leakButton =
+            view.findViewById<Button>(R.id.diag_leak_button)
+        val ipinButton = view.findViewById<Button>(
+            R.id.diag_leak_ipin_button,
+        )
+
+        fun fmt1(value: Double): String =
+            String.format(Locale.US, "%.1f", value)
+
+        fun renderSpeed() {
+            if (!isAdded || this.view !== view) return
+            val endpoint = TunnelSocks.liveEndpoint()
+            when {
+                speedRunning -> {
+                    speedResult.text = getString(
+                        R.string.ww_speed_result,
+                        fmt1(speedProgressMbps),
+                    )
+                    speedDetail.text = getString(
+                        R.string.ww_speed_progress,
+                        fmt1(speedProgressBytes / 1_000_000.0),
+                    )
+                    speedButton.text =
+                        getString(R.string.ww_speed_cancel)
+                    speedButton.isEnabled = true
+                }
+                speedOutcome is SpeedTestRunner.Outcome.Done -> {
+                    val done = speedOutcome as
+                        SpeedTestRunner.Outcome.Done
+                    speedResult.text = getString(
+                        R.string.ww_speed_result,
+                        fmt1(done.mbps),
+                    )
+                    speedDetail.text = getString(
+                        R.string.ww_speed_detail,
+                        done.pingMs?.toString() ?: "—",
+                        fmt1(done.bytes / 1_000_000.0),
+                        fmt1(done.elapsedMs / 1000.0),
+                        speedMethodRes?.let { getString(it) }
+                            ?: "—",
+                    )
+                    speedButton.text =
+                        getString(R.string.ww_speed_run_again)
+                    speedButton.isEnabled =
+                        endpoint is TunnelSocks.Endpoint.Socks
+                }
+                speedOutcome is
+                    SpeedTestRunner.Outcome.Failed -> {
+                    speedResult.text = "—"
+                    speedDetail.text =
+                        getString(R.string.ww_speed_failed)
+                    speedButton.text =
+                        getString(R.string.ww_speed_run_again)
+                    speedButton.isEnabled =
+                        endpoint is TunnelSocks.Endpoint.Socks
+                }
+                speedOutcome is
+                    SpeedTestRunner.Outcome.Cancelled -> {
+                    speedResult.text = "—"
+                    speedDetail.text =
+                        getString(R.string.ww_speed_cancelled)
+                    speedButton.text =
+                        getString(R.string.ww_speed_run)
+                    speedButton.isEnabled =
+                        endpoint is TunnelSocks.Endpoint.Socks
+                }
+                else -> {
+                    speedResult.text = "—"
+                    speedDetail.text = when (endpoint) {
+                        is TunnelSocks.Endpoint.Socks ->
+                            getString(R.string.ww_speed_ready)
+                        is TunnelSocks.Endpoint.None ->
+                            getString(
+                                when (endpoint.reason) {
+                                    TunnelSocks.Unavailable
+                                        .NOT_CONNECTED ->
+                                        R.string
+                                            .ww_speed_not_connected
+                                    TunnelSocks.Unavailable
+                                        .DNS_ONLY ->
+                                        R.string.ww_speed_dns_only
+                                    TunnelSocks.Unavailable
+                                        .OWN_TUN ->
+                                        R.string.ww_speed_own_tun
+                                    TunnelSocks.Unavailable
+                                        .UNKNOWN_METHOD ->
+                                        R.string
+                                            .ww_speed_unknown_method
+                                },
+                            )
+                    }
+                    speedButton.text =
+                        getString(R.string.ww_speed_run)
+                    speedButton.isEnabled =
+                        endpoint is TunnelSocks.Endpoint.Socks
+                }
+            }
+        }
+
+        fun leakRow(
+            title: String,
+            value: String,
+            labelRes: Int,
+            note: String? = null,
+        ): TextView {
+            val ctx = view.context
+            return TextView(ctx).apply {
+                text = buildString {
+                    append(title)
+                    append(": ")
+                    append(value)
+                    append("  [")
+                    append(getString(labelRes))
+                    append("]")
+                    if (!note.isNullOrBlank()) {
+                        append("\n")
+                        append(note)
+                    }
+                }
+                textSize = 13f
+                setLineSpacing(0f, 1.2f)
+                setTextColor(
+                    ContextCompat.getColor(
+                        ctx, R.color.ww_text,
+                    ),
+                )
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    bottomMargin =
+                        (8 * resources.displayMetrics.density)
+                            .toInt()
+                }
+            }
+        }
+
+        fun renderLeak() {
+            if (!isAdded || this.view !== view) return
+            leakRows.removeAllViews()
+            val report = leakReport
+            leakButton.isEnabled = !leakRunning
+            leakButton.text = getString(
+                if (leakRunning) {
+                    R.string.ww_leak_running
+                } else if (report != null) {
+                    R.string.ww_leak_run_again
+                } else {
+                    R.string.ww_leak_run
+                },
+            )
+            ipinButton.isEnabled = report?.exitIp != null
+            if (report == null) {
+                leakRows.addView(
+                    leakRow(
+                        getString(R.string.ww_leak_title),
+                        "—",
+                        R.string.ww_leak_unknown,
+                        getString(R.string.ww_leak_not_run),
+                    ),
+                )
+                return
+            }
+            val countryName = report.exitCountry?.let { cc ->
+                CountryNames.shortName(
+                    cc,
+                    resources.configuration.locales[0],
+                ) + " (" + cc + ")"
+            }
+            val exitValue = listOfNotNull(
+                report.exitIp, countryName,
+            ).joinToString(" · ").ifBlank { "—" }
+            val exitNote = when {
+                report.exitCountry == "IR" ->
+                    getString(R.string.ww_leak_exit_iran)
+                report.exitEqualsDirect == true ->
+                    getString(R.string.ww_leak_same_ip)
+                report.exitEqualsDirect == false ->
+                    getString(R.string.ww_leak_diff_ip)
+                !report.connected ->
+                    getString(R.string.ww_leak_not_connected)
+                report.dnsOnly ->
+                    getString(R.string.ww_leak_dns_only)
+                else -> null
+            }
+            leakRows.addView(
+                leakRow(
+                    getString(R.string.ww_leak_exit),
+                    exitValue,
+                    when (report.exitSource) {
+                        LeakCheck.ExitSource.MEASURED_NOW ->
+                            R.string.ww_leak_measured
+                        LeakCheck.ExitSource.FROM_CONNECT ->
+                            R.string.ww_leak_from_connect
+                        LeakCheck.ExitSource.NONE ->
+                            R.string.ww_leak_unknown
+                    },
+                    exitNote,
+                ),
+            )
+            leakRows.addView(
+                leakRow(
+                    getString(R.string.ww_leak_direct),
+                    report.directIp ?: "—",
+                    if (report.directIp != null) {
+                        R.string.ww_leak_measured
+                    } else {
+                        R.string.ww_leak_unknown
+                    },
+                    if (report.directIp == null) {
+                        getString(
+                            R.string.ww_leak_direct_unknown,
+                        )
+                    } else {
+                        null
+                    },
+                ),
+            )
+            val dnsValue = listOfNotNull(
+                report.dnsServiceName,
+                report.dnsStepDetail,
+            ).joinToString(" · ").ifBlank { "—" }
+            leakRows.addView(
+                leakRow(
+                    getString(R.string.ww_leak_dns),
+                    dnsValue,
+                    R.string.ww_leak_unknown,
+                    getString(R.string.ww_leak_dns_note),
+                ),
+            )
+            leakRows.addView(
+                leakRow(
+                    getString(R.string.ww_leak_ipv6),
+                    "—",
+                    R.string.ww_leak_unknown,
+                    getString(R.string.ww_leak_ipv6_note),
+                ),
+            )
+        }
+
+        fun renderExtra() {
+            renderSpeed()
+            renderLeak()
+        }
+        myExtraListener = ::renderExtra
+        extraListener = myExtraListener
+        renderExtra()
+
+        // Availability follows the live connection while
+        // this screen is open (connect/disconnect/method).
+        viewLifecycleOwner.lifecycleScope.launch {
+            app.wallweb.vpn.VpnState.state.collect {
+                renderExtra()
+            }
+        }
+        viewLifecycleOwner.lifecycleScope.launch {
+            app.wallweb.vpn.VpnState.info.collect {
+                if (!speedRunning) renderSpeed()
+            }
+        }
+
+        speedButton.setOnClickListener {
+            if (speedRunning) {
+                speedRunner?.cancel()
+                return@setOnClickListener
+            }
+            val endpoint = TunnelSocks.liveEndpoint()
+            if (endpoint !is TunnelSocks.Endpoint.Socks) {
+                renderSpeed()
+                return@setOnClickListener
+            }
+            val runner = SpeedTestRunner()
+            speedRunner = runner
+            speedRunning = true
+            speedOutcome = null
+            speedProgressBytes = 0
+            speedProgressMbps = 0.0
+            speedMethodRes =
+                app.wallweb.vpn.VpnState.info.value.methodNameRes
+            renderSpeed()
+            speedJob = diagScope.launch {
+                try {
+                    val outcome = withContext(Dispatchers.IO) {
+                        runner.run(endpoint.port) { bytes, mbps ->
+                            speedProgressBytes = bytes
+                            speedProgressMbps = mbps
+                            diagScope.launch {
+                                extraListener?.invoke()
+                            }
+                        }
+                    }
+                    speedOutcome = outcome
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    CrashLog.record("speed test", t)
+                    speedOutcome =
+                        SpeedTestRunner.Outcome.Failed
+                } finally {
+                    speedRunning = false
+                    if (speedRunner === runner) {
+                        speedRunner = null
+                    }
+                    extraListener?.invoke()
+                }
+            }
+        }
+
+        leakButton.setOnClickListener {
+            if (leakRunning) return@setOnClickListener
+            val ctx = context ?: return@setOnClickListener
+            leakRunning = true
+            renderLeak()
+            val dnsStep = synchronized(retainedSteps) {
+                retainedSteps[R.string.diag_dns]
+            }
+            leakJob = diagScope.launch {
+                try {
+                    leakReport = withContext(Dispatchers.IO) {
+                        LeakCheck.measure(
+                            ctx.applicationContext, dnsStep,
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    CrashLog.record("leak check", t)
+                } finally {
+                    leakRunning = false
+                    extraListener?.invoke()
+                }
+            }
+        }
+
+        ipinButton.setOnClickListener {
+            val ctx = context ?: return@setOnClickListener
+            val ip = leakReport?.exitIp
+            if (ip.isNullOrBlank()) {
+                Toast.makeText(
+                    ctx, R.string.ww_leak_no_ip,
+                    Toast.LENGTH_LONG,
+                ).show()
+                return@setOnClickListener
+            }
+            val clipboard = ctx.getSystemService(
+                Context.CLIPBOARD_SERVICE,
+            ) as? ClipboardManager
+            if (clipboard == null) {
+                Toast.makeText(
+                    ctx, R.string.action_failed,
+                    Toast.LENGTH_LONG,
+                ).show()
+                return@setOnClickListener
+            }
+            clipboard.setPrimaryClip(
+                ClipData.newPlainText("IP", ip),
+            )
+            Toast.makeText(
+                ctx, R.string.ip_copied_for_ipin,
+                Toast.LENGTH_LONG,
+            ).show()
+            try {
+                ctx.startActivity(
+                    Intent(
+                        Intent.ACTION_VIEW,
+                        Uri.parse("https://ipin.io/"),
+                    ),
+                )
+            } catch (t: Throwable) {
+                CrashLog.record("ipin open", t)
+                Toast.makeText(
+                    ctx, R.string.action_failed,
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+
+        setupBackup(view)
+    }
+
+    private fun setupBackup(view: View) {
+        view.findViewById<Button>(
+            R.id.diag_backup_copy,
+        ).setOnClickListener {
+            val ctx = context ?: return@setOnClickListener
+            try {
+                val clipboard = ctx.getSystemService(
+                    Context.CLIPBOARD_SERVICE,
+                ) as? ClipboardManager
+                    ?: throw IllegalStateException(
+                        "no clipboard",
+                    )
+                clipboard.setPrimaryClip(
+                    DiagLog.sensitiveClip(
+                        getString(R.string.ww_backup_title),
+                        SettingsBackup.exportJson(ctx),
+                    ),
+                )
+                Toast.makeText(
+                    ctx, R.string.ww_backup_copied,
+                    Toast.LENGTH_SHORT,
+                ).show()
+            } catch (t: Throwable) {
+                CrashLog.record("backup export copy", t)
+                Toast.makeText(
+                    ctx, R.string.action_failed,
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+        view.findViewById<Button>(
+            R.id.diag_backup_share,
+        ).setOnClickListener {
+            val ctx = context ?: return@setOnClickListener
+            try {
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(
+                        Intent.EXTRA_SUBJECT,
+                        getString(R.string.ww_backup_title),
+                    )
+                    putExtra(
+                        Intent.EXTRA_TEXT,
+                        SettingsBackup.exportJson(ctx),
+                    )
+                }
+                ctx.startActivity(
+                    Intent.createChooser(
+                        send,
+                        getString(
+                            R.string.ww_backup_export_share,
+                        ),
+                    ),
+                )
+            } catch (t: Throwable) {
+                CrashLog.record("backup export share", t)
+                Toast.makeText(
+                    ctx, R.string.action_failed,
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+        view.findViewById<Button>(
+            R.id.diag_backup_import,
+        ).setOnClickListener {
+            if (activeDialog?.isShowing == true) {
+                return@setOnClickListener
+            }
+            val ctx = context ?: return@setOnClickListener
+            val clipboard = ctx.getSystemService(
+                Context.CLIPBOARD_SERVICE,
+            ) as? ClipboardManager
+            val text = clipboard?.primaryClip
+                ?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)
+                ?.coerceToText(ctx)
+                ?.toString()
+            when (val result = SettingsBackup.parse(text)) {
+                is SettingsBackup.ParseResult.Err -> {
+                    Toast.makeText(
+                        ctx,
+                        getString(
+                            when (result.error) {
+                                SettingsBackup.ParseError
+                                    .EMPTY ->
+                                    R.string
+                                        .ww_backup_import_empty
+                                SettingsBackup.ParseError
+                                    .UNSUPPORTED_VERSION ->
+                                    R.string
+                                        .ww_backup_import_version
+                                else ->
+                                    R.string
+                                        .ww_backup_import_invalid
+                            },
+                        ),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+                is SettingsBackup.ParseResult.Ok -> {
+                    val parsed = result.parsed
+                    trackDialog(
+                        androidx.appcompat.app
+                            .AlertDialog.Builder(ctx)
+                            .setTitle(
+                                R.string.ww_backup_import_title,
+                            )
+                            .setMessage(
+                                getString(
+                                    R.string
+                                        .ww_backup_import_confirm,
+                                    parsed.values.size,
+                                    parsed.unknownKeys +
+                                        parsed.invalidKeys,
+                                ),
+                            )
+                            .setPositiveButton(
+                                R.string.ww_backup_import_apply,
+                            ) { _, _ ->
+                                try {
+                                    val applied =
+                                        SettingsBackup.apply(
+                                            ctx, parsed,
+                                        )
+                                    Toast.makeText(
+                                        ctx,
+                                        getString(
+                                            R.string
+                                                .ww_backup_import_done,
+                                            applied,
+                                        ),
+                                        Toast.LENGTH_LONG,
+                                    ).show()
+                                } catch (t: Throwable) {
+                                    CrashLog.record(
+                                        "backup import", t,
+                                    )
+                                    Toast.makeText(
+                                        ctx,
+                                        R.string.action_failed,
+                                        Toast.LENGTH_LONG,
+                                    ).show()
+                                }
+                            }
+                            .setNegativeButton(
+                                android.R.string.cancel, null,
+                            )
+                            .show(),
+                    )
+                }
+            }
+        }
     }
 }

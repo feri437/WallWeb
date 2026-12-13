@@ -1440,6 +1440,245 @@ object Prefs {
         get() = safeBoolean("battery_aware", true)
         set(value) = prefs.edit().putBoolean("battery_aware", value).apply()
 
+    /**
+     * Battery profile (user-chosen, default OFF): the
+     * monitor probes on a longer cadence even at full
+     * charge. Distinct from [batteryAware], which only
+     * lightens work when the battery is actually low /
+     * saver is on. Screen-on core-death detection keeps
+     * its fast poll either way (service monitor).
+     */
+    var batteryProfile: Boolean
+        get() = safeBoolean("battery_profile", false)
+        set(value) = prefs.edit()
+            .putBoolean("battery_profile", value).apply()
+
+    // ------------------------------------------------- session history + data
+    //
+    // Finished connection segments for the Settings
+    // history/data card: method id, exit country, last
+    // real ping, start, duration and counted bytes.
+    // Privacy: NO IPs, NO credentials, NO config links,
+    // NO network names — the method id is sanitized to
+    // the candidate-id alphabet, so nothing else can
+    // ride into the store. Capped at the newest 50.
+    // Data totals are sums over these counted segments
+    // only (a segment the process died inside is lost;
+    // the UI says so).
+
+    data class SessionRecord(
+        val methodId: String,
+        val exitCountry: String?,
+        /** Last fresh real-delay ping; 0 = unmeasured. */
+        val pingMs: Long,
+        val startMs: Long,
+        val durationMs: Long,
+        val bytesUp: Long,
+        val bytesDown: Long,
+    )
+
+    data class DataUsage(
+        val todayUp: Long,
+        val todayDown: Long,
+        val totalUp: Long,
+        val totalDown: Long,
+        val sessions: Int,
+    )
+
+    fun recordSession(
+        methodId: String,
+        exitCountry: String?,
+        pingMs: Long,
+        startMs: Long,
+        durationMs: Long,
+        bytesUp: Long,
+        bytesDown: Long,
+    ) {
+        // Candidate ids only (masque_h2, config_direct,
+        // byedpi...): anything else is dropped, never
+        // stored — a config name/link can never land here.
+        if (!methodId.matches(Regex("[a-z0-9_]{1,64}"))) return
+        if (startMs <= 0) return
+        synchronized(memoryLock) {
+            try {
+                val record = SessionRecord(
+                    methodId = methodId,
+                    exitCountry = exitCountry?.uppercase()
+                        ?.takeIf {
+                            it.length == 2 &&
+                                it.all { c -> c in 'A'..'Z' }
+                        },
+                    pingMs = pingMs
+                        .takeIf { it in 1..600_000 } ?: 0,
+                    startMs = startMs,
+                    durationMs = durationMs
+                        .coerceIn(0, 7L * 24 * 3600_000),
+                    bytesUp = bytesUp
+                        .coerceIn(0, MAX_SESSION_BYTES),
+                    bytesDown = bytesDown
+                        .coerceIn(0, MAX_SESSION_BYTES),
+                )
+                val all = (sessionHistoryLocked() + record)
+                    .takeLast(MAX_SESSION_HISTORY)
+                val array = JSONArray()
+                all.forEach { r ->
+                    array.put(
+                        JSONObject()
+                            .put("m", r.methodId)
+                            .put("exit", r.exitCountry ?: "")
+                            .put("ping", r.pingMs)
+                            .put("start", r.startMs)
+                            .put("dur", r.durationMs)
+                            .put("up", r.bytesUp)
+                            .put("down", r.bytesDown),
+                    )
+                }
+                prefs.edit().putString(
+                    KEY_SESSION_HISTORY, array.toString(),
+                ).apply()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    /** Newest last. */
+    fun sessionHistory(): List<SessionRecord> =
+        synchronized(memoryLock) { sessionHistoryLocked() }
+
+    private fun sessionHistoryLocked(): List<SessionRecord> =
+        try {
+            val raw = prefs.getString(
+                KEY_SESSION_HISTORY, null,
+            ) ?: return emptyList()
+            val array = JSONArray(raw)
+            val start = maxOf(
+                0, array.length() - MAX_SESSION_HISTORY,
+            )
+            (start until array.length()).mapNotNull { i ->
+                val o = array.optJSONObject(i)
+                    ?: return@mapNotNull null
+                val method = o.optString("m")
+                if (!method.matches(
+                        Regex("[a-z0-9_]{1,64}"),
+                    )
+                ) {
+                    return@mapNotNull null
+                }
+                SessionRecord(
+                    methodId = method,
+                    exitCountry = o.optString("exit")
+                        .uppercase()
+                        .takeIf {
+                            it.length == 2 &&
+                                it.all { c -> c in 'A'..'Z' }
+                        },
+                    pingMs = o.optLong("ping", 0)
+                        .takeIf { it in 1..600_000 } ?: 0,
+                    startMs = o.optLong("start", 0),
+                    durationMs = o.optLong("dur", 0)
+                        .coerceIn(0, 7L * 24 * 3600_000),
+                    bytesUp = o.optLong("up", 0)
+                        .coerceIn(0, MAX_SESSION_BYTES),
+                    bytesDown = o.optLong("down", 0)
+                        .coerceIn(0, MAX_SESSION_BYTES),
+                ).takeIf { it.startMs > 0 }
+            }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+
+    fun clearSessionHistory() {
+        synchronized(memoryLock) {
+            try {
+                prefs.edit()
+                    .remove(KEY_SESSION_HISTORY).apply()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    /**
+     * Today (local calendar day, by segment start) and
+     * all-time counted bytes from [sessionHistory].
+     * Honest scope: finished, counted segments only.
+     */
+    fun dataUsage(
+        nowMs: Long = System.currentTimeMillis(),
+    ): DataUsage {
+        val cal = java.util.Calendar.getInstance()
+        cal.timeInMillis = nowMs
+        cal.set(java.util.Calendar.HOUR_OF_DAY, 0)
+        cal.set(java.util.Calendar.MINUTE, 0)
+        cal.set(java.util.Calendar.SECOND, 0)
+        cal.set(java.util.Calendar.MILLISECOND, 0)
+        val dayStart = cal.timeInMillis
+        var todayUp = 0L
+        var todayDown = 0L
+        var totalUp = 0L
+        var totalDown = 0L
+        val history = sessionHistory()
+        for (r in history) {
+            totalUp += r.bytesUp
+            totalDown += r.bytesDown
+            if (r.startMs >= dayStart) {
+                todayUp += r.bytesUp
+                todayDown += r.bytesDown
+            }
+        }
+        return DataUsage(
+            todayUp, todayDown, totalUp, totalDown,
+            history.size,
+        )
+    }
+
+    // ------------------------------------------------- profiles
+    //
+    // Three presets over EXISTING keys only — a profile
+    // is a named combination, never a hidden mode:
+    // fast = Auto location + default (MASQUE-priority)
+    // carrier + ask off + battery profile off + smart
+    // switches on; battery = battery profile on +
+    // battery-aware on + ask off; ask = ask-after-test
+    // on + battery profile off. [activeProfile] derives
+    // the match from the live keys, so a manual change
+    // honestly unselects the chip.
+
+    fun applyProfile(profile: String): Boolean {
+        when (profile) {
+            "fast" -> {
+                selectLocation("auto")
+                warpMode = "auto"
+                askAfterTest = false
+                batteryProfile = false
+                smartAutoSwitch = true
+                smartNetworkReconnect = true
+            }
+            "battery" -> {
+                batteryProfile = true
+                batteryAware = true
+                askAfterTest = false
+            }
+            "ask" -> {
+                askAfterTest = true
+                batteryProfile = false
+            }
+            else -> return false
+        }
+        return true
+    }
+
+    /** "fast" | "battery" | "ask" | null (custom mix). */
+    fun activeProfile(): String? = when {
+        askAfterTest && !batteryProfile -> "ask"
+        batteryProfile && batteryAware &&
+            !askAfterTest -> "battery"
+        selectedLocationId == "auto" &&
+            warpMode == "auto" && !askAfterTest &&
+            !batteryProfile && smartAutoSwitch &&
+            smartNetworkReconnect -> "fast"
+        else -> null
+    }
+
     private const val KEY_HISTORY = "conn_history_v1"
     private const val KEY_FAILURES = "conn_failures_v1"
     private const val MAX_HISTORY = 200
@@ -1546,6 +1785,86 @@ object Prefs {
                     "[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+",
                 ),
             )
+
+    // ------------------------------------------------- pinned configs
+    // User-pinned V2Ray configs (Configs tab): opaque
+    // SHA-256 ids of the config dedupeKey, never the key
+    // itself — the dedupeKey embeds uuid/password, and a
+    // pin must not become a second credential store. The
+    // pin survives catalog refresh/restart; when the same
+    // link reappears it is pinned again, and a rotated
+    // credential is a different config, correctly unpinned.
+    // UI organization only: ranking/auto-connect never
+    // read this. Stored as a JSON array (pin order, capped)
+    // like the split-tunnel picks.
+
+    /** Pinned config ids, oldest pin first. */
+    fun pinnedConfigIds(): List<String> = synchronized(memoryLock) {
+        readPinnedConfigIdsLocked()
+    }
+
+    fun isConfigPinned(id: String): Boolean =
+        isPinId(id) && id in pinnedConfigIds()
+
+    /**
+     * Toggle one pin: true = now pinned, false = now
+     * unpinned, null = refused (bad id or pin cap hit,
+     * nothing changed).
+     */
+    fun togglePinnedConfig(id: String): Boolean? =
+        synchronized(memoryLock) {
+            if (!isPinId(id)) return@synchronized null
+            val current = readPinnedConfigIdsLocked()
+            when {
+                id in current -> {
+                    writePinnedConfigIdsLocked(current - id)
+                    false
+                }
+                current.size >= MAX_PINNED_CONFIGS -> null
+                else -> {
+                    writePinnedConfigIdsLocked(current + id)
+                    true
+                }
+            }
+        }
+
+    private fun readPinnedConfigIdsLocked(): List<String> {
+        val raw = prefs.getString(KEY_PINNED_CONFIGS, null)
+            ?: return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val id = array.optString(i)
+                    // Corrupt/hand-edited entries drop out
+                    // instead of matching some config.
+                    if (isPinId(id) && id !in this) add(id)
+                    if (size >= MAX_PINNED_CONFIGS) break
+                }
+            }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    private fun writePinnedConfigIdsLocked(ids: List<String>) {
+        prefs.edit()
+            .putString(
+                KEY_PINNED_CONFIGS,
+                JSONArray(
+                    ids.filter { isPinId(it) }
+                        .distinct()
+                        .take(MAX_PINNED_CONFIGS),
+                ).toString(),
+            )
+            .apply()
+    }
+
+    /** Pin ids are lowercase SHA-256 hex, nothing else. */
+    private fun isPinId(value: String): Boolean =
+        value.length == 64 && value.all {
+            it in '0'..'9' || it in 'a'..'f'
+        }
 
     fun byeDpiBest(networkKey: String): String? =
         prefs.getString("byedpi_best_${networkKey.take(256)}", null)
@@ -2128,6 +2447,15 @@ object Prefs {
     private const val BURNT_STRIKES = 2
     private const val PROOF_FAILED_TTL_MS =
         24L * 60 * 60 * 1000
+    private const val KEY_SESSION_HISTORY =
+        "session_history_v1"
+    private const val MAX_SESSION_HISTORY = 50
+    // Per-segment byte sanity cap (1 PB): a corrupt or
+    // wrapped counter can never poison the data totals.
+    private const val MAX_SESSION_BYTES =
+        1_000_000_000_000_000L
+    private const val KEY_PINNED_CONFIGS = "pinned_configs_v1"
+    private const val MAX_PINNED_CONFIGS = 50
     private const val KEY_PERSISTED_SESSION = "persisted_session"
     private const val KEY_PENDING_CONFIG = "pending_config"
 }

@@ -7,6 +7,10 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /**
  * Alert notifications (v0.7.25): degraded / failover / update /
@@ -26,13 +30,77 @@ object Notifications {
         "failover" -> 1002
         "configs" -> 1003
         "update" -> 1004
+        "disconnected" -> 1005
         else -> 1100 + (kind.hashCode() and 0x3FF)
+    }
+
+    @Volatile
+    private var disconnectWatcherStarted = false
+
+    /**
+     * Unexpected-disconnect alert, without touching the
+     * service: a process-lifetime [VpnState] observer armed
+     * from the widget provider, the Connect shortcut, and
+     * [alert] itself (any alert means the service is alive,
+     * so the watcher arms even with no widget placed).
+     *
+     * Fires only when a session that had reached CONNECTED
+     * (including via CONNECTING+reconnecting failover) lands
+     * in DISCONNECTED carrying an error — the service sets
+     * errorRes on every failure teardown (all-routes-failed,
+     * TUN failure…) and preserves it across the DISCONNECTED
+     * publish, while a user disconnect, a revoke by another
+     * VPN, and an initial connect failure (never CONNECTED)
+     * never alert. Kill-switch blocking is a notice, not a
+     * disconnect, and stays in-app. Same alerts channel,
+     * permission check and 10-minute throttle as [alert].
+     */
+    fun ensureDisconnectWatcher(context: Context) {
+        if (disconnectWatcherStarted) return
+        synchronized(lastAt) {
+            if (disconnectWatcherStarted) return
+            disconnectWatcherStarted = true
+        }
+        val app = context.applicationContext
+        CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
+            var wasConnected =
+                VpnState.state.value == ConnectionState.CONNECTED
+            VpnState.state.collect { state ->
+                when (state) {
+                    ConnectionState.CONNECTED -> wasConnected = true
+                    ConnectionState.CONNECTING -> Unit
+                    ConnectionState.DISCONNECTED -> {
+                        val errorRes = VpnState.info.value.errorRes
+                        if (wasConnected && errorRes != null) {
+                            val text = try {
+                                app.getString(errorRes)
+                            } catch (_: Throwable) {
+                                app.getString(
+                                    R.string.ww_alert_disconnected_text,
+                                )
+                            }
+                            alert(
+                                app, "disconnected",
+                                app.getString(
+                                    R.string.ww_alert_disconnected_title,
+                                ),
+                                text,
+                            )
+                        }
+                        wasConnected = false
+                    }
+                }
+            }
+        }
     }
 
     fun alert(
         context: Context, kind: String, title: String, text: String,
         minIntervalMs: Long = 10 * 60_000L,
     ) {
+        // Arm the disconnect watcher: an alert firing means
+        // the service/process is alive (see watcher doc).
+        ensureDisconnectWatcher(context)
         var reservedAt = 0L
         try {
             val now = System.currentTimeMillis()

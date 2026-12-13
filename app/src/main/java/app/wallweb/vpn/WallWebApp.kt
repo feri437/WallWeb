@@ -10,6 +10,10 @@ class WallWebApp : Application() {
         DiagLog.init(this)
         Prefs.init(this)
         Prefs.applyThemeMode()
+        // Unexpected-disconnect alert watcher (v1.0.12): armed at
+        // process start so app-UI connects are covered too, not
+        // only widget/shortcut connects.
+        Notifications.ensureDisconnectWatcher(this)
         // Expire old IP/host caches (v0.7.23 M9), off main.
         Thread {
             app.wallweb.vpn.configs.IpInfoLookup

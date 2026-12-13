@@ -332,6 +332,16 @@ object XrayConfigBuilder {
             )
         }
         outbound.put("streamSettings", streamSettings(config, dialerProxyTag))
+        // v2ray-plugin mux=N: mux.cool multiplexing inside
+        // the ws transport (load-tested on v26.11.9).
+        if (config.muxConcurrency in 1..1024) {
+            outbound.put(
+                "mux",
+                JSONObject()
+                    .put("enabled", true)
+                    .put("concurrency", config.muxConcurrency),
+            )
+        }
         return outbound
     }
 
@@ -429,16 +439,33 @@ object XrayConfigBuilder {
                         ) {
                             put("mode", config.xhttpMode)
                         }
-                        put(
-                            "xmux",
-                            JSONObject()
-                                .put("maxConcurrency", "16-32")
-                                .put("maxConnections", 0)
-                                .put("cMaxReuseTimes", 0)
-                                .put("hMaxRequestTimes", "600-900")
-                                .put("hMaxReusableSecs", "1800-3000")
-                                .put("hKeepAlivePeriod", 0),
-                        )
+                        // extra= whitelisted canonical JSON
+                        // from the parser (downloadSettings
+                        // and unknown keys never reach here:
+                        // unsupported upstream). An author
+                        // xmux inside extra wins over ours.
+                        var authorXmux = false
+                        if (config.xhttpExtra.isNotEmpty()) {
+                            try {
+                                val extra =
+                                    JSONObject(config.xhttpExtra)
+                                authorXmux = extra.has("xmux")
+                                put("extra", extra)
+                            } catch (_: Throwable) {
+                            }
+                        }
+                        if (!authorXmux) {
+                            put(
+                                "xmux",
+                                JSONObject()
+                                    .put("maxConcurrency", "16-32")
+                                    .put("maxConnections", 0)
+                                    .put("cMaxReuseTimes", 0)
+                                    .put("hMaxRequestTimes", "600-900")
+                                    .put("hMaxReusableSecs", "1800-3000")
+                                    .put("hKeepAlivePeriod", 0),
+                            )
+                        }
                     },
             )
             "kcp" -> stream.put(
@@ -619,6 +646,19 @@ object XrayConfigBuilder {
                         if (config.spiderX.isNotEmpty()) {
                             put("spiderX", config.spiderX)
                         }
+                        // pqv= ML-DSA-65 verify key; parser
+                        // normalized + validation checked
+                        // 1952-byte base64url (core refuses
+                        // any other form at load).
+                        if (V2RayConfig.isValidPqv(
+                                config.mldsa65Verify,
+                            )
+                        ) {
+                            put(
+                                "mldsa65Verify",
+                                config.mldsa65Verify,
+                            )
+                        }
                     },
             )
         }
@@ -721,6 +761,12 @@ object XrayConfigBuilder {
                                 config.verifyPeerCertByName,
                             )
                         }
+                        if (config.cipherSuites.isNotEmpty()) {
+                            put("cipherSuites", config.cipherSuites)
+                        }
+                        if (config.echConfigList.isNotEmpty()) {
+                            put("echConfigList", config.echConfigList)
+                        }
                     },
             )
             .put(
@@ -730,38 +776,85 @@ object XrayConfigBuilder {
                     .put("auth", config.password),
             )
         val masks = JSONArray()
-        if (config.obfsType == "salamander" &&
+        if (config.obfsType in setOf("salamander", "gecko") &&
             config.obfsPassword.isNotEmpty()
         ) {
+            // Gecko = salamander mask + packetSize (the
+            // only form the core reads; type "gecko" is an
+            // unknown config id, run -test verified).
+            val settings = JSONObject()
+                .put("password", config.obfsPassword)
+            if (config.obfsType == "gecko") {
+                val lo = if (config.obfsMinPacketSize == 0) {
+                    512
+                } else {
+                    config.obfsMinPacketSize
+                }
+                val hi = if (config.obfsMaxPacketSize == 0) {
+                    1200
+                } else {
+                    config.obfsMaxPacketSize
+                }
+                settings.put("packetSize", "$lo-$hi")
+            }
             masks.put(
                 JSONObject()
                     .put("type", "salamander")
-                    .put(
-                        "settings",
-                        JSONObject()
-                            .put("password", config.obfsPassword),
-                    ),
+                    .put("settings", settings),
             )
         }
         if (config.portHopping.isNotEmpty() &&
             V2RayConfig.isValidPortHopping(config.portHopping)
         ) {
+            val settings = JSONObject()
+                .put("mode", "intervalRemote")
+                .put("remotePorts", config.portHopping)
+            if (V2RayConfig.isValidHopInterval(
+                    config.hopInterval,
+                )
+            ) {
+                settings.put("interval", config.hopInterval)
+            }
             masks.put(
                 JSONObject()
                     .put("type", "udphop")
-                    .put(
-                        "settings",
-                        JSONObject()
-                            .put("mode", "intervalRemote")
-                            .put("remotePorts", config.portHopping),
-                    ),
+                    .put("settings", settings),
             )
         }
-        if (masks.length() > 0) {
-            stream.put(
-                "finalmask",
-                JSONObject().put("udp", masks),
+        // Brutal bandwidth / congestion live in
+        // finalmask.quicParams, NOT hysteriaSettings
+        // (there they are silently ignored — wrong-type
+        // probe loads clean; in quicParams junk fails).
+        val quicParams = JSONObject()
+        val congestion = config.hy2Congestion.ifEmpty {
+            if (config.brutalUpMbps > 0 ||
+                config.brutalDownMbps > 0
+            ) {
+                "brutal"
+            } else {
+                ""
+            }
+        }
+        if (congestion.isNotEmpty()) {
+            quicParams.put("congestion", congestion)
+        }
+        if (config.brutalUpMbps in 1..10000) {
+            quicParams.put(
+                "brutalUp", "${config.brutalUpMbps}mbps",
             )
+        }
+        if (config.brutalDownMbps in 1..10000) {
+            quicParams.put(
+                "brutalDown", "${config.brutalDownMbps}mbps",
+            )
+        }
+        if (masks.length() > 0 || quicParams.length() > 0) {
+            val finalmask = JSONObject()
+            if (masks.length() > 0) finalmask.put("udp", masks)
+            if (quicParams.length() > 0) {
+                finalmask.put("quicParams", quicParams)
+            }
+            stream.put("finalmask", finalmask)
         }
         if (dialerProxyTag != null) {
             stream.put(

@@ -67,11 +67,41 @@ data class V2RayConfig(
     val grpcMultiMode: Boolean = false,
     /** packetEncoding= (none|xudp|packet); share-link only, see builder. */
     val packetEncoding: String = "",
-    /** ss plugin= (obfs/v2ray-plugin…); unsupported by plain ss outbound. */
+    /**
+     * ss plugin= that could NOT be mapped to a native
+     * transport (v2ray-plugin websocket and simple-obfs
+     * http are mapped at parse time and clear this);
+     * anything left here is unsupported, never dropped.
+     */
     val plugin: String = "",
+    /** Outline ss prefix= salt disguise; Xray has no such
+     *  field (wrong-type probe loads = silently ignored),
+     *  so a non-empty prefix is explicit unsupported. */
+    val ssPrefix: String = "",
+    /** ss uot= UDP-over-TCP; no Xray JSON field (same
+     *  wrong-type probe), explicit unsupported when set. */
+    val ssUot: Boolean = false,
+    /** v2ray-plugin mux=N mapped to outbound mux, 0 = off. */
+    val muxConcurrency: Int = 0,
+    /**
+     * pqv= REALITY ML-DSA-65 verify key, normalized to
+     * unpadded base64url (1952 bytes); emitted as
+     * realitySettings.mldsa65Verify. Malformed = explicit
+     * unsupported (core refuses the whole config).
+     */
+    val mldsa65Verify: String = "",
+    /**
+     * xhttp extra= canonical JSON of whitelisted scalar
+     * fields only; downloadSettings (a second endpoint
+     * that would bypass country/IP checks) and unknown
+     * keys become unsupportedHint, never dropped.
+     */
+    val xhttpExtra: String = "",
     /** kcp seed=. */
     val seed: String = "",
-    /** hysteria2 obfs= type ("" = none, "salamander" supported). */
+    /** hysteria2 obfs= type ("" = none; salamander and
+     *  gecko supported — gecko is the salamander mask
+     *  plus packetSize in Xray finalmask). */
     val obfsType: String = "",
     /** hysteria2 obfs-password= (or fm= salamander password). */
     val obfsPassword: String = "",
@@ -81,6 +111,16 @@ data class V2RayConfig(
      * "20000-30000" or "443,8443"; "" = single [port].
      */
     val portHopping: String = "",
+    /** gecko packet-size bounds, 0 = default (512/1200). */
+    val obfsMinPacketSize: Int = 0,
+    val obfsMaxPacketSize: Int = 0,
+    /** udphop interval seconds or range ("10-15"), "" = core default. */
+    val hopInterval: String = "",
+    /** hy2 upmbps=/downmbps= brutal bandwidth, 0 = unset. */
+    val brutalUpMbps: Int = 0,
+    val brutalDownMbps: Int = 0,
+    /** hy2 fm quicParams congestion (brutal/bbr/…), "" = default. */
+    val hy2Congestion: String = "",
     /**
      * Parser-recorded unsupported shape (unknown fm= mask,
      * malformed port spec…) that has no dedicated field;
@@ -159,7 +199,18 @@ data class V2RayConfig(
             append(unsupportedHint); append('\u001F')
             append(cipherSuites); append('\u001F')
             append(echConfigList); append('\u001F')
-            append(finalMaskTcp)
+            append(finalMaskTcp); append('\u001F')
+            append(ssPrefix); append('\u001F')
+            append(ssUot); append('\u001F')
+            append(muxConcurrency); append('\u001F')
+            append(mldsa65Verify); append('\u001F')
+            append(xhttpExtra); append('\u001F')
+            append(obfsMinPacketSize); append('\u001F')
+            append(obfsMaxPacketSize); append('\u001F')
+            append(hopInterval); append('\u001F')
+            append(brutalUpMbps); append('\u001F')
+            append(brutalDownMbps); append('\u001F')
+            append(hy2Congestion)
         }.also { cachedDedupeKey = it }
 
     /**
@@ -265,6 +316,7 @@ data class V2RayConfig(
 
     private fun computeUnsupportedReason(): String? {
             if (port !in 1..65535) return "port out of range"
+            if (unsupportedHint.isNotEmpty()) return unsupportedHint
             if (server.isBlank()) return "empty server"
             if (!isValidServerHost(server)) {
                 return "invalid server host"
@@ -276,7 +328,6 @@ data class V2RayConfig(
                 // behind it. Legit public hosts/IPs pass.
                 return "non-public server host"
             }
-            if (unsupportedHint.isNotEmpty()) return unsupportedHint
             when (network) {
                 "quic", "http", "h2" -> return "removed transport: $network"
                 "tcp", "raw", "ws", "websocket", "grpc", "httpupgrade",
@@ -313,6 +364,28 @@ data class V2RayConfig(
                 // spiderX must be a path; anything else is load-fatal
                 // in Xray v26 (audit).
                 return "spiderX not a path"
+            }
+            if (mldsa65Verify.isNotEmpty()) {
+                if (security != "reality") {
+                    return "pqv without reality"
+                }
+                if (!isValidPqv(mldsa65Verify)) {
+                    return "reality pqv malformed"
+                }
+            }
+            if (xhttpExtra.isNotEmpty()) {
+                if (network !in setOf("xhttp", "splithttp")) {
+                    return "xhttp extra without xhttp"
+                }
+                val extraReason = xhttpExtraUnsupported(xhttpExtra)
+                if (extraReason != null) return extraReason
+            }
+            if (muxConcurrency != 0 &&
+                (protocol != "ss" || network !in
+                    setOf("ws", "websocket") ||
+                    muxConcurrency !in 1..1024)
+            ) {
+                return "mux unsupported shape"
             }
             if (security == "tls" && allowInsecure &&
                 pinnedPeerCertSha256.isBlank()
@@ -406,6 +479,10 @@ data class V2RayConfig(
                     ) return "vmess scy unsupported: $method"
                 }
                 "ss" -> {
+                    if (ssPrefix.isNotEmpty()) {
+                        return "ss prefix unsupported"
+                    }
+                    if (ssUot) return "ss uot unsupported"
                     if (plugin.isNotBlank()) {
                         return "ss plugin unsupported: " +
                             plugin.substringBefore(';')
@@ -459,14 +536,61 @@ data class V2RayConfig(
                         return "hysteria2 security: $security"
                     }
                     if (obfsType.isNotEmpty() &&
-                        obfsType != "salamander"
+                        obfsType !in setOf("salamander", "gecko")
                     ) {
                         return "hysteria2 obfs unsupported: $obfsType"
                     }
-                    if (obfsType == "salamander" &&
+                    if (obfsType.isNotEmpty() &&
                         obfsPassword.isEmpty()
                     ) {
-                        return "hysteria2 salamander without password"
+                        return "hysteria2 $obfsType without password"
+                    }
+                    if (obfsType == "gecko") {
+                        val lo = if (obfsMinPacketSize == 0) {
+                            512
+                        } else {
+                            obfsMinPacketSize
+                        }
+                        val hi = if (obfsMaxPacketSize == 0) {
+                            1200
+                        } else {
+                            obfsMaxPacketSize
+                        }
+                        // Core load-fails outside 1..2048
+                        // and on a zero bound (run -test).
+                        if (lo !in 1..2048 || hi !in lo..2048) {
+                            return "hysteria2 gecko packet " +
+                                "size malformed"
+                        }
+                    } else if (obfsMinPacketSize != 0 ||
+                        obfsMaxPacketSize != 0
+                    ) {
+                        return "hysteria2 packet size without gecko"
+                    }
+                    if (hopInterval.isNotEmpty() &&
+                        !isValidHopInterval(hopInterval)
+                    ) {
+                        return "hysteria2 hop interval malformed"
+                    }
+                    if (brutalUpMbps !in 0..10000 ||
+                        brutalDownMbps !in 0..10000
+                    ) {
+                        return "hysteria2 brutal bandwidth malformed"
+                    }
+                    if (hy2Congestion.isNotEmpty() &&
+                        hy2Congestion !in setOf(
+                            "brutal", "force-brutal", "bbr", "reno",
+                        )
+                    ) {
+                        return "hysteria2 congestion unsupported: " +
+                            hy2Congestion
+                    }
+                    if (hy2Congestion == "force-brutal" &&
+                        brutalUpMbps <= 0
+                    ) {
+                        // Core load-fails force-brutal
+                        // without brutalUp (run -test).
+                        return "hysteria2 force-brutal without upmbps"
                     }
                     if (portHopping.isNotEmpty() &&
                         !isValidPortHopping(portHopping)
@@ -821,6 +945,58 @@ data class V2RayConfig(
             spec.substringBefore(',').substringBefore('-')
                 .trim().toIntOrNull()?.takeIf { it in 1..65535 }
 
+        /**
+         * pqv= ML-DSA-65 public key: exactly 1952 bytes as
+         * unpadded base64url — the only form the core reads
+         * (standard alphabet/padding load-fails, run -test
+         * on v26.11.9). Parser normalizes std->urlsafe and
+         * strips padding before this check.
+         */
+        fun isValidPqv(value: String): Boolean =
+            value.length in 2600..2604 &&
+                value.all {
+                    it.isLetterOrDigit() || it == '-' || it == '_'
+                } &&
+                base64DecodedLength(value) == 1952
+
+        /** udphop interval: seconds or lo-hi range, 1..3600. */
+        fun isValidHopInterval(spec: String): Boolean {
+            val bounds = spec.trim().split("-")
+            if (bounds.size !in 1..2) return false
+            val nums = bounds.map { it.toIntOrNull() ?: return false }
+            return nums.all { it in 1..3600 } &&
+                (nums.size == 1 || nums[0] <= nums[1])
+        }
+
+        /** Whitelisted xhttp extra keys (scalar shapes only). */
+        val XHTTP_EXTRA_KEYS = setOf(
+            "xPaddingBytes", "xPaddingObfsMode", "xPaddingKey",
+            "xPaddingHeader", "xPaddingPlacement",
+            "xPaddingMethod", "uplinkHTTPMethod",
+            "sessionPlacement", "sessionKey", "seqPlacement",
+            "seqKey", "uplinkDataPlacement", "uplinkDataKey",
+            "uplinkChunkSize", "noGRPCHeader", "noSSEHeader",
+            "scMaxEachPostBytes", "scMinPostsIntervalMs",
+            "scMaxBufferedPosts", "scStreamUpServerSecs",
+            "xmux",
+        )
+
+        fun xhttpExtraUnsupported(extra: String): String? =
+            try {
+                val json = JSONObject(extra)
+                val keys = json.keys().asSequence().toList()
+                when {
+                    "downloadSettings" in keys ->
+                        "xhttp downloadSettings unsupported"
+                    keys.any { it !in XHTTP_EXTRA_KEYS } ->
+                        "xhttp extra unsupported: " +
+                            keys.first { it !in XHTTP_EXTRA_KEYS }
+                    else -> null
+                }
+            } catch (_: Throwable) {
+                "xhttp extra malformed"
+            }
+
         fun base64DecodedLength(value: String): Int {
             // Arithmetic, no decode allocation: this ran
             // a full Base64.decode (bytes + padded copy,
@@ -866,8 +1042,12 @@ object V2RayConfigParser {
     private const val MAX_LINK_CHARS = 8_192
     private const val MAX_NAME_CHARS = 200
 
+    // tuic/shadowtls/anytls/ssconf are recognized only so
+    // they are counted with an explicit unsupported reason
+    // (bundled Xray v26.11.9: "unknown config id", run
+    // -test) instead of silently vanishing from sources.
     private val linkRegex = Regex(
-        """(vless|vmess|trojan|ss|hysteria2|hy2)://[^\s"'<>]+""",
+        """(vless|vmess|trojan|ssconf|ss|hysteria2|hy2|tuic|shadowtls|anytls)://[^\s"'<>]+""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -948,6 +1128,14 @@ object V2RayConfigParser {
             link.startsWith("hysteria2://", true) ||
                 link.startsWith("hy2://", true) ->
                 parseHysteria2(link, source)
+            link.startsWith("tuic://", true) ->
+                parseUnsupportedScheme(link, source, "tuic")
+            link.startsWith("shadowtls://", true) ->
+                parseUnsupportedScheme(link, source, "shadowtls")
+            link.startsWith("anytls://", true) ->
+                parseUnsupportedScheme(link, source, "anytls")
+            link.startsWith("ssconf://", true) ->
+                parseUnsupportedScheme(link, source, "ssconf")
             else -> null
         }
     } catch (_: Throwable) {
@@ -1290,6 +1478,213 @@ object V2RayConfigParser {
         }
     }
 
+    /**
+     * Recognized scheme the bundled core cannot run:
+     * keep host/port/name for counting, store NO
+     * credential, and let unsupportedHint say why.
+     * ssconf dynamic keys would fetch an operator URL at
+     * connect time; never fetched here.
+     */
+    private fun parseUnsupportedScheme(
+        link: String,
+        source: String,
+        protocol: String,
+    ): V2RayConfig {
+        val raw = splitLink(link)
+        val authority = parseAuthority(raw.authority)
+        val server = authority?.host
+            ?.let { percentDecode(it).trim() }
+            ?.takeIf { it.isNotEmpty() } ?: "unsupported.invalid"
+        val port = authority?.port?.takeIf { it in 1..65535 } ?: 443
+        return V2RayConfig(
+            link = link,
+            protocol = protocol,
+            name = fragmentName(raw, "$protocol $server"),
+            server = server,
+            port = port,
+            source = source,
+            unsupportedHint = if (protocol == "ssconf") {
+                "ssconf dynamic key unsupported"
+            } else {
+                "protocol unsupported by bundled Xray: $protocol"
+            },
+        )
+    }
+
+    /**
+     * pqv= normalization: standard base64 -> base64url,
+     * padding stripped (the only form the core reads).
+     * A malformed value is kept (bounded) so validation
+     * rejects it explicitly instead of dropping the
+     * author's post-quantum check silently.
+     */
+    private fun cleanPqv(raw: String): String =
+        raw.trim().take(4096)
+            .replace('+', '-').replace('/', '_')
+            .trimEnd('=')
+
+    /**
+     * xhttp extra= (JSON): whitelist scalar fields with
+     * bounded shapes, re-emit canonical JSON. Anything
+     * else — downloadSettings above all, a second
+     * endpoint that would bypass country/RU-CN/IP
+     * handling — is an unsupportedHint, never dropped
+     * (dropping it dials a different shape than the
+     * author published) and never emitted verbatim
+     * (a public link must not choose arbitrary core
+     * behaviour). Shapes load-tested on v26.11.9.
+     */
+    private fun parseXhttpExtra(
+        raw: String,
+    ): Pair<String, String> {
+        if (raw.isBlank()) return "" to ""
+        return try {
+            val json = JSONObject(raw)
+            val keys = json.keys().asSequence().toList()
+            if ("downloadSettings" in keys) {
+                return "" to "xhttp downloadSettings unsupported"
+            }
+            val unknown = keys.firstOrNull {
+                it !in V2RayConfig.XHTTP_EXTRA_KEYS
+            }
+            if (unknown != null) {
+                return "" to "xhttp extra unsupported: $unknown"
+            }
+            fun rangeValue(v: Any?, max: Int): String? {
+                val text = when (v) {
+                    is Number -> v.toLong().toString()
+                    is String -> v.trim()
+                    else -> return null
+                }
+                val parts = text.split("-")
+                if (parts.size !in 1..2) return null
+                val nums = parts.map {
+                    it.toLongOrNull() ?: return null
+                }
+                if (nums.any { it !in 0..max } ||
+                    (nums.size == 2 && nums[0] > nums[1])
+                ) {
+                    return null
+                }
+                return text
+            }
+            val out = JSONObject()
+            val rangeKeys = mapOf(
+                "xPaddingBytes" to 1_000_000,
+                "uplinkChunkSize" to 10_000_000,
+                "scMaxEachPostBytes" to 100_000_000,
+                "scMinPostsIntervalMs" to 60_000,
+                "scStreamUpServerSecs" to 3_600,
+            )
+            for ((key, max) in rangeKeys) {
+                if (json.has(key) && !json.isNull(key)) {
+                    val v = rangeValue(json.opt(key), max)
+                        ?: return "" to "xhttp extra malformed: $key"
+                    out.put(key, v)
+                }
+            }
+            for (key in listOf(
+                "xPaddingObfsMode", "noGRPCHeader", "noSSEHeader",
+            )) {
+                if (json.has(key) && !json.isNull(key)) {
+                    val v = json.opt(key)
+                    if (v !is Boolean) {
+                        return "" to "xhttp extra malformed: $key"
+                    }
+                    out.put(key, v)
+                }
+            }
+            val tokenKeys = mapOf(
+                "xPaddingKey" to null, "xPaddingHeader" to null,
+                "sessionKey" to null, "seqKey" to null,
+                "uplinkDataKey" to null,
+                "xPaddingPlacement" to setOf(
+                    "cookie", "header", "query", "queryInHeader",
+                ),
+                "xPaddingMethod" to setOf("repeat-x", "tokenish"),
+                "uplinkHTTPMethod" to setOf(
+                    "GET", "POST", "PUT", "PATCH",
+                ),
+                "sessionPlacement" to setOf(
+                    "cookie", "header", "query", "queryInHeader",
+                    "path",
+                ),
+                "seqPlacement" to setOf(
+                    "cookie", "header", "query", "queryInHeader",
+                    "path",
+                ),
+                "uplinkDataPlacement" to setOf(
+                    "cookie", "header", "query", "queryInHeader",
+                    "body", "auto",
+                ),
+            )
+            for ((key, allowed) in tokenKeys) {
+                if (json.has(key) && !json.isNull(key)) {
+                    val v = json.optStringOrEmpty(key).trim()
+                    if (v.isEmpty() || v.length > 128 ||
+                        !v.matches(Regex("[A-Za-z0-9._~/-]+")) ||
+                        (allowed != null && v !in allowed)
+                    ) {
+                        return "" to "xhttp extra malformed: $key"
+                    }
+                    out.put(key, v)
+                }
+            }
+            if (json.has("scMaxBufferedPosts") &&
+                !json.isNull("scMaxBufferedPosts")
+            ) {
+                val v = json.optInt("scMaxBufferedPosts", -1)
+                if (v !in 0..10_000) {
+                    return "" to
+                        "xhttp extra malformed: scMaxBufferedPosts"
+                }
+                out.put("scMaxBufferedPosts", v)
+            }
+            if (json.has("xmux") && !json.isNull("xmux")) {
+                val xmux = json.optJSONObject("xmux")
+                    ?: return "" to "xhttp extra malformed: xmux"
+                val xmuxRange = mapOf(
+                    "maxConcurrency" to 10_000,
+                    "maxConnections" to 10_000,
+                    "cMaxReuseTimes" to 1_000_000,
+                    "hMaxRequestTimes" to 1_000_000,
+                    "hMaxReusableSecs" to 86_400,
+                )
+                val xmuxKeys = xmux.keys().asSequence().toList()
+                val xmuxUnknown = xmuxKeys.firstOrNull {
+                    it !in xmuxRange && it != "hKeepAlivePeriod"
+                }
+                if (xmuxUnknown != null) {
+                    return "" to
+                        "xhttp extra unsupported: xmux.$xmuxUnknown"
+                }
+                val xmuxOut = JSONObject()
+                for ((key, max) in xmuxRange) {
+                    if (xmux.has(key) && !xmux.isNull(key)) {
+                        val v = rangeValue(xmux.opt(key), max)
+                            ?: return "" to
+                                "xhttp extra malformed: xmux.$key"
+                        xmuxOut.put(key, v)
+                    }
+                }
+                if (xmux.has("hKeepAlivePeriod") &&
+                    !xmux.isNull("hKeepAlivePeriod")
+                ) {
+                    val v = xmux.optInt("hKeepAlivePeriod", -1)
+                    if (v !in 0..3_600) {
+                        return "" to "xhttp extra malformed: " +
+                            "xmux.hKeepAlivePeriod"
+                    }
+                    xmuxOut.put("hKeepAlivePeriod", v)
+                }
+                out.put("xmux", xmuxOut)
+            }
+            if (out.length() == 0) "" to "" else out.toString() to ""
+        } catch (_: Throwable) {
+            "" to "xhttp extra malformed"
+        }
+    }
+
     private fun parseVlessLike(
         link: String,
         source: String,
@@ -1306,7 +1701,12 @@ object V2RayConfigParser {
             ?.takeIf { it.isNotEmpty() } ?: return null
         val q = queryParams(raw.query)
         val network = if (q["type"].isNullOrBlank() &&
-            impliedXhttp(q["mode"], q["path"])
+            (impliedXhttp(q["mode"], q["path"]) ||
+                // extra= is xhttp-only vocabulary; with a
+                // security shape present the transport is
+                // xhttp, not tcp.
+                (!q["extra"].isNullOrBlank() &&
+                    !q["security"].isNullOrBlank()))
         ) {
             "xhttp"
         } else {
@@ -1317,6 +1717,7 @@ object V2RayConfigParser {
             if (protocol == "trojan") "tls" else "none",
         )
         val (fmTcp, fmHint) = parseFinalMaskTcp(q["fm"] ?: "")
+        val (xExtra, xExtraHint) = parseXhttpExtra(q["extra"] ?: "")
         return V2RayConfig(
             link = link,
             protocol = protocol,
@@ -1371,7 +1772,11 @@ object V2RayConfigParser {
             packetEncoding = (q["packetencoding"] ?: "").lowercase()
                 .takeIf { it in setOf("none", "xudp", "packet") } ?: "",
             seed = q["seed"] ?: "",
-            unsupportedHint = fmHint,
+            mldsa65Verify = cleanPqv(
+                q["pqv"] ?: q["mldsa65verify"] ?: "",
+            ),
+            xhttpExtra = xExtra,
+            unsupportedHint = fmHint.ifEmpty { xExtraHint },
             cipherSuites = cleanCipherSuites(
                 q["cs"] ?: q["ciphersuites"] ?: "",
             ),
@@ -1394,10 +1799,11 @@ object V2RayConfigParser {
             return null
         }
         val network = if (json.optStringOrEmpty("net").isBlank() &&
-            impliedXhttp(
+            (impliedXhttp(
                 json.optStringOrEmpty("mode"),
                 json.optStringOrEmpty("path"),
-            )
+            ) || (json.optStringOrEmpty("extra").isNotBlank() &&
+                json.optStringOrEmpty("tls").isNotBlank()))
         ) {
             "xhttp"
         } else {
@@ -1479,9 +1885,20 @@ object V2RayConfigParser {
             finalMaskTcp = parseFinalMaskTcp(
                 json.optStringOrEmpty("fm"),
             ).first,
+            mldsa65Verify = cleanPqv(
+                json.optStringOrEmpty("pqv")
+                    .ifEmpty { json.optStringOrEmpty("mldsa65Verify") },
+            ),
+            xhttpExtra = parseXhttpExtra(
+                json.optStringOrEmpty("extra"),
+            ).first,
             unsupportedHint = parseFinalMaskTcp(
                 json.optStringOrEmpty("fm"),
-            ).second,
+            ).second.ifEmpty {
+                parseXhttpExtra(
+                    json.optStringOrEmpty("extra"),
+                ).second
+            },
         )
     }
 
@@ -1640,18 +2057,63 @@ object V2RayConfigParser {
      * plain at a ws endpoint, marking working configs
      * dead. Parse the same vocabulary as vless-like;
      * absent params keep the tcp/none defaults.
+     *
+     * SIP003 plugins that ARE a native Xray transport are
+     * mapped, not rejected: v2ray-plugin websocket(+tls)
+     * is the ws transport, simple-obfs http is the tcp
+     * http header (the same mapping v2rayN exports).
+     * Everything else (obfs=tls mimicry, shadow-tls,
+     * kcptun, quic/hysteria2 plugin modes, cert/header
+     * opts) keeps plugin= set, so unsupportedReason
+     * names it instead of dialing plain ss at a plugin
+     * endpoint. Outline prefix= and uot= have no Xray
+     * field at all (wrong-type JSON loads = ignored),
+     * so they are recorded and rejected explicitly.
      */
     private fun ssWithTransport(
         base: V2RayConfig,
         q: Map<String, String>,
     ): V2RayConfig {
+        val withFlags = base.copy(
+            ssPrefix = (q["prefix"] ?: "").take(64),
+            ssUot = listOf("uot", "udp-over-tcp", "udp_over_tcp")
+                .any { key ->
+                    val v = q[key]?.trim()?.lowercase()
+                    !v.isNullOrEmpty() &&
+                        v !in setOf("0", "false", "no", "off")
+                },
+        )
+        if (withFlags.plugin.isNotBlank()) {
+            if (!q["type"].isNullOrBlank() ||
+                !q["security"].isNullOrBlank()
+            ) {
+                return withFlags.copy(
+                    unsupportedHint =
+                        "ss plugin+transport conflict",
+                )
+            }
+            return mapSsPlugin(withFlags)
+        }
         if (q["type"].isNullOrBlank() &&
             q["security"].isNullOrBlank()
         ) {
-            return base
+            // pqv/extra without a transport shape still
+            // record, so validation rejects them explicitly
+            // instead of the params vanishing.
+            val (xExtra, xExtraHint) =
+                parseXhttpExtra(q["extra"] ?: "")
+            return withFlags.copy(
+                mldsa65Verify = cleanPqv(
+                    q["pqv"] ?: q["mldsa65verify"] ?: "",
+                ),
+                xhttpExtra = xExtra,
+                unsupportedHint = xExtraHint,
+            )
         }
         val network = normalizeNetwork(q["type"] ?: "tcp")
-        return base.copy(
+        val (fmTcp, fmHint) = parseFinalMaskTcp(q["fm"] ?: "")
+        val (xExtra, xExtraHint) = parseXhttpExtra(q["extra"] ?: "")
+        return withFlags.copy(
             network = network,
             security = normalizeSecurity(q["security"] ?: "", "none"),
             sni = cleanSni(q["sni"] ?: q["peer"] ?: ""),
@@ -1694,7 +2156,126 @@ object V2RayConfigParser {
                 .takeIf { it in setOf("none", "xudp", "packet") }
                 ?: "",
             seed = q["seed"] ?: "",
+            mldsa65Verify = cleanPqv(
+                q["pqv"] ?: q["mldsa65verify"] ?: "",
+            ),
+            xhttpExtra = xExtra,
+            cipherSuites = cleanCipherSuites(
+                q["cs"] ?: q["ciphersuites"] ?: "",
+            ),
+            echConfigList = cleanEch(q["ech"] ?: ""),
+            finalMaskTcp = fmTcp,
+            unsupportedHint = fmHint.ifEmpty { xExtraHint },
         )
+    }
+
+    /** SIP003 plugin opts: name;key=value;flag, with
+     *  backslash escapes for ; = \ , inside values. */
+    private fun splitPluginOpts(
+        plugin: String,
+    ): Pair<String, Map<String, String>> {
+        val tokens = mutableListOf<String>()
+        val current = StringBuilder()
+        var i = 0
+        while (i < plugin.length) {
+            val c = plugin[i]
+            if (c == '\\' && i + 1 < plugin.length &&
+                plugin[i + 1] in ";=\\,"
+            ) {
+                current.append(plugin[i + 1])
+                i += 2
+            } else if (c == ';') {
+                tokens += current.toString()
+                current.clear()
+                i++
+            } else {
+                current.append(c)
+                i++
+            }
+        }
+        tokens += current.toString()
+        val name = tokens.firstOrNull()?.trim()?.lowercase() ?: ""
+        val opts = mutableMapOf<String, String>()
+        for (token in tokens.drop(1)) {
+            val t = token.trim()
+            if (t.isEmpty()) continue
+            val eq = t.indexOf('=')
+            if (eq > 0) {
+                opts[t.substring(0, eq).trim().lowercase()] =
+                    t.substring(eq + 1)
+            } else {
+                opts[t.lowercase()] = "1"
+            }
+        }
+        return name to opts
+    }
+
+    private fun mapSsPlugin(base: V2RayConfig): V2RayConfig {
+        val (name, opts) = splitPluginOpts(base.plugin)
+        fun flag(key: String): Boolean {
+            val v = opts[key]?.trim()?.lowercase() ?: return false
+            return v !in setOf("0", "false", "no", "off", "")
+        }
+        return when (name) {
+            "v2ray-plugin" -> {
+                val mode = (opts["mode"] ?: "websocket")
+                    .trim().lowercase()
+                val known = setOf(
+                    "mode", "tls", "host", "path", "mux",
+                    "skip-cert-verify",
+                )
+                if (mode != "websocket" ||
+                    opts.keys.any { it !in known }
+                ) {
+                    base
+                } else {
+                    val host = cleanHost(opts["host"] ?: "")
+                    val tls = flag("tls")
+                    val muxRaw = opts["mux"]?.trim()?.lowercase()
+                    val mux = when {
+                        muxRaw.isNullOrEmpty() ||
+                            muxRaw in setOf("0", "false", "no", "off") ->
+                            0
+                        muxRaw in setOf("1", "true", "yes", "on") -> 8
+                        else -> muxRaw.toIntOrNull()
+                            ?.takeIf { it in 2..1024 } ?: -1
+                    }
+                    if (mux < 0) {
+                        base
+                    } else {
+                        base.copy(
+                            plugin = "",
+                            network = "ws",
+                            security = if (tls) "tls" else "none",
+                            host = host,
+                            sni = if (tls) host else "",
+                            path = opts["path"] ?: "/",
+                            allowInsecure =
+                                flag("skip-cert-verify"),
+                            muxConcurrency = mux,
+                        )
+                    }
+                }
+            }
+            "obfs-local", "simple-obfs", "obfs" -> {
+                val known = setOf("obfs", "obfs-host", "obfs-uri")
+                if ((opts["obfs"] ?: "").trim().lowercase() != "http" ||
+                    opts.keys.any { it !in known }
+                ) {
+                    base
+                } else {
+                    base.copy(
+                        plugin = "",
+                        network = "tcp",
+                        security = "none",
+                        headerType = "http",
+                        host = cleanHost(opts["obfs-host"] ?: ""),
+                        path = opts["obfs-uri"] ?: "/",
+                    )
+                }
+            }
+            else -> base
+        }
     }
 
     /**
@@ -1797,19 +2378,108 @@ object V2RayConfigParser {
         var obfsType = (q["obfs"] ?: "").trim().lowercase()
         var obfsPassword = q["obfs-password"]
             ?: q["obfs_password"] ?: ""
+        // Gecko packet sizes: minPacketSize/maxPacketSize
+        // (3x-ui/v2rayN spelling) or obfs-min/max-packet-size
+        // (sing-box spelling). A present-but-junk size is
+        // kept as -1 so validation rejects it explicitly
+        // instead of silently using defaults.
+        fun packetSize(vararg keys: String): Int {
+            val raw = keys.firstNotNullOfOrNull { q[it] }
+                ?: return 0
+            return raw.trim().toIntOrNull() ?: -1
+        }
+        var obfsMin = packetSize(
+            "minpacketsize", "obfs-min-packet-size",
+            "obfs_min_packet_size",
+        )
+        var obfsMax = packetSize(
+            "maxpacketsize", "obfs-max-packet-size",
+            "obfs_max_packet_size",
+        )
+        // hop-interval: seconds or lo-hi range, optional
+        // trailing "s" (sing-box duration spelling).
+        var hopInterval = (q["hop-interval"]
+            ?: q["hop_interval"] ?: q["hopinterval"] ?: "")
+            .trim().lowercase().removeSuffix("s").trim()
+        // upmbps/downmbps brutal bandwidth (v2rayN spelling);
+        // junk kept as -1 for explicit rejection.
+        fun mbps(key: String): Int {
+            val raw = q[key] ?: return 0
+            return raw.trim().toIntOrNull() ?: -1
+        }
+        var brutalUp = mbps("upmbps")
+        var brutalDown = mbps("downmbps")
+        var congestion = (q["congestion"] ?: "")
+            .trim().lowercase()
         // fm= finalmask JSON (Xray share links): extract only
-        // udp salamander password / udphop remotePorts.
+        // udp salamander (password + gecko packetSize) /
+        // udphop (remotePorts + interval) and quicParams
+        // congestion/brutal shapes the builder can emit.
         val fm = q["fm"] ?: ""
         if (fm.isNotEmpty()) {
             try {
                 val fmJson = JSONObject(fm)
                 val keys = fmJson.keys().asSequence().toList()
-                if (keys.any { it != "udp" } && hint.isEmpty()) {
+                if (keys.any { it !in setOf("udp", "quicParams") } &&
+                    hint.isEmpty()
+                ) {
                     hint = "hysteria2 finalmask unsupported"
+                }
+                val qp = fmJson.optJSONObject("quicParams")
+                if (qp != null) {
+                    val qpKeys = qp.keys().asSequence().toList()
+                    val qpUnknown = qpKeys.firstOrNull {
+                        it !in setOf(
+                            "congestion", "brutalUp", "brutalDown",
+                        )
+                    }
+                    if (qpUnknown != null && hint.isEmpty()) {
+                        hint = "hysteria2 quicParams unsupported: " +
+                            qpUnknown
+                    }
+                    val fmCongestion = qp
+                        .optStringOrEmpty("congestion")
+                        .trim().lowercase()
+                    if (fmCongestion.isNotEmpty()) {
+                        if (congestion.isEmpty()) {
+                            congestion = fmCongestion
+                        } else if (congestion != fmCongestion &&
+                            hint.isEmpty()
+                        ) {
+                            hint = "hysteria2 conflicting congestion"
+                        }
+                    }
+                    fun fmMbps(key: String): Int {
+                        val raw = qp.optStringOrEmpty(key)
+                            .trim().lowercase()
+                            .removeSuffix("mbps").trim()
+                        if (raw.isEmpty()) return 0
+                        return raw.toIntOrNull() ?: -1
+                    }
+                    val fmUp = fmMbps("brutalUp")
+                    val fmDown = fmMbps("brutalDown")
+                    if (fmUp != 0) {
+                        if (brutalUp == 0) {
+                            brutalUp = fmUp
+                        } else if (brutalUp != fmUp &&
+                            hint.isEmpty()
+                        ) {
+                            hint = "hysteria2 conflicting brutal"
+                        }
+                    }
+                    if (fmDown != 0) {
+                        if (brutalDown == 0) {
+                            brutalDown = fmDown
+                        } else if (brutalDown != fmDown &&
+                            hint.isEmpty()
+                        ) {
+                            hint = "hysteria2 conflicting brutal"
+                        }
+                    }
                 }
                 val udp = fmJson.optJSONArray("udp")
                 if (udp == null) {
-                    if (hint.isEmpty()) {
+                    if (qp == null && hint.isEmpty()) {
                         hint = "hysteria2 finalmask unsupported"
                     }
                 } else {
@@ -1821,7 +2491,50 @@ object V2RayConfigParser {
                             mask?.optJSONObject("settings")
                         when (type) {
                             "salamander" -> {
-                                if (obfsType.isEmpty()) {
+                                // packetSize present = Gecko
+                                // mode in Xray finalmask;
+                                // dropping it silently
+                                // downgraded gecko servers
+                                // to salamander (never
+                                // answers).
+                                val packetSize = settings
+                                    ?.optStringOrEmpty(
+                                        "packetSize",
+                                    )?.trim() ?: ""
+                                if (packetSize.isNotEmpty()) {
+                                    val bounds = packetSize
+                                        .split("-")
+                                    val lo = bounds.getOrNull(0)
+                                        ?.trim()?.toIntOrNull()
+                                    val hi = bounds.getOrNull(1)
+                                        ?.trim()?.toIntOrNull()
+                                        ?: lo
+                                    if (bounds.size !in 1..2 ||
+                                        lo == null || hi == null
+                                    ) {
+                                        if (hint.isEmpty()) {
+                                            hint = "hysteria2 " +
+                                                "gecko packet size " +
+                                                "malformed"
+                                        }
+                                    } else {
+                                        if (obfsType.isEmpty()) {
+                                            obfsType = "gecko"
+                                        } else if (
+                                            obfsType != "gecko" &&
+                                            hint.isEmpty()
+                                        ) {
+                                            hint = "hysteria2 " +
+                                                "conflicting obfs"
+                                        }
+                                        if (obfsMin == 0) {
+                                            obfsMin = lo
+                                        }
+                                        if (obfsMax == 0) {
+                                            obfsMax = hi
+                                        }
+                                    }
+                                } else if (obfsType.isEmpty()) {
                                     obfsType = "salamander"
                                 }
                                 if (obfsPassword.isEmpty()) {
@@ -1846,6 +2559,20 @@ object V2RayConfigParser {
                                 ) {
                                     hint = "hysteria2 conflicting " +
                                         "port hopping"
+                                }
+                                val fmInterval = settings
+                                    ?.optStringOrEmpty("interval")
+                                    ?.trim() ?: ""
+                                if (fmInterval.isNotEmpty()) {
+                                    if (hopInterval.isEmpty()) {
+                                        hopInterval = fmInterval
+                                    } else if (
+                                        hopInterval != fmInterval &&
+                                        hint.isEmpty()
+                                    ) {
+                                        hint = "hysteria2 " +
+                                            "conflicting hop interval"
+                                    }
                                 }
                             }
                             else -> if (hint.isEmpty()) {
@@ -1895,6 +2622,16 @@ object V2RayConfigParser {
             obfsType = obfsType,
             obfsPassword = obfsPassword,
             portHopping = portHopping,
+            obfsMinPacketSize = obfsMin,
+            obfsMaxPacketSize = obfsMax,
+            hopInterval = hopInterval,
+            brutalUpMbps = brutalUp,
+            brutalDownMbps = brutalDown,
+            hy2Congestion = congestion,
+            cipherSuites = cleanCipherSuites(
+                q["cs"] ?: q["ciphersuites"] ?: "",
+            ),
+            echConfigList = cleanEch(q["ech"] ?: ""),
             unsupportedHint = hint,
         )
     }

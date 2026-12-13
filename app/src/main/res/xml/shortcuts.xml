@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Static launcher shortcuts. The ww_shortcut_action extra
+     is handled by MainActivity.handleShortcutIntent. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_power"
+        android:shortcutId="connect"
+        android:shortcutLongLabel="@string/ww_shortcut_connect_long"
+        android:shortcutShortLabel="@string/ww_shortcut_connect_short">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="app.wallweb.vpn.MainActivity"
+            android:targetPackage="app.wallweb.vpn">
+            <extra
+                android:name="ww_shortcut_action"
+                android:value="connect" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_disconnect"
+        android:shortcutId="disconnect"
+        android:shortcutLongLabel="@string/ww_shortcut_disconnect_long"
+        android:shortcutShortLabel="@string/ww_shortcut_disconnect_short">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="app.wallweb.vpn.MainActivity"
+            android:targetPackage="app.wallweb.vpn">
+            <extra
+                android:name="ww_shortcut_action"
+                android:value="disconnect" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_configs"
+        android:shortcutId="configs"
+        android:shortcutLongLabel="@string/ww_shortcut_configs_long"
+        android:shortcutShortLabel="@string/ww_shortcut_configs_short">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="app.wallweb.vpn.MainActivity"
+            android:targetPackage="app.wallweb.vpn">
+            <extra
+                android:name="ww_shortcut_action"
+                android:value="configs" />
+        </intent>
+    </shortcut>
+</shortcuts>

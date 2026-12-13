@@ -66,6 +66,20 @@
                 android:textSize="12sp"
                 android:textStyle="bold"
                 android:visibility="gone" />
+
+            <!-- Pinned badge: star only, the row summary
+                 carries the word for TalkBack. -->
+            <TextView
+                android:id="@+id/config_pinned"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:maxLines="1"
+                android:text="@string/configs_pinned_badge"
+                android:textColor="@color/ww_orange"
+                android:textSize="13sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
         </LinearLayout>
 
         <TextView

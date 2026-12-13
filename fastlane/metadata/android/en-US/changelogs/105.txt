@@ -1,0 +1,1 @@
+Pinned configs, widget/shortcuts/disconnect alert, speed test, leak check, settings backup, history/data, battery and profiles, faster MASQUE hunt/failover, fuller config links.

@@ -3947,6 +3947,7 @@ class WallWebVpnService : VpnService() {
                     sliceStartedAt
                 val retryWorthwhile =
                     result.tunnelValidated ||
+                        result.wrongExitRepeat ||
                         result.exitCountry != null ||
                         sliceMs < 8_000
                 DiagLog.log(
@@ -3955,6 +3956,8 @@ class WallWebVpnService : VpnService() {
                         "exit=${result.exitCountry} " +
                         "target=${candidate.targetCountry} " +
                         "validated=${result.tunnelValidated} " +
+                        "wrongExitRepeat=" +
+                        "${result.wrongExitRepeat} " +
                         "retry=$retryWorthwhile",
                 )
                 aether.invalidateLastConnCacheIfProcess(
@@ -4135,6 +4138,17 @@ class WallWebVpnService : VpnService() {
             } else {
                 null
             },
+            // Wrong-exit negative cache (Foreign/target
+            // hunts only): if the rescan re-picks the
+            // fastest gateway whose exit already proved
+            // wrong for this policy, abort at peer-pick
+            // time and let the hunt roll again instead
+            // of re-validating + re-proving it.
+            abortSignal = {
+                (candidate.foreignExit ||
+                    candidate.targetCountry != null) &&
+                    aether.currentPeerIsWrongExit()
+            },
         )
         if (probe.success &&
             (!aether.isRunning || aether.processToken !== coreToken ||
@@ -4157,6 +4171,13 @@ class WallWebVpnService : VpnService() {
         if (!probe.success) {
             Log.w(TAG, "candidate ${candidate.id} failed; log tail: ${aether.logTail().takeLast(3)}")
             DiagLog.log("route ${candidate.id} failed", "core tail=${aether.logTail().takeLast(3)}")
+            if (probe.abortedWrongExit) {
+                DiagLog.log(
+                    "masque wrong-exit gateway repeat",
+                    "method=${candidate.id} aborted at " +
+                        "peer pick, rolling fresh gateway",
+                )
+            }
             return ProbeResult(
                 candidate, success = false,
                 failureReasonRes = if (aether.isRunning) R.string.probe_fail_timeout
@@ -4164,6 +4185,7 @@ class WallWebVpnService : VpnService() {
                 connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
                 aetherToken = coreToken,
                 tunnelValidated = probe.validated,
+                wrongExitRepeat = probe.abortedWrongExit,
                 exitCountry = probe.exitCountry,
                 exitIp = probe.exitIp,
             )
@@ -4194,6 +4216,20 @@ class WallWebVpnService : VpnService() {
                 "route ${candidate.id} proof rejected",
                 "warpOn=${probe.warpOn} exit=${probe.exitCountry}",
             )
+            // Proven wrong exit (known country, warp
+            // on) on a Foreign/target hunt: negative-
+            // cache this gateway for this policy so the
+            // rescan does not re-pick the same fastest
+            // wrong-exit gateway. An unread exit proves
+            // nothing about the gateway — not remembered.
+            if (probe.warpOn && exit != null &&
+                (candidate.foreignExit ||
+                    candidate.targetCountry != null)
+            ) {
+                aether.rememberWrongExitGatewayIfProcess(
+                    coreToken,
+                )
+            }
             return ProbeResult(
                 candidate, success = false,
                 // "Exit was still Iran" only for an actual IR exit;
@@ -6456,6 +6492,51 @@ class WallWebVpnService : VpnService() {
         }
     }
 
+    /** Core-process death verdict for [kind] (the
+     *  monitor's pre-probe and post-probe checks and
+     *  its wait poll all read this one verdict). */
+    private fun monitorCoreDead(kind: CandidateKind?): Boolean =
+        when (kind) {
+            CandidateKind.AMNEZIAWG,
+            CandidateKind.WARP_SCAN,
+            CandidateKind.WARP_IN_WARP,
+            CandidateKind.WG_VPNBOOK ->
+                !amneziaWg.isRunning
+            CandidateKind.TOR -> !torEngine.isAlive ||
+                (torOverWarp && !aether.isRunning &&
+                    !amneziaWg.isRunning)
+            // OpenVPN core reconnects internally; dead =
+            // thread gone, or auth/decrypt latched failed
+            // (renegotiation will not heal those).
+            CandidateKind.OPENVPN_VPNGATE,
+            CandidateKind.OPENVPN_VPNBOOK ->
+                !openVpnRoute.isRunning ||
+                    openVpnRoute.authFailed ||
+                    openVpnRoute.decryptFailed
+            CandidateKind.SSTP_VPNGATE -> !sstpRoute.isRunning
+            CandidateKind.SOFTETHER_VPNGATE ->
+                !softEtherRoute.isRunning
+            CandidateKind.XRAY_CONFIG,
+            CandidateKind.XRAY_CHAIN,
+            CandidateKind.OUTLINE_VPNBOOK ->
+                !xrayProcess.isRunning ||
+                    (activeConfigChain && !aether.isRunning)
+            else -> if (activeByeDpi) {
+                byeDpi?.isRunning != true
+            } else {
+                !aether.isRunning
+            }
+        }
+
+    /** Tun2Socks reader death blackholes app traffic
+     *  while SOCKS probes still pass (v0.7.28) — treat
+     *  it as core death. Route-TUN kinds own their TUN
+     *  and have no reader to die. */
+    private fun monitorReaderDead(kind: CandidateKind?): Boolean =
+        tun2Socks != null &&
+            tun2Socks?.isReaderAlive() != true &&
+            kind?.isRouteTun != true
+
     private fun startMonitor(candidates: List<Candidate>) {
         lastSwitchAtMs = System.currentTimeMillis()
         // Generation captured at start: teardown cancels this job,
@@ -6486,32 +6567,107 @@ class WallWebVpnService : VpnService() {
             // fast cadence; core-death checked per cycle.
             var goodStreak = 0
             var lastTrafficBytes = -1L
+            // Last cycle that ran a real probe (not a
+            // traffic/screen-off skip): caps how long
+            // the screen-off skip can hide a blackhole
+            // whose core stays alive.
+            var lastRealProbeAtMs =
+                System.currentTimeMillis()
             while (isActive && !cancelled.get() &&
                 generation == connectGeneration
             ) {
               try {
                 val constrained = batteryConstrainedCached()
+                // Battery profile (user toggle, read per
+                // cycle so flipping it live takes effect
+                // next cycle): longer probe cadence even
+                // at full charge. It only stretches the
+                // wait/probe-skip below — the death poll
+                // chunk (10 s screen-on) is untouched, so
+                // fast core-death detection stays.
+                val batteryProfile = Prefs.batteryProfile
                 val isScreenOff = screenOff()
                 val stable = goodStreak >= MONITOR_STABLE_STREAK
                 // First cycle runs at once: a winner whose
                 // ping was unmeasured at connect (—) gets
                 // its first real number in ~1 s, not after
                 // a full monitor interval.
-                delay(
-                    if (firstCycle) 0 else when {
-                        constrained && isScreenOff && !stable ->
-                            MONITOR_INTERVAL_BATTERY_MS * 3
-                        constrained && stable ->
+                val baseWaitMs = if (firstCycle) 0L else when {
+                    constrained && isScreenOff && !stable ->
+                        MONITOR_INTERVAL_BATTERY_MS * 3
+                    constrained && stable ->
+                        MONITOR_INTERVAL_STABLE_MS * 2
+                    constrained -> MONITOR_INTERVAL_BATTERY_MS
+                    isScreenOff && stable ->
+                        MONITOR_INTERVAL_STABLE_MS * 2
+                    isScreenOff -> MONITOR_INTERVAL_STABLE_MS
+                    stable -> MONITOR_INTERVAL_STABLE_MS
+                    else -> MONITOR_INTERVAL_MS
+                }
+                val waitMs = if (firstCycle || !batteryProfile) {
+                    baseWaitMs
+                } else {
+                    // Screen-on: 30 s floor (was 10 s
+                    // active); screen-off: 120 s floor.
+                    // max() keeps any longer constrained/
+                    // stable wait already in force.
+                    maxOf(
+                        baseWaitMs,
+                        if (isScreenOff) {
                             MONITOR_INTERVAL_STABLE_MS * 2
-                        constrained -> MONITOR_INTERVAL_BATTERY_MS
-                        isScreenOff && stable ->
-                            MONITOR_INTERVAL_STABLE_MS * 2
-                        isScreenOff -> MONITOR_INTERVAL_STABLE_MS
-                        stable -> MONITOR_INTERVAL_STABLE_MS
-                        else -> MONITOR_INTERVAL_MS
-                    },
-                )
+                        } else {
+                            MONITOR_INTERVAL_BATTERY_MS
+                        },
+                    )
+                }
                 firstCycle = false
+                // Death poll inside the wait (v1.0.12
+                // engine): the long stable/screen-off/
+                // battery waits (60-120 s) used to hide a
+                // dead core or TUN reader for the whole
+                // interval before failover even started.
+                // Chunk the wait and check only process/
+                // thread liveness between chunks — no
+                // network probe, no ping publish — so a
+                // death breaks the wait within one chunk
+                // (10 s screen-on, 30 s screen-off) and
+                // this cycle fails over at once. The
+                // normal 10 s cadence is a single chunk:
+                // no extra wakeups there.
+                val deathPollMs = if (isScreenOff) {
+                    MONITOR_DEATH_POLL_SCREEN_OFF_MS
+                } else {
+                    MONITOR_DEATH_POLL_MS
+                }
+                var waitedMs = 0L
+                while (waitedMs < waitMs) {
+                    val sliceMs = minOf(
+                        deathPollMs, waitMs - waitedMs,
+                    )
+                    delay(sliceMs)
+                    waitedMs += sliceMs
+                    if (generation != connectGeneration ||
+                        cancelled.get()
+                    ) {
+                        break
+                    }
+                    if (waitedMs < waitMs &&
+                        VpnState.state.value ==
+                        ConnectionState.CONNECTED
+                    ) {
+                        val kind = activeCandidate?.kind
+                        if (monitorCoreDead(kind) ||
+                            monitorReaderDead(kind)
+                        ) {
+                            DiagLog.log(
+                                "monitor death poll",
+                                "kind=$kind waitedMs=$waitedMs " +
+                                    "of waitMs=$waitMs",
+                            )
+                            break
+                        }
+                    }
+                }
                 if (generation != connectGeneration) break
                 if (VpnState.state.value != ConnectionState.CONNECTED) continue
                 val activeKind = activeCandidate?.kind
@@ -6550,43 +6706,34 @@ class WallWebVpnService : VpnService() {
                 // coreDied verdict below for every kind;
                 // a known-dead core synthesizes the
                 // failure and failover starts this cycle.
-                val coreDead = when (activeKind) {
-                    CandidateKind.AMNEZIAWG,
-                    CandidateKind.WARP_SCAN,
-                    CandidateKind.WARP_IN_WARP,
-                    CandidateKind.WG_VPNBOOK ->
-                        !amneziaWg.isRunning
-                    CandidateKind.TOR -> !torEngine.isAlive ||
-                        (torOverWarp && !aether.isRunning &&
-                            !amneziaWg.isRunning)
-                    CandidateKind.OPENVPN_VPNGATE,
-                    CandidateKind.OPENVPN_VPNBOOK ->
-                        !openVpnRoute.isRunning ||
-                            openVpnRoute.authFailed ||
-                            openVpnRoute.decryptFailed
-                    CandidateKind.SSTP_VPNGATE ->
-                        !sstpRoute.isRunning
-                    CandidateKind.SOFTETHER_VPNGATE ->
-                        !softEtherRoute.isRunning
-                    CandidateKind.XRAY_CONFIG,
-                    CandidateKind.XRAY_CHAIN,
-                    CandidateKind.OUTLINE_VPNBOOK ->
-                        !xrayProcess.isRunning ||
-                            (activeConfigChain &&
-                                !aether.isRunning)
-                    else -> if (activeByeDpi) {
-                        byeDpi?.isRunning != true
-                    } else {
-                        !aether.isRunning
-                    }
-                }
+                val coreDead = monitorCoreDead(activeKind)
+                // Screen-off skip is capped (v1.0.12
+                // engine): uncapped, a blackhole whose
+                // core stays alive was never probed
+                // again screen-off. One real probe per
+                // cap window bounds that detection while
+                // keeping the idle cadence probe-free
+                // between caps.
                 val screenOffSkip = isScreenOff && stable &&
-                    failures == 0 && !coreDead
+                    failures == 0 && !coreDead &&
+                    System.currentTimeMillis() -
+                    lastRealProbeAtMs <
+                    if (batteryProfile) {
+                        // Battery profile: one real
+                        // screen-off probe per 10 min
+                        // instead of 4 (death poll and
+                        // network watcher still run).
+                        MONITOR_SCREEN_OFF_PROBE_PROFILE_MAX_MS
+                    } else {
+                        MONITOR_SCREEN_OFF_PROBE_MAX_MS
+                    }
                 val probeSkipped = !coreDead &&
                     (screenOffSkip ||
                     (trafficFlowing &&
                     failures == 0 &&
                     pingAgeMs < if (constrained || isScreenOff) {
+                        80_000
+                    } else if (batteryProfile) {
                         80_000
                     } else {
                         40_000
@@ -6696,6 +6843,10 @@ class WallWebVpnService : VpnService() {
                     }
                 }
                 if (cancelled.get() || generation != connectGeneration) break
+                if (!probeSkipped) {
+                    lastRealProbeAtMs =
+                        System.currentTimeMillis()
+                }
                 // OpenVPN proof must stay foreign: exit=IR means
                 // traffic escaped the tunnel (v0.3.6 routing bug) —
                 // count it as failure so failover kicks in.
@@ -7036,34 +7187,7 @@ class WallWebVpnService : VpnService() {
                         ByeDpiLearner.encode(stats),
                     )
                 }
-                val coreDied = when (activeKind) {
-                    CandidateKind.TOR -> !torEngine.isAlive ||
-                        (torOverWarp && !aether.isRunning &&
-                            !amneziaWg.isRunning)
-                    // OpenVPN core reconnects internally; dead =
-                    // thread gone, or auth/decrypt latched failed
-                    // (renegotiation will not heal those).
-                    CandidateKind.OPENVPN_VPNGATE,
-                    CandidateKind.OPENVPN_VPNBOOK ->
-                        !openVpnRoute.isRunning ||
-                            openVpnRoute.authFailed ||
-                            openVpnRoute.decryptFailed
-                    CandidateKind.SSTP_VPNGATE -> !sstpRoute.isRunning
-                    CandidateKind.SOFTETHER_VPNGATE ->
-                        !softEtherRoute.isRunning
-                    CandidateKind.XRAY_CONFIG,
-                    CandidateKind.XRAY_CHAIN,
-                    CandidateKind.OUTLINE_VPNBOOK ->
-                        !xrayProcess.isRunning ||
-                        (activeConfigChain && !aether.isRunning)
-                    CandidateKind.AMNEZIAWG,
-                    CandidateKind.WARP_SCAN,
-                    CandidateKind.WARP_IN_WARP,
-                    CandidateKind.WG_VPNBOOK ->
-                        !amneziaWg.isRunning
-                    else -> if (activeByeDpi) byeDpi?.isRunning != true
-                        else !aether.isRunning
-                }
+                val coreDied = monitorCoreDead(activeKind)
                 // OpenVPN renegotiation grace: RECONNECTING inside the
                 // core (tunPersist=false rebuilds the TUN) is not a
                 // dead tunnel. Field log v0.3.4: CONNECTED, then
@@ -7091,9 +7215,8 @@ class WallWebVpnService : VpnService() {
                 // v0.7.28: Tun2Socks reader death blackholes
                 // app traffic while SOCKS probes still pass —
                 // treat it as core death.
-                val readerDead = tun2Socks != null &&
-                    tun2Socks?.isReaderAlive() != true &&
-                    activeKind?.isRouteTun != true
+                val readerDead =
+                    monitorReaderDead(activeKind)
                 // MASQUE/WG failover after 2 unread/dead
                 // cycles, not 3 (v0.7.58): each cycle is
                 // interval + up to 10 s proof, so 3 meant
@@ -7765,6 +7888,9 @@ class WallWebVpnService : VpnService() {
                 connectedSinceMs = System.currentTimeMillis(),
             )
         }
+        // History: close the degraded method's segment,
+        // open the winner's (byte delta from here).
+        rollHistorySegment()
     }
 
     // Session traffic base: counters restart per core, totals must not.
@@ -7786,6 +7912,104 @@ class WallWebVpnService : VpnService() {
      *  has sessionLast=-1 but real live counters —
      *  the fold must take them, exactly once. */
     @Volatile private var sessionTrafficActive = false
+
+    // ------------------------------------------------- session history
+    // One open segment per connected method: opened in
+    // startStats (every connect winner) and rolled on
+    // in-place failover, finalized into Prefs on the
+    // next segment / final teardown. Bytes are the
+    // session-counter delta across the segment, so a
+    // failover/reconnect never double-counts and the
+    // data card sums counted segments only. Method id
+    // + exit country + ping only — no IP/credential/
+    // config data ever reaches the history store.
+    @Volatile private var historySegStartMs = 0L
+    @Volatile private var historySegMethodId: String? = null
+    @Volatile private var historySegExit: String? = null
+    @Volatile private var historySegPingMs = 0L
+    @Volatile private var historySegBaseUp = 0L
+    @Volatile private var historySegBaseDown = 0L
+
+    /** Session byte totals so far (folded base + last
+     *  sampled live counters; after a teardown fold the
+     *  last sample is -1 and the base alone is exact). */
+    private fun historyTotals(): Pair<Long, Long> =
+        synchronized(trafficLock) {
+            (sessionBaseUp +
+                sessionLastUp.coerceAtLeast(0)) to
+                (sessionBaseDown +
+                    sessionLastDown.coerceAtLeast(0))
+        }
+
+    /** Finalize the open segment, if any. Idempotent:
+     *  the start stamp clears, so a second teardown /
+     *  rollover cannot record the segment twice. Exit
+     *  and ping refresh from live info when it still
+     *  describes this segment (same method live). */
+    private fun finalizeHistorySegment() {
+        val startMs = historySegStartMs
+        val methodId = historySegMethodId
+        if (startMs <= 0 || methodId == null) return
+        historySegStartMs = 0L
+        historySegMethodId = null
+        val info = VpnState.info.value
+        // activeByeDpi alone is not proof: it clears
+        // only in teardown, so a ByeDPI segment rolled
+        // into a tunnel winner would inherit the new
+        // exit/ping. The published method must match.
+        val liveSameMethod =
+            (activeCandidate?.id == methodId &&
+                info.methodNameRes ==
+                activeCandidate?.plainNameRes) ||
+                (methodId == "byedpi" && activeByeDpi &&
+                    info.methodNameRes ==
+                    R.string.method_byedpi)
+        val (totalUp, totalDown) = historyTotals()
+        try {
+            Prefs.recordSession(
+                methodId = methodId,
+                exitCountry = if (liveSameMethod) {
+                    info.exitCountry ?: historySegExit
+                } else {
+                    historySegExit
+                },
+                pingMs = if (liveSameMethod) {
+                    info.pingMs ?: historySegPingMs
+                } else {
+                    historySegPingMs
+                },
+                startMs = startMs,
+                durationMs =
+                    System.currentTimeMillis() - startMs,
+                bytesUp = (totalUp - historySegBaseUp)
+                    .coerceAtLeast(0),
+                bytesDown = (totalDown - historySegBaseDown)
+                    .coerceAtLeast(0),
+            )
+        } catch (_: Throwable) {
+        }
+        historySegExit = null
+        historySegPingMs = 0L
+    }
+
+    /** Open a segment for the now-live method. Called
+     *  from startStats (connect winners) and failover
+     *  (in-place switch); any previous segment is
+     *  finalized first with its own byte delta. */
+    private fun rollHistorySegment() {
+        finalizeHistorySegment()
+        val methodId = activeCandidate?.id
+            ?: if (activeByeDpi) "byedpi" else null
+            ?: return
+        val info = VpnState.info.value
+        val (totalUp, totalDown) = historyTotals()
+        historySegStartMs = System.currentTimeMillis()
+        historySegMethodId = methodId
+        historySegExit = info.exitCountry
+        historySegPingMs = info.pingMs ?: 0L
+        historySegBaseUp = totalUp
+        historySegBaseDown = totalDown
+    }
 
     /** Current core counters, same source pick as stats. */
     private fun currentTrafficCounters(): Pair<Long, Long>? = try {
@@ -7870,6 +8094,9 @@ class WallWebVpnService : VpnService() {
     private val notifLock = Any()
 
     private fun startStats() {
+        // History segment for this winner (finalizes
+        // any previous segment with its byte delta).
+        rollHistorySegment()
         Prefs.clearRestoreAttempts()
         synchronized(trafficLock) {
             sessionTrafficActive = true
@@ -8175,6 +8402,12 @@ class WallWebVpnService : VpnService() {
         // a reconnect keeps the session totals, the new
         // core's counters then add on top of the base.
         foldSessionTraffic()
+        // The segment ended with this teardown (final
+        // stop, switch or reconnect gap alike): record
+        // it now, while the folded totals are exact and
+        // before the stopService base reset below. A
+        // successor segment opens in startStats.
+        finalizeHistorySegment()
         try { tun2Socks?.stop() } catch (_: Throwable) {}
         tun2Socks = null
         try { dnsForwarder?.stop() } catch (_: Throwable) {}
@@ -12084,6 +12317,23 @@ class WallWebVpnService : VpnService() {
         // or battery-constrained).
         private const val MONITOR_INTERVAL_STABLE_MS = 60_000L // v0.7.32 battery/data
         private const val MONITOR_STABLE_STREAK = 6
+        /** Death-poll chunk inside long monitor waits:
+         *  core/reader death breaks the wait within one
+         *  chunk instead of the whole 60-120 s. */
+        private const val MONITOR_DEATH_POLL_MS = 10_000L
+        private const val MONITOR_DEATH_POLL_SCREEN_OFF_MS =
+            30_000L
+        /** Longest screen-off probe skip: one real probe
+         *  at least this often bounds live-core
+         *  blackhole detection screen-off. */
+        private const val MONITOR_SCREEN_OFF_PROBE_MAX_MS =
+            240_000L
+        /** Battery-profile screen-off probe cap: the
+         *  user traded slower blackhole detection for
+         *  fewer wakeups; death poll unchanged. */
+        private const val
+            MONITOR_SCREEN_OFF_PROBE_PROFILE_MAX_MS =
+            600_000L
         private const val NETWORK_DEBOUNCE_MS = 2_500L
         private const val SWITCH_COOLDOWN_MS = 60_000L
         private const val RESTART_BUDGET_MS = 45_000L

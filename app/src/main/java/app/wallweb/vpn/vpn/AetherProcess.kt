@@ -326,6 +326,7 @@ class AetherProcess(private val context: Context) {
     /** App proof landed for the running core. */
     fun markSessionProven() {
         sessionProven = true
+        clearWrongExitForCurrentPeer()
     }
 
     /** Mark proven only if [token] is still the live
@@ -335,7 +336,212 @@ class AetherProcess(private val context: Context) {
     fun markSessionProvenIfProcess(token: Any?) {
         if (token != null && process === token) {
             sessionProven = true
+            clearWrongExitForCurrentPeer()
         }
+    }
+
+    // Wrong-exit gateway negative cache (v1.0.12
+    // engine): the core has no CLI/env exclusion list,
+    // and its turbo scan probes the verified-gateway
+    // list concurrently with first-answer wins — the
+    // fastest gateway (usually the nearest, wrong-exit
+    // one for a Foreign/target hunt) tends to win the
+    // rescan too, so a hunt could burn every slice
+    // re-proving the same wrong exit. Remember peers
+    // whose exit the app PROVED wrong for this exact
+    // carrier+exitLoc policy (an NL exit is wrong for
+    // a DE target but right for the Foreign allowlist,
+    // so the policy is part of the key, same as the
+    // lastconn cache): restored rings are stripped of
+    // them, and a hunt attempt whose core picks one
+    // again aborts at peer-pick time (the core writes
+    // its peer to lastconn before validation) instead
+    // of after validation + proof. In-memory only,
+    // short TTL (anycast exits move), and a later
+    // proof of the same peer under the same policy
+    // clears its entry (markSessionProven above).
+    private val wrongExitGateways =
+        java.util.concurrent.ConcurrentHashMap<
+            String,
+            java.util.concurrent.ConcurrentHashMap<String, Long>,
+        >()
+
+    private fun wrongExitKey(
+        carrier: String, exitLoc: String?,
+    ): String = "$carrier|${exitLoc ?: "any"}"
+
+    /** Peer IP of a lastconn text, or null. The carrier
+     *  tag must match [carrier]: a leftover live file
+     *  from another carrier names a peer this core
+     *  never picked. */
+    private fun lastConnPeerIp(
+        text: String, carrier: String,
+    ): String? {
+        if (lastConnCarrierOf(text) != carrier) return null
+        val peer = Regex("peer\\s*=\\s*\"([^\"]*)\"")
+            .find(text)?.groupValues?.get(1) ?: return null
+        return peerIpOf(peer)
+    }
+
+    private fun lastConnCarrierOf(text: String): String? =
+        Regex("carrier\\s*=\\s*\"([^\"]*)\"")
+            .find(text)?.groupValues?.get(1)
+
+    private fun peerIpOf(peer: String): String? =
+        peer.substringBeforeLast(':')
+            .trim('[', ']').takeIf { it.isNotBlank() }
+
+    private fun livePeerIp(carrier: String): String? = try {
+        val live = liveLastConnFile(identityDir(), carrier)
+        if (!live.exists()) null
+        else lastConnPeerIp(live.readText(), carrier)
+    } catch (_: Throwable) {
+        null
+    }
+
+    /** Live (unexpired) negative peers for one policy;
+     *  expired entries are pruned on read. */
+    private fun wrongExitPeers(
+        carrier: String, exitLoc: String?,
+    ): Set<String> {
+        val map = wrongExitGateways[
+            wrongExitKey(carrier, exitLoc),
+        ] ?: return emptySet()
+        val now = System.currentTimeMillis()
+        map.entries.removeAll { it.value <= now }
+        return map.keys.toSet()
+    }
+
+    /** The running core's peer proved the wrong exit
+     *  for its policy: remember it so the hunt's next
+     *  gateway roll (and the next connect's ring) skips
+     *  it. Only for the exact live core [token]. */
+    @Synchronized
+    fun rememberWrongExitGatewayIfProcess(token: Any?) {
+        if (token == null || process !== token) return
+        val carrier = lastCarrier ?: return
+        if (carrier == "none") return
+        val ip = livePeerIp(carrier) ?: return
+        val map = wrongExitGateways.getOrPut(
+            wrongExitKey(carrier, lastExitLoc),
+        ) { java.util.concurrent.ConcurrentHashMap() }
+        val now = System.currentTimeMillis()
+        map.entries.removeAll { it.value <= now }
+        if (!map.containsKey(ip) && map.size >= WRONG_EXIT_MAX) {
+            // Cap: drop the entry expiring soonest.
+            map.entries.minByOrNull { it.value }?.let {
+                map.remove(it.key)
+            }
+        }
+        map[ip] = now + WRONG_EXIT_TTL_MS
+        DiagLog.log(
+            "aether wrong-exit gateway remembered",
+            "carrier=$carrier exitLoc=${lastExitLoc ?: "any"} " +
+                "count=${map.size}",
+        )
+    }
+
+    // Throttle for the hunt abort poll: awaitReady
+    // loops every ~50 ms while scanning, the live
+    // lastconn file only needs a 250 ms cadence. The
+    // cache is keyed by process+policy so a successor
+    // core never inherits a stale abort verdict.
+    @Volatile
+    private var wrongExitCheckAtMs = 0L
+    @Volatile
+    private var wrongExitCheckKey: String? = null
+    @Volatile
+    private var wrongExitCheckToken: Any? = null
+    @Volatile
+    private var wrongExitCheckResult = false
+
+    /** True when the running core has picked a gateway
+     *  already proved wrong-exit for its policy. Cheap
+     *  (no file IO) when nothing is remembered. */
+    fun currentPeerIsWrongExit(): Boolean {
+        val carrier = lastCarrier ?: return false
+        if (carrier == "none") return false
+        val peers = wrongExitPeers(carrier, lastExitLoc)
+        if (peers.isEmpty()) return false
+        val token = process ?: return false
+        val key = wrongExitKey(carrier, lastExitLoc)
+        val now = System.currentTimeMillis()
+        if (wrongExitCheckToken === token &&
+            wrongExitCheckKey == key &&
+            now - wrongExitCheckAtMs < WRONG_EXIT_POLL_MS
+        ) {
+            return wrongExitCheckResult
+        }
+        val result = livePeerIp(carrier)
+            ?.let { it in peers } ?: false
+        wrongExitCheckAtMs = now
+        wrongExitCheckKey = key
+        wrongExitCheckToken = token
+        wrongExitCheckResult = result
+        return result
+    }
+
+    /** A peer that just proved right under this policy
+     *  is no longer negative for it (exit moved). */
+    private fun clearWrongExitForCurrentPeer() {
+        val carrier = lastCarrier ?: return
+        if (carrier == "none") return
+        val map = wrongExitGateways[
+            wrongExitKey(carrier, lastExitLoc),
+        ] ?: return
+        if (map.isEmpty()) return
+        livePeerIp(carrier)?.let { map.remove(it) }
+    }
+
+    /** [text] with negative peers removed from peer+
+     *  recent, or null when every ring peer is negative
+     *  (caller treats it as a cache miss: full scan). */
+    private fun stripWrongExitPeers(
+        text: String, carrier: String, exitLoc: String?,
+    ): String? {
+        val bad = wrongExitPeers(carrier, exitLoc)
+        if (bad.isEmpty()) return text
+        val peer = Regex("peer\\s*=\\s*\"([^\"]*)\"")
+            .find(text)?.groupValues?.get(1)
+        val recentMatch = Regex(
+            "recent\\s*=\\s*\\[([^\\]]*)\\]",
+        ).find(text)
+        val recent = recentMatch?.let {
+            Regex("\"([^\"]+)\"")
+                .findAll(it.groupValues[1])
+                .map { m -> m.groupValues[1] }.toList()
+        } ?: emptyList()
+        val kept = (listOfNotNull(peer) + recent)
+            .distinct()
+            .filter {
+                val ip = peerIpOf(it)
+                ip == null || ip !in bad
+            }
+        if (kept.isEmpty()) return null
+        if (kept.size ==
+            (listOfNotNull(peer) + recent).distinct().size
+        ) {
+            return text
+        }
+        var out = text.replace(
+            Regex("peer\\s*=\\s*\"[^\"]*\""),
+            "peer = \"${kept.first()}\"",
+        )
+        val keptRecent = kept.joinToString(", ") { "\"$it\"" }
+        out = if (recentMatch != null) {
+            out.replace(
+                Regex("recent\\s*=\\s*\\[[^\\]]*\\]"),
+                "recent = [$keptRecent]",
+            )
+        } else {
+            out.trimEnd() + "\nrecent = [$keptRecent]\n"
+        }
+        DiagLog.log(
+            "aether gateway ring stripped wrong-exit",
+            "carrier=$carrier exitLoc=${exitLoc ?: "any"} " +
+                "kept=${kept.size}",
+        )
+        return out
     }
 
     private fun lastConnCacheFile(
@@ -430,15 +636,31 @@ class AetherProcess(private val context: Context) {
             } else {
                 Long.MAX_VALUE
             }
-            if (cache.exists() && cacheAgeMs <= LASTCONN_TTL_MS) {
+            // Wrong-exit negative cache: a ring whose
+            // every peer proved the wrong exit for this
+            // policy recently is a miss, not a hit —
+            // quick-reconnecting it only re-proves the
+            // wrong exit. The cache file itself stays:
+            // after the negative TTL the exit may have
+            // moved and the ring is honest again.
+            val stripped = if (
+                cache.exists() && cacheAgeMs <= LASTCONN_TTL_MS
+            ) {
+                stripWrongExitPeers(
+                    cache.readText(), carrier, exitLoc,
+                )
+            } else {
+                null
+            }
+            if (stripped != null) {
                 // Trim the ring to the newest peers before
                 // handing it to the core: it verifies the
                 // ring SEQUENTIALLY at 5 s per dead peer,
                 // so an 8-peer ring of dead gateways is a
                 // 40 s hang before the scan even starts.
                 // Newest + one fallback bounds that to 10 s.
-                val text = cache.readText()
-                val trimmed = trimLastConnRing(text, LASTCONN_RING_MAX)
+                val trimmed =
+                    trimLastConnRing(stripped, LASTCONN_RING_MAX)
                 live.writeText(trimmed)
                 CrashLog.note("restored cached $carrier gateway, quick-reconnect")
                 DiagLog.log(
@@ -448,7 +670,9 @@ class AetherProcess(private val context: Context) {
                         "ring=${lastConnRingSize(trimmed)}",
                 )
             } else {
-                if (cache.exists()) {
+                if (cache.exists() &&
+                    cacheAgeMs > LASTCONN_TTL_MS
+                ) {
                     DiagLog.log(
                         "aether gateway cache expired",
                         "carrier=$carrier ageH=${cacheAgeMs / 3_600_000}",
@@ -723,6 +947,12 @@ class AetherProcess(private val context: Context) {
         private const val LASTCONN_TTL_MS = 24L * 60 * 60_000
         /** Peers handed to the core's sequential verify. */
         private const val LASTCONN_RING_MAX = 2
+        /** Wrong-exit negative entry lifetime. */
+        private const val WRONG_EXIT_TTL_MS = 30L * 60_000
+        /** Negative peers kept per carrier+policy. */
+        private const val WRONG_EXIT_MAX = 16
+        /** Hunt abort poll cadence (live-file reads). */
+        private const val WRONG_EXIT_POLL_MS = 250L
     }
 }
 
@@ -747,6 +977,11 @@ data class TunnelProbe(
     /** SOCKS served / core validated before proof
      *  failed (awaitReady sets it; v1.0.2 hunt gate). */
     val validated: Boolean = false,
+    /** awaitReady aborted at peer-pick time: the core
+     *  re-picked a gateway already proved wrong-exit
+     *  for this policy (negative cache). A fresh
+     *  gateway roll is worthwhile, same as validated. */
+    val abortedWrongExit: Boolean = false,
 ) {
     val pingMeasured: Boolean
         get() = latencyMs in 1..600_000 && measuredAtMs > 0
@@ -1716,6 +1951,11 @@ object TunnelProber {
         requireWarp: Boolean = false,
         pingCapMs: Long = 800,
         validatedProofWindowMs: Long? = null,
+        // Wrong-exit negative cache: checked each poll
+        // iteration; true aborts the attempt at
+        // peer-pick time instead of after validation +
+        // proof of a gateway already proved wrong.
+        abortSignal: () -> Boolean = { false },
     ): TunnelProbe = withContext(Dispatchers.IO) {
         val startedAt = System.currentTimeMillis()
         var deadline = startedAt + budgetMs
@@ -1730,6 +1970,14 @@ object TunnelProber {
             val remaining = deadline - System.currentTimeMillis()
             if (remaining <= 0) break
             if (!stillAlive()) break
+            if (abortSignal()) {
+                return@withContext last.copy(
+                    success = false,
+                    validated = validatedAtMs > 0 ||
+                        last.validated,
+                    abortedWrongExit = true,
+                )
+            }
             if (socksGatedByValidation && validatedAtMs == 0L) {
                 if (validatedSignal() || socksGreetingOk()) {
                     validatedAtMs = System.currentTimeMillis()

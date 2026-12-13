@@ -51,7 +51,28 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Static launcher shortcuts: Connect / Disconnect /
+                 Configs (extra handled in MainActivity). -->
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
+
+        <!-- Home-screen widget: state/method/ping + one-tap
+             connect/disconnect. Not exported: the system
+             delivers APPWIDGET_UPDATE, and the toggle
+             PendingIntent carries our own identity. -->
+        <receiver
+            android:name=".WallWebWidgetProvider"
+            android:exported="false"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_wallweb_info" />
+        </receiver>
 
         <!-- VPN tunnel service: TUN -> Tun2Socks -> Aether core SOCKS5 (WARP). -->
         <service

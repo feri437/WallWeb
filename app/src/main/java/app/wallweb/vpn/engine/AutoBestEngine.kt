@@ -759,6 +759,12 @@ data class ProbeResult(
      *  is worthwhile. False = scan never landed, a
      *  same-method rescan only repeats it (v1.0.2). */
     val tunnelValidated: Boolean = false,
+    /** Attempt aborted at peer-pick time: the core
+     *  re-picked a gateway already proved wrong-exit
+     *  for this policy (negative cache). The hunt
+     *  rolls a fresh gateway instead of counting the
+     *  slice as a dead scan. */
+    val wrongExitRepeat: Boolean = false,
     val amneziaToken: Any? = null,
     val xrayToken: Int? = null,
     val routeToken: Int? = null,

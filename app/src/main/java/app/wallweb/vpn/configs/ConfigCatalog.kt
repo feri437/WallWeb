@@ -2429,6 +2429,8 @@ object ConfigCatalog {
      * starts from fresh proven rows, not from zero.
      */
     fun radarWarm(context: Context): Boolean {
+        // Battery profile (v1.0.12): no radar probing.
+        if (app.wallweb.vpn.Prefs.batteryProfile) return false
         val now = System.currentTimeMillis()
         synchronized(lock) {
             if (pingJob?.isActive == true ||
