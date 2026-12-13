@@ -109,7 +109,10 @@ class DiagnosticsFragment : Fragment() {
                 if (generation == logReadGeneration &&
                     isAdded && this@DiagnosticsFragment.view === view
                 ) {
-                    val shown = log.ifBlank {
+                    val capped = if (log.length > 32_768) {
+                        "…\n" + log.takeLast(32_768)
+                    } else log
+                    val shown = capped.ifBlank {
                         getString(R.string.diag_log_empty)
                     }
                     if (logText.text != shown) logText.text = shown

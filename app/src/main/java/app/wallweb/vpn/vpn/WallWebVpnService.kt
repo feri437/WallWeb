@@ -20,6 +20,7 @@ import androidx.core.app.NotificationCompat
 import app.wallweb.vpn.Config
 import app.wallweb.vpn.CrashLog
 import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.ExitPolicy
 import app.wallweb.vpn.ConnectStage
 import app.wallweb.vpn.ConnectionInfo
 import app.wallweb.vpn.ConnectionState
@@ -2549,6 +2550,18 @@ class WallWebVpnService : VpnService() {
                 // or unproven — is a failure for this
                 // pick, never a silent other-country win.
                 val result = if (rawResult.success &&
+                    ExitPolicy.isExcluded(rawResult.exitCountry)) {
+                    DiagLog.log(
+                        "excluded exit rejected",
+                        "method=${candidate.id} exit=${rawResult.exitCountry}",
+                    )
+                    stopRoute(candidate)
+                    rawResult.copy(
+                        success = false,
+                        failureReasonRes =
+                            R.string.probe_fail_exit_mismatch,
+                    )
+                } else if (rawResult.success &&
                     candidate.targetCountry != null &&
                     !rawResult.exitCountry.equals(
                         candidate.targetCountry,
@@ -3050,7 +3063,7 @@ class WallWebVpnService : VpnService() {
         val exit = probe.exitCountry?.uppercase()
         val allowlist = candidate.exitLoc?.takeIf { it.contains(",") }
             ?.split(",")?.map { it.trim().uppercase() }?.toSet()
-        if (!probe.warpOn || (candidate.foreignExit &&
+        if (!probe.warpOn || ExitPolicy.isExcluded(exit) || (candidate.foreignExit &&
                 (exit == null || exit == "IR" ||
                     (allowlist != null && exit !in allowlist)))
         ) {
@@ -3221,10 +3234,11 @@ class WallWebVpnService : VpnService() {
         }
         // Same proof strictness as Aether: warp=on or it is
         // not a WARP exit (stale listener / wrong route).
-        if (!probe.warpOn) {
+        if (!probe.warpOn ||
+            ExitPolicy.isExcluded(probe.exitCountry)) {
             DiagLog.log(
                 "route ${candidate.id} proof rejected",
-                "warpOn=false exit=${probe.exitCountry}",
+                "warpOn=${probe.warpOn} exit=${probe.exitCountry}",
             )
             return fail(R.string.probe_fail_core)
         }
@@ -3749,6 +3763,7 @@ class WallWebVpnService : VpnService() {
                     // exit from the feed country alone (v0.3.8 audit).
                     return p.success && openVpnRoute.isConnected && moved &&
                         p.exitCountry != null &&
+                        !ExitPolicy.isExcluded(p.exitCountry) &&
                         !(server.countryShort != "IR" &&
                             p.exitCountry.equals("IR", ignoreCase = true)) &&
                         !(candidate.foreignExit &&
@@ -4033,6 +4048,7 @@ class WallWebVpnService : VpnService() {
                         (after.tunBytesOut - statsBefore.tunBytesOut) > 0
                     return pr.success && sstpRoute.isConnected && moved &&
                         pr.exitCountry != null &&
+                        !ExitPolicy.isExcluded(pr.exitCountry) &&
                         !(server.countryShort != "IR" &&
                             pr.exitCountry.equals("IR", ignoreCase = true)) &&
                         !(candidate.foreignExit &&
@@ -4297,6 +4313,7 @@ class WallWebVpnService : VpnService() {
                     return pr.success &&
                         softEtherRoute.isConnected && moved &&
                         pr.exitCountry != null &&
+                        !ExitPolicy.isExcluded(pr.exitCountry) &&
                         !(server.countryShort != "IR" &&
                             pr.exitCountry.equals(
                                 "IR", ignoreCase = true,
@@ -4446,9 +4463,10 @@ class WallWebVpnService : VpnService() {
         }
         // Foreign/Auto Tor must prove a non-IR exit (v0.6.3);
         // explicit Tor copies carry foreignExit=false.
-        val torExitOk = !candidate.foreignExit ||
+        val torExitOk = !ExitPolicy.isExcluded(probe.exitCountry) &&
+            (!candidate.foreignExit ||
             (probe.exitCountry != null &&
-                !probe.exitCountry.equals("IR", ignoreCase = true))
+                !probe.exitCountry.equals("IR", ignoreCase = true)))
         torProven = probe.success && torExitOk &&
             torEngine.isAlive && !stale(generation)
         return if (torProven) {
@@ -5225,6 +5243,13 @@ class WallWebVpnService : VpnService() {
                 // counts against the pin.
                 val probeExit = normalizeCountry(probe.exitCountry)
                     ?.takeUnless { it == "T1" }
+                val excludedDrift = probe.success &&
+                    ExitPolicy.isExcluded(probeExit)
+                val targetDrift = activeCandidate?.targetCountry != null &&
+                    probe.success && probeExit != null &&
+                    probeExit != normalizeCountry(
+                        activeCandidate?.targetCountry,
+                    )
                 val pinnedDrift = activeKind?.isXrayConfig == true &&
                     activeConfigCountry != null && probe.success &&
                     probeExit != null &&
@@ -5293,7 +5318,8 @@ class WallWebVpnService : VpnService() {
                 }
                 if (probe.success && !openVpnEscaped &&
                     !foreignEscaped && !gateEscaped && !warpLost &&
-                    !pinnedDrift &&
+                    !pinnedDrift && !excludedDrift &&
+                    !targetDrift &&
                     !vpnBookDrift && !vpnBookWgDrift &&
                     !torDrift && !vpnGateDrift
                 ) {
@@ -7012,6 +7038,7 @@ class WallWebVpnService : VpnService() {
         val expected = normalizeCountry(expectedCountry)
         val exit = normalizeCountry(result.exitCountry)
         if (exit == null || exit == "IR" ||
+            ExitPolicy.isExcluded(exit) ||
             (expected != null && exit != expected)
         ) {
             DiagLog.log(

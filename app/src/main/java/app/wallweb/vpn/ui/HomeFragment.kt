@@ -1813,6 +1813,7 @@ class HomeFragment : Fragment() {
 
     override fun onDestroyView() {
         targetButton = null
+        TargetCountryPicker.dismiss()
         choiceSheet?.dismiss()
         choiceSheet = null
         choiceSheetKey = null

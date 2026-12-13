@@ -58,8 +58,10 @@ data class DnsService(
  *
  * Iranian services added v0.4.0: Electro (addresses + DoH from its
  * official channel) and Shecan free tier (convergent sources; daily
- * cap on free). Radar/403 use private 10.202.x.x addresses and
- * Begzar has no encrypted endpoint — not shipped. Iranian resolvers
+ * cap on free). Begzar + 403.online added v0.7.53 as
+ * free Iran-national-network anti-sanction resolvers
+ * (plain DNS only, no encrypted endpoint; 403 uses a
+ * private in-country address). Iranian resolvers
  * see your queries and sanctioned-domain traffic transits their
  * proxy: the UI purpose label says what they are for, nothing more.
  */
@@ -121,6 +123,16 @@ object DnsServices {
             "shecan", "Shecan", DnsPurpose.ANTI_SANCTION,
             "178.22.122.100", "185.51.200.2",
             "https://free.shecan.ir/dns-query", dohIp = "185.51.200.2", iranOnly = true,
+        ),
+        DnsService(
+            "begzar", "Begzar", DnsPurpose.ANTI_SANCTION,
+            "185.55.226.26", "185.55.226.26", null,
+            iranOnly = true,
+        ),
+        DnsService(
+            "403online", "403.online", DnsPurpose.ANTI_SANCTION,
+            "10.202.10.202", "10.202.10.202", null,
+            iranOnly = true,
         ),
     )
 

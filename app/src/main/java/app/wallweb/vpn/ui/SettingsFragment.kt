@@ -111,6 +111,7 @@ class SettingsFragment : Fragment() {
 
     override fun onDestroyView() {
         activeDialog?.dismiss()
+        SplitTunnelPicker.dismiss()
         activeDialog = null
         if (dnsPingListener === myDnsPingListener) {
             dnsPingListener = null

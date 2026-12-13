@@ -1073,7 +1073,8 @@ class ConfigsFragment : Fragment() {
             // memory / endpoint rotation / burnt strikes
             // recorded while this tab was away must
             // re-rank, not paint retained rows.
-            "|" + Prefs.configLearningFingerprint()
+            "|" + Prefs.configLearningFingerprint() +
+            "|" + resources.configuration.locales[0].toLanguageTag()
 
     private fun render(view: View) {
         if (!isAdded) return

@@ -58,6 +58,11 @@ object SplitTunnelPicker {
         val missing: Boolean,
     )
 
+    fun dismiss() {
+        showingDialog?.dismiss()
+        showingDialog = null
+    }
+
     fun show(
         context: Context,
         scope: CoroutineScope,

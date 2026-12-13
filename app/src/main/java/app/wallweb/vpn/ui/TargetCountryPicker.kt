@@ -47,12 +47,17 @@ object TargetCountryPicker {
         val cc = Prefs.targetCountry
             ?: return ctx.getString(R.string.target_country_off)
         val name = CountryNames.shortName(
-            cc, Locale.getDefault(),
+            cc, ctx.resources.configuration.locales[0],
         )
         return ctx.getString(
             R.string.target_country_on,
             "${VpnGateCountry.flagEmoji(cc)} $name",
         )
+    }
+
+    fun dismiss() {
+        showingSheet?.dismiss()
+        showingSheet = null
     }
 
     fun show(ctx: Context, onPicked: () -> Unit) {
@@ -213,7 +218,7 @@ object TargetCountryPicker {
             compareByDescending<String> { counts[it] ?: 0 }
                 .thenBy {
                     CountryNames.shortName(
-                        it, Locale.getDefault(),
+                        it, ctx.resources.configuration.locales[0],
                     )
                 },
         )
@@ -236,7 +241,7 @@ object TargetCountryPicker {
             var shown = 0
             for (cc in ordered) {
                 val name = CountryNames.shortName(
-                    cc, Locale.getDefault(),
+                    cc, ctx.resources.configuration.locales[0],
                 )
                 val en = CountryNames.shortName(
                     cc, Locale.ENGLISH,

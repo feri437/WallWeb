@@ -856,13 +856,16 @@ object IpInfoLookup {
                 native -> "Likely Native"
                 else -> "Likely Non-native"
             },
-            riskScore = if (!flagsKnown) -1 else riskScore(
+            riskScore = if (!flagsKnown) -1 else maxOf(
+                if (security == null) 35 else 0,
+                riskScore(
                 proxy = proxyFlag,
                 hosting = hosting,
                 openProxy = openProxy,
                 org = org ?: cachedInfo?.org,
                 residential = typeBadge == "Residential" ||
                     typeBadge == "Mobile",
+                ),
             ),
             isProxy = isProxy,
             isHosting = hosting,
@@ -1353,7 +1356,7 @@ object IpInfoLookup {
                     complete = false, lookupAttempted = true,
                 )).copy(
                     org = org2,
-                    riskScore = riskScore(
+                    riskScore = maxOf(35, riskScore(
                         // One proxy signal, counted once:
                         // openProxy is a separate flag in
                         // lookup(), here it was the same
@@ -1361,7 +1364,7 @@ object IpInfoLookup {
                         proxy = proxy, hosting = false,
                         openProxy = false, org = org2,
                         residential = false,
-                    ),
+                    )),
                     isProxy = proxy,
                     nativeLabel = if (proxy) {
                         "Likely Non-native"
