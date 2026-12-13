@@ -1,12 +1,15 @@
 package app.wallweb.vpn.ui
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
@@ -1711,6 +1714,38 @@ class ConfigsFragment : Fragment() {
             setPadding(0, (8 * density).toInt(), 0, 0)
         }
         container.addView(note)
+        // Exact health/risk lives on ipin.io (v1.0.9):
+        // copy the IP and open the official site; the
+        // app never substitutes another site's number.
+        container.addView(Button(ctx).apply {
+            text = getString(R.string.ip_check_ipin)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (8 * density).toInt() }
+            setOnClickListener {
+                item.serverIp?.let { ip ->
+                    (ctx.getSystemService(Context.CLIPBOARD_SERVICE)
+                        as? ClipboardManager)?.setPrimaryClip(
+                        ClipData.newPlainText("IP", ip),
+                    )
+                }
+                try {
+                    ctx.startActivity(
+                        Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse("https://ipin.io/"),
+                        ),
+                    )
+                } catch (t: Throwable) {
+                    CrashLog.record("ipin open", t)
+                    Toast.makeText(
+                        ctx, R.string.action_failed,
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+        })
 
         // Merged dialog state: the real-delay result and the full IP
         // lookup arrive independently and must not erase each other.

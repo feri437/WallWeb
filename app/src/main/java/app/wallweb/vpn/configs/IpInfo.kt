@@ -12,10 +12,14 @@ import java.net.Socket
 import java.net.URL
 
 /**
- * ipin.io-style IP card, replicated keylessly (research
- * research-v050-configs.md §2): ipin.io itself has NO public API and
- * its Terms forbid scraping/bypassing its signed endpoint, so the
- * fields are rebuilt from free sources:
+ * IP card. Health/risk is ipin.io-only (Farham order
+ * 2026-12-13): only ipin.io's exact fraud_score may be
+ * shown/ranked, never another site's number. ipin.io has
+ * NO documented public API and its signed website endpoint
+ * must not be bypassed/scraped, so until official API
+ * access exists the score stays honestly unknown and the
+ * detail card opens ipin.io itself for the exact check.
+ * Other card fields are rebuilt from free sources:
  *  - ip2location.io keyless: country/region/city + ASN (attribution
  *    required, shown in UI), is_proxy = open proxies only.
  *  - RIPEstat network-info: network range CIDR + announcing ASN.
@@ -27,8 +31,8 @@ import java.net.URL
  *  - Batch grouping: offline DB-IP first, then HTTPS
  *    ip2location / RIPEstat geoloc / ipwho.is /
  *    freeipapi per-IP fallbacks.
- *  - Risk score 0-100: transparent local estimate (documented in UI),
- *    Low <34, Medium 34-66, High >66. Never claimed as ipin.io's.
+ *  - Risk score 0-100: ipin.io fraud_score verbatim only,
+ *    Low <34, Medium 34-66, High >66; otherwise unknown.
  * Cached per IP for 7 days; lookups on demand only.
  */
 data class IpInfo(
@@ -58,7 +62,7 @@ data class IpInfo(
     val lookupAttempted: Boolean = false,
     /**
      * Which site the exact [riskScore] came from
-     * ("proxycheck.io" | "ipquery.io"), null when
+     * ("ipin.io" only), null when
      * risk is unknown or the score predates source
      * recording. The score is that site's own number
      * verbatim, so the source is part of its meaning
@@ -88,7 +92,7 @@ data class IpInfo(
     /**
      * riskScore -1 = unknown (flag source missing,
      * audit). A known score names its source site:
-     * "Low Risk (proxycheck.io)".
+     * "Low Risk (ipin.io)".
      */
     val riskLabel: String
         get() {
@@ -329,16 +333,12 @@ object IpInfoLookup {
                     riskFetchedAtMs = 0L,
                 )
             } else {
-                // Exact-score provenance (v1.0.7 fake
-                // check): blended flag-base scores from
-                // v0.7.62-v1.0.3 (the repeated 15) carry
-                // no source site; a number without its
-                // site is not the site's number. Drop
-                // to unknown so the fill refetches the
-                // exact proxycheck/ipquery score.
-                if (cleaned.riskSource == "proxycheck.io" ||
-                    cleaned.riskSource == "ipquery.io"
-                ) {
+                // Exact-score provenance (v1.0.9):
+                // health/risk is ipin.io-only. Every
+                // cached score from another site (or no
+                // site) is dropped to unknown, never
+                // shown or ranked as ipin.io's number.
+                if (cleaned.riskSource == "ipin.io") {
                     cleaned.copy(riskFetchedAtMs = riskAt)
                 } else {
                     cleaned.copy(
@@ -919,17 +919,11 @@ object IpInfoLookup {
             DiagLog.log("ip info lookup failed", "ip=$ip")
             return cachedInfo
         }
-        // Real risk signals (v0.7.62, live-verified):
-        // ipquery.io flags+score primary, proxycheck.io
-        // v2 real 0-100 risk as enrichment. The old
-        // sources were fake differentiation: ipwho
-        // security is absent keyless, ip2location/
-        // freeipapi is_proxy=false even for Mullvad and
-        // Tor exits, and a maxOf(35,...) floor made
-        // nearly every config risk=35.
+        // Classification flags only. Health/risk score
+        // is ipin.io-only (v1.0.9); ipquery's own score
+        // is deliberately not read or shown.
         val signals = fetchRiskSignals(
             context, ip, Long.MAX_VALUE,
-            allowProxycheck = true,
         )
         // Complete only when classification flags are
         // all present, or an exact score arrived WITH
@@ -1082,10 +1076,8 @@ object IpInfoLookup {
         val isTor: Boolean,
         val isDatacenter: Boolean,
         val isMobile: Boolean,
-        /** ipquery.io risk_score 0-100, compressed. */
-        val ipqueryScore: Int?,
-        /** proxycheck.io v2 risk 0-100, when enriched. */
-        val proxycheckRisk: Int?,
+        /** ipin.io fraud_score 0-100 verbatim, when official access exists. */
+        val ipinFraudScore: Int? = null,
         val org: String?,
         val asn: String?,
         val countryCode: String?,
@@ -1100,30 +1092,19 @@ object IpInfoLookup {
          * a positive flag still counts on its own.
          */
         val flagsKnown: Boolean = false,
-        /** proxycheck.io "type" verbatim, when present. */
-        val proxycheckType: String? = null,
     ) {
         /** Site whose exact score [estimateRisk] shows. */
         val scoreSource: String?
-            get() = when {
-                proxycheckRisk != null -> "proxycheck.io"
-                ipqueryScore != null -> "ipquery.io"
-                else -> null
-            }
+            get() = if (ipinFraudScore != null) "ipin.io" else null
     }
 
     /**
-     * EXACT site score (v1.0.4, Farham order): the
-     * number shown is the source site's own number,
-     * verbatim — proxycheck.io risk when enriched,
-     * else ipquery.io risk_score. No flag base, no
-     * blending, no floor: the old estimate made nearly
-     * every datacenter config read exactly 15, which
-     * looked (and was) invented. -1 = neither site
-     * gave a score; risk stays honestly unknown.
+     * EXACT ipin.io score (v1.0.9, Farham order):
+     * ipin.io fraud_score verbatim, or -1 unknown.
+     * No other site's score, no blending, no floor.
      */
     fun estimateRisk(s: RiskSignals): Int =
-        s.proxycheckRisk ?: s.ipqueryScore ?: -1
+        s.ipinFraudScore ?: -1
 
     fun typeBadgeOf(s: RiskSignals): String = when {
         // Positive flags are real even when other
@@ -1135,12 +1116,9 @@ object IpInfoLookup {
         s.isMobile -> "Mobile"
         // Residential is a NEGATIVE conclusion (not
         // vpn/proxy/tor/datacenter): only from
-        // complete flags, or proxycheck explicitly
-        // typing it Residential. Missing flags =
-        // Unknown, never residential by default.
+        // complete flags. Missing flags = Unknown,
+        // never residential by default.
         s.flagsKnown -> "Likely Residential"
-        s.proxycheckType.equals("Residential", true) ->
-            "Likely Residential"
         else -> "Unknown"
     }
 
@@ -1165,104 +1143,23 @@ object IpInfoLookup {
             else -> "Unknown"
         }
 
-    private val proxycheckLock = Any()
-
     /**
-     * proxycheck.io v2 keyless quota is 100/day per
-     * querying IP (CGNAT may already have spent it).
-     * Local budget 80/day, persisted; denied = spent
-     * until next UTC day. Never retry-loop.
-     */
-    private fun proxycheckBudgetTake(context: Context): Boolean {
-        synchronized(proxycheckLock) {
-            return try {
-                val file = File(
-                    context.filesDir, "proxycheck-budget.txt",
-                )
-                val today = java.time.LocalDate.now(
-                    java.time.ZoneOffset.UTC,
-                ).toString()
-                var count = 0
-                if (file.exists() && file.length() < 256) {
-                    val parts = file.readText().trim().split("|")
-                    if (parts.size == 2 && parts[0] == today) {
-                        count = parts[1].toIntOrNull() ?: 0
-                    }
-                }
-                if (count >= 80) return false
-                writeAtomic(file, "$today|${count + 1}")
-                true
-            } catch (_: Throwable) {
-                false
-            }
-        }
-    }
-
-    private fun proxycheckMarkSpent(context: Context) {
-        synchronized(proxycheckLock) {
-            try {
-                val today = java.time.LocalDate.now(
-                    java.time.ZoneOffset.UTC,
-                ).toString()
-                writeAtomic(
-                    File(context.filesDir, "proxycheck-budget.txt"),
-                    "$today|999",
-                )
-            } catch (_: Throwable) {
-            }
-        }
-    }
-
-    /**
-     * ipquery.io (flags + score, keyless HTTPS) always;
-     * proxycheck.io v2 enrichment when [allowProxycheck]
-     * and the daily budget allows. Null = neither
-     * answered; risk stays honestly unknown.
+     * ipquery.io classification flags only (keyless
+     * HTTPS). Its score is NOT health/risk here:
+     * that is ipin.io-only (v1.0.9). Null = no flags
+     * answered; type/native stay honestly unknown.
      */
     fun fetchRiskSignals(
         context: Context,
         ip: String,
         deadlineMs: Long,
-        allowProxycheck: Boolean,
     ): RiskSignals? {
         val iq = getJson(
             "https://api.ipquery.io/$ip",
             deadlineMs = deadlineMs,
         )
         val risk = iq?.optJSONObject("risk")
-        var pcRisk: Int? = null
-        var pcType: String? = null
-        if (allowProxycheck &&
-            deadlineMs - System.currentTimeMillis() > 800 &&
-            proxycheckBudgetTake(context)
-        ) {
-            val pc = getJson(
-                "https://proxycheck.io/v2/$ip" +
-                    "?vpn=1&risk=1&asn=1",
-                deadlineMs = deadlineMs,
-            )
-            val status = pc?.optStringOrEmpty("status")
-            if (status == "denied" || status == "error") {
-                proxycheckMarkSpent(context)
-            } else {
-                val entry = pc?.optJSONObject(ip)
-                if (entry != null) {
-                    // Score only when actually numeric:
-                    // a present-but-junk "risk" must not
-                    // read as an exact 0/-1 score.
-                    pcRisk = (entry.opt("risk") as? Number)
-                        ?.toInt()?.takeIf { it in 0..100 }
-                    pcType = cleanField(
-                        entry.optStringOrEmpty("type"),
-                    )
-                }
-            }
-        }
-        if (risk == null && pcRisk == null &&
-            pcType == null
-        ) {
-            return null
-        }
+        if (risk == null) return null
         val isp = iq?.optJSONObject("isp")
         val loc = iq?.optJSONObject("location")
         // A flag counts only when ipquery sent it as a
@@ -1277,25 +1174,17 @@ object IpInfoLookup {
             "is_datacenter", "is_mobile",
         ).all { flag(it) != null }
         return RiskSignals(
-            isVpn = flag("is_vpn") == true ||
-                pcType.equals("VPN", true),
-            isProxy = flag("is_proxy") == true ||
-                pcType.equals("PROXY", true) ||
-                pcType.equals("SOCKS", true),
-            isTor = flag("is_tor") == true ||
-                pcType.equals("TOR", true),
+            isVpn = flag("is_vpn") == true,
+            isProxy = flag("is_proxy") == true,
+            isTor = flag("is_tor") == true,
             isDatacenter = flag("is_datacenter") == true,
             isMobile = flag("is_mobile") == true,
-            ipqueryScore = (risk?.opt("risk_score") as? Number)
-                ?.toInt()?.takeIf { it in 0..100 },
-            proxycheckRisk = pcRisk,
             org = cleanField(isp?.optStringOrEmpty("org")),
             asn = cleanField(isp?.optStringOrEmpty("asn")),
             countryCode = cleanCountryCode(
                 loc?.optStringOrEmpty("country_code"),
             ),
             flagsKnown = flagsKnown,
-            proxycheckType = pcType,
         )
     }
 
@@ -1646,26 +1535,18 @@ object IpInfoLookup {
                         0..INCOMPLETE_REUSE_MS))
         }.keys.toList()
         if (targets.isEmpty()) return emptyMap()
-        // 12 workers (v0.7.63): 6 left most badges
-        // unknown inside connect/tab deadlines (log:
-        // targets=227 filled=0; background round only
-        // 25 filled). ipquery is one small HTTPS GET;
-        // the burst-sensitive proxycheck call is capped
-        // to the head below + its daily budget.
+        // 12 workers: ipquery flags are one small
+        // HTTPS GET per distinct IP.
         val pool = java.util.concurrent.Executors
             .newFixedThreadPool(12)
         val out = mutableMapOf<String, IpInfo>()
         val pending = mutableMapOf<String, IpInfo>()
         try {
-            val futures = targets.mapIndexed { index, ip ->
+            val futures = targets.map { ip ->
                 ip to pool.submit(
                     java.util.concurrent.Callable {
                         fillRiskOne(
                             context, ip, infos[ip], deadlineMs,
-                            // proxycheck enrichment for the
-                            // head of the pool only (daily
-                            // budget inside fetchRiskSignals).
-                            allowProxycheck = index < 16,
                         )
                     },
                 )
@@ -1714,10 +1595,9 @@ object IpInfoLookup {
     private fun fillRiskOne(
         context: Context, ip: String, existing: IpInfo?,
         deadlineMs: Long,
-        allowProxycheck: Boolean = false,
     ): IpInfo? {
         val signals = fetchRiskSignals(
-            context, ip, deadlineMs, allowProxycheck,
+            context, ip, deadlineMs,
         )
         if (signals == null) {
             // Transient failure: preserve the last exact

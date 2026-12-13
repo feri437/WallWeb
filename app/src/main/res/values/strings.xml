@@ -343,7 +343,8 @@
     <string name="ip_type_label">IP Type</string>
     <string name="ip_native">Likely Native</string>
     <string name="ip_non_native">Likely Non-native</string>
-    <string name="ip_risk_note">Risk is the exact ipquery.io / proxycheck.io score for that IP.</string>
+    <string name="ip_risk_note">Health/risk is ipin.io’s exact fraud score for that IP; no other site’s number is shown.</string>
+    <string name="ip_check_ipin">Check on ipin.io</string>
     <string name="error_config_invalid">This config link is not valid.</string>
     <string name="error_config_failed">Did not connect. Pick another.</string>
     <string name="notice_config_public">Connected via a public server — operator unknown, can see sites you visit.</string>
