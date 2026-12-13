@@ -31,7 +31,8 @@ internal fun boundedLines(
         if (read < 0) break
         var i = 0
         while (i < read) {
-            val nl = chunk.indexOf('\n'.code.toByte(), i)
+            var nl = -1
+            for (j in i until read) if (chunk[j] == '\n'.code.toByte()) { nl = j; break }
             val end = if (nl < 0 || nl >= read) read else nl
             val take = minOf(end - i, maxChars - length)
             if (take > 0) {
