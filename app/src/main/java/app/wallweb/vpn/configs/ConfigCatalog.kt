@@ -276,6 +276,8 @@ object ConfigCatalog {
     private var loadJob: Job? = null
     private var pingJob: Job? = null
     private var countryRetryJob: Job? = null
+    private var riskFillJob: Job? = null
+    @Volatile private var lastRiskFillAtMs: Long = 0
     private val listeners =
         mutableSetOf<() -> Unit>()
     private var progressListener: ((Int, Int, Boolean) -> Unit)? = null
@@ -1279,6 +1281,12 @@ object ConfigCatalog {
                 // may own the flag by now.
                 clearLoading(loadingToken)
                 publish()
+                // Disk-restored catalogs skip the load
+                // pipeline's risk stage; fill unknown
+                // IP-risk badges in the background.
+                if (checked.isNotEmpty()) {
+                    ensureRiskFill(app)
+                }
                 onDone()
             }
         }
@@ -2603,6 +2611,138 @@ object ConfigCatalog {
             }
         }
             scheduleSaveToDisk()
+    }
+
+    /**
+     * Synchronous risk fill for a bounded item set
+     * (choose-a-location config pool): fills unknown
+     * server-IP risk, merges + publishes + persists,
+     * so the pool can be ranked by risk before tries.
+     * Blocking — IO dispatcher.
+     */
+    fun fillRiskForItems(
+        context: Context,
+        items: List<CheckedConfig>,
+        deadlineMs: Long,
+    ) {
+        val infos = items
+            .filter {
+                it.serverIp != null &&
+                    it.ipInfo?.cleanlinessPercent == null
+            }
+            .mapNotNull { item ->
+                item.serverIp?.let { it to item.ipInfo }
+            }.toMap()
+        if (infos.isEmpty()) return
+        val filled = IpInfoLookup.fillRiskBatch(
+            context, infos, deadlineMs = deadlineMs,
+        ) { partial ->
+            mutateCheckedCurrent { cur ->
+                mergeIpInfos(cur, partial)
+            }
+        }
+        if (filled.isNotEmpty()) {
+            mutateCheckedCurrent { cur ->
+                mergeIpInfos(cur, filled)
+            }
+            scheduleSaveToDisk()
+        }
+    }
+
+    /**
+     * Background IP-risk fill for the visible catalog
+     * (Farham: risk not shown in the configs list).
+     * A disk-restored / reused catalog never re-ran the
+     * load pipeline's risk stage, and a rate-limited
+     * fill left badges unknown with no retry. This
+     * fills unknown rows in bounded chunks, best-ranked
+     * first, publishing progressively; single-flight
+     * with a cooldown so tab re-entry cannot hammer
+     * the providers. Never refetches the config list.
+     */
+    fun ensureRiskFill(context: Context) {
+        val app = context.applicationContext
+        appContext = app
+        synchronized(lock) {
+            if (riskFillJob?.isActive == true) return
+            if (loading) return
+            val now = System.currentTimeMillis()
+            if (now - lastRiskFillAtMs < 10 * 60_000L) {
+                return
+            }
+            val unknown = checked.count {
+                it.alive && it.serverIp != null &&
+                    it.ipInfo?.cleanlinessPercent == null
+            }
+            if (unknown == 0) return
+            lastRiskFillAtMs = now
+            riskFillJob = scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        var rounds = 0
+                        while (rounds < 6) {
+                            rounds++
+                            val rows = checked
+                                .filter {
+                                    it.alive &&
+                                        it.serverIp != null &&
+                                        it.ipInfo
+                                            ?.cleanlinessPercent ==
+                                            null
+                                }
+                                .sortedWith(
+                                    rankingComparator(checked),
+                                )
+                            if (rows.isEmpty()) break
+                            val chunk = rows.take(64)
+                            val before = chunk.count {
+                                it.ipInfo?.riskScore != null &&
+                                    it.ipInfo.riskScore >= 0
+                            }
+                            fillRiskForItems(
+                                app, chunk,
+                                deadlineMs =
+                                    System.currentTimeMillis() +
+                                        45_000,
+                            )
+                            val after = checked.count {
+                                it.alive &&
+                                    it.ipInfo
+                                        ?.cleanlinessPercent !=
+                                        null
+                            }
+                            DiagLog.log(
+                                "config risk background fill",
+                                "round=$rounds " +
+                                    "chunk=${chunk.size} " +
+                                    "knownRows=$after",
+                            )
+                            // No progress (providers
+                            // rate-limited/down): stop;
+                            // cooldown gates the retry.
+                            val progressed = checked.any {
+                                row ->
+                                chunk.any {
+                                    it.serverIp ==
+                                        row.serverIp
+                                } &&
+                                    row.ipInfo
+                                        ?.cleanlinessPercent !=
+                                        null
+                            }
+                            if (!progressed && before == 0) {
+                                break
+                            }
+                        }
+                    }
+                } catch (t: Throwable) {
+                    DiagLog.log(
+                        "config risk background fill failed",
+                        t.toString(),
+                    )
+                }
+            }
+        }
     }
 
     /**

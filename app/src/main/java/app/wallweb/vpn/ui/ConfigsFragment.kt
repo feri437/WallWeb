@@ -651,6 +651,10 @@ class ConfigsFragment : Fragment() {
                         "alive=${ConfigCatalog.counters.alive} " +
                         "no fetch",
                 )
+                // Unknown IP-risk badges fill in the
+                // background (no config-list refetch).
+                (context?.applicationContext ?: appContext)
+                    ?.let { ConfigCatalog.ensureRiskFill(it) }
                 render(view)
             }
             retainedAutoLoadAttempted -> render(view)
@@ -2504,6 +2508,23 @@ class ConfigsFragment : Fragment() {
                 ctx.getString(R.string.configs_speed_percent, it)
             } ?: ctx.getString(R.string.configs_speed_unknown)
 
+        /** Explicit IP-risk badge text (score + label). */
+        private fun riskPart(
+            ctx: Context, item: CheckedConfig,
+        ): String {
+            val info = item.ipInfo
+            val cleanliness = info?.cleanlinessPercent
+            return if (info != null && cleanliness != null) {
+                ctx.getString(
+                    R.string.ip_cleanliness_row,
+                    cleanliness, riskLabel(ctx, info),
+                    info.riskScore,
+                )
+            } else {
+                strUnknown
+            }
+        }
+
         /** Continent header: chevron + name + count pill,
          *  tap collapses/expands (design image). */
         private fun bindHeader(
@@ -2559,6 +2580,8 @@ class ConfigsFragment : Fragment() {
                 }
                 append(" \u2022 ")
                 append(speedPart(ctx, row.speedPct))
+                append(" \u2022 ")
+                append(riskPart(ctx, item))
                 append(pingAgeSuffix(ctx, item.realDelayAtMs))
             }
             holder.meta.text = meta
@@ -2719,15 +2742,7 @@ class ConfigsFragment : Fragment() {
                 strUnknown
             }
             if (info != null) {
-                val cleanliness = info.cleanlinessPercent
-                riskView.text = if (cleanliness != null) {
-                    ctx.getString(
-                        R.string.ip_cleanliness_row,
-                        cleanliness, riskLabel(ctx, info),
-                    )
-                } else {
-                    strUnknown
-                }
+                riskView.text = riskPart(ctx, item)
                 riskView.setTextColor(
                     when {
                         info.riskScore < 0 -> colorDim

@@ -57,6 +57,8 @@ import app.wallweb.vpn.byedpi.ByeDpiProcess
 import app.wallweb.vpn.byedpi.ByeDpiLearner
 import app.wallweb.vpn.byedpi.ByeDpiStrategies
 import app.wallweb.vpn.engine.ProbeResult
+import app.wallweb.vpn.engine.sortedByLocationRisk
+import app.wallweb.vpn.configs.IpInfoLookup
 import app.wallweb.vpn.tor.TorEngine
 import app.wallweb.vpn.vpngate.VpnGateFeed
 import app.wallweb.vpn.configs.CheckedConfig
@@ -2304,9 +2306,29 @@ class WallWebVpnService : VpnService() {
         fun publish(winnerId: String? = null, awaiting: Boolean = false) {
             val fastestId = results.filter { it.success }
                 .minByOrNull { it.pingMs ?: Long.MAX_VALUE }?.candidateId
-            val recommendedId = learnedBestId?.takeIf { id ->
-                results.any { it.candidateId == id && it.success }
-            } ?: fastestId
+            // Choose-a-location: recommended = lowest
+            // exit-IP risk, ping tiebreak — never the
+            // learned/fastest method by default.
+            val lowestRiskId = if (
+                sessionTargetCountry != null
+            ) {
+                results.filter { it.success }
+                    .minWithOrNull(
+                        compareBy<RouteProbeUi> {
+                            it.ipRiskScore ?: Int.MAX_VALUE
+                        }.thenBy {
+                            it.pingMs ?: Long.MAX_VALUE
+                        },
+                    )?.candidateId
+            } else {
+                null
+            }
+            val recommendedId = lowestRiskId
+                ?: learnedBestId?.takeIf { id ->
+                    results.any {
+                        it.candidateId == id && it.success
+                    }
+                } ?: fastestId
             VpnState.updateInfo {
                 it.copy(
                     probeResults = results.map { r ->
@@ -2753,6 +2775,7 @@ class WallWebVpnService : VpnService() {
                     },
                     pingMeasuredAtMs = result.pingMeasuredAtMs,
                     exitCountry = result.exitCountry,
+                    ipRiskScore = result.ipRiskScore,
                     failureReasonRes = result.failureReasonRes,
                 )
                 publish()
@@ -2837,8 +2860,111 @@ class WallWebVpnService : VpnService() {
             if (stale(generation)) return PickOutcome()
         }
 
-        val successes = probed.filter { it.success }
-            .sortedBy { it.latencyMs }
+        // Choose-a-location winner (Farham): every
+        // method for the country was tested above; now
+        // score each proven exit IP and connect the
+        // LOWEST IP risk (ping tiebreak), not the first
+        // or fastest that worked. Risk fill is parallel
+        // and bounded, reserving restart time; unknown
+        // risk ranks after known, never as clean.
+        var rankedProbed = probed
+        if (sessionTargetCountry != null &&
+            probed.any { it.success }
+        ) {
+            val unknownIps = probed
+                .filter {
+                    it.success && it.ipRiskScore == null &&
+                        it.exitIp != null
+                }
+                .mapNotNull { it.exitIp }
+                .distinct()
+            if (unknownIps.isNotEmpty() &&
+                !stale(generation)
+            ) {
+                val riskDeadline = minOf(
+                    hardDeadline - 20_000,
+                    System.currentTimeMillis() + 15_000,
+                )
+                if (riskDeadline >
+                    System.currentTimeMillis() + 2_000
+                ) {
+                    val filled = try {
+                        withContext(Dispatchers.IO) {
+                            IpInfoLookup.fillRiskBatch(
+                                this@WallWebVpnService,
+                                unknownIps.associateWith { ip ->
+                                    IpInfoLookup.cached(
+                                        this@WallWebVpnService,
+                                        ip,
+                                    )?.takeIf {
+                                        it.riskScore >= 0
+                                    }
+                                },
+                                deadlineMs = riskDeadline,
+                            )
+                        }
+                    } catch (_: Throwable) {
+                        emptyMap()
+                    }
+                    if (filled.isNotEmpty()) {
+                        rankedProbed = probed.map { r ->
+                            val risk = r.exitIp
+                                ?.let { filled[it] }
+                                ?.riskScore
+                                ?.takeIf { it >= 0 }
+                            if (r.success &&
+                                r.ipRiskScore == null &&
+                                risk != null
+                            ) {
+                                r.copy(ipRiskScore = risk)
+                            } else {
+                                r
+                            }
+                        }
+                        val riskByCandidate =
+                            rankedProbed
+                                .filter { it.success }
+                                .associate {
+                                    it.candidate.id to
+                                        it.ipRiskScore
+                                }
+                        for (i in results.indices) {
+                            val row = results[i]
+                            if (row.success &&
+                                row.ipRiskScore == null
+                            ) {
+                                results[i] = row.copy(
+                                    ipRiskScore =
+                                        riskByCandidate[
+                                            row.candidateId
+                                        ],
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            DiagLog.log(
+                "location risk ranking",
+                "country=$sessionTargetCountry order=" +
+                    rankedProbed.filter { it.success }
+                        .sortedByLocationRisk()
+                        .joinToString(",") {
+                            "${it.candidate.id}:" +
+                                "risk=${it.ipRiskScore}:" +
+                                "ping=${it.latencyMs}ms"
+                        },
+            )
+            publish()
+        }
+        val successes = rankedProbed.filter { it.success }
+            .let {
+                if (sessionTargetCountry != null) {
+                    it.sortedByLocationRisk()
+                } else {
+                    it.sortedBy { r -> r.latencyMs }
+                }
+            }
         val byeSuccess = results.firstOrNull { it.candidateId == "byedpi" && it.success }
         if (successes.isEmpty() && byeSuccess == null) {
             publish()
@@ -2880,11 +3006,14 @@ class WallWebVpnService : VpnService() {
             return PickOutcome(useByeDpi = true, choiceTimedOut = choiceTimedOut)
         }
 
-        // Connect with the chosen method; if restarting it fails, fall to
-        // the next-fastest tested method instead of giving up.
+        // Connect with the chosen method; if restarting
+        // it fails, fall to the next tested method in
+        // the same order that ranked them (location:
+        // next-lowest IP risk; otherwise next-fastest).
         val orderedChoices = successes.sortedWith(
-            compareBy<ProbeResult> { if (it.candidate.id == chosenId) 0 else 1 }
-                .thenBy { it.latencyMs }
+            compareBy<ProbeResult> {
+                if (it.candidate.id == chosenId) 0 else 1
+            }.thenBy { successes.indexOf(it) }
         )
         for (choice in orderedChoices) {
             if (stale(generation)) return PickOutcome()
@@ -3250,6 +3379,7 @@ class WallWebVpnService : VpnService() {
             pingMeasuredAtMs = probe.measuredAtMs,
             pingSamples = probe.samples,
             exitCountry = probe.exitCountry,
+            exitIp = probe.exitIp,
             connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
         )
     }
@@ -3420,6 +3550,7 @@ class WallWebVpnService : VpnService() {
             pingMeasuredAtMs = probe.measuredAtMs,
             pingSamples = probe.samples,
             exitCountry = probe.exitCountry,
+            exitIp = probe.exitIp,
             connectDurationMs =
                 System.currentTimeMillis() - attemptStartedAt,
         )
@@ -3545,6 +3676,64 @@ class WallWebVpnService : VpnService() {
     }
 
     /** Ranked pool, proven host first, diversified max 2 per /24. */
+    /**
+     * Choose-a-location VPN Gate order: fill IP risk
+     * for the ranked head (bounded) and try lowest
+     * risk first, feed ping tiebreak, unknown last.
+     * Non-target modes return the pool untouched.
+     */
+    private fun riskRankGatePool(
+        ranked: List<app.wallweb.vpn.vpngate.VpnGateServer>,
+        candidate: Candidate,
+        deadlineMs: Long,
+    ): List<app.wallweb.vpn.vpngate.VpnGateServer> {
+        if (candidate.targetCountry == null ||
+            ranked.size < 2 ||
+            deadlineMs - System.currentTimeMillis() < 20_000
+        ) {
+            return ranked
+        }
+        val head = ranked.take(24)
+        val filled = try {
+            IpInfoLookup.fillRiskBatch(
+                this,
+                head.map { it.ip }.distinct()
+                    .associateWith { ip ->
+                        IpInfoLookup.cached(this, ip)
+                            ?.takeIf { it.riskScore >= 0 }
+                    },
+                deadlineMs = minOf(
+                    deadlineMs - 15_000,
+                    System.currentTimeMillis() + 10_000,
+                ),
+            )
+        } catch (_: Throwable) {
+            emptyMap()
+        }
+        fun riskOf(
+            srv: app.wallweb.vpn.vpngate.VpnGateServer,
+        ): Int = filled[srv.ip]?.riskScore
+            ?.takeIf { it >= 0 }
+            ?: IpInfoLookup.cached(this, srv.ip)
+                ?.riskScore?.takeIf { it >= 0 }
+            ?: Int.MAX_VALUE
+        val sortedHead = head.withIndex().sortedWith(
+            compareBy<IndexedValue<
+                app.wallweb.vpn.vpngate.VpnGateServer>> {
+                riskOf(it.value)
+            }.thenBy { it.value.pingMs }
+                .thenBy { it.index },
+        ).map { it.value }
+        DiagLog.log(
+            "location vpngate risk order",
+            "method=${candidate.id} order=" +
+                sortedHead.take(8).joinToString(",") {
+                    "${it.hostName}:risk=${riskOf(it)}"
+                },
+        )
+        return sortedHead + ranked.drop(head.size)
+    }
+
     private fun rankedVpnGatePool(
         pool: List<app.wallweb.vpn.vpngate.VpnGateServer>,
         excludeHost: String?,
@@ -3781,8 +3970,11 @@ class WallWebVpnService : VpnService() {
         // the carrier filtering kills earliest).
         val preferTcp = true
         DiagLog.log("openvpn preferring TCP servers", "tcp443-first")
-        val ranked = rankedVpnGatePool(
-            pool, excludeHost, lastOpenVpnHost, preferTcp,
+        val ranked = riskRankGatePool(
+            rankedVpnGatePool(
+                pool, excludeHost, lastOpenVpnHost, preferTcp,
+            ),
+            candidate, deadline,
         )
         // Parallel reachability pre-check for TCP candidates (top 16
         // diversified): dead volunteer servers don't each burn a
@@ -3979,6 +4171,7 @@ class WallWebVpnService : VpnService() {
                         pingMeasuredAtMs = probe.measuredAtMs,
                         pingSamples = probe.samples,
                         exitCountry = exit,
+                        exitIp = probe.exitIp,
                         connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
                     )
                 }
@@ -4126,8 +4319,12 @@ class WallWebVpnService : VpnService() {
         }
         // Shared ranking (proven first, dead/auth sinks, /24
         // diversification). SSTP has no UDP/TCP preference.
-        val ranked = rankedVpnGatePool(
-            pool, excludeHost, lastSstpHost, preferTcp = false,
+        val ranked = riskRankGatePool(
+            rankedVpnGatePool(
+                pool, excludeHost, lastSstpHost,
+                preferTcp = false,
+            ),
+            candidate, deadline,
         )
         // Parallel reachability pre-check BEFORE any attempt
         // (v0.4.2 field log: 16/16 servers timed out/refused on
@@ -4255,6 +4452,7 @@ class WallWebVpnService : VpnService() {
                         pingMeasuredAtMs = probe.measuredAtMs,
                         pingSamples = probe.samples,
                         exitCountry = probe.exitCountry,
+                        exitIp = probe.exitIp,
                         connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
                     )
                 }
@@ -4376,8 +4574,12 @@ class WallWebVpnService : VpnService() {
                     System.currentTimeMillis() - attemptStartedAt,
             )
         }
-        val ranked = rankedVpnGatePool(
-            pool, excludeHost, lastSoftEtherHost, preferTcp = false,
+        val ranked = riskRankGatePool(
+            rankedVpnGatePool(
+                pool, excludeHost, lastSoftEtherHost,
+                preferTcp = false,
+            ),
+            candidate, deadline,
         )
         // Reachability pre-check before any attempt. Port order
         // matters: the forwarded OpenVPN TCP port is the proven
@@ -4530,6 +4732,7 @@ class WallWebVpnService : VpnService() {
                         pingMeasuredAtMs = probe.measuredAtMs,
                         pingSamples = probe.samples,
                         exitCountry = probe.exitCountry,
+                        exitIp = probe.exitIp,
                         connectDurationMs =
                             System.currentTimeMillis() -
                                 attemptStartedAt,
@@ -4632,6 +4835,7 @@ class WallWebVpnService : VpnService() {
                 pingMeasuredAtMs = probe.measuredAtMs,
                 pingSamples = probe.samples,
                 exitCountry = probe.exitCountry,
+                exitIp = probe.exitIp,
                 connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
             )
         } else {
@@ -7436,6 +7640,31 @@ class WallWebVpnService : VpnService() {
         } else {
             sessionConfigCountry
         }
+        // Choose-a-location: config tries run in
+        // IP-risk order (lowest risk first, ping
+        // tiebreak, unknown last), so the first proven
+        // config is the lowest-risk proven config —
+        // not whichever config happened to lead the
+        // throughput ranking. Other modes keep the
+        // catalog order untouched.
+        fun riskRanked(
+            pool: List<CheckedConfig>,
+        ): List<CheckedConfig> =
+            if (candidate.targetCountry == null) {
+                pool
+            } else {
+                pool.withIndex().sortedWith(
+                    compareBy<IndexedValue<CheckedConfig>> {
+                        it.value.ipInfo?.riskScore
+                            ?.takeIf { r -> r >= 0 }
+                            ?: Int.MAX_VALUE
+                    }.thenBy {
+                        it.value.freshRealDelayMs()
+                            ?: it.value.freshTcpPingMs()
+                            ?: Long.MAX_VALUE
+                    }.thenBy { it.index },
+                ).map { it.value }
+            }
         // Chain -> direct fallback (ACTIONABLE rank 1):
         // the WARP first hop is the fragile link (UDP/TCP
         // to Cloudflare under filtering). If it died on
@@ -7716,9 +7945,50 @@ class WallWebVpnService : VpnService() {
                 candidates = directPool
             }
         }
-        // Best = best REAL ping: test the untested head (top 12)
+        // Choose-a-location: fill unknown IP risk for
+        // the country pool (bounded) and rank by it
+        // before any try, so risk order is real data,
+        // not unknown-last guesswork.
+        if (candidate.targetCountry != null &&
+            !stale(generation) &&
+            deadline - System.currentTimeMillis() > 25_000
+        ) {
+            withContext(Dispatchers.IO) {
+                ConfigCatalog.fillRiskForItems(
+                    this@WallWebVpnService,
+                    candidates.take(20),
+                    deadlineMs = minOf(
+                        deadline - 20_000,
+                        System.currentTimeMillis() + 12_000,
+                    ),
+                )
+            }
+            val refreshed = tcpFirstPool(
+                ConfigCatalog.candidatesFor(
+                    country,
+                    scope = if (chainEffective) {
+                        "chain"
+                    } else {
+                        "direct"
+                    },
+                ),
+            )
+            if (refreshed.isNotEmpty()) {
+                candidates = refreshed
+            }
+            DiagLog.log(
+                "location config risk order",
+                "country=$country order=" +
+                    riskRanked(candidates).take(8)
+                        .joinToString(",") {
+                            "${it.config.name}:" +
+                                "risk=${it.ipInfo?.riskScore}"
+                        },
+            )
+        }
+        // Best = best REAL ping: test the untested head (top 8)
         // when none of the head has a real result yet.
-        val head = candidates.take(8)
+        val head = riskRanked(candidates).take(8)
         // Skip the head batch when TCP pings already order
         // the pool (v0.7.14): phone log tested 12, all
         // dead, burned ~8 s, then proof attempts found a
@@ -7981,7 +8251,7 @@ class WallWebVpnService : VpnService() {
                 poolNow = (poolNow + hinted)
                     .distinctBy { it.endpointKey }
             }
-            val item = poolNow.firstOrNull {
+            val item = riskRanked(poolNow).firstOrNull {
                 it.endpointKey !in triedEndpoints
             }
             if (item == null) {
@@ -8105,6 +8375,19 @@ class WallWebVpnService : VpnService() {
                     pingMeasuredAtMs = probe.measuredAtMs,
                     pingSamples = probe.samples,
                     exitCountry = probe.exitCountry,
+                    exitIp = probe.exitIp,
+                    // Catalog risk is for the server IP;
+                    // it is the exit risk only when the
+                    // proven exit IP is that same IP.
+                    ipRiskScore = item.ipInfo?.riskScore
+                        ?.takeIf {
+                            it >= 0 &&
+                                probe.exitIp != null &&
+                                probe.exitIp.equals(
+                                    item.serverIp,
+                                    ignoreCase = true,
+                                )
+                        },
                     connectDurationMs =
                         System.currentTimeMillis() - startedAt,
                 )
@@ -8359,6 +8642,7 @@ class WallWebVpnService : VpnService() {
                 pingMeasuredAtMs = probe.measuredAtMs,
                 pingSamples = probe.samples,
                 exitCountry = exit,
+                exitIp = probe.exitIp,
                 connectDurationMs =
                     System.currentTimeMillis() - startedAt,
             )
@@ -8471,6 +8755,7 @@ class WallWebVpnService : VpnService() {
                     pingMeasuredAtMs = probe.measuredAtMs,
                     pingSamples = probe.samples,
                     exitCountry = probe.exitCountry,
+                    exitIp = probe.exitIp,
                     connectDurationMs =
                         System.currentTimeMillis() - startedAt,
                 )
@@ -8747,6 +9032,7 @@ class WallWebVpnService : VpnService() {
                         pingMeasuredAtMs = probe.measuredAtMs,
                         pingSamples = probe.samples,
                         exitCountry = probe.exitCountry,
+                        exitIp = probe.exitIp,
                         connectDurationMs =
                             System.currentTimeMillis() - startedAt,
                     )

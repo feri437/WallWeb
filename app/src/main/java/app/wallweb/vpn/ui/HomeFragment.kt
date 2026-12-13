@@ -255,6 +255,11 @@ class HomeFragment : Fragment() {
                                 exitLabel(it) ?: it,
                             )
                         },
+                        result.ipRiskScore?.let {
+                            getString(
+                                R.string.probe_ip_risk, it,
+                            )
+                        },
                     )).joinToString("  •  ")
                 } else {
                     getString(R.string.probe_failed) + " — " +

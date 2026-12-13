@@ -20,6 +20,8 @@ data class RouteProbeUi(
     val pingMs: Long? = null,
     val pingMeasuredAtMs: Long = 0,
     val exitCountry: String? = null,
+    /** Exit-IP risk 0..100 (lower cleaner), null unknown. */
+    val ipRiskScore: Int? = null,
     val recommended: Boolean = false,
     val winner: Boolean = false,
     val failureReasonRes: Int? = null,

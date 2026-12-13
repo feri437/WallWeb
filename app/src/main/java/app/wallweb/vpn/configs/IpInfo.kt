@@ -133,7 +133,10 @@ object IpInfoLookup {
     private const val CACHE_DIR = "ipinfo"
     private const val CACHE_TTL_MS = 7L * 24 * 60 * 60 * 1000
     private const val TIMEOUT_MS = 5_000
-    private const val INCOMPLETE_REUSE_MS = 60L * 60 * 1000
+    // Unknown-risk attempt suppression: 15 min, not
+    // 1 h — a rate-limited fill left every badge
+    // unknown for an hour with no retry path.
+    private const val INCOMPLETE_REUSE_MS = 15L * 60 * 1000
 
     /**
      * Manual refresh (v0.6.5): drop host->IP and ipinfo caches
@@ -159,16 +162,21 @@ object IpInfoLookup {
     }
 
     fun clearCaches(context: Context) {
-        synchronized(memoryCache) { memoryCache.clear() }
-        for (dir in listOf("hostip", CACHE_DIR)) {
-            try {
-                File(context.filesDir, dir).listFiles()
-                    ?.forEach { it.delete() }
-            } catch (_: Throwable) {
-            }
+        // Host->IP only. The per-IP info/risk cache is
+        // keyed by IP with its own 7-day TTL; wiping it
+        // on every manual refresh destroyed known risk
+        // scores and forced ~300 rate-limited refills,
+        // which is why badges stayed unknown.
+        try {
+            File(context.filesDir, "hostip").listFiles()
+                ?.forEach { it.delete() }
+        } catch (_: Throwable) {
         }
         ResolverRacer.clearCache()
-        DiagLog.log("ip caches cleared", "hostip+ipinfo (manual refresh)")
+        DiagLog.log(
+            "ip caches cleared",
+            "hostip only; ipinfo risk cache kept (7d TTL)",
+        )
     }
 
     /** Write via temp file + rename: no torn cache on kill. */
@@ -1322,69 +1330,83 @@ object IpInfoLookup {
         context: Context, ip: String, existing: IpInfo?,
         deadlineMs: Long,
     ): IpInfo? {
+        // One-call-first (phone log: 4/263 filled):
+        // ipwho security is paid/absent, so calling it
+        // first burned a rate-limited request per IP
+        // before the two providers that actually answer
+        // a proxy flag. ip2location is_proxy + AS org is
+        // enough for the estimate; freeipapi is next;
+        // ipwho only as the last fallback.
+        val ip2 = getJson(
+            "https://api.ip2location.io/?ip=$ip",
+            deadlineMs = deadlineMs,
+        )
+        val free = if (ip2?.has("is_proxy") == true) {
+            null
+        } else {
+            getJson(
+                "https://free.freeipapi.com/api/v1/json/$ip",
+                deadlineMs = deadlineMs,
+            )
+        }
+        if (ip2?.has("is_proxy") == true ||
+            free?.has("isProxy") == true
+        ) {
+            val proxy = ip2?.optBoolean("is_proxy") == true ||
+                free?.optBoolean("isProxy") == true
+            val org2 = existing?.org
+                ?: cleanField(ip2?.optStringOrEmpty("as"))
+                ?: cleanField(free?.optStringOrEmpty("isp"))
+                ?: cleanField(free?.optStringOrEmpty("org"))
+            val filled = sanitize((existing ?: IpInfo(
+                ip = ip, countryCode = cleanCountryCode(
+                    ip2?.optStringOrEmpty("country_code")
+                        ?: free?.optStringOrEmpty("countryCode"),
+                ), countryName = null, region = null,
+                city = null,
+                asn = cleanField(
+                    ip2?.optStringOrEmpty("asn"),
+                ),
+                org = org2,
+                typeBadge = "Unknown", networkRange = null,
+                nativeLabel = "Unknown", riskScore = -1,
+                isProxy = proxy, isHosting = false,
+                fetchedAtMs = System.currentTimeMillis(),
+                complete = false, lookupAttempted = true,
+            )).copy(
+                org = org2,
+                asn = existing?.asn ?: cleanField(
+                    ip2?.optStringOrEmpty("asn"),
+                ),
+                riskScore = maxOf(35, riskScore(
+                    // One proxy signal, counted once.
+                    proxy = proxy, hosting = false,
+                    openProxy = false, org = org2,
+                    residential = false,
+                )),
+                isProxy = proxy,
+                nativeLabel = if (proxy) {
+                    "Likely Non-native"
+                } else {
+                    "Unknown"
+                },
+                fetchedAtMs = System.currentTimeMillis(),
+                lookupAttempted = true,
+            ))
+            try {
+                writeAtomic(
+                    cacheFile(context, ip),
+                    filled.toJson().toString(),
+                )
+                memoryPut(filled)
+            } catch (_: Throwable) {
+            }
+            return filled
+        }
         val json = getJson(
             "https://ipwho.is/$ip", deadlineMs = deadlineMs,
         )?.takeIf { it.optBoolean("success", true) }
         val security = json?.optJSONObject("security")
-        if (security == null) {
-            // v0.7.40: ipwho security gone live; derive
-            // from ip2location is_proxy + freeipapi isProxy.
-            val ip2 = getJson(
-                "https://api.ip2location.io/?ip=$ip",
-                deadlineMs = deadlineMs,
-            )
-            val free = getJson(
-                "https://free.freeipapi.com/api/v1/json/$ip",
-                deadlineMs = deadlineMs,
-            )
-            if (ip2?.has("is_proxy") == true || free != null) {
-                val proxy = ip2?.optBoolean("is_proxy") == true ||
-                    free?.optBoolean("isProxy") == true
-                val org2 = existing?.org ?: cleanField(
-                    json?.optJSONObject("connection")
-                        ?.optStringOrEmpty("org"),
-                )
-                val filled = sanitize((existing ?: IpInfo(
-                    ip = ip, countryCode = cleanCountryCode(
-                        json?.optStringOrEmpty("country_code"),
-                    ), countryName = null, region = null,
-                    city = null, asn = null, org = org2,
-                    typeBadge = "Unknown", networkRange = null,
-                    nativeLabel = "Unknown", riskScore = -1,
-                    isProxy = proxy, isHosting = false,
-                    fetchedAtMs = System.currentTimeMillis(),
-                    complete = false, lookupAttempted = true,
-                )).copy(
-                    org = org2,
-                    riskScore = maxOf(35, riskScore(
-                        // One proxy signal, counted once:
-                        // openProxy is a separate flag in
-                        // lookup(), here it was the same
-                        // boolean added twice (+35 and +10).
-                        proxy = proxy, hosting = false,
-                        openProxy = false, org = org2,
-                        residential = false,
-                    )),
-                    isProxy = proxy,
-                    nativeLabel = if (proxy) {
-                        "Likely Non-native"
-                    } else {
-                        "Unknown"
-                    },
-                    fetchedAtMs = System.currentTimeMillis(),
-                    lookupAttempted = true,
-                ))
-                try {
-                    writeAtomic(
-                        cacheFile(context, ip),
-                        filled.toJson().toString(),
-                    )
-                    memoryPut(filled)
-                } catch (_: Throwable) {
-                }
-                return filled
-            }
-        }
         if (json == null || security == null) {
             // Honest unknown; remember the attempt so a
             // refresh within the hour does not refetch

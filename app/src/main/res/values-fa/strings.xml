@@ -213,6 +213,7 @@
     <string name="probe_recommended">پیشنهادی</string>
     <string name="probe_winner">انتخاب‌شده</string>
     <string name="probe_ping_exit">خروجی %1$s</string>
+    <string name="probe_ip_risk">ریسک IP: %1$d٪</string>
     <string name="probe_ping_only">پینگ واقعی %1$d میلی‌ثانیه</string>
     <string name="probe_ping_at_test">هنگام تست</string>
     <string name="probe_sheet_note">وصل‌شده: پینگ زنده. بقیه: پینگ هنگام تست، با سنش.</string>
@@ -330,9 +331,9 @@
     <string name="ip_risk_medium">ریسک متوسط</string>
     <string name="ip_risk_high">پرریسک</string>
     <string name="ip_risk_score">امتیاز ریسک</string>
-    <string name="ip_cleanliness_row">%1$d٪ • %2$s</string>
+    <string name="ip_cleanliness_row">ریسک IP: %3$d٪ • %2$s</string>
     <string name="ip_cleanliness_detail">تمیزی: %1$d٪ • %2$s (ریسک %3$d)</string>
-    <string name="ip_cleanliness_unknown">تمیزی: ؟</string>
+    <string name="ip_cleanliness_unknown">ریسک IP: ؟</string>
     <string name="ip_location">موقعیت</string>
     <string name="ip_network_range">بازه شبکه</string>
     <string name="ip_type_label">نوع IP</string>
@@ -403,7 +404,7 @@
     <string name="method_config_direct">اتصال کانفیگ</string>
     <string name="method_vpnbook">VPNBook — سرور رایگان</string>
     <string name="target_country_title">یک موقعیت انتخاب کن</string>
-    <string name="target_country_hint">همه روش‌هایی که از آن کشور وصل می‌شوند تست می‌شوند؛ سریع‌ترین انتخاب می‌شود.</string>
+    <string name="target_country_hint">همه روش‌هایی که از آن کشور وصل می‌شوند تست می‌شوند؛ کم‌ریسک‌ترین IP انتخاب می‌شود.</string>
     <string name="target_country_off">یک موقعیت انتخاب کن</string>
     <string name="target_country_any">هر کشوری — روش انتخابی</string>
     <string name="target_country_on">اتصال از %1$s</string>

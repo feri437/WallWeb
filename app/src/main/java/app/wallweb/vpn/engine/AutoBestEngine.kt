@@ -673,6 +673,14 @@ data class ProbeResult(
     val pingSamples: Int = 0,
     val throughputKbps: Long = 0,
     val exitCountry: String? = null,
+    /** Proven exit IP (trace), for IP-risk ranking. */
+    val exitIp: String? = null,
+    /**
+     * Exit-IP risk estimate 0..100 (lower = cleaner),
+     * null = unknown. Filled from the same public-signal
+     * estimate the Configs tab shows; never fabricated.
+     */
+    val ipRiskScore: Int? = null,
     /** True when this winner came from the fallback ladder. */
     val fellBack: Boolean = false,
     /** Wall time from route start to proven tunnel (learning memory). */
@@ -685,6 +693,25 @@ data class ProbeResult(
         get() = if (!success) Double.MAX_VALUE
         else latencyMs.toDouble() - (throughputKbps / 1024.0) * 10.0
 }
+
+/**
+ * Choose-a-location ranking (Farham): after EVERY method
+ * for the picked country is tested, the winner is the
+ * lowest exit-IP risk score — not the first method/config
+ * that worked and not merely the fastest. Ping breaks
+ * risk ties (unknown risk ranks after every known risk,
+ * then by ping), throughput and connect time break the
+ * rest. Used only in target-country mode; Auto keeps
+ * first-success / fastest semantics.
+ */
+fun List<ProbeResult>.sortedByLocationRisk():
+    List<ProbeResult> = sortedWith(
+    compareBy<ProbeResult> { r ->
+        r.ipRiskScore ?: Int.MAX_VALUE
+    }.thenBy { r -> r.latencyMs }
+        .thenByDescending { r -> r.throughputKbps }
+        .thenBy { r -> r.connectDurationMs },
+)
 
 /** Per-network memory + failover policy constants. */
 object AutoBestPolicy {

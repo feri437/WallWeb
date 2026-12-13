@@ -213,6 +213,7 @@
     <string name="probe_recommended">Recommended</string>
     <string name="probe_winner">Selected</string>
     <string name="probe_ping_exit">Exit %1$s</string>
+    <string name="probe_ip_risk">IP risk %1$d%%</string>
     <string name="probe_ping_only">Real ping %1$dms</string>
     <string name="probe_ping_at_test">at test</string>
     <string name="probe_sheet_note">Connected: live ping. Others: ping when tested, with age.</string>
@@ -330,9 +331,9 @@
     <string name="ip_risk_medium">Medium Risk</string>
     <string name="ip_risk_high">High Risk</string>
     <string name="ip_risk_score">Risk Score</string>
-    <string name="ip_cleanliness_row">%1$d%% • %2$s</string>
+    <string name="ip_cleanliness_row">IP risk %3$d%% • %2$s</string>
     <string name="ip_cleanliness_detail">Cleanliness: %1$d%% • %2$s (risk %3$d)</string>
-    <string name="ip_cleanliness_unknown">Cleanliness: ?</string>
+    <string name="ip_cleanliness_unknown">IP risk: ?</string>
     <string name="ip_location">Location</string>
     <string name="ip_network_range">Network Range</string>
     <string name="ip_type_label">IP Type</string>
@@ -403,7 +404,7 @@
     <string name="method_config_direct">Config connection</string>
     <string name="method_vpnbook">VPNBook — free server</string>
     <string name="target_country_title">Choose a location</string>
-    <string name="target_country_hint">We test every method that can connect from there and use the fastest.</string>
+    <string name="target_country_hint">We test every method that can connect from there and use the lowest IP risk.</string>
     <string name="target_country_off">Choose a location</string>
     <string name="target_country_any">Any country — use selected method</string>
     <string name="target_country_on">Connecting from %1$s</string>
