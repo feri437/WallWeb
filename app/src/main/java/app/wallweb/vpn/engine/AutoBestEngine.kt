@@ -618,25 +618,40 @@ object Candidates {
                 openVpnGate.pinned(budget = 60_000),
             ) + tor.pinned(budget = 180_000)
         }
-        val aetherTcp = when (mode) {
+        // v1.0.2 CA loop: gool exits only in its NAT64
+        // countries (NL/GB/FI/US) — hunting CA through
+        // it can never succeed, yet it burned two hunt
+        // slices before routes that can actually exit
+        // in the picked country. Omit it elsewhere.
+        // Deterministic-country routes (config, chain
+        // config, Gate volunteers) also run BEFORE the
+        // random-exit nested hunts (mim/gool/classic):
+        // MASQUE still leads via the parallel race with
+        // config, but a random foreign exit must not
+        // hold a picked-country connect for minutes.
+        val goolPlausible = cc in setOf("NL", "GB", "FI", "US")
+        val nested = when (mode) {
             WarpMode.WIREGUARD -> emptyList()
-            else -> listOf(
-                masqueForeign.pinned(cc),
+            else -> listOfNotNull(
                 mimForeign.pinned(cc),
-                goolForeign.pinned(cc),
+                goolForeign.pinned(cc).takeIf { goolPlausible },
             )
         }
         val aetherUdp = when (mode) {
             WarpMode.MASQUE -> emptyList()
             else -> listOf(goolClassicForeign.pinned(cc))
         }
-        return aetherTcp + listOf(
+        val masqueLead = when (mode) {
+            WarpMode.WIREGUARD -> emptyList()
+            else -> listOf(masqueForeign.pinned(cc))
+        }
+        return masqueLead + listOf(
             configDirect.pinned(budget = 120_000),
             configChain.pinned(budget = 180_000),
             sstpGate.pinned(budget = 60_000),
             softEtherGate.pinned(budget = 60_000),
             openVpnGate.pinned(budget = 60_000),
-        ) + aetherUdp + tor.pinned(budget = 180_000)
+        ) + nested + aetherUdp + tor.pinned(budget = 180_000)
     }
 
     /**
@@ -699,6 +714,11 @@ data class ProbeResult(
      * teardown's own token stops own that core then.
      */
     val aetherToken: Any? = null,
+    /** Core validated its tunnel (SOCKS served) even
+     *  though proof/exit failed: a fresh gateway retry
+     *  is worthwhile. False = scan never landed, a
+     *  same-method rescan only repeats it (v1.0.2). */
+    val tunnelValidated: Boolean = false,
     val amneziaToken: Any? = null,
     val xrayToken: Int? = null,
     val routeToken: Int? = null,
@@ -773,6 +793,12 @@ object AutoBestPolicy {
      * restart. Only reached when the user opted into testing everything.
      */
     const val ASK_TOTAL_BUDGET_MS: Long = 360_000
+
+    /** Picked-country total cap (v1.0.2): instant
+     *  connect — a proven picked-country exit wins
+     *  immediately, random-exit hunts are short, and
+     *  the whole ladder cannot loop for ~7 minutes. */
+    const val TARGET_TOTAL_BUDGET_MS: Long = 300_000
 
     /**
      * Outside-Iran primary window: all foreign routes (nested WARP

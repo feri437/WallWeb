@@ -744,6 +744,9 @@ data class TunnelProbe(
     val measuredAtMs: Long = 0,
     /** HTTPS samples behind the median; 0 = unmeasured. */
     val samples: Int = 0,
+    /** SOCKS served / core validated before proof
+     *  failed (awaitReady sets it; v1.0.2 hunt gate). */
+    val validated: Boolean = false,
 ) {
     val pingMeasured: Boolean
         get() = latencyMs in 1..600_000 && measuredAtMs > 0
@@ -1780,6 +1783,9 @@ object TunnelProber {
                 } else {
                     last
                 }
+            }
+            if (validatedAtMs > 0 && !last.validated) {
+                last = last.copy(validated = true)
             }
             val left = deadline - System.currentTimeMillis()
             if (left <= 0) break

@@ -1,0 +1,1 @@
+Picked-country connect no longer loops through every MASQUE method: proven exit connects immediately, impossible routes skipped, shorter hunts.
