@@ -126,3 +126,14 @@ Rejected as bypasses, not implemented: installer-source spoofing,
 disabling/weakening the verifier, telling users to turn off Play
 Protect, debug/public/shared keys, package/key churn to chase a
 cleaner reputation, and hiding permissions or native cores.
+
+## Deep free-route check + prep (2026-12-13, later)
+Full store/program/reputation/appeal audit:
+`docs/store/free-distribution-2026-12-13.md`. Prepared: Fastlane
+metadata (en-US/fa, icon, feature graphic, changelog; screenshots
+still needed), `tools/prepare_github_release.py` emitting verified
+APK + SHA256SUMS + release notes for feri437/WallWeb (Obtainium /
+IzzyOnDroid pull from tagged releases). IzzyOnDroid blockers: 42 MB
+> 30 MB limit and its AI policy (generative-AI-created apps opposed;
+no deceptive submission). F-Droid main = long source-build project.
+No free route guarantees prompt removal for the public.
