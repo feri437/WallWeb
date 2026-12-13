@@ -1,6 +1,7 @@
 package app.wallweb.vpn.engine
 
 import androidx.annotation.StringRes
+import app.wallweb.vpn.ExitPolicy
 import app.wallweb.vpn.LocationKind
 import app.wallweb.vpn.R
 import app.wallweb.vpn.WarpMode
@@ -153,6 +154,13 @@ data class Candidate(
     val scanMode: String = "turbo",
     /** True for nested foreign-exit routes (must prove a non-IR exit). */
     val foreignExit: Boolean = false,
+    /**
+     * Unified target-country mode: probe success counts
+     * ONLY with a proven exit in exactly this country
+     * (enforced centrally in probeLadder + winner
+     * restart). Null = normal ladder semantics.
+     */
+    val targetCountry: String? = null,
 )
 
 object Candidates {
@@ -173,11 +181,14 @@ object Candidates {
             "--masque", "--h3", "--fragment", "--enable-ech-grease",
             "--opener", "auto", "--masque-sni", "auto",
         ),
+        // Nearest exit may stay IR, never RU/CN.
+        exitLoc = ExitPolicy.AETHER_NEAREST_EXIT_LOC,
         budgetMs = 75_000,
     )
     val masqueH2 = Candidate(
         "masque_h2", CandidateKind.MASQUE_H2, R.string.method_masque_h2,
         listOf("--masque", "--h2", "--fragment", "--masque-sni", "auto"),
+        exitLoc = ExitPolicy.AETHER_NEAREST_EXIT_LOC,
         // 40 s, not 75 s (field log 2026-12-13): proven h2
         // connects land in ~8 s (quick-reconnect faster);
         // the old budget let a dead gateway scan burn the
@@ -190,7 +201,9 @@ object Candidates {
     )
     val wireGuard = Candidate(
         "wg", CandidateKind.WIREGUARD, R.string.method_wg,
-        listOf("--wg", "--fragment"), budgetMs = 90_000,
+        listOf("--wg", "--fragment"),
+        exitLoc = ExitPolicy.AETHER_NEAREST_EXIT_LOC,
+        budgetMs = 90_000,
     )
     /**
      * AmneziaWG-over-WARP: junk-packet-obfuscated WireGuard
@@ -216,7 +229,7 @@ object Candidates {
     val mimForeign = Candidate(
         "mim", CandidateKind.MIM_FOREIGN, R.string.method_mim,
         listOf("--mim", "--h2", "--fragment", "--masque-sni", "auto"),
-        exitLoc = "!IR",
+        exitLoc = ExitPolicy.aetherForeignExitLoc,
         budgetMs = 90_000, foreignExit = true, scanMode = "verified",
     )
     val goolForeign = Candidate(
@@ -229,7 +242,7 @@ object Candidates {
         listOf(
             "--gool", "--h2", "--fragment", "--masque-sni", "auto",
             "--nat64", "auto",
-        ), exitLoc = "!IR",
+        ), exitLoc = ExitPolicy.aetherForeignExitLoc,
         budgetMs = 90_000, foreignExit = true, scanMode = "verified",
     )
     /**
@@ -248,7 +261,7 @@ object Candidates {
     /** WireGuard-in-WireGuard nested route (WG carrier proven). */
     val goolClassicForeign = Candidate(
         "gool_classic", CandidateKind.GOOL_FOREIGN, R.string.method_gool_classic,
-        listOf("--gool-classic", "--fragment"), exitLoc = "!IR", budgetMs = 90_000,
+        listOf("--gool-classic", "--fragment"), exitLoc = ExitPolicy.aetherForeignExitLoc, budgetMs = 90_000,
         foreignExit = true, scanMode = "verified",
     )
     // NOTE: masqueForeign is a bounded gateway hunt (75 s, verified
@@ -563,6 +576,76 @@ object Candidates {
             )
             LocationKind.PSIPHON -> emptyList()
         }
+    }
+
+    /**
+     * Target-country ladder (Home/Protocols country
+     * pick): EVERY method that can exit in [country],
+     * TCP/443 carriers first, Tor last; each copy is
+     * pinned to the country (Aether --exit-loc, config/
+     * Gate/Tor session pins set by the service) and
+     * carries targetCountry so a proven exit anywhere
+     * else is a failure, never a fallback. VPNBook is
+     * excluded (explicit-only trust rule: picking a
+     * country is not picking that operator); ByeDPI/
+     * DNS-only cannot change exit country (IR only,
+     * handled by the service gate). WarpMode still
+     * filters the Aether carrier family.
+     */
+    fun forCountry(country: String, mode: WarpMode): List<Candidate> {
+        val cc = country.uppercase()
+        fun Candidate.pinned(
+            exit: String? = exitLoc,
+            foreign: Boolean = cc != "IR",
+            budget: Long = budgetMs,
+        ) = copy(
+            exitLoc = exit, foreignExit = foreign,
+            budgetMs = budget, targetCountry = cc,
+        )
+        if (cc == "IR") {
+            // Nearest-exit methods only: WARP family with
+            // --exit-loc IR, VPN Gate IR volunteers, Tor
+            // IR exit. Config/chain pins reject IR by
+            // design (foreign-exit methods).
+            val warp = when (mode) {
+                WarpMode.WIREGUARD -> listOf(
+                    wireGuard.pinned(cc), amneziaWg.pinned(),
+                    warpScan.pinned(),
+                )
+                WarpMode.MASQUE -> listOf(
+                    masqueH2.pinned(cc), masqueH3.pinned(cc),
+                )
+                WarpMode.AUTO -> listOf(
+                    masqueH2.pinned(cc), wireGuard.pinned(cc),
+                    amneziaWg.pinned(), warpScan.pinned(),
+                    masqueH3.pinned(cc),
+                )
+            }
+            return listOf(
+                sstpGate.pinned(budget = 60_000),
+                softEtherGate.pinned(budget = 60_000),
+                openVpnGate.pinned(budget = 60_000),
+            ) + warp + tor.pinned(budget = 180_000)
+        }
+        val aetherTcp = when (mode) {
+            WarpMode.WIREGUARD -> emptyList()
+            else -> listOf(
+                masqueForeign.pinned(cc),
+                mimForeign.pinned(cc),
+                goolForeign.pinned(cc),
+            )
+        }
+        val aetherUdp = when (mode) {
+            WarpMode.MASQUE -> emptyList()
+            else -> listOf(goolClassicForeign.pinned(cc))
+        }
+        return aetherTcp + listOf(
+            configDirect.pinned(budget = 120_000),
+            configChain.pinned(budget = 180_000),
+            sstpGate.pinned(budget = 60_000),
+            softEtherGate.pinned(budget = 60_000),
+            openVpnGate.pinned(budget = 60_000),
+        ) + aetherUdp + tor.pinned(budget = 180_000)
     }
 
     /**

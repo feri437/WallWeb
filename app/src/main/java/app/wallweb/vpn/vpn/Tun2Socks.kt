@@ -119,6 +119,20 @@ class Tun2Socks(
     private val tcpConnectPool = pool("tun2socks-tcp-connect", 96)
     private val dnsPool = pool("tun2socks-dns", 48)
     private val udpPool = pool("tun2socks-udp-open", 32)
+    // Hedged DNS race workers: the leader thread (dnsPool)
+    // parks polling completions, so racers need their own
+    // pool or a flood of leaders could starve the race.
+    private val dnsRacePool = pool("tun2socks-dns-race", 64)
+
+    // Last DNS transport that actually answered on this
+    // tunnel (doh/tcp/udp). A cold config exit often has
+    // one dead/slow transport (field: RU config 208 ms,
+    // first TUN DNS failed, then fine): starting the
+    // known winner first avoids re-burning the hedge
+    // delay on every query. Re-probed after 10 min so a
+    // recovered DoH (preferred, encrypted) wins back.
+    @Volatile private var dnsPreferred: String? = null
+    @Volatile private var dnsPreferredSinceMs: Long = 0
 
     private fun safeExecute(
         executor: ThreadPoolExecutor = tcpConnectPool,
@@ -189,6 +203,70 @@ class Tun2Socks(
         sweepThread = Thread({
             try { sweepLoop() } catch (t: Throwable) { Log.w(TAG, "sweep died", t) }
         }, "tun2socks-sweep").apply { isDaemon = true; start() }
+        // Prewarm DNS at TUN-up: the first app query used
+        // to pay the whole cold path alone (SOCKS + TCP +
+        // TLS through a just-started core, one transport
+        // possibly dead) and could SERVFAIL while the
+        // tunnel ping already looked fine. Warming here
+        // pools the DoH TLS connection, establishes the
+        // core outbound, learns the winning transport and
+        // seeds the cache before apps ask.
+        if (!blockingOnly && dnsUdpPort == null &&
+            (dnsDohUrl != null || dnsResolverIp != null)
+        ) {
+            safeExecute(dnsPool) { prewarmDns() }
+        }
+    }
+
+    private fun prewarmDns() {
+        val startedAt = System.currentTimeMillis()
+        // cloudflare.com (the DnsPing name), deliberately
+        // not the self-test's example.com: warm the
+        // transport, never share/cache the proof answer.
+        val query = buildDnsQuery("cloudflare.com")
+        val response = dnsResolveUpstream(
+            FlowKey(0, 0, 0, 53), query, startedAt + 6_000,
+        )
+        if (response != null) {
+            val cacheKey = dnsCacheKey(query)
+            if (cacheKey != null && dnsCacheable(response) &&
+                response.size <= 8_192
+            ) {
+                val ttlSec = dnsTtlSeconds(response)
+                if (ttlSec > 0) {
+                    val now = System.currentTimeMillis()
+                    dnsCache[cacheKey] = DnsCacheEntry(
+                        response.copyOf(),
+                        now + ttlSec * 1000, now,
+                    )
+                }
+            }
+        }
+        DiagLog.log(
+            "TUN DNS prewarm ${if (response != null) "ok" else "failed"}",
+            "transport=${dnsPreferred ?: "none"} " +
+                "ms=${System.currentTimeMillis() - startedAt}",
+        )
+    }
+
+    private fun buildDnsQuery(host: String): ByteArray {
+        val out = java.io.ByteArrayOutputStream(32)
+        val id = Random.nextInt(0x10000)
+        out.write(id shr 8); out.write(id and 0xFF)
+        out.write(0x01); out.write(0x00) // RD
+        out.write(0); out.write(1) // QDCOUNT
+        out.write(0); out.write(0)
+        out.write(0); out.write(0)
+        out.write(0); out.write(0)
+        host.split(".").forEach { label ->
+            val bytes = label.toByteArray(Charsets.US_ASCII)
+            out.write(bytes.size)
+            out.write(bytes, 0, bytes.size)
+        }
+        out.write(0)
+        out.write(0); out.write(1) // A
+        out.write(0); out.write(1) // IN
+        return out.toByteArray()
     }
 
     fun stop() {
@@ -217,6 +295,7 @@ class Tun2Socks(
         DiagLog.log("TUN forwarder stopped", statsLine())
         tcpConnectPool.shutdownNow()
         dnsPool.shutdownNow()
+        dnsRacePool.shutdownNow()
         udpPool.shutdownNow()
         // Close our dup'd streams (v0.7.13): unblocks the
         // reader without waiting for the service to close
@@ -1553,8 +1632,16 @@ class Tun2Socks(
                     if (dnsNegativeCache.size > 128) {
                         dnsNegativeCache.clear()
                     }
+                    // Transient upstream failure (cold
+                    // core, first query) must not pin
+                    // SERVFAIL for 15 s while the tunnel
+                    // is already fine — the stub's retry
+                    // deserves a real attempt almost at
+                    // once. 2 s only absorbs the retry
+                    // flood; NXDOMAIN (a real answer,
+                    // below) keeps 15 s.
                     dnsNegativeCache[cacheKey] =
-                        nowMs + 15_000
+                        nowMs + 2_000
                 }
                 replyServfail(key, query)
             }
@@ -1641,32 +1728,92 @@ class Tun2Socks(
         }
     }
 
-    /** Sequential fallbacks inside one shared deadline:
-     *  DoH ≤4 s, DNS-over-TCP ≤2.5 s, UDP ASSOCIATE the rest. */
+    /**
+     * Hedged parallel race inside one shared deadline.
+     * The old sequential chain (DoH up to 4 s, then TCP
+     * 2.5 s, then UDP) meant a dead/slow first transport
+     * on a cold config exit burned most of the budget
+     * before a working one even started — first query
+     * SERVFAIL/slow while tunnel ping was 208 ms.
+     * Now: preferred transport (last winner, else DoH)
+     * starts at once; the next starts after a hedge
+     * delay if no answer yet (DoH gets a 1.2 s head
+     * start over plain DNS so the encrypted path still
+     * normally wins alone — cold SOCKS+TCP+TLS through
+     * a ~200 ms exit is ~3-4 RTT; a fast failure starts
+     * the next transport immediately). First valid
+     * answer wins and becomes the preferred transport.
+     * Losers are abandoned; their sockets are bounded
+     * by the same deadline.
+     */
     private fun dnsResolveUpstream(
         key: FlowKey, query: ByteArray, deadlineMs: Long,
     ): ByteArray? {
-        fun remaining(): Long =
-            deadlineMs - System.currentTimeMillis()
-        if (remaining() > 300) {
-            dnsViaDoh(
-                query,
-                minOf(4_000L, remaining()).toInt(),
-            )?.let { return it }
+        fun remainingMs(): Int =
+            (deadlineMs - System.currentTimeMillis())
+                .coerceIn(1, Int.MAX_VALUE.toLong()).toInt()
+        val transports =
+            mutableListOf<Pair<String, () -> ByteArray?>>()
+        if (dnsDohUrl != null) {
+            transports += "doh" to
+                { dnsViaDoh(query, remainingMs()) }
         }
-        if (dnsDohOnly) return null // DoH-or-fail (ByeDPI)
-        if (remaining() > 300) {
-            dnsOverTcpQuery(
-                key, query,
-                minOf(2_500L, remaining()).toInt(),
-            )?.let { return it }
+        if (!dnsDohOnly && dnsResolverIp != null) {
+            transports += "tcp" to
+                { dnsOverTcpQuery(key, query, remainingMs()) }
+            transports += "udp" to
+                { dnsViaUdpAssociate(key, query, remainingMs()) }
         }
-        if (remaining() > 300) {
-            return dnsViaUdpAssociate(
-                key, query, remaining().toInt(),
+        if (transports.isEmpty()) return null
+        if (transports.size == 1) {
+            val only = transports[0]
+            return only.second()?.also {
+                noteDnsWinner(only.first, reprobe = false)
+            }
+        }
+        val now = System.currentTimeMillis()
+        val preferred = dnsPreferred
+        val usePreferred = preferred != null &&
+            now - dnsPreferredSinceMs < 600_000 &&
+            transports.any { it.first == preferred }
+        val ordered = if (usePreferred) {
+            transports.sortedBy {
+                if (it.first == preferred) 0 else 1
+            }
+        } else {
+            transports // default: DoH first
+        }
+        var delayMs = 0L
+        val tasks = ordered.mapIndexed { index, transport ->
+            if (index > 0) {
+                delayMs += if (index == 1 &&
+                    ordered[0].first == "doh"
+                ) {
+                    1_200L
+                } else {
+                    600L
+                }
+            }
+            HedgedDnsRace.Task(
+                transport.first, delayMs, transport.second,
             )
         }
-        return null
+        val result = HedgedDnsRace.run(
+            dnsRacePool, deadlineMs, tasks,
+        ) ?: return null
+        noteDnsWinner(result.first, reprobe = !usePreferred)
+        return result.second
+    }
+
+    private fun noteDnsWinner(name: String, reprobe: Boolean) {
+        // A re-probe (preferred expired, default order)
+        // that re-confirms the same winner restarts its
+        // 10 min window; otherwise every query would pay
+        // the DoH head-start forever.
+        if (dnsPreferred != name || reprobe) {
+            dnsPreferred = name
+            dnsPreferredSinceMs = System.currentTimeMillis()
+        }
     }
 
     /**
@@ -1717,23 +1864,31 @@ class Tun2Socks(
         // used to dial the QUERIED IP (sink/foreign/
         // LAN) through the tunnel.
         val resolver = dnsResolverIp ?: return null
+        // timeoutMs is the TOTAL budget: connect and the
+        // answer reads share one deadline (each used to
+        // get a fresh full timeout, overshooting the
+        // caller's deadline by up to 3x).
+        val deadlineMs = System.currentTimeMillis() +
+            timeoutMs.coerceAtLeast(300)
         return try {
             val socket = Socks5.connectTcp(
                 proxyHost, proxyPort, resolver, 53,
                 timeoutMs.coerceAtLeast(300),
             )
             socket.use {
-                it.soTimeout = timeoutMs.coerceAtLeast(300)
                 val out = it.getOutputStream()
                 out.write(byteArrayOf((query.size shr 8).toByte(), query.size.toByte()))
                 out.write(query)
                 out.flush()
                 val input = it.getInputStream()
-                val lenBytes = Socks5.readFully(input, 2)
+                val lenBytes = Socks5.readFully(
+                    it, input, 2, deadlineMs,
+                )
                 val responseLength = ((lenBytes[0].toInt() and 0xFF) shl 8) or (lenBytes[1].toInt() and 0xFF)
                 if (responseLength <= 0 || responseLength > 65535) return null
-                Socks5.readFully(input, responseLength)
-                    .takeIf { DnsResponseCheck.isValid(query, it) }
+                Socks5.readFully(
+                    it, input, responseLength, deadlineMs,
+                ).takeIf { DnsResponseCheck.isValid(query, it) }
             }
         } catch (e: Exception) {
             Log.d(TAG, "DNS-over-TCP failed: ${e.message}")
@@ -1754,35 +1909,74 @@ class Tun2Socks(
         } catch (_: Throwable) {
             return null
         }
+        // One total budget: ASSOCIATE is a loopback
+        // handshake (cap it, it must not eat the answer
+        // wait), then send/wait with resends — the first
+        // datagram through a cold core outbound is the
+        // one most likely to be dropped while the exit
+        // association establishes, and a single send
+        // turned that into a full-timeout failure.
+        val deadlineMs = System.currentTimeMillis() +
+            timeoutMs.coerceAtLeast(300)
         return try {
             val association = Socks5.associateUdp(
                 proxyHost, proxyPort,
-                timeoutMs = timeoutMs.coerceAtLeast(300),
+                timeoutMs = minOf(
+                    timeoutMs.coerceAtLeast(300), 1_500,
+                ),
             )
             try {
                 DatagramSocket().use { datagram ->
                     datagram.connect(association.relay)
-                    datagram.soTimeout = timeoutMs.coerceAtLeast(300)
                     val header = ByteArray(10)
                     header[3] = 0x01
                     put32(header, 4, resolverInt)
                     put16(header, 8, 53)
-                    datagram.send(DatagramPacket(header + query, header.size + query.size))
+                    val framed = header + query
                     val buffer = ByteArray(65535)
-                    val packet = DatagramPacket(buffer, buffer.size)
-                    datagram.receive(packet)
-                    if (packet.length < 10) return null
-                    val headerLen = when (buffer[3].toInt() and 0xFF) {
-                        0x01 -> 10
-                        0x03 -> 7 + (buffer[4].toInt() and 0xFF)
-                        0x04 -> 22
-                        else -> return null
-                    }
-                    if (packet.length < headerLen) return null
-                    buffer.copyOfRange(headerLen, packet.length)
-                        .takeIf {
-                            DnsResponseCheck.isValid(query, it)
+                    while (true) {
+                        val remaining = deadlineMs -
+                            System.currentTimeMillis()
+                        if (remaining <= 0) return null
+                        datagram.soTimeout =
+                            minOf(remaining, 1_200L)
+                                .coerceAtLeast(1).toInt()
+                        datagram.send(
+                            DatagramPacket(
+                                framed, framed.size,
+                            ),
+                        )
+                        val packet = DatagramPacket(
+                            buffer, buffer.size,
+                        )
+                        try {
+                            datagram.receive(packet)
+                        } catch (_: java.net.SocketTimeoutException) {
+                            continue // resend until deadline
                         }
+                        if (packet.length < 10) continue
+                        val headerLen =
+                            when (buffer[3].toInt() and 0xFF) {
+                                0x01 -> 10
+                                0x03 -> 7 +
+                                    (buffer[4].toInt() and 0xFF)
+                                0x04 -> 22
+                                else -> continue
+                            }
+                        if (packet.length < headerLen) continue
+                        val answer = buffer.copyOfRange(
+                            headerLen, packet.length,
+                        )
+                        if (DnsResponseCheck.isValid(
+                                query, answer,
+                            )
+                        ) {
+                            return answer
+                        }
+                        // Invalid/spoofed datagram: keep
+                        // waiting for the real answer
+                        // instead of failing the query.
+                    }
                 }
             } finally {
                 try { association.control.close() } catch (_: Exception) {}
@@ -1817,16 +2011,43 @@ class Tun2Socks(
         }
         fun upstream(): ByteArray? = try {
             DatagramSocket().use { socket ->
-                socket.soTimeout = 8_000
                 socket.connect(
                     java.net.InetSocketAddress("127.0.0.1", port),
                 )
-                socket.send(DatagramPacket(query, query.size))
+                // Resend every 2 s inside the 8 s budget:
+                // one dropped datagram (cold circuit)
+                // used to fail the whole query.
+                val deadlineMs =
+                    System.currentTimeMillis() + 8_000
                 val buffer = ByteArray(65535)
-                val response = DatagramPacket(buffer, buffer.size)
-                socket.receive(response)
-                buffer.copyOfRange(0, response.length)
-                    .takeIf { DnsResponseCheck.isValid(query, it) }
+                var answer: ByteArray? = null
+                while (answer == null) {
+                    val remaining = deadlineMs -
+                        System.currentTimeMillis()
+                    if (remaining <= 0) break
+                    socket.soTimeout =
+                        minOf(remaining, 2_000L)
+                            .coerceAtLeast(1).toInt()
+                    socket.send(
+                        DatagramPacket(query, query.size),
+                    )
+                    val response = DatagramPacket(
+                        buffer, buffer.size,
+                    )
+                    try {
+                        socket.receive(response)
+                    } catch (
+                        _: java.net.SocketTimeoutException
+                    ) {
+                        continue
+                    }
+                    answer = buffer.copyOfRange(
+                        0, response.length,
+                    ).takeIf {
+                        DnsResponseCheck.isValid(query, it)
+                    }
+                }
+                answer
             }
         } catch (e: Exception) {
             Log.d(TAG, "DNS via Tor failed: ${e.message}")
@@ -2074,5 +2295,139 @@ class Tun2Socks(
 
         fun ipToString(ip: Int): String =
             "${(ip ushr 24) and 0xFF}.${(ip ushr 16) and 0xFF}.${(ip ushr 8) and 0xFF}.${ip and 0xFF}"
+    }
+}
+
+/**
+ * Hedged race over DNS transports, shared by [Tun2Socks]
+ * and [DnsOnlyForwarder]: task 0 starts at once, later
+ * tasks start at their [Task.startDelayMs] if no answer
+ * yet (a fast failure expedites the next task). First
+ * non-null answer wins; losers keep running abandoned
+ * until their own socket deadlines — callers pass the
+ * shared deadline into each task so nothing outlives it
+ * by more than a socket timeout already in flight.
+ * Blocking; never throws.
+ */
+internal object HedgedDnsRace {
+
+    class Task(
+        val name: String,
+        val startDelayMs: Long,
+        val call: () -> ByteArray?,
+    )
+
+    fun run(
+        executor: java.util.concurrent.ExecutorService,
+        deadlineMs: Long,
+        tasks: List<Task>,
+    ): Pair<String, ByteArray>? {
+        if (tasks.isEmpty()) return null
+        val startedAt = System.currentTimeMillis()
+        val completion =
+            java.util.concurrent.ExecutorCompletionService<
+                Pair<String, ByteArray?>?,
+                >(executor)
+        var next = 0
+        var running = 0
+        var expedite = false
+        while (true) {
+            val now = System.currentTimeMillis()
+            while (next < tasks.size &&
+                (expedite ||
+                    startedAt + tasks[next].startDelayMs <= now)
+            ) {
+                val task = tasks[next]
+                next++
+                expedite = false
+                try {
+                    completion.submit(
+                        java.util.concurrent.Callable<
+                            Pair<String, ByteArray?>?,
+                            > {
+                            try {
+                                task.name to task.call()
+                            } catch (_: Throwable) {
+                                task.name to null
+                            }
+                        },
+                    )
+                    running++
+                } catch (_: Throwable) {
+                    // Race pool full: never lose the only
+                    // transport — run it inline; with
+                    // others in flight, just skip it.
+                    if (running == 0) {
+                        val inline = try {
+                            task.call()
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        if (inline != null) {
+                            return task.name to inline
+                        }
+                        expedite = true
+                    }
+                }
+            }
+            if (running == 0) {
+                if (next >= tasks.size) return null
+                val waitMs = minOf(
+                    startedAt + tasks[next].startDelayMs,
+                    deadlineMs,
+                ) - System.currentTimeMillis()
+                if (waitMs <= 0) {
+                    if (System.currentTimeMillis() >=
+                        deadlineMs
+                    ) {
+                        return null
+                    }
+                    continue
+                }
+                try {
+                    Thread.sleep(waitMs)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return null
+                }
+                continue
+            }
+            val remaining =
+                deadlineMs - System.currentTimeMillis()
+            if (remaining <= 0) return null
+            val nextStartIn = if (next < tasks.size) {
+                startedAt + tasks[next].startDelayMs -
+                    System.currentTimeMillis()
+            } else {
+                Long.MAX_VALUE
+            }
+            val done = try {
+                completion.poll(
+                    minOf(
+                        remaining,
+                        nextStartIn.coerceAtLeast(1),
+                    ),
+                    TimeUnit.MILLISECONDS,
+                )
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return null
+            }
+            if (done != null) {
+                running--
+                val result = try {
+                    done.get()
+                } catch (_: Throwable) {
+                    null
+                }
+                val answer = result?.second
+                if (result != null && answer != null) {
+                    return result.first to answer
+                }
+                // Fast failure: start the next transport
+                // now, not after its hedge delay.
+                expedite = true
+            }
+        }
     }
 }

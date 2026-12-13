@@ -3,6 +3,7 @@ package app.wallweb.vpn.vpnbook
 import android.content.Context
 import app.wallweb.vpn.Config
 import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.ExitPolicy
 import app.wallweb.vpn.HttpBody
 import app.wallweb.vpn.configs.IpInfoLookup
 import app.wallweb.vpn.dns.ResolverRacer
@@ -117,9 +118,15 @@ object VpnBookFeed {
     fun withFallback(
         servers: List<VpnBookServer>,
     ): List<VpnBookServer> {
-        val known = servers.map { it.hostName.lowercase() }.toSet()
-        return servers + FALLBACK_SERVERS.filter {
-            it.hostName.lowercase() !in known
+        // RU/CN servers are excluded exits
+        // (ExitPolicy) if the fleet ever adds them.
+        val allowed = servers.filter {
+            !ExitPolicy.isExcluded(it.countryCode)
+        }
+        val known = allowed.map { it.hostName.lowercase() }.toSet()
+        return allowed + FALLBACK_SERVERS.filter {
+            it.hostName.lowercase() !in known &&
+                !ExitPolicy.isExcluded(it.countryCode)
         }
     }
 

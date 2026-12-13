@@ -23,5 +23,9 @@
   "-f-1 -t2",
   "-f-1 -t4 -r1+s",
   "-Y -s1+s -Ar -o5 -At -f-1 -r1+s -As",
-  "-s1+s -f-1 -r1+s"
+  "-s1+s -f-1 -r1+s",
+  "-o1+s -r1+s",
+  "-q1+s -o1+s",
+  "-d1+s -o1+s -r1+s",
+  "-f-1 -nwww.google.com -S -r1+s"
 ]

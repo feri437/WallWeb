@@ -1408,6 +1408,72 @@ object Prefs {
         get() = prefs.getBoolean("byedpi_enabled", false)
         set(value) = prefs.edit().putBoolean("byedpi_enabled", value).apply()
 
+    // ------------------------------------------------- split tunneling
+    // Per-app split (Settings): mode + one pick list per
+    // non-ALL mode, so flipping modes keeps both lists.
+    // Package names only, on-device; applied to every TUN
+    // builder by SplitTunnel. Stored as a JSON array
+    // (sorted, capped) instead of a StringSet so the
+    // stored value is deterministic and copy-safe.
+
+    /** "all" | "bypass" (picked go direct) | "only"
+     *  (only picked ride the VPN). */
+    var splitTunnelMode: String
+        get() = prefs.getString("split_tunnel_mode", "all") ?: "all"
+        set(value) = prefs.edit()
+            .putString(
+                "split_tunnel_mode",
+                if (value in setOf("bypass", "only")) value else "all",
+            )
+            .apply()
+
+    var splitTunnelBypassApps: Set<String>
+        get() = readPackageSet("split_tunnel_bypass_apps")
+        set(value) = writePackageSet(
+            "split_tunnel_bypass_apps", value,
+        )
+
+    var splitTunnelOnlyApps: Set<String>
+        get() = readPackageSet("split_tunnel_only_apps")
+        set(value) = writePackageSet(
+            "split_tunnel_only_apps", value,
+        )
+
+    private fun readPackageSet(key: String): Set<String> {
+        val raw = prefs.getString(key, null) ?: return emptySet()
+        return try {
+            val array = JSONArray(raw)
+            buildSet {
+                for (i in 0 until array.length()) {
+                    val pkg = array.optString(i)
+                    if (isPackageName(pkg)) add(pkg)
+                }
+            }
+        } catch (_: Throwable) {
+            emptySet()
+        }
+    }
+
+    private fun writePackageSet(key: String, value: Set<String>) {
+        val clean = value.filter { isPackageName(it) }
+            .sorted().take(500)
+        prefs.edit()
+            .putString(key, JSONArray(clean).toString())
+            .apply()
+    }
+
+    /** Stored picks are fed to addAllowed/Disallowed
+     *  Application; anything that is not a plain package
+     *  name (corrupt restore, hand-edited prefs) is
+     *  dropped instead of reaching the TUN builder. */
+    private fun isPackageName(value: String): Boolean =
+        value.length in 3..256 &&
+            value.matches(
+                Regex(
+                    "[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+",
+                ),
+            )
+
     fun byeDpiBest(networkKey: String): String? =
         prefs.getString("byedpi_best_${networkKey.take(256)}", null)
 
@@ -1497,12 +1563,12 @@ object Prefs {
         set(value) = prefs.edit().putString("tor_exit_country", value).apply()
 
     /**
-     * Stored chain/config pin at READ (v0.6.7): a legacy IR
-     * pin (picked before IR configs were excluded) reads as
-     * null = best overall, in probeConfigMethod, the country
-     * picker, Home and diagnostics alike — IR can never be a
-     * foreign exit, so honouring it only guaranteed failure.
-     * The stored value is left untouched.
+     * Stored country pin at READ (v0.6.7): a legacy IR
+     * chain/config pin reads as null = best overall, and
+     * an RU/CN pin (ExitPolicy, any route incl. VPN
+     * Gate/Tor) likewise — excluded exits are never
+     * honoured, in the probes, picker, Home and
+     * diagnostics alike. Stored value left untouched.
      */
     private fun countryPin(
         key: String,
@@ -1510,7 +1576,15 @@ object Prefs {
     ): String? = prefs.getString(key, null)?.trim()
         ?.uppercase()
         ?.takeIf { it.matches(Regex("[A-Z]{2}")) }
-        ?.takeUnless { !allowIr && it == "IR" }
+        ?.takeUnless {
+            (!allowIr && it == "IR") ||
+                ExitPolicy.isExcluded(it)
+        }
+
+    /** Persisted-session country: same read rule. */
+    private fun sessionCountry(raw: String): String? =
+        ExitPolicy.normalize(raw)
+            ?.takeUnless { ExitPolicy.isExcluded(it) }
 
     /** Proxy-chain country (ISO), null = best overall (v0.6.4). */
     var chainCountry: String?
@@ -1521,6 +1595,20 @@ object Prefs {
     var configCountry: String?
         get() = countryPin("config_country")
         set(value) = prefs.edit().putString("config_country", value).apply()
+
+    /**
+     * Unified target country (Home/Protocols picker):
+     * when set, Connect tests ALL methods constrained
+     * to this exit country only and connects the
+     * fastest proven one there — no other-country
+     * fallback. Null = normal selected-method connect.
+     * IR allowed (nearest-exit methods); RU/CN never
+     * (ExitPolicy via countryPin).
+     */
+    var targetCountry: String?
+        get() = countryPin("target_country", allowIr = true)
+        set(value) = prefs.edit()
+            .putString("target_country", value).apply()
 
     /** VPNBook country (ISO), null = best overall. */
     var vpnBookCountry: String?
@@ -1577,6 +1665,7 @@ object Prefs {
         val vpnGateCountry: String? = null,
         val vpnBookCountry: String? = null,
         val torExitCountry: String? = null,
+        val targetCountry: String? = null,
         val byeDpiEnabled: Boolean = false,
         val atMs: Long = 0L,
     )
@@ -1594,6 +1683,7 @@ object Prefs {
                 .put("vpnGateCountry", session.vpnGateCountry ?: "")
                 .put("vpnBookCountry", session.vpnBookCountry ?: "")
                 .put("torExitCountry", session.torExitCountry ?: "")
+                .put("targetCountry", session.targetCountry ?: "")
                 .put("byeDpiEnabled", session.byeDpiEnabled)
                 .put("atMs", System.currentTimeMillis())
             prefs.edit()
@@ -1620,16 +1710,24 @@ object Prefs {
                     .ifEmpty { "auto" },
                 warpMode = obj.optString("warpMode", "AUTO")
                     .ifEmpty { "AUTO" },
-                chainCountry = obj.optString("chainCountry")
-                    .ifEmpty { null },
-                configCountry = obj.optString("configCountry")
-                    .ifEmpty { null },
-                vpnGateCountry = obj.optString("vpnGateCountry")
-                    .ifEmpty { null },
-                vpnBookCountry = obj.optString("vpnBookCountry")
-                    .ifEmpty { null },
-                torExitCountry = obj.optString("torExitCountry")
-                    .ifEmpty { null },
+                chainCountry = sessionCountry(
+                    obj.optString("chainCountry"),
+                ),
+                configCountry = sessionCountry(
+                    obj.optString("configCountry"),
+                ),
+                vpnGateCountry = sessionCountry(
+                    obj.optString("vpnGateCountry"),
+                ),
+                vpnBookCountry = sessionCountry(
+                    obj.optString("vpnBookCountry"),
+                ),
+                torExitCountry = sessionCountry(
+                    obj.optString("torExitCountry"),
+                ),
+                targetCountry = sessionCountry(
+                    obj.optString("targetCountry"),
+                ),
                 byeDpiEnabled = obj.optBoolean(
                     "byeDpiEnabled", false,
                 ),
@@ -1901,7 +1999,7 @@ object Prefs {
             val v = obj.optJSONObject(k) ?: return@forEach
             val c = v.optString("country").uppercase()
             if (!c.matches(Regex("[A-Z]{2}")) ||
-                c == "IR"
+                c == "IR" || ExitPolicy.isExcluded(c)
             ) {
                 return@forEach
             }

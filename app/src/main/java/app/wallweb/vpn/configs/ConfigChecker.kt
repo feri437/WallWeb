@@ -2,6 +2,7 @@ package app.wallweb.vpn.configs
 
 import android.content.Context
 import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.ExitPolicy
 import app.wallweb.vpn.NetworkIdentity
 import app.wallweb.vpn.vpn.TunnelProber
 import java.net.InetSocketAddress
@@ -158,6 +159,19 @@ data class CheckedConfig(
      */
     val groupCountryCode: String?
         get() = countryCode ?: hintCountryCode
+
+    /**
+     * RU/CN exit (ExitPolicy): verified IP country
+     * wins — a DE exit with an RU name flag is a DE
+     * config and stays; with no verified country yet,
+     * an RU/CN flag hint is already excluded. Such
+     * rows are dropped at catalog publish, never
+     * grouped, pinged as candidates or connected.
+     */
+    val excludedExit: Boolean
+        get() = ExitPolicy.isExcluded(countryCode) ||
+            (countryCode == null &&
+                ExitPolicy.isExcluded(hintCountryCode))
 
     /** Honest dead/alive reason for diagnostics (v0.6.4). */
     val deadReason: String

@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import app.wallweb.vpn.Config
 import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.ExitPolicy
 import app.wallweb.vpn.HttpBody
 import app.wallweb.vpn.dns.ResolverRacer
 import java.io.File
@@ -233,7 +234,12 @@ object ConfigSources {
             }
             // Old caches may hold configs Xray v26 cannot use;
             // drop them here too (count logged, not silently kept).
-            val usable = configs.filter { it.isUsable }
+            // RU/CN flag-hint configs are excluded exits
+            // (ExitPolicy) and never re-enter from cache.
+            val usable = configs.filter {
+                it.isUsable &&
+                    !ExitPolicy.isExcluded(hintCountry(it.name))
+            }
             if (usable.size < configs.size) {
                 DiagLog.log(
                     "config cache filtered",
@@ -638,18 +644,22 @@ object ConfigSources {
      * inside each tier.
      */
     fun sampleRank(configs: List<V2RayConfig>): List<V2RayConfig> {
+        // RU/CN hint rows never eat a sample slot.
+        val pool = configs.filter {
+            !ExitPolicy.isExcluded(hintCountry(it.name))
+        }
         // Hint computed once per config, not per sort
         // comparison (sortedBy selector runs O(n log n)).
         val hints = java.util.IdentityHashMap<V2RayConfig, String?>()
         val totals = mutableMapOf<String, Int>()
-        for (config in configs) {
+        for (config in pool) {
             val hint = hintCountry(config.name)
             hints[config] = hint
             if (hint != null) {
                 totals[hint] = (totals[hint] ?: 0) + 1
             }
         }
-        return diverseRank(configs)
+        return diverseRank(pool)
             .sortedBy { hintTierOf(hints[it], totals) }
     }
 
@@ -658,6 +668,9 @@ object ConfigSources {
         hintTotals: Map<String, Int>,
     ): Int {
         if (hint == null) return 2
+        // Excluded exits are filtered before merge;
+        // tier 4 is only a defensive last place.
+        if (ExitPolicy.isExcluded(hint)) return 4
         if (hint == "IR") return 3
         return if ((hintTotals[hint] ?: 0) <= RARE_HINT_MAX) {
             0
@@ -676,7 +689,15 @@ object ConfigSources {
      * caps (3/60, then 4/120, then uncapped fill).
      */
     fun merge(all: List<V2RayConfig>): List<V2RayConfig> {
-        val usable = all.filter { it.isUsable }
+        // RU/CN flag-hint configs are excluded exits
+        // (ExitPolicy): dropped before dedupe/caps so
+        // they never take a catalog slot. A no-flag
+        // config whose IP later proves RU/CN is dropped
+        // at catalog publish (CheckedConfig.excludedExit).
+        val usable = all.filter {
+            it.isUsable &&
+                !ExitPolicy.isExcluded(hintCountry(it.name))
+        }
         if (usable.size < all.size) {
             val reasons = all.filter { !it.isUsable }
                 .groupingBy { it.unsupportedReason ?: "?" }

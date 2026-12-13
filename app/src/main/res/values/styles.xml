@@ -173,22 +173,27 @@
     <style name="Widget.WallWeb.Button.Connect" parent="Widget.Material3.Button">
         <item name="android:background">@drawable/bg_connect_button</item>
         <item name="backgroundTint">@null</item>
-        <item name="android:paddingStart">10dp</item>
-        <item name="android:paddingEnd">10dp</item>
+        <item name="android:paddingStart">4dp</item>
+        <item name="android:paddingEnd">4dp</item>
         <item name="android:insetTop">0dp</item>
         <item name="android:insetBottom">0dp</item>
-        <item name="android:textSize">22sp</item>
+        <item name="android:minWidth">0dp</item>
+        <item name="android:textSize">19sp</item>
         <item name="android:textStyle">bold</item>
         <item name="android:textAllCaps">false</item>
         <item name="android:textColor">@color/ww_on_orange</item>
-        <item name="android:maxLines">2</item>
+        <!-- One line always: Disconnect autosizes
+             down instead of wrapping. -->
+        <item name="android:maxLines">1</item>
+        <item name="android:ellipsize">none</item>
+        <item name="android:includeFontPadding">false</item>
         <item name="android:gravity">center</item>
         <item name="android:stateListAnimator">@null</item>
         <item name="autoSizeTextType">uniform</item>
-        <!-- 11sp floor: landscape/tier-3 disc (84dp) must
-             fit Disconnect on one line, not wrap mid-word. -->
-        <item name="autoSizeMinTextSize">11sp</item>
-        <item name="autoSizeMaxTextSize">22sp</item>
+        <!-- 9sp floor: smallest disc (70dp landscape
+             tier 3) must fit Disconnect on one line. -->
+        <item name="autoSizeMinTextSize">9sp</item>
+        <item name="autoSizeMaxTextSize">19sp</item>
         <item name="autoSizeStepGranularity">1sp</item>
     </style>
 

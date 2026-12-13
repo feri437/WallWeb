@@ -55,6 +55,12 @@ class DnsOnlyForwarder(
         0, 32, 30, TimeUnit.SECONDS,
         java.util.concurrent.SynchronousQueue(),
     ) { r -> Thread(r, "dns-only-worker").apply { isDaemon = true } }
+    // Hedged-race workers (leader parks polling, so the
+    // racers cannot share the leader pool).
+    private val raceExecutor = ThreadPoolExecutor(
+        0, 32, 30, TimeUnit.SECONDS,
+        java.util.concurrent.SynchronousQueue(),
+    ) { r -> Thread(r, "dns-only-race").apply { isDaemon = true } }
 
     @Volatile private var readerThread: Thread? = null
 
@@ -82,6 +88,7 @@ class DnsOnlyForwarder(
             Thread.currentThread().interrupt()
         }
         executor.shutdownNow()
+        raceExecutor.shutdownNow()
         try { tunIn.close() } catch (_: Throwable) {}
         try { tunOut.close() } catch (_: Throwable) {}
         val t = readerThread
@@ -123,13 +130,52 @@ class DnsOnlyForwarder(
         if (encryptedGroup != null) {
             return valid(queryViaHelper(query, 6_000))
         }
-        if (dohUrl != null) {
+        // Same hedged race as real queries (a single
+        // sequential probe burned 2.5+2.5 s on a dead
+        // primary before trying the secondary).
+        val deadlineMs = System.currentTimeMillis() + 6_000
+        fun remainingMs(): Int =
+            (deadlineMs - System.currentTimeMillis())
+                .coerceIn(1, Int.MAX_VALUE.toLong()).toInt()
+        val tasks = if (dohUrl != null) {
             // DoH-only probe (v0.7.23): plain success
-            // must not claim a DoH service works.
-            return valid(queryViaDoh(query, 6_000))
+            // must not claim a DoH service works. The
+            // secondary IP is the same DoH service
+            // (same SNI/cert), hedged 900 ms later.
+            val primaryIp = dohIp ?: resolverPrimary
+            listOf(
+                HedgedDnsRace.Task("doh", 0) {
+                    queryViaDoh(query, remainingMs(), primaryIp)
+                        ?.takeIf { valid(it) }
+                },
+                HedgedDnsRace.Task("doh2", 900) {
+                    if (resolverSecondary == primaryIp) {
+                        null
+                    } else {
+                        queryViaDoh(
+                            query, remainingMs(),
+                            resolverSecondary,
+                        )?.takeIf { valid(it) }
+                    }
+                },
+            )
+        } else {
+            listOf(
+                HedgedDnsRace.Task("primary", 0) {
+                    queryResolver(
+                        resolverPrimary, query, remainingMs(),
+                    )?.takeIf { valid(it) }
+                },
+                HedgedDnsRace.Task("secondary", 500) {
+                    queryResolver(
+                        resolverSecondary, query, remainingMs(),
+                    )?.takeIf { valid(it) }
+                },
+            )
         }
-        return valid(queryResolver(resolverPrimary, query, 2_500)) ||
-            valid(queryResolver(resolverSecondary, query, 2_500))
+        return HedgedDnsRace.run(
+            raceExecutor, deadlineMs, tasks,
+        ) != null
     }
 
     private fun readerLoop() {
@@ -289,31 +335,63 @@ class DnsOnlyForwarder(
         val resolver = if (queried == resolverPrimary ||
             queried == resolverSecondary
         ) queried else resolverPrimary
-        val deadlineMs = System.currentTimeMillis() + 8_000
-        fun remaining(): Long =
-            deadlineMs - System.currentTimeMillis()
+        // Hedged parallel race in one 6 s budget (was
+        // sequential: primary up to 2.5 s, then secondary
+        // with the rest of 8 s — a filtered/dead primary
+        // made every first query slow). Cache + in-flight
+        // dedupe in forwardUdp sit in front of this.
+        val deadlineMs = System.currentTimeMillis() + 6_000
+        fun remainingMs(): Int =
+            (deadlineMs - System.currentTimeMillis())
+                .coerceIn(1, Int.MAX_VALUE.toLong()).toInt()
         if (dohUrl != null) {
             // DoH service = DoH only (v0.7.23): a DoH
             // failure used to fall back silently to
             // plain UDP/TCP DNS, leaking every query.
             // Fail closed; caller answers SERVFAIL.
-            return queryViaDoh(query, 6_000)
-        }
-        if (remaining() > 300) {
-            queryResolver(
-                resolver, query,
-                minOf(2_500L, remaining()).toInt(),
-            )?.let { return it }
-        }
-        if (remaining() > 300) {
-            return queryResolver(
-                if (resolver == resolverPrimary) {
-                    resolverSecondary
-                } else resolverPrimary,
-                query, remaining().toInt(),
+            // Fallback within DoH: the service's
+            // secondary IP (same SNI/cert), hedged
+            // 900 ms after the primary endpoint.
+            val primaryIp = dohIp ?: resolverPrimary
+            val tasks = listOf(
+                HedgedDnsRace.Task("doh", 0) {
+                    queryViaDoh(query, remainingMs(), primaryIp)
+                },
+                HedgedDnsRace.Task("doh2", 900) {
+                    if (resolverSecondary == primaryIp) {
+                        null
+                    } else {
+                        queryViaDoh(
+                            query, remainingMs(),
+                            resolverSecondary,
+                        )
+                    }
+                },
             )
+            return HedgedDnsRace.run(
+                raceExecutor, deadlineMs, tasks,
+            )?.second
         }
-        return null
+        val other = if (resolver == resolverPrimary) {
+            resolverSecondary
+        } else {
+            resolverPrimary
+        }
+        val tasks = listOf(
+            HedgedDnsRace.Task("primary", 0) {
+                queryResolver(resolver, query, remainingMs())
+            },
+            HedgedDnsRace.Task("secondary", 500) {
+                if (other == resolver) {
+                    null
+                } else {
+                    queryResolver(other, query, remainingMs())
+                }
+            },
+        )
+        return HedgedDnsRace.run(
+            raceExecutor, deadlineMs, tasks,
+        )?.second
     }
 
     private fun ageCachedTtls(response: ByteArray, ageSec: Long) {
@@ -434,7 +512,10 @@ class DnsOnlyForwarder(
         writeTun(buildUdpReply(clientIp, clientPort, queriedIp, reply))
     }
 
-    private fun queryViaDoh(query: ByteArray, timeoutMs: Int): ByteArray? {
+    private fun queryViaDoh(
+        query: ByteArray, timeoutMs: Int,
+        ipOverride: String? = null,
+    ): ByteArray? {
         val url = dohUrl ?: return null
         val host = try {
             java.net.URL(url).host
@@ -444,7 +525,9 @@ class DnsOnlyForwarder(
         // IP-literal dial (core audit P2): the hostname form
         // leaked a system-DNS lookup of the DoH host and a
         // sinkholed answer killed DoH before fallback.
-        val ip = dohIp ?: when (host) {
+        // ipOverride = the service's secondary endpoint IP
+        // (hedged DoH fallback, same SNI/cert).
+        val ip = ipOverride ?: dohIp ?: when (host) {
             "cloudflare-dns.com" -> "1.1.1.1"
             "dns.google" -> "8.8.8.8"
             "dns.adguard-dns.com" -> "94.140.14.14"
@@ -473,22 +556,56 @@ class DnsOnlyForwarder(
     private fun queryResolver(
         resolver: String, query: ByteArray, timeoutMs: Int,
     ): ByteArray? {
-        // UDP first, DNS-over-TCP fallback for truncated/blocked UDP.
+        // timeoutMs is the TOTAL budget (UDP + TCP share
+        // one deadline; each phase used to get its own
+        // slice of a fresh timeout and overshoot).
+        val deadlineMs = System.currentTimeMillis() +
+            timeoutMs.coerceAtLeast(300)
+        fun remainingMs(): Long =
+            deadlineMs - System.currentTimeMillis()
+        // UDP first (resend once after 900 ms — a single
+        // dropped datagram used to burn the whole UDP
+        // slice), DNS-over-TCP fallback for
+        // truncated/blocked UDP.
         try {
             DatagramSocket().use { socket ->
-                socket.soTimeout = (timeoutMs * 3 / 5).coerceAtLeast(300)
                 val address = InetAddress.getByName(resolver)
                 // connect() BEFORE send (v0.7.13): only the
                 // resolver's replies are accepted, and an
                 // ICMP error surfaces on this socket.
                 socket.connect(address, 53)
-                socket.send(DatagramPacket(query, query.size, address, 53))
+                // UDP gets at most half the budget so the
+                // TCP fallback always has room.
+                val udpDeadlineMs = minOf(
+                    deadlineMs,
+                    System.currentTimeMillis() +
+                        timeoutMs.coerceAtLeast(300) / 2,
+                )
                 val buffer = ByteArray(4096)
-                val packet = DatagramPacket(buffer, buffer.size)
-                socket.receive(packet)
-                val response = buffer.copyOf(packet.length)
-                val valid = response.takeIf {
-                    validResponse(query, it)
+                var valid: ByteArray? = null
+                while (valid == null) {
+                    val remaining = udpDeadlineMs -
+                        System.currentTimeMillis()
+                    if (remaining <= 0) break
+                    socket.soTimeout =
+                        minOf(remaining, 900L)
+                            .coerceAtLeast(1).toInt()
+                    socket.send(
+                        DatagramPacket(
+                            query, query.size, address, 53,
+                        ),
+                    )
+                    val packet =
+                        DatagramPacket(buffer, buffer.size)
+                    try {
+                        socket.receive(packet)
+                    } catch (
+                        _: java.net.SocketTimeoutException
+                    ) {
+                        continue // resend until UDP deadline
+                    }
+                    valid = buffer.copyOf(packet.length)
+                        .takeIf { validResponse(query, it) }
                 }
                 // TC bit (v0.7.8): a truncated UDP answer
                 // was returned as-is, so the client got an
@@ -512,22 +629,27 @@ class DnsOnlyForwarder(
         } catch (e: Exception) {
             Log.d(TAG, "UDP DNS to $resolver failed: ${e.message}")
         }
+        if (remainingMs() <= 100) return null
         return try {
             Socket().use { socket ->
                 socket.connect(
                     java.net.InetSocketAddress(resolver, 53),
-                    (timeoutMs * 2 / 5).coerceAtLeast(300),
+                    remainingMs().coerceIn(100, Int.MAX_VALUE.toLong())
+                        .toInt(),
                 )
-                socket.soTimeout = (timeoutMs * 2 / 5).coerceAtLeast(300)
                 val out = socket.getOutputStream()
                 out.write(byteArrayOf((query.size shr 8).toByte(), query.size.toByte()))
                 out.write(query)
                 out.flush()
                 val input = socket.getInputStream()
-                val lenBytes = Socks5.readFully(input, 2)
+                val lenBytes = Socks5.readFully(
+                    socket, input, 2, deadlineMs,
+                )
                 val len = ((lenBytes[0].toInt() and 0xFF) shl 8) or (lenBytes[1].toInt() and 0xFF)
                 if (len <= 0 || len > 65535) null
-                else Socks5.readFully(input, len).takeIf { validResponse(query, it) }
+                else Socks5.readFully(
+                    socket, input, len, deadlineMs,
+                ).takeIf { validResponse(query, it) }
             }
         } catch (e: Exception) {
             Log.d(TAG, "TCP DNS to $resolver failed: ${e.message}")

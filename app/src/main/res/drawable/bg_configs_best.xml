@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Best-config hero: filled orange gradient card (design image).
+     Ripple + focus ring like other clickable cards. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true">
+        <ripple android:color="@color/ww_ripple">
+            <item>
+                <shape android:shape="rectangle">
+                    <corners android:radius="24dp"/>
+                    <gradient android:angle="0"
+                        android:startColor="@color/ww_gradient_start"
+                        android:endColor="@color/ww_gradient_end"/>
+                    <stroke android:width="3dp" android:color="@color/ww_text"/>
+                </shape>
+            </item>
+        </ripple>
+    </item>
+    <item>
+        <ripple android:color="@color/ww_ripple">
+            <item>
+                <shape android:shape="rectangle">
+                    <corners android:radius="24dp"/>
+                    <gradient android:angle="0"
+                        android:startColor="@color/ww_gradient_start"
+                        android:endColor="@color/ww_gradient_end"/>
+                </shape>
+            </item>
+        </ripple>
+    </item>
+</selector>

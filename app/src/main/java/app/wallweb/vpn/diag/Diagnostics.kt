@@ -412,8 +412,13 @@ object Diagnostics {
                         )
                     } else {
                         fun probeTunnel() = if (probeDirect) {
+                            // Pinned to the VPN network:
+                            // a plain own-UID request can
+                            // bypass the route TUN and
+                            // report the direct exit.
                             TunnelProber.probeDirect(
                                 timeoutMs = 12_000,
+                                context = app,
                             )
                         } else {
                             TunnelProber.probeOnce(
@@ -639,7 +644,14 @@ object Diagnostics {
                         techDetail = "strategy=$probedStrategy " +
                             "tried=" +
                             "${outcome?.triedStrategies?.size ?: 0}/" +
-                            "${refreshed.size} winner=$winner",
+                            "${refreshed.size} winner=$winner" +
+                            if (outcome?.partial == true) {
+                                " partial=YouTube-only" +
+                                    " telegramIpBlocked=" +
+                                    outcome.telegramIpBlocked
+                            } else {
+                                ""
+                            },
                     )
                 )
             } else {

@@ -9,6 +9,18 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Split-tunneling app picker: launcher apps only.
+         Deliberately NO QUERY_ALL_PACKAGES (Play
+         restricted permission): the picker lists apps
+         with a launcher entry, which is what per-app
+         split tunneling picks from. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <application
         android:name=".WallWebApp"
         android:allowBackup="false"

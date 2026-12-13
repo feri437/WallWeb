@@ -69,6 +69,17 @@
                     android:minHeight="16dp"
                     android:textColor="@color/ww_green"
                     android:visibility="invisible" />
+
+                <!-- Operator of the physical network
+                     (MCI/Irancell/Rightel/SamanTel/modem). -->
+                <TextView
+                    android:id="@+id/operator_text"
+                    style="@style/TextAppearance.WallWeb.Caption"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:minHeight="16dp" />
             </LinearLayout>
 
             <LinearLayout
@@ -214,7 +225,7 @@
         <FrameLayout
             android:id="@+id/connect_frame"
             android:layout_width="match_parent"
-            android:layout_height="104dp">
+            android:layout_height="88dp">
 
             <app.wallweb.vpn.ui.OrbitRingView
                 android:id="@+id/connect_orbit"
@@ -224,34 +235,34 @@
 
             <View
                 android:id="@+id/connect_ring"
-                android:layout_width="96dp"
-                android:layout_height="96dp"
+                android:layout_width="80dp"
+                android:layout_height="80dp"
                 android:layout_gravity="center"
                 android:background="@drawable/bg_connect_ring"
                 android:visibility="invisible" />
 
             <com.google.android.material.progressindicator.CircularProgressIndicator
                 android:id="@+id/connect_progress"
-                android:layout_width="92dp"
-                android:layout_height="92dp"
+                android:layout_width="76dp"
+                android:layout_height="76dp"
                 android:layout_gravity="center"
                 android:indeterminate="true"
                 android:visibility="invisible"
                 app:indicatorColor="@color/ww_orange"
-                app:indicatorSize="92dp"
+                app:indicatorSize="76dp"
                 app:trackColor="@color/ww_outline"
                 app:trackThickness="4dp" />
 
             <Button
                 android:id="@+id/connect_button"
                 style="@style/Widget.WallWeb.Button.Connect"
-                android:layout_width="92dp"
-                android:layout_height="92dp"
+                android:layout_width="76dp"
+                android:layout_height="76dp"
                 android:layout_gravity="center"
                 android:gravity="center"
-                android:maxLines="2"
-                android:paddingStart="6dp"
-                android:paddingEnd="6dp"
+                android:maxLines="1"
+                android:paddingStart="4dp"
+                android:paddingEnd="4dp"
                 android:text="@string/connect" />
         </FrameLayout>
 

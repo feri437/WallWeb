@@ -5,6 +5,7 @@ import android.util.Base64
 import android.util.Log
 import app.wallweb.vpn.Config
 import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.ExitPolicy
 import app.wallweb.vpn.HttpBody
 import app.wallweb.vpn.dns.ResolverRacer
 import java.io.File
@@ -698,7 +699,11 @@ object VpnGateFeed {
     }
 
     fun countries(servers: List<VpnGateServer>): List<VpnGateCountry> =
-        servers.groupBy { it.countryShort }
+        // RU/CN volunteers are excluded exits
+        // (ExitPolicy), even from a stale server list.
+        servers.filter {
+            !ExitPolicy.isExcluded(it.countryShort)
+        }.groupBy { it.countryShort }
             .map { (short, list) ->
                 VpnGateCountry(short, list.first().countryLong, list)
             }
@@ -730,6 +735,9 @@ object VpnGateFeed {
             }
             val cc = parts[6].trim().uppercase()
             if (cc.length != 2 || !cc.all { it.isLetter() }) continue
+            // RU/CN exit excluded (ExitPolicy): row
+            // never enters cache/seed/picker/pools.
+            if (ExitPolicy.isExcluded(cc)) continue
             // v0.7.28: decoded profile remote must match
             // the row IP/hostname — a compromised mirror
             // cannot pair its own CA+server with a

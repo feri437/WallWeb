@@ -482,6 +482,20 @@ object ConfigCatalog {
      */
     const val MAX_PER_COUNTRY = 20
 
+    /**
+     * Minimum per country (Farham): every country in
+     * the catalog should hold at least this many alive
+     * configs. Refill draws from the reserve (next
+     * [RESERVE_PER_COUNTRY] ranked rows) after every
+     * real-ping/proof failure round until the country
+     * is back at/above the minimum — or the reserve is
+     * genuinely exhausted (scarce country: fewer than
+     * 5 alive configs exist in the sources; dead rows
+     * are never shown to fake the count).
+     */
+    const val MIN_PER_COUNTRY = 5
+    const val RESERVE_PER_COUNTRY = 40
+
     /** Ranked excess rows (next 20/country), memory-only:
      *  backfill after real-ping failures (v0.7.31) so a
      *  country does not shrink below 20 while working
@@ -583,7 +597,12 @@ object ConfigCatalog {
         items: List<CheckedConfig>,
         cap: Int = MAX_PER_COUNTRY,
     ): Pair<List<CheckedConfig>, List<CheckedConfig>> {
-        val keep = items.filter { it.alive && !it.realDelayFailed }
+        // RU/CN exits (ExitPolicy) never publish:
+        // a lookup revealing RU/CN drops the row here.
+        val keep = items.filter {
+            it.alive && !it.realDelayFailed &&
+                !it.excludedExit
+        }
         if (keep.isEmpty()) return keep to emptyList()
         val ranked = keep.sortedWith(
             ConfigRanking.comparator(rankingSignals(keep)),
@@ -595,7 +614,7 @@ object ConfigCatalog {
         for (item in ranked) {
             val country = item.groupCountryCode
             val count = perCountry[country] ?: 0
-            if (count >= cap * 2) continue
+            if (count >= cap + RESERVE_PER_COUNTRY) continue
             if (!seenEndpoints.add(
                     "$country|${item.endpointKey}",
                 )
@@ -640,7 +659,7 @@ object ConfigCatalog {
             } else {
                 val c = item.groupCountryCode
                 val n = perCountry[c] ?: 0
-                if (n >= MAX_PER_COUNTRY) {
+                if (n >= RESERVE_PER_COUNTRY) {
                     false
                 } else {
                     perCountry[c] = n + 1
@@ -678,12 +697,16 @@ object ConfigCatalog {
         } else {
             reserveItems = mergeReserveLocked(
                 excess, reserveItems, keptKeys,
-            ) { it.alive && !it.realDelayFailed }
+            ) {
+                it.alive && !it.realDelayFailed &&
+                    !it.excludedExit
+            }
         }
         val chainCandidates = rawItems.filter { item ->
             item.config.isUsable &&
                 item.unsupportedReason == null &&
                 (!item.alive || item.serverIp == null) &&
+                !item.excludedExit &&
                 !item.groupCountryCode.equals(
                     "IR", ignoreCase = true,
                 )
@@ -696,6 +719,7 @@ object ConfigCatalog {
                     it.unsupportedReason == null &&
                     it.checked &&
                     (!it.alive || it.serverIp == null) &&
+                    !it.excludedExit &&
                     !it.groupCountryCode.equals(
                         "IR", ignoreCase = true,
                     )
@@ -2054,7 +2078,7 @@ object ConfigCatalog {
                     realPingBlocking(
                         app,
                         checked.filter {
-                            it.alive &&
+                            it.alive && !it.excludedExit &&
                                 !it.groupCountryCode.equals(
                                     "IR", ignoreCase = true,
                                 )
@@ -2174,7 +2198,7 @@ object ConfigCatalog {
         // one slot), and repeat while refills themselves
         // fail, bounded so a dead reserve cannot loop.
         var rounds = 0
-        while (rounds < 3 &&
+        while (rounds < 6 &&
             System.currentTimeMillis() < deadlineMs &&
             // A load replaced the catalog mid-ping: its
             // reserve is the new generation's, and
@@ -2213,6 +2237,20 @@ object ConfigCatalog {
                 }
             applyRealDelayResults(
                 generation, refill, refillResults,
+            )
+        }
+        val belowMin = snapshot().checked
+            .filter { it.alive }
+            .groupingBy { it.groupCountryCode }
+            .eachCount()
+            .filter { (code, n) ->
+                code != null && n < MIN_PER_COUNTRY
+            }
+        if (belowMin.isNotEmpty()) {
+            DiagLog.log(
+                "config catalog below min per country",
+                "min=$MIN_PER_COUNTRY below=$belowMin " +
+                    "(reserve exhausted or scarce source)",
             )
         }
         // Refill rows never went through the load-time
@@ -2484,7 +2522,7 @@ object ConfigCatalog {
         // IR-country configs can never be a foreign exit
         // (v0.6.6): excluded from picker rows entirely.
         val alive = items.filter {
-            it.alive &&
+            it.alive && !it.excludedExit &&
                 !it.groupCountryCode.equals("IR", ignoreCase = true)
         }
         // One signals read + one comparator for every
@@ -2586,7 +2624,7 @@ object ConfigCatalog {
                     it.unsupportedReason == null
             } else {
                 it.alive && !it.realDelayFailed
-            }) &&
+            }) && !it.excludedExit &&
                 !it.groupCountryCode.equals("IR", ignoreCase = true) &&
                 (countryCode == null ||
                     it.countryCode.equals(

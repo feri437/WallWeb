@@ -232,6 +232,16 @@ class ByeDpiProcess(private val context: Context) {
             val latencyMs: Long = Long.MAX_VALUE,
             val measuredAtMs: Long = 0,
             val elapsedMs: Long = 0,
+            // Partial winner (YouTube passes, Telegram
+            // does not): light mode still works for
+            // what desync can reach; callers log it
+            // honestly instead of claiming Telegram.
+            val partial: Boolean = false,
+            // Telegram proved IP-unreachable (upstream
+            // TCP connect blackholed on every target IP
+            // while YouTube connected): no desync can
+            // fix that, so the search stopped early.
+            val telegramIpBlocked: Boolean = false,
         )
 
         // Full-probe failure cache (PART B residual):
@@ -246,6 +256,33 @@ class ByeDpiProcess(private val context: Context) {
         @Volatile private var lastFailureKey: String? = null
         @Volatile private var lastFailureAtMs: Long = 0L
         private const val FAILURE_CACHE_MS = 15L * 60_000
+
+        // Telegram IP-block memory per network
+        // (2026-12-13 MCI log): once every Telegram
+        // target IP blackholed the upstream TCP
+        // connect while YouTube connected, re-proving
+        // it on every strategy of every connect burns
+        // the whole budget for a verdict desync cannot
+        // change. Remembered 30 min per network key;
+        // after that Telegram is confirmed again (the
+        // block may lift, and a FULL winner beats a
+        // partial one). In-memory only.
+        private val telegramIpBlockedAt =
+            java.util.concurrent.ConcurrentHashMap<String, Long>()
+        private const val TELEGRAM_IP_BLOCK_CACHE_MS =
+            30L * 60_000
+
+        // Judged profiles the current winner actually
+        // passed: the monitor/re-proof must probe only
+        // those. Rotating in Telegram after a partial
+        // (YouTube-only) win killed a working light
+        // mode on an IP block it never claimed to fix.
+        @Volatile
+        private var lastWinningProfiles:
+            Set<ServiceProfiles.Profile> = setOf(
+                ServiceProfiles.Profile.YOUTUBE,
+                ServiceProfiles.Profile.TELEGRAM,
+            )
 
         /**
          * Probe strategies in order (cached winner first when given).
@@ -426,6 +463,24 @@ class ByeDpiProcess(private val context: Context) {
             val runner = ByeDpiProcess(context)
             val tried = mutableListOf<String>()
             var budgetExpired = false
+            // Best YouTube-only (partial) candidate and
+            // Telegram IP-block evidence for this run.
+            // A remembered IP block from a recent probe
+            // on this network counts from the start:
+            // the first partial winner is accepted
+            // without re-burning the search.
+            var bestPartial: PartialCandidate? = null
+            var telegramIpBlocked = networkKey != null &&
+                System.currentTimeMillis() -
+                (telegramIpBlockedAt[networkKey] ?: 0L) <
+                TELEGRAM_IP_BLOCK_CACHE_MS
+            if (telegramIpBlocked) {
+                DiagLog.log(
+                    "ByeDPI Telegram IP-blocked",
+                    "remembered for this network; " +
+                        "partial winner accepted",
+                )
+            }
             ordered.forEachIndexed { index, strategy ->
                 // Bounded: 10 strategies x ~24 s worst case must not
                 // block the Aether ladder for minutes (v0.3.8 audit).
@@ -465,8 +520,8 @@ class ByeDpiProcess(private val context: Context) {
                 // target; a strategy that cannot open it
                 // cannot pass) with a real slice, and only
                 // survivors spend confirm time on
-                // Telegram/general. Fast RST failures still
-                // fail fast; blackhole failures get the
+                // Telegram. Fast RST failures still fail
+                // fast; blackhole failures get the
                 // -T/-W trigger window plus reconnect.
                 val remainingStrategies =
                     ordered.size - index
@@ -479,7 +534,7 @@ class ByeDpiProcess(private val context: Context) {
                 }
                 val probeStartedMs =
                     System.currentTimeMillis()
-                val serviceResults = testThroughSocks(
+                val probes = testThroughSocks(
                     minOf(
                         deadline,
                         probeStartedMs + screenSliceMs,
@@ -487,23 +542,77 @@ class ByeDpiProcess(private val context: Context) {
                     cancelled,
                     listOf(ServiceProfiles.Profile.YOUTUBE),
                 ).toMutableMap()
-                if (serviceResults[
-                        ServiceProfiles.Profile.YOUTUBE
-                    ] == true &&
+                val youtubeOk = probes[
+                    ServiceProfiles.Profile.YOUTUBE
+                ]?.ok == true
+                if (youtubeOk &&
                     cancelled?.get() != true &&
                     System.currentTimeMillis() < deadline
                 ) {
-                    serviceResults += testThroughSocks(
-                        minOf(
-                            deadline,
-                            System.currentTimeMillis() + 8_000L,
-                        ),
-                        cancelled,
-                        listOf(
-                            ServiceProfiles.Profile.TELEGRAM,
-                            ServiceProfiles.Profile.GENERAL,
-                        ),
-                    )
+                    // Telegram confirm slice (2026-12-13
+                    // fix): the old confirm gave Telegram
+                    // 60% of 8 s = 4.8 s — less than one
+                    // -T 3 s auto-trigger plus reconnect
+                    // handshake on mobile, so a strategy
+                    // whose strong group sits behind
+                    // -Ar/-At could never prove Telegram
+                    // even when live traffic (ciadpi
+                    // cache + browser retry) would work.
+                    // Telegram now gets its own slice
+                    // sized for two trigger escalations;
+                    // GENERAL is advisory and only spends
+                    // leftover time after a Telegram pass.
+                    if (telegramIpBlocked) {
+                        // Remembered IP block: do not
+                        // spend the confirm slice
+                        // re-proving it; record Telegram
+                        // as not passing (honest partial).
+                        probes[
+                            ServiceProfiles.Profile.TELEGRAM
+                        ] = ProfileProbe(
+                            ok = false,
+                            stage = ProbeStage.CONNECT_FAIL,
+                            targetsTried = 0,
+                        )
+                    } else {
+                        val tgSliceMs = (
+                            (deadline -
+                                System.currentTimeMillis()) /
+                                remainingStrategies
+                            ).coerceIn(6_000L, 11_000L)
+                        probes += testThroughSocks(
+                            minOf(
+                                deadline,
+                                System.currentTimeMillis() +
+                                    tgSliceMs,
+                            ),
+                            cancelled,
+                            listOf(
+                                ServiceProfiles.Profile.TELEGRAM,
+                            ),
+                        )
+                    }
+                    if (probes[
+                            ServiceProfiles.Profile.TELEGRAM
+                        ]?.ok == true &&
+                        cancelled?.get() != true &&
+                        System.currentTimeMillis() < deadline
+                    ) {
+                        probes += testThroughSocks(
+                            minOf(
+                                deadline,
+                                System.currentTimeMillis() +
+                                    2_500L,
+                            ),
+                            cancelled,
+                            listOf(
+                                ServiceProfiles.Profile.GENERAL,
+                            ),
+                        )
+                    }
+                }
+                val serviceResults = probes.mapValues {
+                    it.value.ok
                 }
                 val probeElapsedMs =
                     System.currentTimeMillis() - probeStartedMs
@@ -512,17 +621,64 @@ class ByeDpiProcess(private val context: Context) {
                     "index=${index + 1}/${ordered.size} " +
                         "niche=${ByeDpiLearner.nicheOf(strategy)} " +
                         "results=$serviceResults " +
+                        "stages=${probes.mapValues {
+                            it.value.stage
+                        }} " +
                         "elapsedMs=$probeElapsedMs " +
                         "sliceMs=$screenSliceMs",
                 )
-                val passed = ServiceProfiles
-                    .strategyPasses(serviceResults)
+                val verdict = ServiceProfiles
+                    .verdict(serviceResults)
+                val passed =
+                    verdict == ServiceProfiles.Verdict.FULL
+                // Telegram IP-block evidence: upstream
+                // TCP connect blackholed/refused on the
+                // Telegram targets while YouTube
+                // connected through the same ciadpi.
+                // Desync never touches the SYN, so this
+                // is strategy-independent — no later
+                // strategy can pass Telegram either.
+                val telegramProbe = probes[
+                    ServiceProfiles.Profile.TELEGRAM
+                ]
+                if (youtubeOk && telegramProbe != null &&
+                    !telegramProbe.ok &&
+                    telegramProbe.stage ==
+                    ProbeStage.CONNECT_FAIL &&
+                    telegramProbe.targetsTried >= 2
+                ) {
+                    telegramIpBlocked = true
+                    if (networkKey != null) {
+                        telegramIpBlockedAt[networkKey] =
+                            System.currentTimeMillis()
+                    }
+                    DiagLog.log(
+                        "ByeDPI Telegram IP-blocked",
+                        "connect failed on " +
+                            "${telegramProbe.targetsTried} " +
+                            "targets, YouTube ok; " +
+                            "desync cannot fix an IP block",
+                    )
+                }
+                // Learner record (2026-12-13 fix): a
+                // YouTube-passing strategy is not a
+                // failure just because Telegram is
+                // IP-blocked — recording it as one
+                // poisoned every stat, no champion ever
+                // formed, and the smart gate eventually
+                // skipped ByeDPI entirely. Record FULL
+                // as success, YouTube failure as
+                // failure, partial as neutral here (the
+                // accepted partial winner is recorded
+                // as success when it is chosen).
                 // Conclusive only (v0.7.39): cancelled or
                 // slice-truncated tests must not poison
                 // failStreak.
                 val conclusive =
                     cancelled?.get() != true &&
                         (passed ||
+                            verdict ==
+                            ServiceProfiles.Verdict.FAIL &&
                             serviceResults.values.any { !it })
                 if (conclusive &&
                     learnerStats != null && networkKey != null
@@ -543,6 +699,10 @@ class ByeDpiProcess(private val context: Context) {
                     Log.i(TAG, "strategy ${index + 1}/${ordered.size} passed")
                     lastFailureKey = null
                     lastFailureAtMs = 0L
+                    lastWinningProfiles = setOf(
+                        ServiceProfiles.Profile.YOUTUBE,
+                        ServiceProfiles.Profile.TELEGRAM,
+                    )
                     return ProbeOutcome(
                         runner, strategy, tried.toList(),
                         budgetExpired = false,
@@ -559,6 +719,56 @@ class ByeDpiProcess(private val context: Context) {
                         elapsedMs = probeElapsedMs,
                     )
                 }
+                if (verdict ==
+                    ServiceProfiles.Verdict.PARTIAL_YOUTUBE &&
+                    runner.isRunning &&
+                    runner.processToken === token
+                ) {
+                    // Remember the first partial winner;
+                    // the search continues for a FULL
+                    // one unless Telegram is proven
+                    // IP-unreachable, when continuing
+                    // cannot change the verdict and only
+                    // burns the connect budget.
+                    if (bestPartial == null) {
+                        bestPartial = PartialCandidate(
+                            strategy, serviceResults,
+                            lastProbeLatencyMs, probeElapsedMs,
+                        )
+                    }
+                    if (telegramIpBlocked) {
+                        lastFailureKey = null
+                        lastFailureAtMs = 0L
+                        lastWinningProfiles = setOf(
+                            ServiceProfiles.Profile.YOUTUBE,
+                        )
+                        recordPartialWin(
+                            learnerStats, networkKey, strategy,
+                        )
+                        DiagLog.log(
+                            "ByeDPI partial winner",
+                            "index=${index + 1} YouTube ok, " +
+                                "Telegram IP-blocked",
+                        )
+                        return ProbeOutcome(
+                            runner, strategy, tried.toList(),
+                            budgetExpired = false,
+                            serviceResults = serviceResults,
+                            latencyMs = lastProbeLatencyMs,
+                            measuredAtMs =
+                                if (lastProbeLatencyMs in
+                                    1..600_000
+                                ) {
+                                    System.currentTimeMillis()
+                                } else {
+                                    0
+                                },
+                            elapsedMs = probeElapsedMs,
+                            partial = true,
+                            telegramIpBlocked = true,
+                        )
+                    }
+                }
                 // A failure landing at/past the deadline may
                 // be a truncated test, not a proven fail of
                 // this strategy (v0.7.10) — even on the last
@@ -571,12 +781,80 @@ class ByeDpiProcess(private val context: Context) {
                 }
                 runner.stop()
             }
+            // Partial fallback: no FULL winner, but a
+            // strategy proved YouTube. Restart ciadpi
+            // with it and re-verify YouTube quickly
+            // instead of discarding proven light mode
+            // and falling through to the tunnel ladder
+            // (the 2026-12-13 MCI outcome on every
+            // connect). Runs even if the search budget
+            // expired — a few seconds for a proven
+            // winner beats a certain failure — but
+            // never when cancelled.
+            val partial = bestPartial
+            if (partial != null &&
+                cancelled?.get() != true &&
+                runner.start(partial.strategy)
+            ) {
+                val verify = testThroughSocks(
+                    System.currentTimeMillis() + 6_000L,
+                    cancelled,
+                    listOf(ServiceProfiles.Profile.YOUTUBE),
+                )
+                if (verify[
+                        ServiceProfiles.Profile.YOUTUBE
+                    ]?.ok == true && runner.isRunning
+                ) {
+                    lastFailureKey = null
+                    lastFailureAtMs = 0L
+                    lastWinningProfiles = setOf(
+                        ServiceProfiles.Profile.YOUTUBE,
+                    )
+                    recordPartialWin(
+                        learnerStats, networkKey,
+                        partial.strategy,
+                    )
+                    DiagLog.log(
+                        "ByeDPI partial winner",
+                        "YouTube ok, Telegram not; " +
+                            "telegramIpBlocked=" +
+                            "$telegramIpBlocked tried=" +
+                            "${tried.size}",
+                    )
+                    return ProbeOutcome(
+                        runner, partial.strategy,
+                        tried.toList(),
+                        budgetExpired = budgetExpired,
+                        serviceResults =
+                            partial.serviceResults,
+                        latencyMs = partial.latencyMs,
+                        measuredAtMs =
+                            if (partial.latencyMs in
+                                1..600_000
+                            ) {
+                                System.currentTimeMillis()
+                            } else {
+                                0
+                            },
+                        elapsedMs = partial.elapsedMs,
+                        partial = true,
+                        telegramIpBlocked =
+                            telegramIpBlocked,
+                    )
+                }
+                runner.stop()
+            }
             // Remember only a COMPLETE failure (every
             // strategy tried, budget intact, not
             // cancelled): a partial run proves nothing
             // about the untried strategies.
             if (failureKey != null && !budgetExpired &&
                 cancelled?.get() != true &&
+                // A partial candidate existed: YouTube
+                // unblocking was proven this run even if
+                // the restart re-verify flaked — do not
+                // cache a complete failure over it.
+                bestPartial == null &&
                 // Complete = every ORDERED strategy tried
                 // (learner caps the search at 12 of 18+;
                 // comparing to the full list meant the
@@ -596,6 +874,59 @@ class ByeDpiProcess(private val context: Context) {
         private var lastProbeLatencyMs: Long =
             Long.MAX_VALUE
 
+        /** A YouTube-passing, Telegram-failing candidate. */
+        private data class PartialCandidate(
+            val strategy: String,
+            val serviceResults:
+                Map<ServiceProfiles.Profile, Boolean>,
+            val latencyMs: Long,
+            val elapsedMs: Long,
+        )
+
+        /**
+         * Where a probe attempt died. CONNECT_FAIL is
+         * the IP-block signature: ciadpi could not
+         * even open the upstream TCP connection
+         * (SYN blackholed/refused) — desync, which
+         * only rewrites the first data packets, cannot
+         * affect it. TLS_FAIL means the IP answered
+         * and the ClientHello was killed (SNI DPI —
+         * exactly what desync is for).
+         */
+        enum class ProbeStage {
+            OK, CONNECT_FAIL, TLS_FAIL, HTTP_FAIL,
+            SOCKS_FAIL, UNKNOWN_FAIL,
+        }
+
+        /** One profile's probe outcome across its targets. */
+        data class ProfileProbe(
+            val ok: Boolean,
+            val stage: ProbeStage,
+            val targetsTried: Int = 1,
+            val host: String? = null,
+        )
+
+        /** Record an accepted partial winner as a win. */
+        private fun recordPartialWin(
+            learnerStats: MutableMap<
+                String, ByeDpiLearner.Stat,
+            >?,
+            networkKey: String?,
+            strategy: String,
+        ) {
+            if (learnerStats == null || networkKey == null) {
+                return
+            }
+            ByeDpiLearner.record(
+                learnerStats, strategy, true,
+                System.currentTimeMillis(),
+            )
+            Prefs.saveByeDpiStatsJson(
+                networkKey,
+                ByeDpiLearner.encode(learnerStats),
+            )
+        }
+
         /**
          * One judged-profile HTTPS probe through the
          * running ciadpi (v0.7.39): ByeDPI proof/monitor
@@ -607,14 +938,15 @@ class ByeDpiProcess(private val context: Context) {
         fun judgedProbe(
             timeoutMs: Long,
         ): Pair<Boolean, Long> {
-            // YouTube/Telegram only: GENERAL no longer
-            // vetoes a strategy (see strategyPasses), so
-            // the monitor must not kill a working winner
-            // on a google-only failure either.
-            val profiles = listOf(
-                ServiceProfiles.Profile.YOUTUBE,
-                ServiceProfiles.Profile.TELEGRAM,
-            )
+            // Only services the winner actually passed:
+            // GENERAL never vetoes (see verdict), and a
+            // partial (YouTube-only) winner must not be
+            // killed by the monitor rotating in the
+            // IP-blocked Telegram it never claimed.
+            val profiles = lastWinningProfiles.toList()
+                .ifEmpty {
+                    listOf(ServiceProfiles.Profile.YOUTUBE)
+                }
             if (profiles.isEmpty()) {
                 return false to Long.MAX_VALUE
             }
@@ -634,7 +966,7 @@ class ByeDpiProcess(private val context: Context) {
             val results = testThroughSocks(
                 deadline, null, listOf(profile),
             )
-            return (results[profile] == true) to
+            return (results[profile]?.ok == true) to
                 lastProbeLatencyMs
         }
 
@@ -643,14 +975,14 @@ class ByeDpiProcess(private val context: Context) {
             cancelled: java.util.concurrent.atomic.AtomicBoolean?,
             profiles: List<ServiceProfiles.Profile> =
                 TEST_PROFILES,
-        ): Map<ServiceProfiles.Profile, Boolean> {
+        ): Map<ServiceProfiles.Profile, ProfileProbe> {
             val latencies = mutableListOf<Long>()
             val results = mutableMapOf<
-                ServiceProfiles.Profile, Boolean,
+                ServiceProfiles.Profile, ProfileProbe,
             >()
             for ((index, profile) in
                 profiles.withIndex()) {
-                val url = profile.probeUrl ?: continue
+                if (profile.probeUrls.isEmpty()) continue
                 // Cancellation checked between probes too
                 // (v0.7.8), not only between strategies.
                 if (cancelled?.get() == true) return results
@@ -662,9 +994,6 @@ class ByeDpiProcess(private val context: Context) {
                 // overshoot the budget. Tunnel-only
                 // (Cloudflare) gets a short slice: it is
                 // recorded, never judged.
-                // First profile gets 60% when confirming
-                // (Telegram needs the auto-trigger window;
-                // general is advisory and takes the rest).
                 val shareMs = if (index == 0 &&
                     profiles.size > 1
                 ) {
@@ -673,18 +1002,27 @@ class ByeDpiProcess(private val context: Context) {
                     remaining / (profiles.size - index)
                 }
                 val timeoutMs = minOf(
-                    if (profile.tunnelOnly) 2_500L else 7_000L,
+                    if (profile.tunnelOnly) {
+                        2_500L
+                    } else {
+                        // Sized for ciadpi auto-trigger
+                        // escalation (-T/-W window plus
+                        // reconnect, twice), not one
+                        // bare handshake.
+                        11_000L
+                    },
                     shareMs,
-                ).toInt().coerceAtLeast(1)
+                )
                 val startedMs = System.currentTimeMillis()
-                val ok = probeHttps(
-                    url,
+                val probe = probeProfile(
+                    profile,
                     minOf(
                         deadlineMs,
                         startedMs + timeoutMs,
                     ),
+                    cancelled,
                 )
-                if (ok) {
+                if (probe.ok) {
                     latencies +=
                         System.currentTimeMillis() - startedMs
                 }
@@ -693,14 +1031,101 @@ class ByeDpiProcess(private val context: Context) {
                 } else {
                     latencies.sorted()[latencies.size / 2]
                 }
-                results[profile] = ok
+                results[profile] = probe
                 // Judged failure ends the strategy early;
                 // tunnel-only failure is only recorded.
-                if (!ok && !profile.tunnelOnly) {
+                if (!probe.ok && !profile.tunnelOnly) {
                     return results
                 }
             }
             return results
+        }
+
+        /**
+         * Probe one profile across its targets until
+         * one answers or the slice ends. The first
+         * target is capped at ~55% of the slice when
+         * more targets remain, so a blackholed first
+         * IP cannot starve the diverse second target;
+         * fast failures hand their time over. Stage
+         * aggregation: CONNECT_FAIL only when EVERY
+         * tried target died at upstream connect (the
+         * IP-block signature); any target that got
+         * further proves the IP answers and its stage
+         * wins.
+         */
+        private fun probeProfile(
+            profile: ServiceProfiles.Profile,
+            deadlineMs: Long,
+            cancelled: java.util.concurrent.atomic.AtomicBoolean?,
+        ): ProfileProbe {
+            var tried = 0
+            var stage = ProbeStage.UNKNOWN_FAIL
+            var host: String? = null
+            for ((index, url) in
+                profile.probeUrls.withIndex()) {
+                if (cancelled?.get() == true) break
+                val remaining = deadlineMs -
+                    System.currentTimeMillis()
+                if (remaining < 400) break
+                val targetsLeft =
+                    profile.probeUrls.size - index
+                // First target gets the largest share
+                // but never starves the diverse second
+                // target (Telegram api.* is the other
+                // IP); later targets mostly matter when
+                // earlier ones failed fast and handed
+                // their time over. Same-host fallbacks
+                // (YouTube) keep most of the slice on
+                // the primary target.
+                val attemptMs = when {
+                    targetsLeft == 1 -> remaining
+                    index == 0 &&
+                        profile ==
+                        ServiceProfiles.Profile.YOUTUBE ->
+                        remaining * 75 / 100
+                    index == 0 -> remaining * 55 / 100
+                    else -> remaining * 80 / 100
+                }
+                val attemptDeadline = minOf(
+                    deadlineMs,
+                    System.currentTimeMillis() + attemptMs,
+                )
+                val startedMs = System.currentTimeMillis()
+                val attempt = probeHttps(
+                    url, attemptDeadline,
+                )
+                tried++
+                host = runCatching { URL(url).host }
+                    .getOrNull()
+                DiagLog.log(
+                    "ByeDPI probe attempt",
+                    "profile=$profile host=$host " +
+                        "stage=${attempt.stage} " +
+                        "elapsedMs=" +
+                        "${System.currentTimeMillis() - startedMs}",
+                )
+                if (attempt.stage == ProbeStage.OK) {
+                    return ProfileProbe(
+                        ok = true, stage = ProbeStage.OK,
+                        targetsTried = tried, host = host,
+                    )
+                }
+                stage = when {
+                    tried == 1 -> attempt.stage
+                    stage == ProbeStage.CONNECT_FAIL &&
+                        attempt.stage ==
+                        ProbeStage.CONNECT_FAIL ->
+                        ProbeStage.CONNECT_FAIL
+                    attempt.stage ==
+                        ProbeStage.CONNECT_FAIL -> stage
+                    else -> attempt.stage
+                }
+            }
+            return ProfileProbe(
+                ok = false, stage = stage,
+                targetsTried = tried, host = host,
+            )
         }
 
         // --- DoH-resolved raw probe (v0.7.45) ---
@@ -744,8 +1169,8 @@ class ByeDpiProcess(private val context: Context) {
             profiles: List<ServiceProfiles.Profile> =
                 TEST_PROFILES,
         ) {
-            val hosts = profiles.mapNotNull { profile ->
-                profile.probeUrl?.let {
+            val hosts = profiles.flatMap { profile ->
+                profile.probeUrls.mapNotNull {
                     runCatching { URL(it).host }.getOrNull()
                 }
             }.distinct().filter { host ->
@@ -856,12 +1281,16 @@ class ByeDpiProcess(private val context: Context) {
             return null
         }
 
+        /** One target attempt: outcome stage only. */
+        private data class Attempt(val stage: ProbeStage)
+
         private fun probeHttps(
             url: String,
             deadlineMs: Long,
-        ): Boolean {
+        ): Attempt {
             val parsed = runCatching { URL(url) }
-                .getOrNull() ?: return false
+                .getOrNull()
+                ?: return Attempt(ProbeStage.UNKNOWN_FAIL)
             val host = parsed.host
             val ip = dohCache[host]?.first
             if (ip != null) {
@@ -874,9 +1303,14 @@ class ByeDpiProcess(private val context: Context) {
             }
             // DoH unreachable: hostname SOCKS fallback
             // (ciadpi resolves; better than no probe).
+            // Stage is UNKNOWN on failure: without a
+            // known IP this must never count as
+            // IP-block evidence.
             val remaining = deadlineMs -
                 System.currentTimeMillis()
-            if (remaining < 300) return false
+            if (remaining < 300) {
+                return Attempt(ProbeStage.UNKNOWN_FAIL)
+            }
             return try {
                 val proxy = Proxy(
                     Proxy.Type.SOCKS,
@@ -896,26 +1330,44 @@ class ByeDpiProcess(private val context: Context) {
                     conn.responseCode
                 }
                 conn.disconnect()
-                code in 200..399
+                Attempt(
+                    if (code in 200..399) {
+                        ProbeStage.OK
+                    } else {
+                        ProbeStage.HTTP_FAIL
+                    },
+                )
             } catch (e: Throwable) {
                 Log.d(TAG, "probe $url failed: ${e.message}")
-                false
+                Attempt(ProbeStage.UNKNOWN_FAIL)
             }
         }
 
-        /** Raw SOCKS5 (no auth) to [ip]:443 + verified TLS. */
+        /**
+         * Raw SOCKS5 (no auth) to [ip]:443 + verified
+         * TLS, reporting where it died. ciadpi sends
+         * the SOCKS reply only after the upstream TCP
+         * connect completes or errors (on_connect),
+         * so waiting on the reply IS waiting on the
+         * SYN: a reply timeout/error is an IP-level
+         * block, while a TLS failure after a success
+         * reply is SNI DPI.
+         */
         private fun probeHttpsRaw(
             host: String,
             path: String,
             ip: String,
             deadlineMs: Long,
-        ): Boolean {
+        ): Attempt {
             var socket: Socket? = null
             var tls: SSLSocket? = null
+            var stage = ProbeStage.SOCKS_FAIL
             try {
                 fun remainingMs(): Long =
                     deadlineMs - System.currentTimeMillis()
-                if (remainingMs() < 300) return false
+                if (remainingMs() < 300) {
+                    return Attempt(stage)
+                }
                 socket = Socket()
                 socket.connect(
                     InetSocketAddress(
@@ -924,10 +1376,10 @@ class ByeDpiProcess(private val context: Context) {
                     ),
                     minOf(1_000L, remainingMs()).toInt(),
                 )
-                socket.soTimeout =
-                    remainingMs().coerceAtLeast(1).toInt()
                 val out = socket.getOutputStream()
                 val input = socket.getInputStream()
+                socket.soTimeout =
+                    remainingMs().coerceAtLeast(1).toInt()
                 out.write(byteArrayOf(5, 1, 0))
                 out.flush()
                 val greeting = ByteArray(2)
@@ -935,11 +1387,16 @@ class ByeDpiProcess(private val context: Context) {
                     greeting[0] != 5.toByte() ||
                     greeting[1] != 0.toByte()
                 ) {
-                    return false
+                    return Attempt(stage)
                 }
                 val ipBytes = ip.split(".")
                     .map { it.toInt().toByte() }
-                if (ipBytes.size != 4) return false
+                if (ipBytes.size != 4) {
+                    return Attempt(ProbeStage.UNKNOWN_FAIL)
+                }
+                stage = ProbeStage.CONNECT_FAIL
+                socket.soTimeout =
+                    remainingMs().coerceAtLeast(1).toInt()
                 out.write(
                     byteArrayOf(
                         5, 1, 0, 1,
@@ -955,7 +1412,7 @@ class ByeDpiProcess(private val context: Context) {
                     reply[0] != 5.toByte() ||
                     reply[1] != 0.toByte()
                 ) {
-                    return false
+                    return Attempt(stage)
                 }
                 // Bound address: atyp-dependent length + port.
                 val boundLen = when (reply[3].toInt()) {
@@ -963,20 +1420,25 @@ class ByeDpiProcess(private val context: Context) {
                     3 -> {
                         val lenByte = ByteArray(1)
                         if (!readFully(input, lenByte)) {
-                            return false
+                            return Attempt(stage)
                         }
                         lenByte[0].toInt() and 0xff
                     }
                     4 -> 16
-                    else -> return false
+                    else -> return Attempt(stage)
                 }
                 if (!readFully(
                         input, ByteArray(boundLen + 2),
                     )
                 ) {
-                    return false
+                    return Attempt(stage)
                 }
-                if (remainingMs() < 300) return false
+                // Upstream TCP is open: from here a
+                // failure is TLS/SNI, not IP block.
+                stage = ProbeStage.TLS_FAIL
+                if (remainingMs() < 300) {
+                    return Attempt(stage)
+                }
                 tls = (SSLSocketFactory.getDefault() as SSLSocketFactory)
                     .createSocket(socket, host, 443, true)
                     as SSLSocket
@@ -987,7 +1449,10 @@ class ByeDpiProcess(private val context: Context) {
                 tls.soTimeout =
                     remainingMs().coerceAtLeast(1).toInt()
                 tls.startHandshake()
-                if (remainingMs() < 200) return false
+                stage = ProbeStage.HTTP_FAIL
+                if (remainingMs() < 200) {
+                    return Attempt(stage)
+                }
                 tls.soTimeout =
                     remainingMs().coerceAtLeast(1).toInt()
                 val request = "GET $path HTTP/1.1\r\n" +
@@ -1010,13 +1475,20 @@ class ByeDpiProcess(private val context: Context) {
                 }
                 val code = line.toString()
                     .split(" ").getOrNull(1)?.toIntOrNull()
-                return code in 200..399
+                return Attempt(
+                    if (code in 200..399) {
+                        ProbeStage.OK
+                    } else {
+                        ProbeStage.HTTP_FAIL
+                    },
+                )
             } catch (e: Throwable) {
                 Log.d(
                     TAG,
-                    "raw probe $host failed: ${e.message}",
+                    "raw probe $host failed " +
+                        "stage=$stage: ${e.message}",
                 )
-                return false
+                return Attempt(stage)
             } finally {
                 try { tls?.close() } catch (_: Throwable) {}
                 try { socket?.close() } catch (_: Throwable) {}

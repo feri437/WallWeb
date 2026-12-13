@@ -1,6 +1,9 @@
 package app.wallweb.vpn.vpn
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.util.Log
 import app.wallweb.vpn.Config
 import app.wallweb.vpn.DiagLog
@@ -727,6 +730,69 @@ object TunnelProber {
     }
 
     /**
+     * The live VPN [Network], or null. Direct-route proof
+     * (OpenVPN/SSTP/SoftEther/VPNBook) must bind to this
+     * network explicitly instead of trusting default
+     * routing for our own UID: field logs showed CONNECTED
+     * tunnels whose proof exited IR with tunOut=0 on all
+     * four routes — the placeholder TUN disallows our
+     * package, the probe TUN only allows it, and between
+     * the handover, the VPN-owner default-network choice
+     * and HttpURLConnection socket pooling a plain
+     * URL.openConnection() can ride the underlying network
+     * (or a pooled pre-TUN socket) while the tunnel itself
+     * is up. Network.openConnection() pins the socket to
+     * the VPN interface, so the proof can only succeed
+     * through the tunnel. Brief poll: establish() can
+     * return before the network is visible in
+     * allNetworks on some OEM builds. Blocking — IO.
+     */
+    fun vpnNetwork(context: Context): Network? {
+        val cm = context.getSystemService(
+            ConnectivityManager::class.java,
+        ) ?: return null
+        val deadline = System.currentTimeMillis() + 1_500
+        while (true) {
+            val found = try {
+                cm.allNetworks.firstOrNull { network ->
+                    cm.getNetworkCapabilities(network)
+                        ?.hasTransport(
+                            NetworkCapabilities.TRANSPORT_VPN,
+                        ) == true
+                }
+            } catch (_: Throwable) {
+                null
+            }
+            if (found != null) {
+                val iface = try {
+                    cm.getLinkProperties(found)
+                        ?.interfaceName
+                } catch (_: Throwable) {
+                    null
+                }
+                DiagLog.log(
+                    "direct proof vpn network",
+                    "net=$found iface=$iface",
+                )
+                return found
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                DiagLog.log(
+                    "direct proof no vpn network",
+                    "allNetworks has no TRANSPORT_VPN",
+                )
+                return null
+            }
+            try {
+                Thread.sleep(100)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return null
+            }
+        }
+    }
+
+    /**
      * One HTTPS trace attempt against ONE endpoint, timed on
      * its own: returns (elapsedMs, body) on HTTP 200, else
      * null. Timing per attempt is the honesty fix — a failed
@@ -737,25 +803,49 @@ object TunnelProber {
         endpoint: String,
         proxy: Proxy?,
         deadlineMs: Long,
+        network: Network? = null,
     ): Pair<Long, String>? {
         val remaining = deadlineMs - System.currentTimeMillis()
         if (remaining < 200) return null
         val started = System.currentTimeMillis()
+        var conn: HttpURLConnection? = null
         return try {
-            val conn = if (proxy != null) {
-                URL(endpoint).openConnection(proxy)
-            } else {
-                URL(endpoint).openConnection()
+            val opened = when {
+                // Direct proof: socket pinned to the VPN
+                // network (see vpnNetwork). Never fall
+                // back to a plain connection here — that
+                // is the exit=IR / tunOut=0 failure.
+                network != null ->
+                    network.openConnection(URL(endpoint))
+                proxy != null ->
+                    URL(endpoint).openConnection(proxy)
+                else -> URL(endpoint).openConnection()
             } as HttpURLConnection
-            conn.connectTimeout = remaining.toInt()
-            conn.readTimeout = remaining.toInt()
-            conn.setRequestProperty("User-Agent", "WallWeb-Android")
+            conn = opened
+            opened.connectTimeout = remaining.toInt()
+            opened.readTimeout = remaining.toInt()
+            opened.setRequestProperty(
+                "User-Agent", "WallWeb-Android",
+            )
+            if (network != null) {
+                // No pooled-socket reuse and no response
+                // cache on the direct proof path: a pooled
+                // socket opened before the TUN existed
+                // bypasses the tunnel entirely and reports
+                // the direct IR exit as if it were proof.
+                opened.useCaches = false
+                opened.setRequestProperty(
+                    "Connection", "close",
+                )
+            }
             val (code, body) = HttpBody.withDeadline(
-                conn, deadlineMs,
+                opened, deadlineMs,
             ) {
-                conn.connect()
-                val c = conn.responseCode
-                c to HttpBody.readText(conn, deadlineMs, 65_536)
+                opened.connect()
+                val c = opened.responseCode
+                c to HttpBody.readText(
+                    opened, deadlineMs, 65_536,
+                )
             }
             if (code == 200 && body != null) {
                 (System.currentTimeMillis() - started) to body
@@ -764,6 +854,10 @@ object TunnelProber {
             }
         } catch (_: Throwable) {
             null
+        } finally {
+            if (network != null) {
+                try { conn?.disconnect() } catch (_: Throwable) {}
+            }
         }
     }
 
@@ -942,8 +1036,9 @@ object TunnelProber {
     fun measureRealDelayDirectMs(
         deadlineMs: Long = System.currentTimeMillis() + 9_000,
         samples: Int = SAMPLES,
+        network: Network? = null,
     ): RealDelay? = measureMedian(samples, deadlineMs) { capMs ->
-        timedTraceDirectMs(capMs)
+        timedTraceDirectMs(capMs, network)
     }
 
     private fun measureMedian(
@@ -998,8 +1093,12 @@ object TunnelProber {
         return null
     }
 
-    /** Single timed HTTPS trace direct (through the TUN). */
-    fun timedTraceDirectMs(timeoutMs: Int = 8_000): Long? {
+    /** Single timed HTTPS trace direct, pinned to the VPN
+     *  [network] when given (through the TUN). */
+    fun timedTraceDirectMs(
+        timeoutMs: Int = 8_000,
+        network: Network? = null,
+    ): Long? {
         val started = System.currentTimeMillis()
         val deadlineMs = started + timeoutMs
         for ((index, endpoint) in
@@ -1007,7 +1106,9 @@ object TunnelProber {
             val attemptDeadline = minOf(
                 deadlineMs, started + timeoutMs * (index + 1) / 2,
             )
-            val hit = traceAttempt(endpoint, null, attemptDeadline)
+            val hit = traceAttempt(
+                endpoint, null, attemptDeadline, network,
+            )
             if (hit != null) return hit.first
         }
         return null
@@ -1079,22 +1180,41 @@ object TunnelProber {
     }
 
     /**
-     * Proof + ping direct (no SOCKS): OpenVPN/SSTP/SoftEther
-     * routes where the app rides the TUN, so a direct HTTPS
-     * request really travels through the tunnel. Requires
-     * real trace fields — a captive/intercepting 200 without
+     * Proof + ping direct (no SOCKS): OpenVPN/SSTP/
+     * SoftEther/VPNBook routes that own their TUN. The
+     * proof socket is pinned to the live VPN [Network]
+     * (resolved from [context]) with a fresh, unpooled
+     * connection — a plain direct request from our own
+     * UID is NOT proof: the kill-switch placeholder
+     * disallows our package, the probe TUN allows only
+     * it, and default-network/pooling choices sent the
+     * proof around the tunnel (exit=IR, tunOut=0 on
+     * CONNECTED tunnels, all four routes). With a
+     * [context] and no VPN network visible this fails
+     * honestly instead of probing direct. Requires real
+     * trace fields — a captive/intercepting 200 without
      * loc/ip is not proof of egress. Blocking — IO.
      */
     fun probeDirect(
         timeoutMs: Int = 12_000,
         deadlineMs: Long = Long.MAX_VALUE,
         samples: Int = SAMPLES,
+        context: Context? = null,
     ): TunnelProbe {
         val started = System.currentTimeMillis()
         val traceDeadlineMs = minOf(
             deadlineMs, started + timeoutMs,
         )
         if (traceDeadlineMs - started < 300) {
+            return TunnelProbe(success = false)
+        }
+        val network = if (context != null) {
+            vpnNetwork(context)
+                ?: return TunnelProbe(success = false)
+        } else {
+            null
+        }
+        if (traceDeadlineMs - System.currentTimeMillis() < 300) {
             return TunnelProbe(success = false)
         }
         var fields: Map<String, String>? = null
@@ -1107,8 +1227,9 @@ object TunnelProber {
             } else {
                 traceDeadlineMs
             }
-            val hit = traceAttempt(endpoint, null, attemptDeadline)
-                ?: continue
+            val hit = traceAttempt(
+                endpoint, null, attemptDeadline, network,
+            ) ?: continue
             val parsed = parseTrace(hit.second)
             if (validExitCountry(parsed["loc"]) &&
                 !parsed["ip"].isNullOrBlank()
@@ -1119,7 +1240,7 @@ object TunnelProber {
         }
         val trace = fields ?: return TunnelProbe(success = false)
         val delay = measureRealDelayDirectMs(
-            traceDeadlineMs, samples,
+            traceDeadlineMs, samples, network,
         )
         return TunnelProbe(
             success = true,

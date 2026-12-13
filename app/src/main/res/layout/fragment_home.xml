@@ -64,6 +64,17 @@
                 android:minHeight="16dp"
                 android:textColor="@color/ww_green"
                 android:visibility="invisible" />
+
+            <!-- Operator of the physical network
+                 (MCI/Irancell/Rightel/SamanTel/modem). -->
+            <TextView
+                android:id="@+id/operator_text"
+                style="@style/TextAppearance.WallWeb.Caption"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:minHeight="16dp" />
         </LinearLayout>
 
         <LinearLayout
@@ -170,7 +181,7 @@
     <FrameLayout
         android:id="@+id/connect_frame"
         android:layout_width="match_parent"
-        android:layout_height="176dp"
+        android:layout_height="140dp"
         android:layout_marginTop="4dp">
 
         <app.wallweb.vpn.ui.OrbitRingView
@@ -181,21 +192,21 @@
 
         <View
             android:id="@+id/connect_ring"
-            android:layout_width="168dp"
-            android:layout_height="168dp"
+            android:layout_width="132dp"
+            android:layout_height="132dp"
             android:layout_gravity="center"
             android:background="@drawable/bg_connect_ring"
             android:visibility="invisible" />
 
         <com.google.android.material.progressindicator.CircularProgressIndicator
             android:id="@+id/connect_progress"
-            android:layout_width="160dp"
-            android:layout_height="160dp"
+            android:layout_width="124dp"
+            android:layout_height="124dp"
             android:layout_gravity="center"
             android:indeterminate="true"
             android:visibility="invisible"
             app:indicatorColor="@color/ww_orange"
-            app:indicatorSize="160dp"
+            app:indicatorSize="124dp"
             app:trackColor="@color/ww_outline"
             app:trackThickness="4dp" />
 
@@ -206,7 +217,7 @@
             android:layout_height="@dimen/ww_connect_size"
             android:layout_gravity="center"
             android:gravity="center"
-            android:maxLines="2"
+            android:maxLines="1"
             android:text="@string/connect" />
     </FrameLayout>
 

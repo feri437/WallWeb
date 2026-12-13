@@ -38,6 +38,7 @@ import androidx.recyclerview.widget.RecyclerView
 import app.wallweb.vpn.ConnectionState
 import app.wallweb.vpn.CrashLog
 import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.ExitPolicy
 import app.wallweb.vpn.R
 import app.wallweb.vpn.VpnState
 import app.wallweb.vpn.configs.CheckedConfig
@@ -61,7 +62,8 @@ import kotlinx.coroutines.withContext
  * «کانفیگ‌ها» — public V2Ray configs section (Farham's explicit order
  * 2026-12-12, the one exception to free-methods-only). Fetches from
  * public sources, validates every link (parse + TCP ping), groups by
- * country, shows ipin.io-style IP type/risk badge, tap to connect via
+ * continent (collapsible), orange best-config hero on top,
+ * country rows with ipin.io-style IP health badge, tap to connect via
  * Xray core. Public servers, unknown operators — warned in UI.
  *
  * The fragment is recreated on every tab switch, so list state, the
@@ -97,24 +99,6 @@ class ConfigsFragment : Fragment() {
             )
         }
         return " • $age"
-    }
-
-    /** Ping pill text: headline measure with throughput/age as
-     *  a smaller line under it. One long line at pill width
-     *  ellipsized the age (and FA throughput) away. */
-    private fun setPingText(view: TextView, main: String, sub: String?) {
-        if (sub.isNullOrEmpty()) {
-            view.text = main
-            return
-        }
-        val full = "$main\n$sub"
-        view.text = android.text.SpannableString(full).apply {
-            setSpan(
-                android.text.style.RelativeSizeSpan(0.85f),
-                main.length + 1, full.length,
-                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
-            )
-        }
     }
 
     /** Search folding: case, Arabic ي/ك/ة typed on
@@ -317,7 +301,15 @@ class ConfigsFragment : Fragment() {
         val configAdapter = ConfigAdapter(
             retained.subList(0, minOf(rowWindow, retained.size)),
             ::showDetail,
-        )
+            ::connect,
+        ) { key ->
+            // Continent collapse: retained across tab
+            // switches; rows recompute async (render).
+            if (!retainedCollapsedContinents.remove(key)) {
+                retainedCollapsedContinents += key
+            }
+            render(view)
+        }
         adapter = configAdapter
         list.adapter = configAdapter
         // Scroll position survives rotation / tab switch
@@ -354,10 +346,10 @@ class ConfigsFragment : Fragment() {
                 }
             },
         )
-        // Sticky country bar: the current group's header stays
+        // Sticky continent bar: the current group's header stays
         // pinned to the list top while its rows scroll under it.
         list.addItemDecoration(
-            StickyCountryHeaderDecoration(view.context, configAdapter),
+            StickyContinentHeaderDecoration(view.context, configAdapter),
         )
         // Collapsed warning / sources: short bar by default, tap
         // expands the full text; state survives tab switches.
@@ -462,6 +454,9 @@ class ConfigsFragment : Fragment() {
                             return@Runnable
                         }
                         rowWindow = ROW_WINDOW
+                        // A search must never hide its hits
+                        // inside a collapsed continent.
+                        retainedCollapsedContinents.clear()
                         render(view)
                         // New filter = new list: start at
                         // its top, not deep in the
@@ -889,7 +884,7 @@ class ConfigsFragment : Fragment() {
         // Stale-enabled race (catalog changed under the
         // tap) still answers instead of a dead tap.
         if (checked.none {
-                it.alive &&
+                it.alive && !it.excludedExit &&
                     !it.groupCountryCode.equals(
                         "IR", ignoreCase = true,
                     )
@@ -920,7 +915,7 @@ class ConfigsFragment : Fragment() {
         view.findViewById<Button>(R.id.configs_real_ping).isEnabled =
             !loading && !pinging &&
                 checked.any {
-                    it.alive &&
+                    it.alive && !it.excludedExit &&
                         !it.groupCountryCode.equals(
                             "IR", ignoreCase = true,
                         )
@@ -928,9 +923,9 @@ class ConfigsFragment : Fragment() {
         // IR rows/chips/counts stay visible (v0.7.2) so
         // the visible count is honest; only Connect is
         // excluded for them (detail dialog + connect()).
-        val alive = checked.count { it.alive }
+        val alive = checked.count { it.alive && !it.excludedExit }
         val countries = checked
-            .filter { it.alive }
+            .filter { it.alive && !it.excludedExit }
             .mapNotNull { it.groupCountryCode }
             .distinct().size
         // Vanished selection (v0.7.9): the selected country
@@ -1064,6 +1059,7 @@ class ConfigsFragment : Fragment() {
             "|" + ConfigCatalog.checked.size +
             "|" + selectedCountry + "|" + searchQuery +
             "|" + retainedSourcesExpanded +
+            "|" + retainedCollapsedContinents.sorted().joinToString(",") +
             "|" + ConfigCatalog.loading
 
     private fun render(view: View) {
@@ -1084,6 +1080,7 @@ class ConfigsFragment : Fragment() {
         val selected = selectedCountry
         val queryText = searchQuery
         val sourcesExpanded = retainedSourcesExpanded
+        val collapsed = retainedCollapsedContinents.toSet()
         val loadingIn = ConfigCatalog.loading
         val ctx = appContext ?: view.context.applicationContext
         val localeIn = try {
@@ -1097,7 +1094,7 @@ class ConfigsFragment : Fragment() {
             val rows = withContext(Dispatchers.Default) {
                 computeRows(
                     ctx, snapshot, selected, queryText,
-                    sourcesExpanded, loadingIn, localeIn,
+                    sourcesExpanded, loadingIn, localeIn, collapsed,
                 )
             }
             if (gen != renderGen || !isAdded ||
@@ -1155,6 +1152,7 @@ class ConfigsFragment : Fragment() {
         sourcesExpanded: Boolean,
         loadingIn: Boolean,
         localeIn: java.util.Locale,
+        collapsed: Set<String>,
     ): List<ConfigRow> {
         val query = normalizeSearch(queryText.trim())
         // Country-name matches resolved ONCE per render
@@ -1191,7 +1189,10 @@ class ConfigsFragment : Fragment() {
                 }.toSet()
         }
         val visible = snapshot.filter { item ->
-            item.alive &&
+            // RU/CN exits never render (ExitPolicy); the
+            // catalog already drops them, this is the
+            // belt to that braces.
+            item.alive && !item.excludedExit &&
                 (selected == null ||
                     (selected == UNKNOWN_COUNTRY &&
                         item.groupCountryCode == null) ||
@@ -1212,12 +1213,56 @@ class ConfigsFragment : Fragment() {
                         normalizeSearch(it).contains(query)
                     } == true))
         }
-        // Group by country: throughput-first ranking
-        // inside, countries by their best ranked config;
-        // unknown country last.
+        // Group by continent (design image), countries
+        // inside ordered by their best ranked config,
+        // configs inside a country throughput-first.
+        // Continents order by their best config too;
+        // unknown/other last.
         val grouped = visible.groupBy { it.groupCountryCode }
         val rankCmp = ConfigCatalog.rankingComparator(visible)
         val rows = mutableListOf<ConfigRow>()
+        // Speed % is honest relative throughput: this
+        // row's fresh measured kbps as a percent of the
+        // fastest fresh sample in view. Unmeasured rows
+        // show "speed \u2014", never an invented percent.
+        val maxThroughput = visible
+            .filter {
+                !it.groupCountryCode.equals("IR", ignoreCase = true)
+            }
+            .mapNotNull { it.freshThroughputKbps() }
+            .maxOrNull()
+        fun speedPct(item: CheckedConfig): Int? {
+            val kbps = item.freshThroughputKbps() ?: return null
+            val max = maxThroughput ?: return null
+            if (max <= 0) return 0
+            return (kbps * 100 / max).toInt().coerceIn(0, 100)
+        }
+        // Stable = proven tunnel: fresh real delay and
+        // not throttled (fresh throughput, when measured,
+        // at/above the usable floor). TCP-only rows are
+        // never "stable".
+        fun stable(item: CheckedConfig): Boolean =
+            item.freshRealDelayMs() != null &&
+                (item.freshThroughputKbps()?.let {
+                    it >= ConfigRanking.USABLE_KBPS
+                } ?: true)
+        fun countryName(code: String?): String = code?.let {
+            app.wallweb.vpn.CountryNames.shortName(it, localeIn)
+        } ?: ctx.getString(R.string.configs_unknown_country)
+        // Orange best-config hero: best ranked connectable
+        // row in view (IR/RU/CN never). It also stays in
+        // its continent below, like the design image.
+        visible
+            .filter {
+                !it.groupCountryCode.equals("IR", ignoreCase = true)
+            }
+            .minWithOrNull(rankCmp)
+            ?.let { best ->
+                rows += ConfigRow.Best(
+                    best, countryName(best.groupCountryCode),
+                    speedPct(best), stable(best),
+                )
+            }
         val orderedCountries = grouped.keys.sortedWith(
             compareBy<String?> { if (it == null) 1 else 0 }
                 .then { a: String?, b: String? ->
@@ -1232,19 +1277,47 @@ class ConfigsFragment : Fragment() {
                     }
                 .thenBy { it ?: "ZZ" },
         )
+        // Country order above is global-best-first; keep
+        // it inside each continent by stable partitioning.
+        val byContinent = LinkedHashMap<String, MutableList<String?>>()
         for (code in orderedCountries) {
-            val items = grouped[code].orEmpty().sortedWith(rankCmp)
-            val flag = code?.let { VpnGateCountry.flagEmoji(it) } ?: "🌐"
-            // Header name (v0.7.0): first non-null name in
-            // the group (first row may carry only a code),
-            // then the Locale display name, then the code.
-            // Short common name (v0.7.17), same as picker.
-            val name = code?.let {
-                val locale = localeIn
-                app.wallweb.vpn.CountryNames.shortName(it, locale)
-            } ?: ctx.getString(R.string.configs_unknown_country)
-            rows += ConfigRow.Header("$flag $name", items.size)
-            rows += items.map { ConfigRow.Item(it) }
+            byContinent.getOrPut(continentKey(code)) { mutableListOf() } += code
+        }
+        val orderedContinents = byContinent.keys.sortedWith(
+            compareBy<String> { if (it == CONTINENT_OTHER) 1 else 0 }
+                .then { a: String, b: String ->
+                    val bestA = byContinent[a].orEmpty()
+                        .flatMap { grouped[it].orEmpty() }
+                        .minWithOrNull(rankCmp)
+                    val bestB = byContinent[b].orEmpty()
+                        .flatMap { grouped[it].orEmpty() }
+                        .minWithOrNull(rankCmp)
+                    when {
+                        bestA == null && bestB == null -> 0
+                        bestA == null -> 1
+                        bestB == null -> -1
+                        else -> rankCmp.compare(bestA, bestB)
+                    }
+                }
+                .thenBy { it },
+        )
+        for (continent in orderedContinents) {
+            val codes = byContinent[continent].orEmpty()
+            val count = codes.sumOf { grouped[it].orEmpty().size }
+            val isCollapsed = continent in collapsed
+            rows += ConfigRow.Header(
+                continent,
+                ctx.getString(continentTitleRes(continent)),
+                count, isCollapsed,
+            )
+            if (isCollapsed) continue
+            for (code in codes) {
+                val items = grouped[code].orEmpty().sortedWith(rankCmp)
+                val name = countryName(code)
+                rows += items.map {
+                    ConfigRow.Item(it, name, speedPct(it), stable(it))
+                }
+            }
         }
         if (visible.isEmpty()) {
             // Empty state row in EVERY phase: a blank
@@ -1265,6 +1338,30 @@ class ConfigsFragment : Fragment() {
             rows += ConfigRow.Footer(sourcesExpanded)
         }
         return rows
+    }
+
+    /** Continent key for an ISO code (design image
+     *  grouping). TR/CY sit in Europe, as in the image;
+     *  unmapped/unknown codes land in Other, last. */
+    private fun continentKey(code: String?): String {
+        val cc = code?.uppercase() ?: return CONTINENT_OTHER
+        return when (cc) {
+            in EUROPE_CODES -> "europe"
+            in ASIA_CODES -> "asia"
+            in AMERICA_CODES -> "america"
+            in AFRICA_CODES -> "africa"
+            in OCEANIA_CODES -> "oceania"
+            else -> CONTINENT_OTHER
+        }
+    }
+
+    private fun continentTitleRes(key: String): Int = when (key) {
+        "europe" -> R.string.configs_continent_europe
+        "asia" -> R.string.configs_continent_asia
+        "america" -> R.string.configs_continent_america
+        "africa" -> R.string.configs_continent_africa
+        "oceania" -> R.string.configs_continent_oceania
+        else -> R.string.configs_continent_other
     }
 
     /** Chip highlight: selected gets the tonal pill +
@@ -1300,7 +1397,8 @@ class ConfigsFragment : Fragment() {
             R.id.configs_country_chips,
         )
         val ctx = container.context
-        val countries = checked.filter { it.alive }
+        val countries = checked
+            .filter { it.alive && !it.excludedExit }
             .groupingBy { it.groupCountryCode }.eachCount()
             .entries.sortedWith(
                 compareByDescending<Map.Entry<String?, Int>> {
@@ -1422,6 +1520,7 @@ class ConfigsFragment : Fragment() {
                             code
                         }
                     rowWindow = ROW_WINDOW
+                    retainedCollapsedContinents.clear()
                     render(view)
                     // New filter = new list, from its top.
                     view.findViewById<RecyclerView>(
@@ -1587,6 +1686,16 @@ class ConfigsFragment : Fragment() {
             (currentInfo?.countryCode ?: item.groupCountryCode)
                 .equals("IR", ignoreCase = true)
 
+        // RU/CN exit excluded (ExitPolicy): catalog
+        // already filters these rows; a detail lookup
+        // revealing RU/CN on an unknown row drops
+        // Connect here too, with an honest label.
+        fun isExcludedExit(): Boolean =
+            ExitPolicy.isExcluded(
+                currentInfo?.countryCode
+                    ?: item.groupCountryCode,
+            )
+
         fun renderInfo() {
             val info = currentInfo
             val flag = (info?.countryCode
@@ -1667,6 +1776,13 @@ class ConfigsFragment : Fragment() {
                         ctx.getString(R.string.config_ir_no_connect),
                     )
                 }
+                if (isExcludedExit()) {
+                    appendLine(
+                        ctx.getString(
+                            R.string.config_excluded_no_connect,
+                        ),
+                    )
+                }
             }
             // Name line bold + a step larger than the
             // detail lines under it.
@@ -1715,9 +1831,14 @@ class ConfigsFragment : Fragment() {
                 },
             )
             .setPositiveButton(R.string.config_connect) { _, _ ->
-                if (isIrExit()) {
+                if (isIrExit() || isExcludedExit()) {
                     Toast.makeText(
-                        ctx, R.string.config_ir_no_connect,
+                        ctx,
+                        if (isExcludedExit()) {
+                            R.string.config_excluded_no_connect
+                        } else {
+                            R.string.config_ir_no_connect
+                        },
                         Toast.LENGTH_LONG,
                     ).show()
                 } else {
@@ -1740,7 +1861,10 @@ class ConfigsFragment : Fragment() {
             // must bring Connect back, not only hide it
             // when IR is revealed.
             dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-                .visibility = if (!item.alive || isIrExit()) {
+                .visibility = if (
+                    !item.alive || isIrExit() ||
+                    isExcludedExit()
+                ) {
                     View.GONE
                 } else {
                     View.VISIBLE
@@ -1881,6 +2005,15 @@ class ConfigsFragment : Fragment() {
         val ctx = context ?: return
         // IR exit excluded from connect (v0.7.2), same
         // as picker/candidates; rows stay visible.
+        // RU/CN exits are filtered from the catalog
+        // entirely (ExitPolicy) — guard anyway.
+        if (item.excludedExit) {
+            Toast.makeText(
+                ctx, R.string.config_excluded_no_connect,
+                Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
         if (item.groupCountryCode.equals("IR", ignoreCase = true)) {
             Toast.makeText(
                 ctx, R.string.config_ir_no_connect, Toast.LENGTH_LONG,
@@ -1940,7 +2073,10 @@ class ConfigsFragment : Fragment() {
         Prefs.selectLocation(if (chain) "chain" else "config")
         item.groupCountryCode
             ?.uppercase()
-            ?.takeIf { it.length == 2 && it != "IR" }
+            ?.takeIf {
+                it.length == 2 && it != "IR" &&
+                    !ExitPolicy.isExcluded(it)
+            }
             ?.let { cc ->
                 if (chain) {
                     Prefs.chainCountry = cc
@@ -2008,14 +2144,63 @@ class ConfigsFragment : Fragment() {
         // re-entry paints without recomputing (v0.7.49).
         private var retainedRows: List<ConfigRow>? = null
         private var retainedRowsKey: String? = null
+        // Collapsed continents (design image chevron),
+        // retained across tab switches like the filters.
+        private val retainedCollapsedContinents =
+            mutableSetOf<String>()
+        private const val CONTINENT_OTHER = "other"
+        private val EUROPE_CODES = (
+            "AD AL AT AX BA BE BG BY CH CY CZ DE DK EE ES FI FO FR " +
+                "GB GG GI GR HR HU IE IM IS IT JE LI LT LU LV MC MD " +
+                "ME MK MT NL NO PL PT RO RS SE SI SK SM TR UA VA XK"
+            ).split(" ").toSet()
+        private val ASIA_CODES = (
+            "AE AF AM AZ BD BH BN BT CN GE HK ID IL IN IQ IR JO JP " +
+                "KG KH KP KR KW KZ LA LB LK MM MN MO MV MY NP OM PH " +
+                "PK PS QA RU SA SG SY TH TJ TL TM TW UZ VN YE"
+            ).split(" ").toSet()
+        private val AMERICA_CODES = (
+            "AG AI AR AW BB BL BM BO BQ BR BS BZ CA CL CO CR CU CW " +
+                "DM DO EC FK GD GF GL GP GT GY HN HT JM KN KY LC MF " +
+                "MQ MS MX NI PA PE PM PR PY SR SV SX TC TT US UY VC " +
+                "VE VG VI"
+            ).split(" ").toSet()
+        private val AFRICA_CODES = (
+            "AO BJ BW CD CF CG CI CM CV DJ DZ EG EH ER ET GA GH GM " +
+                "GN GQ GW KE KM LR LS LY MA MG ML MR MU MW MZ NA NE " +
+                "NG RE RW SC SD SH SL SN SO SS ST SZ TD TG TN TZ UG " +
+                "YT ZA ZM ZW"
+            ).split(" ").toSet()
+        private val OCEANIA_CODES = (
+            "AS AU CK FJ FM GU KI MH MP NC NF NR NU NZ PF PG PW SB " +
+                "TK TO TV VU WF WS"
+            ).split(" ").toSet()
         private var retainedListIndex = 0
         private var retainedListOffset = 0
         private var retainedChipScrollX = 0
     }
 
     private sealed class ConfigRow {
-        data class Header(val title: String, val count: Int) : ConfigRow()
-        data class Item(val checked: CheckedConfig) : ConfigRow()
+        /** Orange best-config hero (first row). */
+        data class Best(
+            val checked: CheckedConfig,
+            val countryName: String,
+            val speedPct: Int?,
+            val stable: Boolean,
+        ) : ConfigRow()
+        /** Continent header: chevron collapse + count pill. */
+        data class Header(
+            val key: String,
+            val title: String,
+            val count: Int,
+            val collapsed: Boolean,
+        ) : ConfigRow()
+        data class Item(
+            val checked: CheckedConfig,
+            val countryName: String,
+            val speedPct: Int?,
+            val stable: Boolean,
+        ) : ConfigRow()
         data class Footer(val expanded: Boolean) : ConfigRow()
         data class Empty(val textRes: Int) : ConfigRow()
     }
@@ -2023,6 +2208,8 @@ class ConfigsFragment : Fragment() {
     private inner class ConfigAdapter(
         initialRows: List<ConfigRow>,
         private val onTap: (CheckedConfig) -> Unit,
+        private val onConnect: (CheckedConfig) -> Unit,
+        private val onToggleContinent: (String) -> Unit,
     ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
         private var rows: List<ConfigRow> = initialRows
@@ -2044,8 +2231,26 @@ class ConfigsFragment : Fragment() {
                 view.findViewById(R.id.config_source)
             val risk: TextView =
                 view.findViewById(R.id.config_risk)
-            val ping: TextView =
-                view.findViewById(R.id.config_ping)
+            val stable: TextView =
+                view.findViewById(R.id.config_stable)
+        }
+
+        inner class BestHolder(view: View) :
+            RecyclerView.ViewHolder(view) {
+            val meta: TextView =
+                view.findViewById(R.id.configs_best_meta)
+            val connect: TextView =
+                view.findViewById(R.id.configs_best_connect)
+        }
+
+        inner class HeaderHolder(view: View) :
+            RecyclerView.ViewHolder(view) {
+            val title: TextView =
+                view.findViewById(R.id.continent_header)
+            val count: TextView =
+                view.findViewById(R.id.continent_header_count)
+            val chevron: ImageView =
+                view.findViewById(R.id.continent_chevron)
         }
 
         private var colorText = 0
@@ -2077,6 +2282,18 @@ class ConfigsFragment : Fragment() {
             strFailed = ctx.getString(R.string.config_ping_failed)
             strIr = ctx.getString(R.string.config_ir_no_connect)
         }
+
+        private fun sameItemContents(
+            a: CheckedConfig, b: CheckedConfig,
+        ): Boolean = a === b ||
+            (a.alive == b.alive &&
+                a.tcpPingMs == b.tcpPingMs &&
+                a.realDelayMs == b.realDelayMs &&
+                a.realDelayFailed == b.realDelayFailed &&
+                a.throughputKbps == b.throughputKbps &&
+                a.ipInfo === b.ipInfo &&
+                a.groupCountryCode == b.groupCountryCode &&
+                a.countryCode == b.countryCode)
 
         fun submit(newRows: List<ConfigRow>) {
             // Async diff (v0.7.49): DiffUtil over the full
@@ -2110,7 +2327,13 @@ class ConfigsFragment : Fragment() {
                                     return when {
                                         old is ConfigRow.Header &&
                                             new is ConfigRow.Header ->
-                                            old.title == new.title
+                                            old.key == new.key
+                                        old is ConfigRow.Best &&
+                                            new is ConfigRow.Best ->
+                                            old.checked.config
+                                                .dedupeKey ==
+                                                new.checked.config
+                                                    .dedupeKey
                                         old is ConfigRow.Item &&
                                             new is ConfigRow.Item ->
                                             old.checked.config
@@ -2139,26 +2362,25 @@ class ConfigsFragment : Fragment() {
                                     return when {
                                         old === new -> true
                                         old is ConfigRow.Item &&
-                                            new is ConfigRow.Item -> {
-                                            val a = old.checked
-                                            val b = new.checked
-                                            a === b ||
-                                                (a.alive == b.alive &&
-                                                    a.tcpPingMs ==
-                                                    b.tcpPingMs &&
-                                                    a.realDelayMs ==
-                                                    b.realDelayMs &&
-                                                    a.realDelayFailed ==
-                                                    b.realDelayFailed &&
-                                                    a.throughputKbps ==
-                                                    b.throughputKbps &&
-                                                    a.ipInfo ===
-                                                    b.ipInfo &&
-                                                    a.groupCountryCode ==
-                                                    b.groupCountryCode &&
-                                                    a.countryCode ==
-                                                    b.countryCode)
-                                        }
+                                            new is ConfigRow.Item ->
+                                            sameItemContents(
+                                                old.checked, new.checked,
+                                            ) &&
+                                                old.countryName ==
+                                                new.countryName &&
+                                                old.speedPct ==
+                                                new.speedPct &&
+                                                old.stable == new.stable
+                                        old is ConfigRow.Best &&
+                                            new is ConfigRow.Best ->
+                                            sameItemContents(
+                                                old.checked, new.checked,
+                                            ) &&
+                                                old.countryName ==
+                                                new.countryName &&
+                                                old.speedPct ==
+                                                new.speedPct &&
+                                                old.stable == new.stable
                                         else -> old == new
                                     }
                                 }
@@ -2191,6 +2413,7 @@ class ConfigsFragment : Fragment() {
                 is ConfigRow.Item -> 1
                 is ConfigRow.Footer -> 2
                 is ConfigRow.Empty -> 3
+                is ConfigRow.Best -> 4
             }
 
         override fun onCreateViewHolder(
@@ -2198,17 +2421,19 @@ class ConfigsFragment : Fragment() {
         ): RecyclerView.ViewHolder {
             val inflater = LayoutInflater.from(parent.context)
             val layoutRes = when (viewType) {
-                0 -> R.layout.item_country_header
+                0 -> R.layout.item_continent_header
                 2 -> R.layout.item_configs_footer
                 3 -> R.layout.item_configs_empty
+                4 -> R.layout.item_configs_best
                 else -> R.layout.item_config
             }
             val view = inflater.inflate(layoutRes, parent, false)
             initCaches(parent.context)
-            return if (viewType == 1) {
-                ItemHolder(view)
-            } else {
-                object : RecyclerView.ViewHolder(view) {}
+            return when (viewType) {
+                1 -> ItemHolder(view)
+                4 -> BestHolder(view)
+                0 -> HeaderHolder(view)
+                else -> object : RecyclerView.ViewHolder(view) {}
             }
         }
 
@@ -2218,21 +2443,117 @@ class ConfigsFragment : Fragment() {
             holder: RecyclerView.ViewHolder, position: Int,
         ) {
             when (val row = rows[position]) {
-                is ConfigRow.Header -> {
-                    holder.itemView.findViewById<TextView>(
-                        R.id.country_header,
-                    ).text = row.title
-                    holder.itemView.findViewById<TextView>(
-                        R.id.country_header_count,
-                    ).text = row.count.toString()
-                }
-                is ConfigRow.Item -> bindItem(holder as ItemHolder, row.checked)
+                is ConfigRow.Best ->
+                    bindBest(holder as BestHolder, row)
+                is ConfigRow.Header ->
+                    bindHeader(holder as HeaderHolder, row)
+                is ConfigRow.Item -> bindItem(holder as ItemHolder, row)
                 is ConfigRow.Footer -> bindFooter(holder, row)
                 is ConfigRow.Empty -> holder.itemView
                     .findViewById<TextView>(
                         R.id.configs_empty_text,
                     ).setText(row.textRes)
             }
+        }
+
+        /** Ping part of the meta line: real delay is
+         *  "ping", TCP stays labelled TCP (never green,
+         *  never called ping), failed/UDP/dead honest. */
+        private fun pingPart(
+            ctx: Context, item: CheckedConfig,
+        ): String = when {
+            item.realDelayMs != null -> ctx.getString(
+                R.string.configs_meta_ping, item.realDelayMs.toInt(),
+            )
+            item.realDelayFailed -> strFailed
+            item.tcpPingMs != null -> ctx.getString(
+                R.string.configs_meta_tcp, item.tcpPingMs.toInt(),
+            )
+            item.config.isUdpTransport && item.pingable -> strUdp
+            else -> strDead
+        }
+
+        private fun speedPart(ctx: Context, speedPct: Int?): String =
+            speedPct?.let {
+                ctx.getString(R.string.configs_speed_percent, it)
+            } ?: ctx.getString(R.string.configs_speed_unknown)
+
+        /** Continent header: chevron + name + count pill,
+         *  tap collapses/expands (design image). */
+        private fun bindHeader(
+            holder: HeaderHolder, row: ConfigRow.Header,
+        ) {
+            val view = holder.itemView
+            val ctx = view.context
+            holder.title.text = row.title
+            val countText = ctx.getString(
+                R.string.protocols_configs_count, row.count,
+            )
+            holder.count.text = countText
+            holder.chevron.rotation = if (row.collapsed) -90f else 0f
+            holder.chevron.alpha = if (row.collapsed) 0.55f else 1f
+            view.contentDescription = "${row.title}. $countText"
+            markAsButton(view)
+            ViewCompat.setStateDescription(
+                view,
+                ctx.getString(
+                    if (row.collapsed) {
+                        R.string.a11y_collapsed
+                    } else {
+                        R.string.a11y_expanded
+                    },
+                ),
+            )
+            // Header children leave the a11y tree; the
+            // header itself is the one stop.
+            (view as? ViewGroup)?.let { group ->
+                for (i in 0 until group.childCount) {
+                    group.getChildAt(i).importantForAccessibility =
+                        View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                }
+            }
+            view.setOnClickListener { onToggleContinent(row.key) }
+        }
+
+        /** Orange best-config hero: row tap = detail,
+         *  Connect pill = connect directly. */
+        private fun bindBest(holder: BestHolder, row: ConfigRow.Best) {
+            val view = holder.itemView
+            val ctx = view.context
+            val item = row.checked
+            val meta = buildString {
+                append(row.countryName)
+                append(" \u2022 ")
+                append(item.config.protocol.uppercase())
+                append(" \u2022 ")
+                append(pingPart(ctx, item))
+                if (row.stable) {
+                    append(" \u2022 ")
+                    append(ctx.getString(R.string.configs_most_stable))
+                }
+                append(" \u2022 ")
+                append(speedPart(ctx, row.speedPct))
+                append(pingAgeSuffix(ctx, item.realDelayAtMs))
+            }
+            holder.meta.text = meta
+            holder.connect.setOnClickListener { onConnect(item) }
+            markAsButton(holder.connect)
+            view.contentDescription =
+                ctx.getString(R.string.configs_best) + ". " + meta
+            // One stop for the card + the Connect pill as
+            // its own stop (summarizeRow would hide it).
+            (view as? ViewGroup)?.let { group ->
+                for (i in 0 until group.childCount) {
+                    val child = group.getChildAt(i)
+                    child.importantForAccessibility =
+                        if (child === holder.connect) {
+                            View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                        } else {
+                            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                        }
+                }
+            }
+            view.setOnClickListener { onTap(item) }
         }
 
         private fun bindFooter(
@@ -2275,53 +2596,82 @@ class ConfigsFragment : Fragment() {
                 }
         }
 
-        private fun bindItem(holder: ItemHolder, item: CheckedConfig) {
+        private fun bindItem(holder: ItemHolder, row: ConfigRow.Item) {
+            val item = row.checked
             val view = holder.itemView
             val ctx = view.context
             // Flag follows the GROUP country (verified,
-            // else name hint): a hint-grouped row under a
-            // 🇩🇪 header used to show 🌐 and no code, as
-            // if it belonged to no country at all.
+            // else name hint): a hint-grouped row used to
+            // show 🌐 as if it belonged to no country.
             val flag = item.groupCountryCode?.let { code ->
                 flagCache.getOrPut(code) {
                     VpnGateCountry.flagEmoji(code)
                 }
             } ?: "🌐"
             holder.flag.text = flag
-            holder.name.text = item.config.name
-            val city = item.ipInfo?.city
-            holder.meta.text =
-                buildString {
-                    // IR label first (v0.7.2) so the
-                    // single-line meta cannot ellipsize
-                    // it away; the row itself stays.
-                    if (item.groupCountryCode
-                            .equals("IR", ignoreCase = true)
-                    ) {
-append(strIr)
-                        append(" • ")
-                    }
-                    // Country code stays explicit in the row
-                    // (v0.7.16); the full country name lives in
-                    // the sticky group bar above, so repeating
-                    // it per row only crowded the meta line.
-                    // Hint-only grouping (no verified IP
-                    // country yet) is marked "DE?" so the
-                    // provisional group never reads as proof.
-                    if (item.groupCountryCode != null) {
-                        append(item.groupCountryCode)
-                        if (item.countryCode == null) append("?")
-                        append(" • ")
-                    }
-                    append(item.config.protocol.uppercase())
-                    if (item.config.security != "none") {
-                        append(" • ${item.config.security.uppercase()}")
-                    }
-                    // v0.7.25 Tartarus: server IP/host hidden in rows;
-                    // detail dialog is the heavy-on-tap place.
-                    if (!city.isNullOrEmpty()) append(" • $city")
+            // Country row (design image): country is the
+            // headline; "?" marks hint-only grouping so a
+            // provisional group never reads as proof.
+            holder.name.text = row.countryName +
+                if (item.groupCountryCode != null &&
+                    item.countryCode == null
+                ) {
+                    "?"
+                } else {
+                    ""
                 }
-            holder.source.text = item.config.source
+            holder.stable.visibility =
+                if (row.stable) View.VISIBLE else View.GONE
+            view.setBackgroundResource(
+                if (row.stable) {
+                    R.drawable.bg_configs_row_stable
+                } else {
+                    R.drawable.bg_card_clickable
+                },
+            )
+            // protocol \u2022 ping \u2022 speed% (design image).
+            // IR label first so the single-line meta cannot
+            // ellipsize the no-connect reason away.
+            holder.meta.text = buildString {
+                if (item.groupCountryCode
+                        .equals("IR", ignoreCase = true)
+                ) {
+                    append(strIr)
+                    append(" \u2022 ")
+                }
+                append(item.config.protocol.uppercase())
+                if (item.config.security != "none") {
+                    append(" \u2022 ${item.config.security.uppercase()}")
+                }
+                append(" \u2022 ")
+                append(pingPart(ctx, item))
+                append(" \u2022 ")
+                append(speedPart(ctx, row.speedPct))
+                // Measure age rides at the end; a stale
+                // value never reads as current.
+                append(
+                    pingAgeSuffix(
+                        ctx,
+                        if (item.realDelayMs != null) {
+                            item.realDelayAtMs
+                        } else {
+                            item.tcpPingAtMs
+                        },
+                    ),
+                )
+            }
+            // server IP/host hidden in rows; the detail
+            // dialog is the heavy-on-tap place.
+            // Config name + source (+ city) on the quiet
+            // third line: country rows repeat per config,
+            // so the config's own name stays visible.
+            holder.source.text = buildString {
+                append(item.config.name)
+                append(" \u2022 ")
+                append(item.config.source)
+                val city = item.ipInfo?.city
+                if (!city.isNullOrEmpty()) append(" \u2022 $city")
+            }
             val riskView = holder.risk
             val info = item.ipInfo
             // Lean badge: cleanliness % + risk label, read
@@ -2368,74 +2718,6 @@ append(strIr)
                     colorDim,
                 )
             }
-            val pingView = holder.ping
-            when {
-                item.realDelayMs != null -> {
-                    setPingText(
-                        pingView,
-                        ctx.getString(
-                            R.string.ping_real_ms,
-                            item.realDelayMs.toInt(),
-                        ),
-                        listOfNotNull(
-                            item.freshThroughputKbps()?.let { kbps ->
-                                ctx.getString(
-                                    R.string.config_throughput_kbps,
-                                    kbps.toInt(),
-                                )
-                            },
-                            pingAgeSuffix(ctx, item.realDelayAtMs)
-                                .removePrefix(" • ")
-                                .takeIf { it.isNotEmpty() },
-                        ).joinToString(" · ").ifEmpty { null },
-                    )
-                    pingView.setTextColor(
-                        when {
-                            // IR exit cannot connect:
-                            // never paint its ping green.
-                            item.groupCountryCode.equals(
-                                "IR", ignoreCase = true,
-                            ) -> colorDim
-                            item.freshRealDelayMs() == null ->
-                                colorDim
-                            item.realDelayMs < 400 -> colorGreen
-                            item.realDelayMs < 900 -> colorOrange
-                            else -> colorRed
-                        },
-                    )
-                }
-                item.realDelayFailed -> {
-                    pingView.text = strFailed
-                    pingView.setTextColor(colorRed)
-                }
-                item.tcpPingMs != null -> {
-                    // TCP connect only: labelled TCP, always
-                    // neutral — a 46 ms TCP connect was shown
-                    // green like a proven fast tunnel while
-                    // the real delay was unknown/slow.
-                    setPingText(
-                        pingView,
-                        ctx.getString(
-                            R.string.ping_tcp_ms,
-                            item.tcpPingMs.toInt(),
-                        ),
-                        pingAgeSuffix(ctx, item.tcpPingAtMs)
-                            .removePrefix(" • ")
-                            .takeIf { it.isNotEmpty() },
-                    )
-                    pingView.setTextColor(
-                        colorDim,
-                    )
-                }
-                item.config.isUdpTransport && item.pingable -> {
-                    pingView.text = strUdp
-                    pingView.setTextColor(colorOrange)
-                }
-                else -> {
-                    pingView.text = strDead
-                    pingView.setTextColor(colorRed)
-                }
-            }
             // No whole-row alpha (v0.7.23 M13): it
             // crushed text contrast; dead rows use the
             // dim text token instead.
@@ -2443,15 +2725,19 @@ append(strIr)
             holder.name.setTextColor(
                 if (item.alive) colorText else colorDim,
             )
-            // One TalkBack stop per row (name, meta,
-            // cleanliness, ping, source), not five
+            // One TalkBack stop per row (country, meta,
+            // cleanliness, name/source), not five
             // disconnected fragments.
             val summary = listOf(
-                item.config.name,
+                holder.name.text?.toString().orEmpty(),
+                if (row.stable) {
+                    holder.stable.text?.toString().orEmpty()
+                } else {
+                    ""
+                },
                 holder.meta.text?.toString().orEmpty(),
                 riskView.contentDescription?.toString().orEmpty(),
-                pingView.text?.toString().orEmpty(),
-                item.config.source,
+                holder.source.text?.toString().orEmpty(),
             ).filter { it.isNotBlank() }.joinToString(". ")
             (view as? ViewGroup)?.let { summarizeRow(it, summary) }
             view.setOnClickListener { onTap(item) }
@@ -2459,77 +2745,89 @@ append(strIr)
     }
 
     /**
-     * Sticky country bar: redraws the current group's header
-     * (same shape/colors as item_country_header) pinned to
-     * the list top while its rows scroll under it; the next
-     * group's header pushes it up as it arrives. RTL-aware:
-     * title at start, count pill at end.
+     * Sticky continent bar: redraws the current continent
+     * header (chevron + name + count pill, same look as
+     * item_continent_header) pinned to the list top while
+     * its rows scroll under it; the next continent header
+     * pushes it up as it arrives. RTL-aware: chevron/title
+     * at start, count pill at end. Opaque bg so rows never
+     * show through the pinned bar.
      */
-    private inner class StickyCountryHeaderDecoration(
-        context: Context,
+    private inner class StickyContinentHeaderDecoration(
+        private val context: Context,
         private val configAdapter: ConfigAdapter,
     ) : RecyclerView.ItemDecoration() {
 
         private val density = context.resources.displayMetrics.density
-        private val corner = 12f * density
-        private val padStart = 12f * density
-        private val padEnd = 8f * density
-        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = ContextCompat.getColor(
-                context, R.color.ww_surface_container,
-            )
-        }
-        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = density
-            color = ContextCompat.getColor(
-                context, R.color.ww_outline,
-            )
+        private val padStart = 2f * density
+        private val padEnd = 2f * density
+        private val chevronSize = 24f * density
+        private val bgPaint = Paint().apply {
+            color = ContextCompat.getColor(context, R.color.ww_bg)
         }
         private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = ContextCompat.getColor(
-                context, R.color.ww_primary_container,
+                context, R.color.ww_surface_variant,
             )
         }
-        private val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        private val chevronPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = ContextCompat.getColor(context, R.color.ww_orange)
-            textSize = 15f * context.resources.displayMetrics
+            style = Paint.Style.STROKE
+            strokeWidth = 2.4f * density
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val boldTypeface: Typeface = try {
+            ResourcesCompat.getFont(context, R.font.vazirmatn)
+                ?.let { Typeface.create(it, Typeface.BOLD) }
+                ?: Typeface.DEFAULT_BOLD
+        } catch (_: Throwable) {
+            Typeface.DEFAULT_BOLD
+        }
+        private val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = ContextCompat.getColor(context, R.color.ww_text)
+            textSize = 19f * context.resources.displayMetrics
                 .scaledDensity
-            typeface = try {
-                ResourcesCompat.getFont(context, R.font.vazirmatn)
-                    ?.let { Typeface.create(it, Typeface.BOLD) }
-                    ?: Typeface.DEFAULT_BOLD
-            } catch (_: Throwable) {
-                Typeface.DEFAULT_BOLD
-            }
+            typeface = boldTypeface
         }
         private val countPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = ContextCompat.getColor(context, R.color.ww_orange)
             textSize = 12f * context.resources.displayMetrics
                 .scaledDensity
-            typeface = titlePaint.typeface
+            typeface = boldTypeface
             textAlign = Paint.Align.CENTER
         }
+        // Count pill text cached per count: onDraw runs
+        // per scroll frame, resource formatting does not.
+        // (Splitting a formatted "0" template would break
+        // under FA locale digits.)
+        private var cachedCount = -1
+        private var cachedCountText = ""
+        private fun countText(count: Int): String {
+            if (count != cachedCount) {
+                cachedCount = count
+                cachedCountText = context.getString(
+                    R.string.protocols_configs_count, count,
+                )
+            }
+            return cachedCountText
+        }
         // Bar height follows the title text metrics (min
-        // 36dp, matching item_country_header) so a large
-        // font scale grows the bar instead of clipping the
-        // title glyphs top/bottom.
+        // 48dp, matching item_continent_header) so a large
+        // font scale grows the bar instead of clipping.
         private val headerHeight = maxOf(
-            36f * density,
+            48f * density,
             titlePaint.fontMetrics.let { it.descent - it.ascent } +
                 12f * density,
         )
         private val pillHeight = minOf(
             headerHeight - 8f * density,
             maxOf(
-                22f * density,
+                24f * density,
                 countPaint.fontMetrics.let { it.descent - it.ascent } +
-                    4f * density,
+                    6f * density,
             ),
         )
-        private val shadowPaint = Paint().apply {
-            color = android.graphics.Color.BLACK
-        }
 
         override fun onDrawOver(
             canvas: Canvas, parent: RecyclerView,
@@ -2565,10 +2863,10 @@ append(strIr)
                 if (pos > firstPos &&
                     configAdapter.isHeader(pos)
                 ) {
-                    // +6dp: the in-flow bar sits below its
-                    // top margin; without it the pinned bar
-                    // overlapped the arriving bar by 6dp.
-                    val barTop = child.top + 6f * density
+                    // +8dp: the in-flow header sits below
+                    // its top margin; without it the pinned
+                    // bar overlapped the arriving one.
+                    val barTop = child.top + 8f * density
                     if (barTop < headerHeight) {
                         translateY = barTop - headerHeight
                     }
@@ -2580,28 +2878,14 @@ append(strIr)
             val left = parent.paddingLeft.toFloat()
             val right = (parent.width - parent.paddingRight).toFloat()
             val top = translateY
-            val rect = RectF(left, top, right, top + headerHeight)
-            canvas.drawRoundRect(rect, corner, corner, bgPaint)
-            canvas.drawRoundRect(rect, corner, corner, strokePaint)
-            if (translateY == 0f) {
-                // Soft separation from rows scrolling under
-                // the pinned bar (invisible in dark, where
-                // the stroke already separates).
-                for (i in 0 until 3) {
-                    shadowPaint.alpha = 18 - i * 6
-                    canvas.drawRect(
-                        left, top + headerHeight + i * density,
-                        right,
-                        top + headerHeight + (i + 1) * density,
-                        shadowPaint,
-                    )
-                }
-            }
+            canvas.drawRect(
+                left, top, right, top + headerHeight, bgPaint,
+            )
             // Count pill at the end side.
-            val countText = header.count.toString()
+            val countText = countText(header.count)
             val countWidth = maxOf(
-                32f * density,
-                countPaint.measureText(countText) + 14f * density,
+                40f * density,
+                countPaint.measureText(countText) + 20f * density,
             )
             val pillTop = top + (headerHeight - pillHeight) / 2f
             val pillLeft = if (rtl) {
@@ -2622,9 +2906,33 @@ append(strIr)
                 countText, pillRect.centerX(), countBaseline,
                 countPaint,
             )
-            // Title at the start side, ellipsized to fit.
+            // Chevron at the start side, rotated when the
+            // continent is collapsed (same as in-flow).
+            val chevronCx = if (rtl) {
+                right - padStart - chevronSize / 2f
+            } else {
+                left + padStart + chevronSize / 2f
+            }
+            val chevronCy = top + headerHeight / 2f
+            val arm = 5f * density
+            canvas.save()
+            if (header.collapsed) {
+                canvas.rotate(-90f, chevronCx, chevronCy)
+                chevronPaint.alpha = 140
+            } else {
+                chevronPaint.alpha = 255
+            }
+            val path = android.graphics.Path().apply {
+                moveTo(chevronCx - arm, chevronCy - arm * 0.6f)
+                lineTo(chevronCx, chevronCy + arm * 0.6f)
+                lineTo(chevronCx + arm, chevronCy - arm * 0.6f)
+            }
+            canvas.drawPath(path, chevronPaint)
+            canvas.restore()
+            // Title after the chevron, ellipsized to fit.
             val titleMaxWidth = (right - left) - padStart -
-                padEnd - countWidth - 8f * density
+                padEnd - chevronSize - 4f * density -
+                countWidth - 8f * density
             val title = TextUtils.ellipsize(
                 header.title, titlePaint, titleMaxWidth,
                 TextUtils.TruncateAt.END,
@@ -2634,14 +2942,16 @@ append(strIr)
             if (rtl) {
                 titlePaint.textAlign = Paint.Align.RIGHT
                 canvas.drawText(
-                    title, right - padStart, titleBaseline,
-                    titlePaint,
+                    title,
+                    right - padStart - chevronSize - 4f * density,
+                    titleBaseline, titlePaint,
                 )
             } else {
                 titlePaint.textAlign = Paint.Align.LEFT
                 canvas.drawText(
-                    title, left + padStart, titleBaseline,
-                    titlePaint,
+                    title,
+                    left + padStart + chevronSize + 4f * density,
+                    titleBaseline, titlePaint,
                 )
             }
         }

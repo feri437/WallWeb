@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.system.OsConstants
 import android.util.Log
+import app.wallweb.vpn.SplitTunnel
 
 /**
  * WallWeb OpenVPN3 engine (phase 3, integrated).
@@ -655,6 +656,9 @@ class OpenVpnEngine(private val host: Host) {
  *
  * Integration notes vs the existing Aether path:
  * - No Tun2Socks: core reads/writes the TUN fd itself.
+ * - Split tunneling applies on the winner TUN via
+ *   SplitTunnel (own package rides it, see below);
+ *   the probe TUN stays own-package-only.
  * - Own package is NOT disallowed on this route (unlike Aether/Tor):
  *   socketProtect() protects the core's transport socket (the standard
  *   OpenVPN Connect pattern), which lets the app itself probe HTTPS
@@ -691,6 +695,17 @@ class VpnServiceOpenVpnHost(
 ) : OpenVpnEngine.Host {
 
     private var builder: VpnService.Builder? = null
+    /** Last transport fd the core asked to protect and
+     *  whether protect() actually marked it. While the
+     *  kill-switch placeholder (own package disallowed)
+     *  is the active TUN, protect() can return false on
+     *  Xiaomi, leaving the transport UNMARKED; once this
+     *  TUN replaces the placeholder (probe: own package
+     *  allowed; winner: all apps) an unmarked transport
+     *  loops into the TUN — CONNECTED, tunOut=0. So
+     *  tunEstablish re-protects after the handover. */
+    @Volatile private var transportFd: Int = -1
+    @Volatile private var transportProtected: Boolean = false
     private var dnsServers: List<String> = emptyList()
     private var sawAddress = false
     private var sawDefaultRoute = false
@@ -738,10 +753,22 @@ class VpnServiceOpenVpnHost(
                 Log.w(TAG, "probe addAllowedApplication failed", e)
                 return false
             }
+        } else {
+            // Winner: split tunneling, own package rides
+            // the TUN (protect() guards the transport
+            // socket, and the app must be able to probe
+            // through the tunnel — see class doc). In
+            // ONLY mode SplitTunnel adds our package to
+            // the allowed list for exactly that proof.
+            val b = builder ?: return false
+            if (!SplitTunnel.apply(
+                    b, service.packageName,
+                    ownRidesTunnel = true, route = "openvpn",
+                )
+            ) {
+                return false
+            }
         }
-        // Winner: no addDisallowedApplication: protect()
-        // guards the transport socket, and the app must be
-        // able to probe through the tunnel (see class doc).
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder?.setMetered(false)
         }
@@ -1053,6 +1080,21 @@ class VpnServiceOpenVpnHost(
         }
         builder = null
         val fd = pfd.detachFd() // native core owns and closes it
+        if (!transportProtected && transportFd >= 0) {
+            // Placeholder deactivated by establish():
+            // mark the transport socket now, before the
+            // core sends data-plane packets through it.
+            val reprotected = try {
+                service.protect(transportFd)
+            } catch (_: Throwable) {
+                false
+            }
+            transportProtected = reprotected
+            app.wallweb.vpn.DiagLog.log(
+                "openvpn transport re-protect",
+                "ok=$reprotected probeOnly=$probeOnly",
+            )
+        }
         try { onTunUp() } catch (_: Throwable) {}
         return fd
     }
@@ -1062,12 +1104,32 @@ class VpnServiceOpenVpnHost(
         try { onTunDown() } catch (_: Throwable) {}
     }
 
-    override fun socketProtect(fd: Int): Boolean =
+    override fun socketProtect(fd: Int): Boolean {
         // A stale core must not start a fresh transport
         // socket outside the TUN after stop(): refusing
         // protect aborts that reconnect attempt instead
         // of letting it resurrect the session.
-        isCurrent() && service.protect(fd)
+        if (!isCurrent()) return false
+        val ok = service.protect(fd)
+        transportFd = fd
+        transportProtected = ok
+        if (!ok) {
+            // Unmarked transport (placeholder excludes
+            // our package): tunEstablish re-protects
+            // after the handover. Returning true here
+            // keeps the handshake alive — the socket
+            // bypasses the placeholder by exclusion, and
+            // refusing would abort every attempt while
+            // the kill switch is armed.
+            app.wallweb.vpn.DiagLog.log(
+                "openvpn protect false at dial, " +
+                    "re-protect after TUN",
+                "probeOnly=$probeOnly",
+            )
+            return true
+        }
+        return true
+    }
 
     private companion object {
         const val TAG = "WallWebOvpn"

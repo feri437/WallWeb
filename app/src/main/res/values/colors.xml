@@ -24,4 +24,7 @@
     <color name="ww_disabled_container">#E9E2D8</color>
     <color name="ww_on_disabled">#665C52</color>
     <color name="ww_outline_strong">#CBBFA9</color>
+    <color name="ww_stable_container">#E1F0E6</color>
+    <color name="ww_best_button_bg">#17110B</color>
+    <color name="ww_best_button_text">#FF8A1E</color>
 </resources>

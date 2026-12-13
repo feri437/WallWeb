@@ -658,7 +658,8 @@ class HomeFragment : Fragment() {
             }
             // Chain/config/VPNBook show the picked country so
             // one-tap Connect is unambiguous (v0.6.4).
-            val country = when (location.id) {
+            val target = Prefs.targetCountry
+            val country = target ?: when (location.id) {
                 "chain" -> Prefs.chainCountry
                 "config" -> Prefs.configCountry
                 "vpnbook" -> Prefs.vpnBookCountry
@@ -669,11 +670,22 @@ class HomeFragment : Fragment() {
             // wraps mid-name: "Config connection \u2022 Japan"
             // used to break awkwardly); country + tap hint ride
             // the smaller hint line below it.
-            val locationName = getString(location.nameRes)
+            val locationName = if (target != null) {
+                getString(R.string.target_country_title)
+            } else {
+                getString(location.nameRes)
+            }
             if (locationValue.text != locationName) {
                 locationValue.text = locationName
             }
             when {
+                target != null -> {
+                    hint.text = (exitLabel(target) ?: target) +
+                        "  \u2022  " + getString(
+                            R.string.home_country_pick_hint,
+                        )
+                    hint.visibility = View.VISIBLE
+                }
                 country == null &&
                     (location.id == "chain" ||
                         location.id == "config") -> {
@@ -733,6 +745,19 @@ class HomeFragment : Fragment() {
             }
         }
         refreshLocationRow()
+        // Target-country entry on Home, under the method
+        // row: pick a country, Connect tests all methods
+        // for that exit only.
+        (locationRow.parent as? android.widget.LinearLayout)
+            ?.let { parent ->
+                val idx = parent.indexOfChild(locationRow)
+                parent.addView(
+                    TargetCountryPicker.button(view.context) {
+                        refreshLocationRow()
+                    },
+                    idx + 1,
+                )
+            }
         if (savedInstanceState?.getBoolean(KEY_PROBE_SHEET) == true) {
             view.post { if (isAdded) showProbeResultsSheet() }
         }
@@ -1029,6 +1054,38 @@ class HomeFragment : Fragment() {
         // Anonymous online count: heartbeat only while home is
         // visible, every 30 s; silent/hidden on any failure.
         val onlineText = view.findViewById<TextView>(R.id.online_text)
+        // Operator of the physical network (MCI /
+        // Irancell / Rightel / SamanTel / Shatel /
+        // modem): shown always, refreshed on the 30 s
+        // tick so a Wi-Fi<->mobile switch re-labels it.
+        // The same classification drives MASQUE SNI
+        // and the ByeDPI operator prior.
+        val operatorText =
+            view.findViewById<TextView>(R.id.operator_text)
+        var lastOperatorAtMs = 0L
+        fun refreshOperator(force: Boolean = false) {
+            val now = System.currentTimeMillis()
+            if (!force && now - lastOperatorAtMs < 5_000) {
+                return
+            }
+            lastOperatorAtMs = now
+            val ctx = context ?: return
+            val persian = try {
+                resources.configuration.locales[0]
+                    .language == "fa"
+            } catch (_: Throwable) {
+                false
+            }
+            val label = getString(
+                R.string.home_operator,
+                NetworkIdentity.snapshot(ctx)
+                    .operatorDisplayName(persian),
+            )
+            if (operatorText.text != label) {
+                operatorText.text = label
+            }
+        }
+        refreshOperator(force = true)
         // One-page fit on short screens (visual audit): the fixed
         // rows alone exceed a short portrait height once optional
         // rows (notice/probe/error/suggestion) appear, which used
@@ -1116,7 +1173,7 @@ class HomeFragment : Fragment() {
             val adjusted = effective -
                 (optionalExtra - 60).coerceAtLeast(0)
             // Portrait tiers step the disc down gradually
-            // (176/152/136/128 frame): the old 540dp cliff
+            // (140/124/112/104 frame): the old 540dp cliff
             // dropped straight to compact, so a medium phone
             // got a smaller globe than a short one.
             val tier = when {
@@ -1130,13 +1187,18 @@ class HomeFragment : Fragment() {
             }
             if (tier == homeSizeTier) return
             homeSizeTier = tier
+            // Smaller disc, bigger globe (Farham):
+            // frame/button stepped down ~36dp at the
+            // full tier; the globe weight absorbs it.
+            // Label is one line + autosize (style), so
+            // Disconnect never wraps at these sizes.
             val (frameDp, buttonDp, ringDp, progressDp) = when (tier) {
-                0 -> listOf(176, 148, 168, 160)
-                1 -> listOf(152, 128, 144, 136)
-                2 -> listOf(104, 92, 96, 92)
-                3 -> listOf(92, 84, 88, 84)
-                5 -> listOf(136, 116, 128, 120)
-                else -> listOf(128, 108, 120, 112)
+                0 -> listOf(140, 112, 132, 124)
+                1 -> listOf(124, 100, 116, 108)
+                2 -> listOf(88, 76, 80, 76)
+                3 -> listOf(80, 70, 74, 70)
+                5 -> listOf(112, 92, 104, 96)
+                else -> listOf(104, 86, 96, 88)
             }
             fun resize(child: View, sizeDp: Int) {
                 child.layoutParams = child.layoutParams.apply {
@@ -1239,6 +1301,7 @@ class HomeFragment : Fragment() {
                         firstTick = false
                     } else {
                         refreshMemoryUi()
+                        refreshOperator()
                         applyHomeSize()
                     }
                     if (!Prefs.presenceEnabled()) {

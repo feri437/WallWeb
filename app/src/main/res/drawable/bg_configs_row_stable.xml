@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Stable country row: quiet green-tinted surface (design image). -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true">
+        <ripple android:color="@color/ww_ripple">
+            <item>
+                <shape android:shape="rectangle">
+                    <corners android:radius="@dimen/ww_radius_card"/>
+                    <solid android:color="@color/ww_stable_container"/>
+                    <stroke android:width="@dimen/ww_stroke_selected" android:color="@color/ww_green"/>
+                </shape>
+            </item>
+        </ripple>
+    </item>
+    <item>
+        <ripple android:color="@color/ww_ripple">
+            <item>
+                <shape android:shape="rectangle">
+                    <corners android:radius="@dimen/ww_radius_card"/>
+                    <solid android:color="@color/ww_stable_container"/>
+                    <stroke android:width="@dimen/ww_stroke_hairline" android:color="@color/ww_outline"/>
+                </shape>
+            </item>
+        </ripple>
+    </item>
+</selector>

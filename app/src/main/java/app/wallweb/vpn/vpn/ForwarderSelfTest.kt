@@ -82,31 +82,82 @@ object ForwarderSelfTest {
             } ?: DNS_IP
 
             val deadline = startedAt + timeoutMs
+            // DNS gets 3/5 of the budget; the rest is
+            // reserved for the TCP proof. The old single
+            // query waited out the WHOLE deadline on a
+            // first-query SERVFAIL (no retransmit), so
+            // the test failed at 20 s and the retry —
+            // warm by then — passed in 3.9 s.
+            val dnsDeadline = minOf(
+                deadline, startedAt + timeoutMs * 3 / 5,
+            )
 
-            // 1) DNS query for example.com through the forwarder.
+            // 1) DNS query for example.com through the
+            // forwarder, retransmitted like a real stub:
+            // on SERVFAIL/invalid answer and on 3 s of
+            // silence, until the DNS budget ends.
             val query = buildDnsQuery("example.com", 0x4242)
-            writePacket(peerFd, udpPacket(CLIENT_IP, CLIENT_PORT, dnsTargetIp, 53, query))
             var resolvedIp: Int? = null
             var dnsOk = false
-            while (System.currentTimeMillis() < deadline && !dnsOk) {
-                val packet = readPacket(peerFd, 3_000) ?: continue
-                val payload = udpPayload(packet) ?: continue
-                if (payload.size < 12) continue
-                if ((payload[0].toInt() and 0xFF) != 0x42 ||
-                    (payload[1].toInt() and 0xFF) != 0x42
-                ) continue
-                // Validated + public A only (v0.7.13):
-                // sink/private answers are DNS-dead, and
-                // SERVFAIL/TC never count as success.
-                if (!DnsResponseCheck.isValid(
-                        query, payload, requireComplete = true,
-                    ) || (payload[3].toInt() and 0x0F) != 0
-                ) continue
-                resolvedIp = parseFirstA(payload)
-                dnsOk = resolvedIp != null &&
-                    ResolverRacer.isPublicIpv4(
-                        Tun2Socks.ipToString(resolvedIp),
-                    )
+            var dnsAttempts = 0
+            while (System.currentTimeMillis() < dnsDeadline &&
+                !dnsOk
+            ) {
+                dnsAttempts++
+                writePacket(
+                    peerFd,
+                    udpPacket(
+                        CLIENT_IP, CLIENT_PORT,
+                        dnsTargetIp, 53, query,
+                    ),
+                )
+                val attemptDeadline = minOf(
+                    dnsDeadline,
+                    System.currentTimeMillis() + 3_000,
+                )
+                var retryNow = false
+                while (System.currentTimeMillis() <
+                    attemptDeadline && !dnsOk && !retryNow
+                ) {
+                    val waitMs = (attemptDeadline -
+                        System.currentTimeMillis())
+                        .coerceIn(1, 3_000).toInt()
+                    val packet = readPacket(peerFd, waitMs)
+                        ?: break
+                    val payload = udpPayload(packet) ?: continue
+                    if (payload.size < 12) continue
+                    if ((payload[0].toInt() and 0xFF) != 0x42 ||
+                        (payload[1].toInt() and 0xFF) != 0x42
+                    ) continue
+                    // Validated + public A only (v0.7.13):
+                    // sink/private answers are DNS-dead, and
+                    // SERVFAIL/TC never count as success —
+                    // but they DO trigger a retransmit
+                    // instead of waiting out the deadline.
+                    if (!DnsResponseCheck.isValid(
+                            query, payload,
+                            requireComplete = true,
+                        ) || (payload[3].toInt() and 0x0F) != 0
+                    ) {
+                        retryNow = true
+                        break
+                    }
+                    resolvedIp = parseFirstA(payload)
+                    dnsOk = resolvedIp != null &&
+                        ResolverRacer.isPublicIpv4(
+                            Tun2Socks.ipToString(resolvedIp),
+                        )
+                    if (!dnsOk) retryNow = true
+                }
+                if (!dnsOk &&
+                    System.currentTimeMillis() < dnsDeadline
+                ) {
+                    // Brief pause so a transient negative
+                    // cache / cold core can clear; the
+                    // retransmit is the recovery path a
+                    // real stub resolver would take.
+                    Thread.sleep(700)
+                }
             }
             // DNS dead != tunnel dead: still prove TCP so
             // the label can say tunnel-ok/DNS-dead.
@@ -115,19 +166,40 @@ object ForwarderSelfTest {
             } else DNS_IP
 
             // 2) TCP SYN -> SYN-ACK -> ACK + HTTP GET -> response data.
+            // SYN retransmitted every 3 s until SYN-ACK
+            // (one lost SYN used to wait out the deadline).
             val clientSeq = 1000
-            writePacket(
-                peer,
-                tcpPacket(
-                    CLIENT_IP, TCP_PORT, targetIp, 80,
-                    seq = clientSeq, ack = 0, flags = 0x02, payload = null,
-                ),
-            )
+            fun sendSyn() {
+                writePacket(
+                    peerFd,
+                    tcpPacket(
+                        CLIENT_IP, TCP_PORT, targetIp, 80,
+                        seq = clientSeq, ack = 0,
+                        flags = 0x02, payload = null,
+                    ),
+                )
+            }
+            sendSyn()
+            var nextSynAt = System.currentTimeMillis() + 3_000
             var serverSeqNext: Int? = null
             var tcpOk = false
             var sentGet = false
             while (System.currentTimeMillis() < deadline && !tcpOk) {
-                val packet = readPacket(peerFd, 3_000) ?: continue
+                val waitMs = (minOf(deadline, nextSynAt) -
+                    System.currentTimeMillis())
+                    .coerceIn(1, 3_000).toInt()
+                val packet = readPacket(peerFd, waitMs)
+                if (packet == null) {
+                    if (serverSeqNext == null &&
+                        System.currentTimeMillis() >= nextSynAt &&
+                        System.currentTimeMillis() < deadline
+                    ) {
+                        sendSyn()
+                        nextSynAt =
+                            System.currentTimeMillis() + 3_000
+                    }
+                    continue
+                }
                 val tcp = parseTcp(packet) ?: continue
                 if (tcp.dstPort != TCP_PORT) continue
                 if (tcp.flags and 0x04 != 0) break // RST
@@ -163,7 +235,8 @@ object ForwarderSelfTest {
                             "tunnel-ok/DNS-dead"
                         dnsOk -> "dns=ok tcp=no-data"
                         else -> "dns=no-answer tcp=no-data"
-                    } + " target=${Tun2Socks.ipToString(targetIp)}",
+                    } + " target=${Tun2Socks.ipToString(targetIp)}" +
+                        " dnsAttempts=$dnsAttempts",
                 )
             )
         } catch (t: Throwable) {

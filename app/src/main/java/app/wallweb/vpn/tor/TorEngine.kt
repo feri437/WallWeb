@@ -8,6 +8,7 @@ import android.os.IBinder
 import android.util.Log
 import app.wallweb.vpn.Config
 import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.ExitPolicy
 import app.wallweb.vpn.HttpBody
 import app.wallweb.vpn.R
 import app.wallweb.vpn.vpn.TunnelProbe
@@ -136,6 +137,11 @@ class TorEngine(private val context: Context) {
             stop()
         }
         val deadline = System.currentTimeMillis() + budgetMs
+        // RU/CN exit excluded (ExitPolicy): a stale
+        // pin reads as Auto, never as an RU/CN exit.
+        @Suppress("NAME_SHADOWING")
+        val exitCountryCode = exitCountryCode
+            ?.takeUnless { ExitPolicy.isExcluded(it) }
         exitCountry = exitCountryCode
         try {
             if (!corePresent()) {
@@ -380,6 +386,14 @@ class TorEngine(private val context: Context) {
         }
         // 5) Exit country via SETCONF (also in torrc), then networking on.
         try {
+            if (geoIpReady) {
+                // RU/CN exits excluded even in Auto
+                // (ExitPolicy); torrc carries it too.
+                conn.setConf(
+                    "ExcludeExitNodes",
+                    ExitPolicy.TOR_EXCLUDE_EXIT_NODES,
+                )
+            }
             if (exitCountryCode != null && geoIpReady) {
                 conn.setConf("ExitNodes", "{${exitCountryCode.lowercase()}}")
                 conn.setConf("StrictNodes", "1")
@@ -390,6 +404,11 @@ class TorEngine(private val context: Context) {
                     DiagLog.log("tor exit country dropped (no GeoIP)", "wanted=$exitCountryCode")
                 }
                 conn.resetConf(listOf("ExitNodes", "StrictNodes"))
+                if (!geoIpReady) {
+                    conn.resetConf(
+                        listOf("ExcludeExitNodes"),
+                    )
+                }
             }
         } catch (t: Throwable) {
             Log.w(TAG, "tor exit-country SETCONF failed", t)
@@ -580,6 +599,17 @@ class TorEngine(private val context: Context) {
             else -> lookupExitCountry(deadlineMs)
         }
         if (realExit != null) {
+            // RU/CN exit excluded (ExitPolicy) even
+            // when ExcludeExitNodes could not apply
+            // (no GeoIP): fail, next transport retries
+            // on a fresh circuit.
+            if (ExitPolicy.isExcluded(realExit)) {
+                DiagLog.log(
+                    "tor exit excluded, proof failed",
+                    "exit=$realExit",
+                )
+                return TunnelProbe(success = false)
+            }
             if (exitCountryCode != null &&
                 !realExit.equals(exitCountryCode, ignoreCase = true)
             ) {
@@ -937,6 +967,10 @@ class TorEngine(private val context: Context) {
                 )
                 return false
             }
+        }
+        if (geoIpReady) {
+            lines += "ExcludeExitNodes " +
+                ExitPolicy.TOR_EXCLUDE_EXIT_NODES
         }
         if (exitCountryCode != null && geoIpReady) {
             lines += "ExitNodes {${exitCountryCode.lowercase()}}"

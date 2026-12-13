@@ -236,6 +236,9 @@ class LocationsFragment : Fragment() {
                 }
                 val changed =
                     Prefs.selectedLocationId != location.id
+                // Picking a method leaves target-country
+                // mode (that mode tests ALL methods).
+                Prefs.targetCountry = null
                 Prefs.selectLocation(location.id)
                 list.adapter?.notifyDataSetChanged()
                 updateSections(view)
@@ -325,6 +328,17 @@ class LocationsFragment : Fragment() {
                 }
             },
         )
+        // Target-country entry at the top of Protocols.
+        (view.findViewById<View>(R.id.protocols_content)
+            as? LinearLayout)?.let { content ->
+            val idx = content.indexOfChild(list)
+            content.addView(
+                TargetCountryPicker.button(view.context) {
+                    list.adapter?.notifyDataSetChanged()
+                },
+                if (idx >= 0) idx else 0,
+            )
+        }
         setupVpnGate(view, list)
         // Tor/VPNBook rows build on first expansion in
         // updateSections, not on every tab entry.

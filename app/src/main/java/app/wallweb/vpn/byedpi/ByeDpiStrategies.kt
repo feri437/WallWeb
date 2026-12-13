@@ -90,6 +90,20 @@ object ByeDpiStrategies {
         // no bundled preset had split+fake in its
         // primary section before this one.
         "-s1+s -f-1 -r1+s",
+        // Direct OOB family (2026-12-13, MCI log:
+        // YouTube passed, Telegram never did): pure
+        // OOB/disorder-OOB at the SNI with no auto
+        // group to wait for — the MCI-prioritized
+        // technique applied on the first connection,
+        // plus OOB+TLS-record and disorder+OOB mixes
+        // no preset combined directly.
+        "-o1+s -r1+s",
+        "-q1+s -o1+s",
+        "-d1+s -o1+s -r1+s",
+        // Direct fake-SNI + MD5sig + TLS-record: the
+        // fake ClientHello carries an allowed SNI and
+        // cannot be accepted by the server.
+        "-f-1 -nwww.google.com -S -r1+s",
     )
 
     fun cached(context: Context): List<String> {

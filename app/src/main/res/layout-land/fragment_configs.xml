@@ -23,7 +23,7 @@
         android:id="@+id/configs_hero"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="@drawable/bg_hero"
+        android:background="@drawable/bg_configs_hero"
         android:elevation="@dimen/ww_card_elevation"
         android:orientation="horizontal"
         android:paddingStart="12dp"
@@ -47,9 +47,11 @@
 
                 <ImageView
                     android:id="@+id/configs_title_icon"
-                    android:layout_width="24dp"
-                    android:layout_height="24dp"
+                    android:layout_width="38dp"
+                    android:layout_height="38dp"
+                    android:background="@drawable/bg_configs_icon_tile"
                     android:contentDescription="@null"
+                    android:padding="8dp"
                     android:src="@drawable/ic_globe" />
 
                 <TextView
@@ -62,7 +64,8 @@
                     android:ellipsize="end"
                     android:maxLines="1"
                     android:text="@string/configs_title"
-                    android:textSize="20sp" />
+                    android:textColor="@color/ww_text"
+                    android:textSize="22sp" />
             </LinearLayout>
 
             <LinearLayout

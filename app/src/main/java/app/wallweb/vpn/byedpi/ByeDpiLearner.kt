@@ -31,7 +31,10 @@ object ByeDpiLearner {
     const val MAX_TRACKED = 40
 
     /** Iranian carrier the physical network runs on. */
-    enum class Operator { MCI, IRANCELL, OTHER }
+    enum class Operator {
+        MCI, IRANCELL, RIGHTEL, SAMANTEL, SHATEL,
+        MODEM, OTHER,
+    }
 
     /**
      * Operator-aware ordering prior (Patt tips):
@@ -54,42 +57,40 @@ object ByeDpiLearner {
     }
 
     /**
-     * Classify a carrier by MCCMNC code (MCI
-     * 43211, Irancell 43235) or by operator/SIM
-     * name as Android reports it ("IR-MCI",
-     * "Hamrah Aval", "MTN Irancell", Persian
-     * names). [carrier] may be a raw name or a
-     * "cell:<name>" network key. Wi-Fi/Ethernet
-     * keys and unknown carriers are [Operator.OTHER]
-     * — the SIM in the phone says nothing about
-     * the network traffic actually runs on.
+     * Classify a carrier via the one shared
+     * classifier ([app.wallweb.vpn.NetworkIdentity]):
+     * MCCMNC (MCI 43211, Irancell 43235, Rightel
+     * 43220/21, SamanTel 43210, Shatel 43208/50) or
+     * operator/SIM name EN+FA. [carrier] may be a raw
+     * name or a network key ("cell:<name>",
+     * "wifi[:…]", "ethernet" = modem). Only MCI and
+     * Irancell carry a ByeDPI prior (OOB / F&F);
+     * Rightel/SamanTel/Shatel/modem/other are
+     * explicitly neutral — MVNO host networks are
+     * not disclosed consistently, so no prior is
+     * borrowed, and local learning decides.
      */
     fun operatorOf(
         carrier: String?,
         operatorCode: String? = null,
-    ): Operator {
-        when (operatorCode?.trim()) {
-            "43211" -> return Operator.MCI
-            "43235" -> return Operator.IRANCELL
-        }
-        val name = carrier?.trim()?.lowercase()
-            ?.removePrefix("cell:")
-            ?.replace(Regex("[-_]+"), " ")
-            ?.replace(Regex("\\s+"), " ")
-            ?.trim()
-            .orEmpty()
-        if (name.isEmpty()) return Operator.OTHER
-        val tokens = name.split(" ").toSet()
-        return when {
-            "irancell" in name || "ایرانسل" in name ||
-                "mtn" in tokens -> Operator.IRANCELL
-            "hamrah" in tokens ||
-                "hamrahe aval" in name ||
-                "همراه اول" in name ||
-                "mobile communication company of iran" in
-                name || "mci" in tokens -> Operator.MCI
-            else -> Operator.OTHER
-        }
+    ): Operator = when (
+        app.wallweb.vpn.NetworkIdentity.classifyOperator(
+            carrier, operatorCode = operatorCode,
+        )
+    ) {
+        app.wallweb.vpn.NetworkIdentity.Operator.MCI ->
+            Operator.MCI
+        app.wallweb.vpn.NetworkIdentity.Operator.IRANCELL ->
+            Operator.IRANCELL
+        app.wallweb.vpn.NetworkIdentity.Operator.RIGHTEL ->
+            Operator.RIGHTEL
+        app.wallweb.vpn.NetworkIdentity.Operator.SAMANTEL ->
+            Operator.SAMANTEL
+        app.wallweb.vpn.NetworkIdentity.Operator.SHATEL ->
+            Operator.SHATEL
+        app.wallweb.vpn.NetworkIdentity.Operator.MODEM ->
+            Operator.MODEM
+        else -> Operator.OTHER
     }
 
     /** Primary (pre-auto-group) section of a strategy. */

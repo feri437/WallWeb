@@ -6,6 +6,7 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import app.wallweb.vpn.DiagLog
 import app.wallweb.vpn.Prefs
+import app.wallweb.vpn.SplitTunnel
 import app.wallweb.vpn.vpngate.VpnGateServer
 import java.io.BufferedInputStream
 import java.io.FileInputStream
@@ -241,19 +242,24 @@ class SstpRoute(
             if (remaining() < 1_500) return fail("BUDGET_TOO_SMALL")
             val raw = Socket()
             socket = raw
-            // protect() result checked (PART C audit): an
-            // unprotected transport socket routes into our
-            // own TUN/placeholder and loops or leaks.
-            if (!service.protect(raw)) {
-                // Own package is addDisallowedApplication() in
-                // every TUN (placeholder + winner), so our
-                // sockets already bypass the TUN; protect()
-                // returns false on Xiaomi when the app is
-                // excluded (v0.7.46 log: instant PROTECT_FAILED
-                // on every host while kill-switch TUN was up).
-                // Proceeding is safe: traffic cannot loop.
+            // protect() marks the transport socket to
+            // bypass the VPN. While the kill-switch
+            // placeholder is the active TUN it disallows
+            // our package and protect() returns false on
+            // Xiaomi (v0.7.46 log) — the socket is then
+            // UNMARKED. That is safe only until our own
+            // TUN replaces the placeholder: the probe TUN
+            // allows only our package (winner: all apps),
+            // so an unmarked transport socket's packets
+            // route into the TUN and loop through the
+            // tunnel (CONNECTED, tunIn>0, tunOut=0, server
+            // ends the call). Remember the result and
+            // re-protect after establish() below, when
+            // the placeholder is deactivated.
+            val transportProtected = service.protect(raw)
+            if (!transportProtected) {
                 DiagLog.log(
-                    "sstp protect false, app-excluded bypass",
+                    "sstp protect false at dial, re-protect after TUN",
                     "host=${server.hostName}",
                 )
             }
@@ -492,6 +498,15 @@ class SstpRoute(
                     )
                     return fail("TUN_FAILED_ALLOWED_APP")
                 }
+            } else if (!SplitTunnel.apply(
+                    builder, service.packageName,
+                    ownRidesTunnel = true, route = "sstp",
+                )
+            ) {
+                // Winner TUN: session split, own package
+                // rides it for proof/monitor (transport
+                // socket is protect()ed).
+                return fail("TUN_FAILED_SPLIT_TUNNEL")
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) builder.setMetered(false)
             val fd = builder.establish()
@@ -515,6 +530,21 @@ class SstpRoute(
                 "sstp tun established",
                 "host=${server.hostName} ip=${session.localIp.joinToString(".") { (it.toInt() and 0xFF).toString() }} dns=$dns",
             )
+            if (!transportProtected) {
+                // Placeholder deactivated by establish():
+                // mark the transport socket now, before
+                // pumps/proof send anything. Still false =
+                // transport would loop into our TUN; fail
+                // locally (host is not sunk for this).
+                val reprotected = service.protect(raw)
+                DiagLog.log(
+                    "sstp transport re-protect",
+                    "host=${server.hostName} ok=$reprotected",
+                )
+                if (!reprotected) {
+                    return fail("PROTECT_FAILED")
+                }
+            }
             running.set(true)
             isConnected = true
             lastEvent = "CONNECTED"

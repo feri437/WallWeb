@@ -17,6 +17,7 @@ import androidx.lifecycle.lifecycleScope
 import app.wallweb.vpn.CrashLog
 import app.wallweb.vpn.NetworkIdentity
 import app.wallweb.vpn.Prefs
+import app.wallweb.vpn.SplitTunnel
 import app.wallweb.vpn.R
 import app.wallweb.vpn.ConnectionState
 import app.wallweb.vpn.UpdateChecker
@@ -200,6 +201,11 @@ class SettingsFragment : Fragment() {
             )
         ) {
             Prefs.torTransport = "auto"
+        }
+        if (Prefs.splitTunnelMode !in
+            setOf("all", "bypass", "only")
+        ) {
+            Prefs.splitTunnelMode = "all"
         }
         if (Prefs.dnsServiceId != DnsServices.AUTO_ID &&
             DnsServices.byId(Prefs.dnsServiceId) == null
@@ -417,6 +423,7 @@ class SettingsFragment : Fragment() {
             hintAppliesNextConnect()
         }
 
+        setupSplitSection(view)
         setupSmartSection(view)
         setupDnsSection(view)
         if (pendingScrollToDns) {
@@ -557,6 +564,113 @@ class SettingsFragment : Fragment() {
               }
             }
         }
+    }
+
+    // ------------------------------------------------------------- split tunneling
+
+    private fun setupSplitSection(view: View) {
+        val group = view.findViewById<RadioGroup>(R.id.split_group)
+        val summary = view.findViewById<TextView>(R.id.split_summary)
+        val chooseRow = view.findViewById<ViewGroup>(
+            R.id.split_choose_button,
+        )
+        val chooseValue = view.findViewById<TextView>(
+            R.id.split_choose_value,
+        )
+
+        fun render() {
+            val config = SplitTunnel.fromPrefs()
+            val picked = config.pickedApps.size
+            summary.text = when (config.mode) {
+                SplitTunnel.Mode.ALL ->
+                    getString(R.string.settings_split_summary_all)
+                SplitTunnel.Mode.BYPASS -> if (picked == 0) {
+                    getString(R.string.settings_split_summary_empty)
+                } else {
+                    getString(
+                        R.string.settings_split_summary_bypass,
+                        picked,
+                    )
+                }
+                SplitTunnel.Mode.ONLY -> if (picked == 0) {
+                    getString(R.string.settings_split_summary_empty)
+                } else {
+                    getString(
+                        R.string.settings_split_summary_only,
+                        picked,
+                    )
+                }
+            }
+            chooseValue.text = if (
+                config.mode == SplitTunnel.Mode.ALL
+            ) {
+                getString(R.string.settings_split_all)
+            } else {
+                getString(
+                    R.string.settings_split_picked_count, picked,
+                )
+            }
+            // Nothing to pick in ALL mode: the row says so
+            // by dimming instead of opening an empty list.
+            val pickable =
+                config.mode != SplitTunnel.Mode.ALL
+            chooseRow.isEnabled = pickable
+            chooseRow.alpha = if (pickable) 1f else 0.45f
+            summarizeRow(chooseRow)
+        }
+
+        fun openPicker() {
+            if (SplitTunnel.fromPrefs().mode ==
+                SplitTunnel.Mode.ALL
+            ) {
+                return
+            }
+            var changed = false
+            SplitTunnelPicker.show(
+                requireContext(),
+                viewLifecycleOwner.lifecycleScope,
+                onChanged = {
+                    changed = true
+                    render()
+                },
+                // One next-connect hint on close, not a
+                // toast per toggle behind the dialog.
+                onDismiss = {
+                    if (changed) hintAppliesNextConnect()
+                },
+            )
+        }
+
+        group.check(
+            when (Prefs.splitTunnelMode) {
+                "bypass" -> R.id.split_bypass
+                "only" -> R.id.split_only
+                else -> R.id.split_all
+            },
+        )
+        group.setOnCheckedChangeListener { _, checkedId ->
+            val mode = when (checkedId) {
+                R.id.split_bypass -> "bypass"
+                R.id.split_only -> "only"
+                else -> "all"
+            }
+            if (Prefs.splitTunnelMode == mode) {
+                return@setOnCheckedChangeListener
+            }
+            Prefs.splitTunnelMode = mode
+            render()
+            hintAppliesNextConnect()
+            // A fresh bypass/only mode with no picks does
+            // nothing yet (summary says so); go straight
+            // to picking instead of leaving a dead mode.
+            if (mode != "all" &&
+                SplitTunnel.fromPrefs().pickedApps.isEmpty()
+            ) {
+                openPicker()
+            }
+        }
+        chooseRow.setOnClickListener { openPicker() }
+        render()
     }
 
     // ------------------------------------------------------------- smart section

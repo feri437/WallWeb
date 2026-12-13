@@ -22,6 +22,119 @@ import java.net.Inet6Address
  */
 object NetworkIdentity {
 
+    /**
+     * Operator of the physical network underneath the
+     * VPN. MODEM = Wi-Fi/Ethernet (fixed modem/router;
+     * a phone hotspot also reads as MODEM — Android
+     * cannot tell, and the SIM in THIS phone says
+     * nothing about a hotspot's operator). OTHER =
+     * a cellular carrier we do not name (other MVNO /
+     * foreign SIM); UNKNOWN = no usable read.
+     */
+    enum class Operator {
+        MCI, IRANCELL, RIGHTEL, SAMANTEL, SHATEL,
+        MODEM, OTHER, UNKNOWN,
+    }
+
+    /**
+     * Classify by MCCMNC first (43211 MCI, 43235
+     * Irancell, 43220/43221 Rightel, 43210 SamanTel,
+     * 43208/43250 Shatel Mobile), then by operator/
+     * SIM name as Android reports it (EN + FA:
+     * "IR-MCI", "Hamrah Aval", "MTN Irancell",
+     * "RighTel", "SAMANTEL", همراه اول، ایرانسل،
+     * رایتل، سامانتل، شاتل). [keyOrCarrier] may be a
+     * raw carrier name or a network key
+     * ("cell:<name>", "wifi[:…]", "ethernet").
+     * Wi-Fi/Ethernet transport or key is MODEM even
+     * when a SIM name is present.
+     */
+    fun classifyOperator(
+        keyOrCarrier: String?,
+        label: String? = null,
+        operatorCode: String? = null,
+        transport: String? = null,
+    ): Operator {
+        val key = keyOrCarrier?.trim()?.lowercase().orEmpty()
+        if (transport == "wifi" || transport == "ethernet" ||
+            key == "wifi" || key.startsWith("wifi:") ||
+            key == "ethernet"
+        ) {
+            return Operator.MODEM
+        }
+        when (operatorCode?.trim()) {
+            "43211" -> return Operator.MCI
+            "43235" -> return Operator.IRANCELL
+            "43220", "43221" -> return Operator.RIGHTEL
+            "43210" -> return Operator.SAMANTEL
+            "43208", "43250" -> return Operator.SHATEL
+        }
+        val name = listOfNotNull(keyOrCarrier, label)
+            .joinToString(" ")
+            .lowercase()
+            .replace("cell:", " ")
+            .replace(Regex("[-_]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (name.isEmpty() || name == "—" ||
+            key in setOf("none", "unknown", "vpn", "other")
+        ) {
+            return Operator.UNKNOWN
+        }
+        val tokens = name.split(" ").toSet()
+        return when {
+            // SamanTel/Shatel before the host brands:
+            // MVNO names never contain them, but keep
+            // the specific names first regardless.
+            "samantel" in name || "saman tel" in name ||
+                "سامانتل" in name || "سامان تل" in name ->
+                Operator.SAMANTEL
+            "shatel" in name || "شاتل" in name ->
+                Operator.SHATEL
+            "rightel" in name || "righ tel" in name ||
+                "رایتل" in name ->
+                Operator.RIGHTEL
+            "irancell" in name || "ایرانسل" in name ||
+                "mtn" in tokens ->
+                Operator.IRANCELL
+            "hamrah" in tokens || "همراه" in tokens ||
+                "همراه اول" in name ||
+                "mobile communication company of iran" in
+                name || "mci" in tokens ->
+                Operator.MCI
+            key.startsWith("cell:") ||
+                transport == "cellular" ->
+                Operator.OTHER
+            else -> Operator.OTHER
+        }
+    }
+
+    /** Short display name; OTHER keeps the raw carrier. */
+    fun operatorDisplayName(
+        operator: Operator,
+        rawCarrier: String? = null,
+        persian: Boolean = false,
+    ): String = when (operator) {
+        Operator.MCI ->
+            if (persian) "همراه اول (MCI)" else "MCI"
+        Operator.IRANCELL ->
+            if (persian) "ایرانسل" else "Irancell"
+        Operator.RIGHTEL ->
+            if (persian) "رایتل" else "Rightel"
+        Operator.SAMANTEL ->
+            if (persian) "سامانتل" else "SamanTel"
+        Operator.SHATEL ->
+            if (persian) "شاتل" else "Shatel"
+        Operator.MODEM ->
+            if (persian) "مودم / Wi-Fi" else "Modem / Wi-Fi"
+        Operator.OTHER -> rawCarrier
+            ?.trim()?.takeIf {
+                it.isNotEmpty() && it != "?" && it != "—"
+            } ?: if (persian) "اپراتور دیگر" else "Other operator"
+        Operator.UNKNOWN ->
+            if (persian) "نامشخص" else "Unknown"
+    }
+
     data class Snapshot(
         val key: String,
         val label: String,
@@ -46,6 +159,23 @@ object NetworkIdentity {
         val operatorCode: String? = null,
     ) {
         val usable: Boolean get() = key != "none" && hasInternetCapability && !captivePortal
+
+        /** Operator of this physical network (see [Operator]). */
+        val operator: Operator
+            get() = classifyOperator(
+                key, label, operatorCode, transport,
+            )
+
+        /** Localized operator label for Home. */
+        fun operatorDisplayName(
+            persian: Boolean,
+        ): String = NetworkIdentity.operatorDisplayName(
+            operator,
+            rawCarrier = label.takeIf {
+                transport == "cellular"
+            },
+            persian = persian,
+        )
     }
 
     /**
@@ -54,31 +184,30 @@ object NetworkIdentity {
      * passes grok.com. Never leave `--masque-sni auto` to
      * the core: its rotation can pick www.cloudflare.com,
      * which is cut on h2/IPv4 — a scan that would have
-     * connected dies on the SNI alone. Unknown/other
-     * networks (Wi-Fi, Rightel, SamanTel, ethernet, no
-     * carrier read) start from chatgpt.com, the
-     * Irancell-proven name, instead of rotating.
+     * connected dies on the SNI alone. Every other
+     * detected operator (Rightel, SamanTel, Shatel,
+     * modem/Wi-Fi, other/unknown) starts from
+     * chatgpt.com, the Irancell-proven name, instead of
+     * rotating — no field data says grok.com passes
+     * there, and MVNO host networks are not disclosed
+     * consistently enough to borrow MCI's name.
+     * Classification uses the MCCMNC when present, so
+     * an MCI SIM reporting an odd name still gets
+     * grok.com.
      */
     fun masqueSni(snapshot: Snapshot): String =
-        masqueSniFor(snapshot.key, snapshot.label)
+        masqueSniFor(snapshot.operator)
+
+    fun masqueSniFor(operator: Operator): String =
+        if (operator == Operator.MCI) {
+            "grok.com"
+        } else {
+            "chatgpt.com"
+        }
 
     /** Pure form of [masqueSni] for sim checks. */
-    fun masqueSniFor(key: String, label: String): String {
-        val raw = "$key $label".lowercase()
-        val tokens = raw.split(Regex("[^\\p{L}\\p{N}]+"))
-            .filter { it.isNotEmpty() }.toSet()
-        return when {
-            // MCI first: no overlap with Irancell tokens,
-            // but keep the order explicit.
-            "mci" in tokens || "hamrah" in tokens ||
-                "همراه" in tokens || "hamrah" in raw ->
-                "grok.com"
-            "irancell" in tokens || "mtn" in tokens ||
-                "ایرانسل" in tokens || "irancell" in raw ->
-                "chatgpt.com"
-            else -> "chatgpt.com"
-        }
-    }
+    fun masqueSniFor(key: String, label: String): String =
+        masqueSniFor(classifyOperator(key, label))
 
     fun snapshot(context: Context): Snapshot {
         return try {
