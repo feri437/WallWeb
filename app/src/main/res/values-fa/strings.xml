@@ -402,10 +402,11 @@
     <string name="method_config_chain">پروکسی زنجیره‌ای</string>
     <string name="method_config_direct">اتصال کانفیگ</string>
     <string name="method_vpnbook">VPNBook — سرور رایگان</string>
-    <string name="target_country_title">کشور خروجی — همه روش‌ها</string>
-    <string name="target_country_hint">روش‌هایی را که می‌توانند از آن کشور خارج شوند تست می‌کند؛ سریع‌ترین وصل می‌شود. کشور دیگری نه.</string>
-    <string name="target_country_off">کشور خروجی: خاموش (روش انتخابی)</string>
-    <string name="target_country_on">کشور خروجی: %1$s — همه روش‌ها</string>
+    <string name="target_country_title">کشور اتصال را انتخاب کن</string>
+    <string name="target_country_hint">همه روش‌هایی که از آن کشور وصل می‌شوند تست می‌شوند؛ سریع‌ترین انتخاب می‌شود.</string>
+    <string name="target_country_off">از کدام کشور وصل شوم؟</string>
+    <string name="target_country_any">هر کشوری — روش انتخابی</string>
+    <string name="target_country_on">اتصال از %1$s</string>
     <string name="country_picker_chain_title">کشور پروکسی زنجیره‌ای</string>
     <string name="country_picker_config_title">کشور کانفیگ</string>
     <string name="country_picker_best">بهترین (هر کشوری)</string>

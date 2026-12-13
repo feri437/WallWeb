@@ -74,6 +74,11 @@ object TargetCountryPicker {
         }
         content.addView(TextView(ctx).apply {
             setText(R.string.target_country_title)
+            setCompoundDrawablesRelativeWithIntrinsicBounds(
+                R.drawable.ic_location, 0, 0, 0,
+            )
+            compoundDrawablePadding = dp(ctx, 8)
+            gravity = android.view.Gravity.CENTER_VERTICAL
             textSize = 18f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(
@@ -227,13 +232,13 @@ object TargetCountryPicker {
             val q = query.trim().lowercase()
             if (q.isEmpty()) {
                 rows.addView(row(
-                    ctx.getString(R.string.target_country_off),
+                    ctx.getString(R.string.target_country_any),
                     Prefs.targetCountry == null,
                 ) {
                     pick(
                         null,
                         ctx.getString(
-                            R.string.target_country_off,
+                            R.string.target_country_any,
                         ),
                     )
                 })
@@ -302,6 +307,10 @@ object TargetCountryPicker {
             R.style.Widget_WallWeb_Button_Secondary,
         ).apply {
             text = label(ctx)
+            setCompoundDrawablesRelativeWithIntrinsicBounds(
+                R.drawable.ic_location, 0, 0, 0,
+            )
+            compoundDrawablePadding = dp(ctx, 8)
             isAllCaps = false
             textSize = 13f
             minHeight = dp(ctx, 48)

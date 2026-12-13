@@ -656,9 +656,14 @@ class HomeFragment : Fragment() {
 
         fun refreshLocationRow() {
             val location = effectiveLocation()
-            if (lastLocationIconRes != location.iconRes) {
-                lastLocationIconRes = location.iconRes
-                locationIcon.setImageResource(location.iconRes)
+            val iconRes = if (Prefs.targetCountry != null) {
+                R.drawable.ic_location
+            } else {
+                location.iconRes
+            }
+            if (lastLocationIconRes != iconRes) {
+                lastLocationIconRes = iconRes
+                locationIcon.setImageResource(iconRes)
             }
             // Chain/config/VPNBook show the picked country so
             // one-tap Connect is unambiguous (v0.6.4).

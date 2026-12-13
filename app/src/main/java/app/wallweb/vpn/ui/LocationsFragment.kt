@@ -520,6 +520,15 @@ class LocationsFragment : Fragment() {
         // Target-country mode overrides the method at
         // connect: the hero must name it, not the method
         // card that no longer decides the exit.
+        pill.setCompoundDrawablesRelativeWithIntrinsicBounds(
+            if (Prefs.targetCountry != null) {
+                R.drawable.ic_location
+            } else {
+                0
+            },
+            0, 0, 0,
+        )
+        pill.compoundDrawablePadding = dp(ctx, 6)
         pill.text = if (Prefs.targetCountry != null) {
             TargetCountryPicker.label(ctx)
         } else {

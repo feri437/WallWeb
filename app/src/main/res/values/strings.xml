@@ -402,10 +402,11 @@
     <string name="method_config_chain">Proxy chain</string>
     <string name="method_config_direct">Config connection</string>
     <string name="method_vpnbook">VPNBook — free server</string>
-    <string name="target_country_title">Exit country — all methods</string>
-    <string name="target_country_hint">Tests the methods that can exit there; connects the fastest. No other country.</string>
-    <string name="target_country_off">Exit country: off (selected method)</string>
-    <string name="target_country_on">Exit country: %1$s — all methods</string>
+    <string name="target_country_title">Choose connection country</string>
+    <string name="target_country_hint">We test every method that can connect from there and use the fastest.</string>
+    <string name="target_country_off">Choose a country to connect from</string>
+    <string name="target_country_any">Any country — use selected method</string>
+    <string name="target_country_on">Connecting from %1$s</string>
     <string name="country_picker_chain_title">Proxy chain country</string>
     <string name="country_picker_config_title">Config country</string>
     <string name="country_picker_best">Best (any country)</string>
