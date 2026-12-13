@@ -1159,6 +1159,10 @@ class HomeFragment : Fragment() {
         var homeSizeTier = -1
         val locationCaption =
             view.findViewById<View>(R.id.location_caption)
+        val locationIconView =
+            view.findViewById<View>(R.id.location_icon)
+        val statsCard =
+            view.findViewById<View>(R.id.stats_card)
         val homeTitle = view.findViewById<TextView>(R.id.home_title)
         val connectFrame = view.findViewById<View>(R.id.connect_frame)
         // Last measured inputs: applyHomeSize runs on every
@@ -1179,7 +1183,7 @@ class HomeFragment : Fragment() {
             val widthDp = view.width / density
             val fontScale = resources.configuration.fontScale
             val effective = heightDp -
-                ((fontScale - 1f) * 220f).coerceAtLeast(0f)
+                ((fontScale - 1f) * 340f).coerceAtLeast(0f)
             val landscape = widthDp > heightDp
             // Optional rows (route/notice/suggestion/probe/
             // error/diagnostics) count toward the tier: several
@@ -1243,9 +1247,13 @@ class HomeFragment : Fragment() {
                 landscape &&
                     (effective < 250f || optionalExtra > 110) -> 3
                 landscape -> 2
-                adjusted >= 700f -> 0
-                adjusted >= 600f -> 1
-                adjusted >= 540f -> 5
+                // Fixed 224dp map + permanent location
+                // card raised the real one-page floor:
+                // old 700/600/540 tiers left stats cut
+                // off on Farham's phone (2026-12-13).
+                adjusted >= 820f -> 0
+                adjusted >= 750f -> 1
+                adjusted >= 680f -> 5
                 else -> 4
             }
             if (tier == homeSizeTier) return
@@ -1298,7 +1306,38 @@ class HomeFragment : Fragment() {
                 val compact = tier == 4
                 val mid = tier == 5
                 locationCaption.visibility =
-                    if (compact) View.GONE else View.VISIBLE
+                    if (compact || mid) View.GONE
+                    else View.VISIBLE
+                // Cards compact with the tier (map stays
+                // fixed 224dp): protocol/location/stats
+                // padding, icon and min-height step down
+                // so the stats card is never cut off.
+                val cardPad = ((when {
+                    compact -> 4
+                    mid -> 5
+                    else -> 7
+                }) * density).toInt()
+                locationRow.minimumHeight =
+                    ((if (compact || mid) 52 else 58) *
+                        density).toInt()
+                locationRow.setPadding(
+                    locationRow.paddingLeft, cardPad,
+                    locationRow.paddingRight, cardPad,
+                )
+                val iconDp = if (compact || mid) 34 else 40
+                locationIconView.layoutParams =
+                    locationIconView.layoutParams.apply {
+                        width = (iconDp * density).toInt()
+                        height = (iconDp * density).toInt()
+                    }
+                statsCard.minimumHeight =
+                    ((if (compact || mid) 50 else 58) *
+                        density).toInt()
+                statsCard.setPadding(
+                    statsCard.paddingLeft, cardPad,
+                    statsCard.paddingRight, cardPad,
+                )
+                targetButton?.setCompact(compact || mid)
                 homeTitle.textSize = when {
                         compact -> 20f
                         mid -> 22f
@@ -1309,9 +1348,9 @@ class HomeFragment : Fragment() {
                 sessionReserve = tier == 0
                 syncSessionReserve()
                 val pad = ((when {
-                    compact -> 6
-                    mid -> 8
-                    else -> 10
+                    compact -> 4
+                    mid -> 5
+                    else -> 6
                 }) * density).toInt()
                 view.setPadding(
                     view.paddingLeft, pad, view.paddingRight, pad,
@@ -1327,6 +1366,7 @@ class HomeFragment : Fragment() {
                 statPingLabel.minLines = if (compact) 1 else 2
                 sessionReserve = !compact
                 syncSessionReserve()
+                targetButton?.setCompact(compact)
                 if (compact) {
                     onlineText.visibility = View.INVISIBLE
                 }

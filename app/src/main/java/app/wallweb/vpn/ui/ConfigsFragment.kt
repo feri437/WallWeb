@@ -2504,6 +2504,7 @@ class ConfigsFragment : Fragment() {
         private var strDead = ""
         private var strUdp = ""
         private var strFailed = ""
+        private var strMeasuring = ""
         private var strIr = ""
         private var strPinned = ""
         private val flagCache = mutableMapOf<String, String>()
@@ -2523,6 +2524,8 @@ class ConfigsFragment : Fragment() {
             strDead = ctx.getString(R.string.config_dead)
             strUdp = ctx.getString(R.string.config_udp_real_ping)
             strFailed = ctx.getString(R.string.config_ping_failed)
+            strMeasuring =
+                ctx.getString(R.string.config_ping_measuring)
             strIr = ctx.getString(R.string.config_ir_no_connect)
             strPinned = ctx.getString(R.string.configs_pinned)
         }
@@ -2713,6 +2716,10 @@ class ConfigsFragment : Fragment() {
                 R.string.configs_meta_ping, item.realDelayMs.toInt(),
             )
             item.realDelayFailed -> strFailed
+            // While the automatic real-delay pass runs,
+            // unmeasured rows say measuring, not TCP:
+            // TCP is not the ping Farham asked to see.
+            ConfigCatalog.pinging && item.alive -> strMeasuring
             item.tcpPingMs != null -> ctx.getString(
                 R.string.configs_meta_tcp, item.tcpPingMs.toInt(),
             )

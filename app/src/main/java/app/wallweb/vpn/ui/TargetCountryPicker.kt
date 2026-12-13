@@ -383,6 +383,7 @@ object TargetCountryPicker {
     class EntryView(ctx: Context) : LinearLayout(ctx) {
         private val titleView: TextView
         private val subtitleView: TextView
+        private val iconView: ImageView
 
         var text: CharSequence
             get() = titleView.text
@@ -400,7 +401,7 @@ object TargetCountryPicker {
             setPadding(dp(ctx, 10), dp(ctx, 7), dp(ctx, 12), dp(ctx, 7))
             isClickable = true
             isFocusable = true
-            addView(ImageView(ctx).apply {
+            iconView = ImageView(ctx).apply {
                 setImageResource(R.drawable.ic_location)
                 setBackgroundResource(
                     R.drawable.bg_settings_icon_tile,
@@ -411,7 +412,8 @@ object TargetCountryPicker {
                 layoutParams = LayoutParams(dp(ctx, 38), dp(ctx, 38))
                 importantForAccessibility =
                     View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            })
+            }
+            addView(iconView)
             val texts = LinearLayout(ctx).apply {
                 orientation = VERTICAL
                 layoutParams = LayoutParams(
@@ -450,6 +452,21 @@ object TargetCountryPicker {
                     View.IMPORTANT_FOR_ACCESSIBILITY_NO
             })
             refreshStyle()
+        }
+
+        /** Short-screen home: subtitle drops, row
+         *  shrinks so the stats card stays on-screen;
+         *  title + contentDescription keep meaning. */
+        fun setCompact(compact: Boolean) {
+            subtitleView.visibility =
+                if (compact) View.GONE else View.VISIBLE
+            minimumHeight = dp(context, if (compact) 48 else 56)
+            setPadding(
+                dp(context, 10), dp(context, if (compact) 4 else 7),
+                dp(context, 12), dp(context, if (compact) 4 else 7),
+            )
+            val icon = dp(context, if (compact) 32 else 38)
+            iconView.layoutParams = LayoutParams(icon, icon)
         }
 
         /** Selected country = tonal fill + orange stroke. */

@@ -1,0 +1,1 @@
+Home bottom no longer cut off; fixed map kept, cards compact on shorter screens.

@@ -834,6 +834,10 @@ object ConfigChecker {
         // the live first hop; unresolved rows stay usable
         // (hop resolves), proof cap gets hop headroom.
         chainSocksPort: Int? = null,
+        // Incremental chunk results (v1.0.14): labels
+        // flip TCP -> real ping as each chunk lands,
+        // not after the whole catalog batch.
+        onChunkResults: (Map<String, TunnelProber.RealDelay?>) -> Unit = {},
         onProgress: (Int, Int) -> Unit = { _, _ -> },
     ): Map<String, TunnelProber.RealDelay?> {
         val result =
@@ -866,6 +870,7 @@ object ConfigChecker {
                 "unsupported pre-filtered=${items.size - usable.size}",
             )
             reportProgress()
+            onChunkResults(result.toMap())
         }
         if (usable.isEmpty()) return result
         // Endpoint dedupe (v0.7.23): configs sharing an
@@ -1015,6 +1020,9 @@ object ConfigChecker {
                     result[chunk[0].config.dedupeKey] = null
                     done.incrementAndGet()
                     reportProgress()
+                    onChunkResults(
+                        mapOf(chunk[0].config.dedupeKey to null),
+                    )
                 }
                 return
             }
@@ -1253,6 +1261,11 @@ object ConfigChecker {
                         done.incrementAndGet()
                         reportProgress()
                     }
+                    if (outcomes.isNotEmpty()) {
+                        onChunkResults(outcomes.associate {
+                            it.first.config.dedupeKey to it.second
+                        })
+                    }
                 } else {
                     // Core died during/after the probes:
                     // successes are real, failures prove
@@ -1265,6 +1278,14 @@ object ConfigChecker {
                         } else {
                             suspect += item
                         }
+                    }
+                    val successes = outcomes.filter {
+                        it.second != null
+                    }
+                    if (successes.isNotEmpty()) {
+                        onChunkResults(successes.associate {
+                            it.first.config.dedupeKey to it.second
+                        })
                     }
                     DiagLog.log(
                         "config real ping batch",

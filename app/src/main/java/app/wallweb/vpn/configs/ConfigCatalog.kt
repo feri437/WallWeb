@@ -2430,9 +2430,8 @@ object ConfigCatalog {
                 )
         }
         if (!anyAlive) return
-        // Battery profile: leave pending, do not burn
-        // the one automatic pass (audit).
-        if (Prefs.batteryProfile) return
+        // Explicit order: first grouped appearance
+        // always auto-measures, battery profile too.
         firstRealPingPending = false
         DiagLog.log(
             "config first real delay auto",
@@ -2442,10 +2441,20 @@ object ConfigCatalog {
         val started = realPingAll(
             app, skipFresh = true,
             onMeasured = { measured ->
-                // Done only when something was actually
-                // measured; an omitted/empty batch leaves
-                // the request pending for next entry.
-                if (measured > 0) {
+                // Done only when no grouped alive row is
+                // left unmeasured (endpoint dupes are
+                // omitted per pass and keep TCP labels
+                // until their own pass measures them).
+                val remaining = checked.count {
+                    it.alive && !it.excludedExit &&
+                        it.groupCountryCode != null &&
+                        !it.groupCountryCode.equals(
+                            "IR", ignoreCase = true,
+                        ) &&
+                        it.realDelayMs == null &&
+                        !it.realDelayFailed
+                }
+                if (measured > 0 && remaining == 0) {
                     firstRealPingDone = true
                 } else {
                     firstRealPingPending = true
@@ -2570,10 +2579,38 @@ object ConfigCatalog {
                                 it.config.dedupeKey,
                             ) in pinnedIds
                     }
-                    val measured = realPingBlocking(
-                        app, targets,
-                    )
-                    onMeasured(measured.size)
+                    // Repeat passes: endpoint duplicates
+                    // are omitted untested per batch (no
+                    // inherited ping), so one pass left
+                    // them on TCP labels forever. Each
+                    // next pass probes the remaining
+                    // unmeasured rows as owners.
+                    val deadline =
+                        System.currentTimeMillis() + 240_000
+                    var measuredTotal = 0
+                    var passTargets = targets
+                    var passes = 0
+                    while (passTargets.isNotEmpty() &&
+                        passes < 8 &&
+                        System.currentTimeMillis() < deadline
+                    ) {
+                        val measured = realPingBlocking(
+                            app, passTargets,
+                            deadlineMs = deadline,
+                        )
+                        measuredTotal += measured.size
+                        passes++
+                        if (measured.isEmpty()) break
+                        passTargets = checked.filter {
+                            it.alive && !it.excludedExit &&
+                                !it.groupCountryCode.equals(
+                                    "IR", ignoreCase = true,
+                                ) &&
+                                it.realDelayMs == null &&
+                                !it.realDelayFailed
+                        }
+                    }
+                    onMeasured(measuredTotal)
                 }
             } catch (t: Throwable) {
                 DiagLog.log("config catalog ping failed", t.toString())
@@ -2688,12 +2725,26 @@ object ConfigCatalog {
         // against; if a load replaced the list meanwhile,
         // the publish is dropped, not merged stale.
         val generation = currentGeneration()
+        val appliedKeys = mutableSetOf<String>()
         val results = ConfigChecker.realDelayBatch(
             context, items, deadlineMs = deadlineMs,
+            onChunkResults = { chunk ->
+                appliedKeys += chunk.keys
+                applyRealDelayResults(
+                    generation,
+                    items.filter {
+                        it.config.dedupeKey in chunk
+                    },
+                    chunk,
+                )
+            },
         ) { done, total ->
             progressListener?.invoke(done, total, true)
         }
-        applyRealDelayResults(generation, items, results)
+        applyRealDelayResults(
+            generation, items,
+            results.filterKeys { it !in appliedKeys },
+        )
         // Backfill (v0.7.31): countries that lost rows to
         // real-ping failures refill from the reserve, and
         // the refills get a real-ping pass themselves.
@@ -2733,15 +2784,29 @@ object ConfigCatalog {
                     it.config.dedupeKey !in refillKeys
                 }
             }
+            val refillApplied = mutableSetOf<String>()
             val refillResults = ConfigChecker
                 .realDelayBatch(
                     context, refill,
                     deadlineMs = deadlineMs,
+                    onChunkResults = { chunk ->
+                        refillApplied += chunk.keys
+                        applyRealDelayResults(
+                            generation,
+                            refill.filter {
+                                it.config.dedupeKey in chunk
+                            },
+                            chunk,
+                        )
+                    },
                 ) { done, total ->
                     progressListener?.invoke(done, total, true)
                 }
             applyRealDelayResults(
-                generation, refill, refillResults,
+                generation, refill,
+                refillResults.filterKeys {
+                    it !in refillApplied
+                },
             )
         }
         val belowMin = snapshot().checked

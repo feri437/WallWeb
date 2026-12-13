@@ -372,6 +372,7 @@
     <string name="suggestion_vpnbook_trust">VPNBook: anonymous operator, logs IP and connection time; not for sensitive use</string>
     <string name="configs_real_ping">Real ping (all)</string>
     <string name="configs_real_ping_running">Real ping… %1$d/%2$d</string>
+    <string name="config_ping_measuring">real ping…</string>
     <string name="config_ping_failed">failed</string>
     <string name="configs_chain">Aether chain</string>
     <string name="applies_next_connect">Saved — next connect</string>
