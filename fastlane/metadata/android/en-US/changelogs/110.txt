@@ -1,0 +1,1 @@
+Configs that fail direct real delay are no longer deleted: they are kept for the proxy chain (and across restart), where traffic through MASQUE decides, not direct ping.

@@ -9692,8 +9692,15 @@ class WallWebVpnService : VpnService() {
             val racePool = riskRanked(candidates).filter {
                 it.endpointKey !in raceTested &&
                     it.endpointKey !in triedEndpoints &&
-                    app.wallweb.vpn.configs.ConfigRanking
-                        .proofFeasible(it, nowMs)
+                    // Chain: direct TCP RTT says nothing
+                    // about the MASQUE-first path, and a
+                    // direct-failed config kept for the
+                    // chain must still race — traffic
+                    // through the hop is the verdict,
+                    // not direct ping (Farham).
+                    (chainEffective ||
+                        app.wallweb.vpn.configs.ConfigRanking
+                            .proofFeasible(it, nowMs))
             }.take(16)
             if (racePool.isEmpty()) return 0
             DiagLog.log(

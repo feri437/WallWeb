@@ -553,9 +553,13 @@ object ConfigCatalog {
 
     /** Chain-only reserve (v0.7.32): usable rows that
      *  are TCP-dead/unresolved direct — exactly what
-     *  the Aether first hop rescues. trimToCap dropped
-     *  them, making the chain pool branch dead code.
-     *  Memory-only, capped 20/country, never shown. */
+     *  the Aether first hop rescues. Direct real-delay
+     *  failures join them too (Farham 2026-12-14): a
+     *  config need not ping direct to move traffic
+     *  through the proxy chain, so the real-delay pass
+     *  must not delete it from every pool. Persisted
+     *  with the catalog, capped per country, never
+     *  shown as a direct row. */
     @Volatile
     private var chainReserveItems: List<CheckedConfig> =
         emptyList()
@@ -771,28 +775,31 @@ object ConfigCatalog {
                     !it.excludedExit
             }
         }
-        val chainCandidates = rawItems.filter { item ->
-            item.config.isUsable &&
+        // One predicate for fresh + previous chain
+        // rows: TCP-dead/unresolved direct, OR direct
+        // real-delay failed. The second branch is the
+        // keep-for-chain rule — applyRealDelayResults
+        // publishes the failed row, trim drops it from
+        // the direct catalog, and it lands here instead
+        // of being deleted. Chain proof (traffic
+        // through MASQUE) decides, not direct ping.
+        fun isChainReserve(item: CheckedConfig): Boolean =
+            item.checked &&
+                item.config.isUsable &&
                 item.unsupportedReason == null &&
-                (!item.alive || item.serverIp == null) &&
+                (!item.alive || item.serverIp == null ||
+                    item.realDelayFailed) &&
                 !item.excludedExit &&
                 !item.groupCountryCode.equals(
                     "IR", ignoreCase = true,
                 )
+        val chainCandidates = rawItems.filter {
+            isChainReserve(it)
         }
         if (items.isNotEmpty()) {
             chainReserveItems = mergeReserveLocked(
                 chainCandidates, chainReserveItems, keptKeys,
-            ) {
-                it.config.isUsable &&
-                    it.unsupportedReason == null &&
-                    it.checked &&
-                    (!it.alive || it.serverIp == null) &&
-                    !it.excludedExit &&
-                    !it.groupCountryCode.equals(
-                        "IR", ignoreCase = true,
-                    )
-            }
+            ) { isChainReserve(it) }
         }
         checked = items
         // Single-pass counters (was 4 counts over items
@@ -881,9 +888,19 @@ object ConfigCatalog {
             // lands via applyCheckedLocked/trimWithReserve
             // (kept-snapshot restore was capped too).
             // Re-trimming here re-ran ranking + Prefs
-            // reads on every debounced save.
-            val items = snap.checked
-            if (items.isEmpty()) return
+            // reads on every debounced save. Chain-kept
+            // rows ride along after the direct rows:
+            // memory-only chain reserve meant a restart
+            // deleted every direct-failed config the
+            // real-delay pass had kept for the chain.
+            val checkedKeys = snap.checked.map {
+                it.config.dedupeKey
+            }.toSet()
+            val chainItems = snap.chainReserve.filter {
+                it.config.dedupeKey !in checkedKeys
+            }.distinctBy { it.config.dedupeKey }
+            val items = snap.checked + chainItems
+            if (snap.checked.isEmpty()) return
             // Shrink guard (v0.7.23): a partial publish
             // (deadline-cut load, half-restored list) must
             // never overwrite a much larger saved catalog.
@@ -902,33 +919,41 @@ object ConfigCatalog {
             if (!force && !snap.loadComplete &&
                 existing.exists()
             ) {
+                // Compare DIRECT rows to direct rows:
+                // the file now also holds chain-kept
+                // rows, and counting them would let a
+                // shrunken direct catalog hide behind a
+                // large chain reserve (or block a legit
+                // save). checkedRows rides in the meta;
+                // older files fall back to the row count.
                 val existingRows = try {
-                    // Byte scan for newlines: useLines
-                    // allocated a String per saved row
-                    // just to count them.
-                    var rows = -1
-                    existing.inputStream().buffered().use { input ->
-                        val buf = ByteArray(8_192)
-                        while (true) {
-                            val read = input.read(buf)
-                            if (read < 0) break
-                            for (i in 0 until read) {
-                                if (buf[i] == '\n'.code.toByte()) {
-                                    rows++
-                                }
+                    existing.bufferedReader().use { reader ->
+                        val metaLine = reader.readLine()
+                        val declared = metaLine?.let {
+                            org.json.JSONObject(it)
+                                .optInt("checkedRows", -1)
+                        } ?: -1
+                        if (declared >= 0) {
+                            declared
+                        } else {
+                            var rows = 0
+                            while (reader.readLine() != null) {
+                                rows++
                             }
+                            rows
                         }
                     }
-                    rows
                 } catch (_: Throwable) {
                     0
                 }
-                if (existingRows > 100 && items.size < 300 &&
-                    items.size * 2 < existingRows
+                if (existingRows > 100 &&
+                    snap.checked.size < 300 &&
+                    snap.checked.size * 2 < existingRows
                 ) {
                     DiagLog.log(
                         "config catalog disk save shrink-guarded",
-                        "new=${items.size} existing=$existingRows",
+                        "new=${snap.checked.size} " +
+                            "existing=$existingRows",
                     )
                     return
                 }
@@ -956,6 +981,8 @@ object ConfigCatalog {
                 .put("dead", snap.counters.dead)
                 .put("unchecked", snap.counters.unchecked)
                 .put("unsupported", snap.counters.unsupported)
+                .put("checkedRows", snap.checked.size)
+                .put("chainRows", chainItems.size)
             val file = java.io.File(ctx.filesDir, DISK_FILE)
             // Unique tmp (v0.7.23): concurrent saves
             // (load + debounced record) never share one.
@@ -1013,8 +1040,10 @@ object ConfigCatalog {
             }
             DiagLog.log(
                 "config catalog saved to disk",
-                "total=${items.size} alive=${items.count { it.alive }} " +
-                    "grouped=${items.count { it.groupCountryCode != null }}",
+                "total=${snap.checked.size} " +
+                    "alive=${snap.checked.count { it.alive }} " +
+                    "grouped=${snap.checked.count { it.groupCountryCode != null }} " +
+                    "chainKept=${chainItems.size}",
             )
         } catch (t: Throwable) {
             DiagLog.log("config catalog disk save failed", t.toString())
@@ -1063,10 +1092,11 @@ object ConfigCatalog {
             // Bounded streamed restore: readLines() +
             // filter + drop held three copies of the
             // whole file, with no size/row cap on a
-            // corrupt file. Written catalog <=1500
-            // rows; 2000-row / 4 MB caps cover the
+            // corrupt file. Written catalog is the
+            // capped direct rows plus chain-kept rows;
+            // 3000-row / 8 MB caps cover that and the
             // pre-cap migration file.
-            if (file.length() > 4L * 1024 * 1024) return false
+            if (file.length() > 8L * 1024 * 1024) return false
             fun parseRow(line: String): CheckedConfig? {
                 try {
                     val row = org.json.JSONObject(line)
@@ -1190,7 +1220,7 @@ object ConfigCatalog {
                         parsedMeta.optString("version")
                     return@use
                 }
-                while (items.size < 2_000) {
+                while (items.size < 3_000) {
                     val rowLine = reader.readLine() ?: break
                     if (rowLine.isBlank() ||
                         rowLine.length > 16_384
@@ -1255,7 +1285,13 @@ object ConfigCatalog {
                     unchecked = metaObj.optInt("unchecked"),
                     unsupported = metaObj.optInt("unsupported"),
                 )
-                applyCheckedLocked(trimmedItems)
+                // Raw rows, not trimmed: applyChecked
+                // trims the direct catalog itself and
+                // rebuilds the chain reserve from the
+                // direct-failed/dead rows in the file.
+                // Passing trimmedItems here deleted
+                // every chain-kept config on restart.
+                applyCheckedLocked(items)
                 loaded = true
                 // Incomplete stays incomplete across a
                 // restart (v0.7.23): persisted complete
@@ -1278,18 +1314,25 @@ object ConfigCatalog {
                 }
             }
             if (!applied) return checked.isNotEmpty()
+            val restoredSnap = snapshot()
             DiagLog.log(
                 "config catalog disk restore",
                 "total=${trimmedItems.size} " +
                     "alive=${trimmedItems.count { it.alive }} " +
                     "grouped=${trimmedItems.count { it.groupCountryCode != null }} " +
                     "unknown=${trimmedItems.count { it.groupCountryCode == null }} " +
+                    "chainKept=${restoredSnap.chainReserve.size} " +
                     "trimmedFrom=${items.size} no fetch",
             )
             // Rewrite storage trimmed immediately when the
             // migration actually dropped rows (force: the
             // shrink guard must not keep the 1500-row file).
-            if (trimmedItems.size != items.size) {
+            // Direct + chain-kept is the stored shape now,
+            // so compare against that, not direct alone —
+            // otherwise every restart rewrites the file.
+            if (restoredSnap.checked.size +
+                restoredSnap.chainReserve.size != items.size
+            ) {
                 saveToDisk(context, force = true)
             }
             try {
@@ -3003,11 +3046,12 @@ object ConfigCatalog {
     /**
      * Mark a row dead on connect-proof evidence (direct
      * proof timeout / IR exit): the row leaves the
-     * catalog at once (realDelayFailed is dropped by
-     * the cap) and its country slot backfills from the
+     * direct catalog at once (realDelayFailed is
+     * dropped by the cap, kept in the chain reserve)
+     * and its country slot backfills from the
      * reserve, so the very next try — and the Configs
      * tab — stop offering a config the tunnel just
-     * proved dead. Before this, only the 24 h
+     * proved dead direct. Before this, only the 24 h
      * proof-failed endpoint memory knew, while the row
      * stayed "alive" with its old ping on screen and
      * led the pool again whenever it was the last
@@ -3535,6 +3579,9 @@ object ConfigCatalog {
         // exactly what the Aether first hop rescues, so
         // chain scope admits resolved usable rows even
         // when direct TCP failed (proof decides).
+        // Direct real-delay failures are admitted the
+        // same way: no direct ping is required, only
+        // traffic through the chain.
         val extra = when {
             scope == "chain" -> chainReserve
             includeReserve -> reserve
