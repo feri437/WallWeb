@@ -344,7 +344,16 @@ class SettingsFragment : Fragment() {
             isChecked = Prefs.byeDpiEnabled
             setOnCheckedChangeListener { _, checked ->
                 Prefs.byeDpiEnabled = checked
-                hintAppliesNextConnect()
+                val relevant =
+                    Prefs.selectedLocationId == "auto" &&
+                        Prefs.targetCountry == null
+                val handled = relevant && context?.let { ctx ->
+                    SwitchDispatch.switchNow(
+                        ctx,
+                        ctx.getString(R.string.method_byedpi),
+                    )
+                } == true
+                if (!handled) hintAppliesNextConnect()
             }
         }
 
@@ -429,7 +438,16 @@ class SettingsFragment : Fragment() {
                         if (Prefs.torTransport != options[which].first) {
                             Prefs.torTransport = options[which].first
                             renderTorValue()
-                            hintAppliesNextConnect()
+                            val handled =
+                                Prefs.selectedLocationId == "tor" &&
+                                    context?.let { ctx ->
+                                        SwitchDispatch.switchNow(
+                                            ctx, options[which].second,
+                                        )
+                                    } == true
+                            if (!handled) {
+                                hintAppliesNextConnect()
+                            }
                         }
                         dialog.dismiss()
                     }
@@ -463,12 +481,26 @@ class SettingsFragment : Fragment() {
             }
         )
         modeGroup.setOnCheckedChangeListener { _, checkedId ->
-            Prefs.warpMode = when (checkedId) {
+            val newMode = when (checkedId) {
                 R.id.mode_wg -> "wg"
                 R.id.mode_masque -> "masque"
                 else -> "auto"
             }
-            hintAppliesNextConnect()
+            if (Prefs.warpMode == newMode) {
+                return@setOnCheckedChangeListener
+            }
+            Prefs.warpMode = newMode
+            // Instant switch where the carrier mode
+            // actually drives the ladder.
+            val relevant = Prefs.targetCountry != null ||
+                Prefs.selectedLocationId in
+                    listOf("auto", "warp", "foreign")
+            val handled = relevant && context?.let { ctx ->
+                SwitchDispatch.switchNow(
+                    ctx, ctx.getString(R.string.loc_warp),
+                )
+            } == true
+            if (!handled) hintAppliesNextConnect()
         }
 
         setupSplitSection(view)
@@ -995,7 +1027,19 @@ class SettingsFragment : Fragment() {
                         if (Prefs.dnsServiceId != id) {
                             Prefs.dnsServiceId = id
                             renderDnsList()
-                            hintAppliesNextConnect()
+                            // DNS-only live: switch resolver
+                            // now. Full tunnel: next connect
+                            // (no disruptive restart for DNS).
+                            val handled =
+                                VpnState.dnsOnlyActive() &&
+                                    context?.let { ctx ->
+                                        SwitchDispatch.switchDnsNow(
+                                            ctx, label,
+                                        )
+                                    } == true
+                            if (!handled) {
+                                hintAppliesNextConnect()
+                            }
                         }
                     }
                 }
@@ -1099,10 +1143,18 @@ class SettingsFragment : Fragment() {
                     VpnState.state.value !=
                     ConnectionState.DISCONNECTED
                 ) {
-                    Toast.makeText(
-                        appCtx, R.string.applies_next_connect,
-                        Toast.LENGTH_LONG,
-                    ).show()
+                    if (VpnState.dnsOnlyActive()) {
+                        SwitchDispatch.switchDnsNow(
+                            appCtx,
+                            DnsServices.byId(newPick)?.name
+                                ?: "DNS",
+                        )
+                    } else {
+                        Toast.makeText(
+                            appCtx, R.string.applies_next_connect,
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
                 }
               } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -1134,18 +1186,14 @@ class SettingsFragment : Fragment() {
             // Label + enabled state must match the tap:
             // a full tunnel used to show "Enable DNS only"
             // and answer with a disconnect-first toast.
-            dnsOnlyButton.isEnabled = active ||
-                VpnState.state.value == ConnectionState.DISCONNECTED
+            // Always tappable: from a full tunnel it
+            // switches to DNS-only instantly.
+            dnsOnlyButton.isEnabled = true
             dnsOnlyButton.setText(
-                when {
-                    active -> R.string.dns_only_disable
-                    VpnState.state.value ==
-                        ConnectionState.CONNECTING ->
-                        R.string.status_connecting
-                    VpnState.state.value ==
-                        ConnectionState.CONNECTED ->
-                        R.string.dns_only_busy
-                    else -> R.string.dns_only_enable
+                if (active) {
+                    R.string.dns_only_disable
+                } else {
+                    R.string.dns_only_enable
                 }
             )
         }
@@ -1190,15 +1238,9 @@ class SettingsFragment : Fragment() {
                         ).show()
                     }
                 }
-                VpnState.state.value != ConnectionState.DISCONNECTED -> {
-                    // Full VPN/connecting: say what to do,
-                    // not just «connected».
-                    Toast.makeText(
-                        ctx, R.string.dns_only_busy,
-                        Toast.LENGTH_LONG,
-                    ).show()
-                }
                 else -> {
+                    // Disconnected OR full tunnel/connecting:
+                    // start/switch to DNS-only now.
                     val prepareIntent = try {
                         VpnService.prepare(ctx)
                     } catch (t: Throwable) {
@@ -1224,11 +1266,8 @@ class SettingsFragment : Fragment() {
 
     private fun startDnsOnlyService() {
         val ctx = context ?: return
-        if (VpnState.state.value !=
-            ConnectionState.DISCONNECTED
-        ) {
-            return
-        }
+        // Busy is fine: the service gate-switches to
+        // DNS-only instantly.
         lastDnsTapMs = android.os.SystemClock.elapsedRealtime()
         try {
             val intent = Intent(ctx, WallWebVpnService::class.java)

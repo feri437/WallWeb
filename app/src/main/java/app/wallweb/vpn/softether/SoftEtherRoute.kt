@@ -127,9 +127,14 @@ class SoftEtherRoute(
     fun connect(
         server: VpnGateServer, timeoutMs: Long,
         port: Int = SOFTETHER_PORT, probeOnly: Boolean = false,
+        stillWanted: () -> Boolean = { true },
     ): Boolean {
+        if (!stillWanted()) return false
         val queuedAt = System.currentTimeMillis()
         if (!connectLock.tryLock()) {
+            // Superseded while queueing: never abort the
+            // successor attempt that holds the lock.
+            if (!stillWanted()) return false
             DiagLog.log(
                 "softether connect queued",
                 "host=${server.hostName} another attempt " +
@@ -160,7 +165,10 @@ class SoftEtherRoute(
             )
         }
         try {
-            return connectLocked(server, timeoutMs, port, probeOnly)
+            return connectLocked(
+                server, timeoutMs, port, probeOnly,
+                stillWanted,
+            )
         } finally {
             connectLock.unlock()
         }
@@ -169,7 +177,10 @@ class SoftEtherRoute(
     private fun connectLocked(
         server: VpnGateServer, timeoutMs: Long,
         port: Int, probeOnly: Boolean,
+        stillWanted: () -> Boolean = { true },
     ): Boolean {
+        // Superseded before start: touch nothing.
+        if (!stillWanted()) return false
         stop()
         val gen = synchronized(stateLock) { ++generation }
         sessionProbeOnly = probeOnly
@@ -458,6 +469,9 @@ class SoftEtherRoute(
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 builder.setMetered(false)
+            }
+            if (!stillWanted() || gen != generation) {
+                return fail("SUPERSEDED")
             }
             val fd = builder.establish()
             if (fd == null) {

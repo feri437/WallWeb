@@ -48,7 +48,13 @@ build_one() {
   local dest_dir="$APP_DIR/app/src/main/jniLibs/$abi"
   mkdir -p "$dest_dir"
   local start=$SECONDS
-  ( cd "$SRC" && GOOS=android GOARCH="$goarch" go build \
+  local cgo=0 cc=""
+  if [ "$goarch" = arm ]; then
+    # android/arm needs external linking (cgo) even for pure Go.
+    cgo=1
+    cc="$TOOLS/android-ndk-r28c/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi29-clang"
+  fi
+  ( cd "$SRC" && CGO_ENABLED=$cgo CC="$cc" GOOS=android GOARCH="$goarch" GOARM=7 go build \
       -trimpath -buildvcs=false \
       -ldflags="-s -w -buildid= -checklinkname=0 -extldflags=-Wl,--pack-dyn-relocs=android" \
       -o "$dest_dir/libdnshelper.so" . )

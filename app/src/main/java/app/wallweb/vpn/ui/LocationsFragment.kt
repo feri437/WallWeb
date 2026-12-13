@@ -179,22 +179,8 @@ class LocationsFragment : Fragment() {
         super.onDestroyView()
     }
 
-    /** Location changes only take effect on the next connect; say
-     *  so instead of letting the tap look like a live switch. */
-    private fun appliesNextConnectSuffix(): String {
-        // Row/dialog clicks can fire after detach (the
-        // sheet/dialog outlives the fragment): fragment
-        // string lookup then throws "not attached to a
-        // context". Resolve via nullable context only.
-        if (VpnState.state.value ==
-            ConnectionState.DISCONNECTED
-        ) {
-            return ""
-        }
-        val ctx = context ?: return ""
-        return "\n" + ctx.getString(R.string.applies_next_connect)
-    }
-
+    /** Saved-next hint only for picks that do not switch
+     *  instantly (e.g. ByeDPI outside the Auto ladder). */
     private fun hintAppliesNextConnect() {
         if (VpnState.state.value == ConnectionState.DISCONNECTED) return
         context?.let {
@@ -240,7 +226,8 @@ class LocationsFragment : Fragment() {
                     return@onSelectLabel
                 }
                 val changed =
-                    Prefs.selectedLocationId != location.id
+                    Prefs.selectedLocationId != location.id ||
+                        Prefs.targetCountry != null
                 // Picking a method leaves target-country
                 // mode (that mode tests ALL methods).
                 Prefs.targetCountry = null
@@ -273,10 +260,21 @@ class LocationsFragment : Fragment() {
                         }
                     }
                 }
-                // Only when something actually changed: re-tapping
-                // the selected card claimed a save that never
-                // happened.
-                if (changed) hintAppliesNextConnect()
+                // Instant switch: a changed method while
+                // connected/connecting restarts on it NOW
+                // (chain/config switch via their country
+                // picker pick). Re-tapping the selected
+                // card changes nothing and restarts nothing.
+                if (changed &&
+                    location.kind != LocationKind.CHAIN &&
+                    location.kind != LocationKind.CONFIG
+                ) {
+                    context?.let { ctx ->
+                        SwitchDispatch.switchNow(
+                            ctx, ctx.getString(location.nameRes),
+                        )
+                    }
+                }
                 // Plain methods (auto/warp/foreign/…): say
                 // where Connect lives, like the country
                 // toasts do. Chain/config open the picker
@@ -323,7 +321,18 @@ class LocationsFragment : Fragment() {
                 if (tapAllowed("byedpi")) {
                 Prefs.byeDpiEnabled = !Prefs.byeDpiEnabled
                 list.adapter?.notifyDataSetChanged()
-                hintAppliesNextConnect()
+                // ByeDPI only rides the Auto ladder: switch
+                // instantly there, saved-next elsewhere.
+                val relevant =
+                    Prefs.selectedLocationId == "auto" &&
+                        Prefs.targetCountry == null
+                val handled = relevant && context?.let { ctx ->
+                    SwitchDispatch.switchNow(
+                        ctx,
+                        ctx.getString(R.string.method_byedpi),
+                    )
+                } == true
+                if (!handled) hintAppliesNextConnect()
                 }
             },
             onOpenDns = {
@@ -1445,18 +1454,24 @@ class LocationsFragment : Fragment() {
                     Prefs.selectedLocationId == "vpnbook"
                 container.addView(
                     countryRow(ctx, flag, label, null, selected) {
+                        val changed = Prefs.vpnBookCountry != code ||
+                            Prefs.selectedLocationId != "vpnbook"
                         Prefs.vpnBookCountry = code
                         Prefs.selectLocation("vpnbook")
                         locationsList.adapter?.notifyDataSetChanged()
                         refreshHero(view)
                         render()
-                        Toast.makeText(
-                            ctx,
-                            ctx.getString(
-                                R.string.vpnbook_selected, label,
-                            ) + appliesNextConnectSuffix(),
-                            Toast.LENGTH_LONG,
-                        ).show()
+                        if (!changed ||
+                            !SwitchDispatch.switchNow(ctx, label)
+                        ) {
+                            Toast.makeText(
+                                ctx,
+                                ctx.getString(
+                                    R.string.vpnbook_selected, label,
+                                ),
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
                     },
                 )
             }
@@ -1533,19 +1548,26 @@ class LocationsFragment : Fragment() {
                     config.hostName,
                     statusSelected,
                 ) {
+                    val changed =
+                        Prefs.vpnBookCountry != config.countryCode ||
+                            Prefs.selectedLocationId != "vpnbook"
                     Prefs.vpnBookCountry = config.countryCode
                     Prefs.selectLocation("vpnbook")
                     locationsList.adapter
                         ?.notifyDataSetChanged()
                     refreshHero(view)
                     render()
-                    Toast.makeText(
-                        ctx,
-                        ctx.getString(
-                            R.string.vpnbook_selected, label,
-                        ) + appliesNextConnectSuffix(),
-                        Toast.LENGTH_LONG,
-                    ).show()
+                    if (!changed ||
+                        !SwitchDispatch.switchNow(ctx, label)
+                    ) {
+                        Toast.makeText(
+                            ctx,
+                            ctx.getString(
+                                R.string.vpnbook_selected, label,
+                            ),
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
                 }
                 statusRow.setOnLongClickListener {
                     showWgDeleteDialog(ctx, config) { render() }
@@ -1774,13 +1796,15 @@ class LocationsFragment : Fragment() {
                             ctx.resources.configuration
                                 .locales[0],
                         )
-                    Toast.makeText(
-                        ctx,
-                        ctx.getString(
-                            R.string.vpnbook_wg_import_ok, name,
-                        ) + appliesNextConnectSuffix(),
-                        Toast.LENGTH_LONG,
-                    ).show()
+                    if (!SwitchDispatch.switchNow(ctx, name)) {
+                        Toast.makeText(
+                            ctx,
+                            ctx.getString(
+                                R.string.vpnbook_wg_import_ok, name,
+                            ),
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
                     dialog.dismiss()
                     onDone()
                 }
@@ -1926,17 +1950,24 @@ class LocationsFragment : Fragment() {
                 Prefs.selectedLocationId == "tor"
             container.addView(
                 countryRow(ctx, flag, label, null, selected) {
+                    val changed = Prefs.torExitCountry != code ||
+                        Prefs.selectedLocationId != "tor"
                     Prefs.torExitCountry = code
                     Prefs.selectLocation("tor")
                     locationsList.adapter?.notifyDataSetChanged()
                     refreshHero(view)
                     setupTorExit(view, locationsList)
-                    Toast.makeText(
-                        ctx,
-                        ctx.getString(R.string.tor_exit_selected, label) +
-                            appliesNextConnectSuffix(),
-                        Toast.LENGTH_LONG,
-                    ).show()
+                    if (!changed ||
+                        !SwitchDispatch.switchNow(ctx, label)
+                    ) {
+                        Toast.makeText(
+                            ctx,
+                            ctx.getString(
+                                R.string.tor_exit_selected, label,
+                            ),
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
                 },
             )
         }
@@ -1979,19 +2010,26 @@ class LocationsFragment : Fragment() {
                     ctx.getString(R.string.vpngate_best_any),
                     null, anySelected,
                 ) {
+                    val changed = Prefs.vpnGateCountry != null ||
+                        Prefs.selectedLocationId != "vpngate"
                     Prefs.vpnGateCountry = null
                     Prefs.selectLocation("vpngate")
                     locationsList.adapter?.notifyDataSetChanged()
                     refreshHero(view)
                     render(countries)
-                    Toast.makeText(
-                        ctx,
-                        ctx.getString(
-                            R.string.vpngate_selected,
-                            ctx.getString(R.string.vpngate_best_any),
-                        ) + appliesNextConnectSuffix(),
-                        Toast.LENGTH_LONG,
-                    ).show()
+                    val label =
+                        ctx.getString(R.string.vpngate_best_any)
+                    if (!changed ||
+                        !SwitchDispatch.switchNow(ctx, label)
+                    ) {
+                        Toast.makeText(
+                            ctx,
+                            ctx.getString(
+                                R.string.vpngate_selected, label,
+                            ),
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
                 },
             )
             // The pinned country always gets a row: past
@@ -2029,19 +2067,28 @@ class LocationsFragment : Fragment() {
                         ) + " • $ping",
                         selected,
                     ) {
+                        val changed =
+                            Prefs.vpnGateCountry !=
+                                country.countryShort ||
+                                Prefs.selectedLocationId != "vpngate"
                         Prefs.vpnGateCountry = country.countryShort
                         Prefs.selectLocation("vpngate")
                         locationsList.adapter?.notifyDataSetChanged()
                         refreshHero(view)
                         render(countries)
-                        Toast.makeText(
-                            ctx,
-                            ctx.getString(
-                                R.string.vpngate_selected,
-                                "${country.flag} $name",
-                            ) + appliesNextConnectSuffix(),
-                            Toast.LENGTH_LONG,
-                        ).show()
+                        if (!changed || !SwitchDispatch.switchNow(
+                                ctx, "${country.flag} $name",
+                            )
+                        ) {
+                            Toast.makeText(
+                                ctx,
+                                ctx.getString(
+                                    R.string.vpngate_selected,
+                                    "${country.flag} $name",
+                                ),
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
                     },
                 )
             }
@@ -2062,19 +2109,26 @@ class LocationsFragment : Fragment() {
                         ) + " • —",
                         Prefs.selectedLocationId == "vpngate",
                     ) {
+                        val changed =
+                            Prefs.selectedLocationId != "vpngate"
                         Prefs.selectLocation("vpngate")
                         locationsList.adapter
                             ?.notifyDataSetChanged()
                         refreshHero(view)
                         render(countries)
-                        Toast.makeText(
-                            ctx,
-                            ctx.getString(
-                                R.string.vpngate_selected,
-                                "$flag $name",
-                            ) + appliesNextConnectSuffix(),
-                            Toast.LENGTH_LONG,
-                        ).show()
+                        if (!changed || !SwitchDispatch.switchNow(
+                                ctx, "$flag $name",
+                            )
+                        ) {
+                            Toast.makeText(
+                                ctx,
+                                ctx.getString(
+                                    R.string.vpngate_selected,
+                                    "$flag $name",
+                                ),
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
                     },
                 )
             }

@@ -35,6 +35,19 @@ data class CheckedConfig(
     val ipInfo: IpInfo? = null,
     /** False = the check deadline cut this config off untested. */
     val checked: Boolean = true,
+    /**
+     * Exit country PROVEN by an in-tunnel trace (race /
+     * connect / real-ping), null = never proven. This is
+     * NOT the server-IP country: CDN/anycast-fronted WS
+     * rows geolocate to the edge (US) while the origin
+     * exits elsewhere (v0.7.63 US log: the one race-proven
+     * row exited DE, yet every later connect re-offered
+     * it as a US candidate because only the server-IP
+     * country was stored). Proven exit wins grouping and
+     * pinned-candidate matching over server geo.
+     */
+    val provenExitCountry: String? = null,
+    val provenExitAtMs: Long = 0,
 ) {
     /** Why Xray cannot use this config (see V2RayConfig), if any. */
     val unsupportedReason: String? get() = config.unsupportedReason
@@ -151,27 +164,45 @@ data class CheckedConfig(
         }
 
     /**
-     * Grouping key (v0.7.21): verified IP country first,
-     * else the name-flag hint as a provisional group so a
-     * config is never dumped in Unknown while lookup is
-     * pending; it moves to the verified group when the
-     * IP country lands. Exit proof never uses the hint.
+     * Grouping key: PROVEN exit country first (the only
+     * country a pinned connect actually gets), then
+     * verified server-IP country, else the name-flag
+     * hint as a provisional group so a config is never
+     * dumped in Unknown while lookup is pending.
      */
     val groupCountryCode: String?
-        get() = countryCode ?: hintCountryCode
+        get() = provenExitCountry ?: countryCode
+            ?: hintCountryCode
 
     /**
-     * RU/CN exit (ExitPolicy): verified IP country
-     * wins — a DE exit with an RU name flag is a DE
-     * config and stays; with no verified country yet,
+     * Pinned-country match: a proven exit must equal the
+     * pin exactly (a US-edge/DE-exit row is a DE config,
+     * never a US candidate again); without proof the
+     * verified server-IP country is the best available
+     * signal and exit proof at connect still decides.
+     * Hint-only rows never match a pin.
+     */
+    fun matchesPinnedCountry(country: String): Boolean =
+        if (provenExitCountry != null) {
+            provenExitCountry.equals(country, ignoreCase = true)
+        } else {
+            countryCode.equals(country, ignoreCase = true)
+        }
+
+    /**
+     * RU/CN exit (ExitPolicy): proven exit wins, then
+     * verified IP country — a DE exit with an RU name
+     * flag is a DE config and stays; with neither yet,
      * an RU/CN flag hint is already excluded. Such
      * rows are dropped at catalog publish, never
      * grouped, pinged as candidates or connected.
      */
     val excludedExit: Boolean
-        get() = ExitPolicy.isExcluded(countryCode) ||
-            (countryCode == null &&
-                ExitPolicy.isExcluded(hintCountryCode))
+        get() = ExitPolicy.isExcluded(provenExitCountry) ||
+            (provenExitCountry == null &&
+                (ExitPolicy.isExcluded(countryCode) ||
+                    (countryCode == null &&
+                        ExitPolicy.isExcluded(hintCountryCode))))
 
     /** Honest dead/alive reason for diagnostics (v0.6.4). */
     val deadReason: String
@@ -264,62 +295,76 @@ object ConfigChecker {
                 CheckedConfig(it, checked = false)
             }
         }
-        // Resolve each distinct host once, IN PARALLEL (v0.6.1):
-        // v0.6.0 resolved sequentially, so ~15 dead hosts at 6-9 s
-        // per race took minutes before any card/country appeared.
+        // Resolve each distinct host once, IN PARALLEL,
+        // and ping each config as soon as ITS host
+        // resolves — no resolve-all barrier. The old
+        // barrier collected every host future before
+        // the first TCP ping/partial publish: ~800
+        // hosts on a 64-wide pool with dead-host races
+        // at 6-20 s meant a 32 s connect refresh spent
+        // its whole budget resolving, then deadline-cut
+        // 651 rows unchecked (v0.7.63 log) even though
+        // the target country's rows were ordered first.
+        // Host order follows config order, so the
+        // caller's target-first ordering now actually
+        // completes first. Resolve and ping pools are
+        // separate: ping threads waiting on a host
+        // future never starve the resolvers.
         val hosts = configs.map { it.server }.distinct()
         val resolvePool = Executors.newFixedThreadPool(64)
-        // Hosts the deadline cut off mid-resolve (v0.6.6):
-        // their configs are unchecked/check-deadline, never
-        // mislabelled dns-failed/dead.
-        val deadlineCutHosts = mutableSetOf<String>()
-        val hostIps = try {
-            hosts.map { host ->
-                host to resolvePool.submit(Callable {
-                    // Phase-capped by the check deadline
-                    // (v0.7.4), not just future.get-capped:
-                    // pool threads no longer linger past
-                    // it in SOCKS/system phases.
-                    IpInfoLookup.resolveServerIp(
-                        context, host,
-                        deadlineMs = minOf(
-                            deadlineMs,
-                            System.currentTimeMillis() +
-                                20_000,
-                        ),
-                    )
-                })
-            }.associate { (host, future) ->
-                host to try {
-                    val remaining = deadlineMs -
-                        System.currentTimeMillis()
-                    if (remaining <= 0) {
-                        deadlineCutHosts += host
-                        null
-                    } else {
-                        future.get(
-                            minOf(20_000L, remaining),
-                            TimeUnit.MILLISECONDS,
-                        )
-                    }
-                } catch (_: java.util.concurrent.TimeoutException) {
-                    // Timeout because the deadline (not the
-                    // 20 s cap) ran out = deadline-cut.
-                    if (System.currentTimeMillis() >= deadlineMs) {
-                        deadlineCutHosts += host
-                    }
-                    null
+        val hostFutures = hosts.associateWith { host ->
+            resolvePool.submit(Callable {
+                // Phase-capped by the check deadline
+                // (v0.7.4), not just future.get-capped:
+                // pool threads no longer linger past
+                // it in SOCKS/system phases.
+                IpInfoLookup.resolveServerIp(
+                    context, host,
+                    deadlineMs = minOf(
+                        deadlineMs,
+                        System.currentTimeMillis() + 20_000,
+                    ),
+                )
+            })
+        }
+        // (ip, deadlineCut): a host the deadline cut off
+        // mid-resolve is unchecked/check-deadline, never
+        // mislabelled dns-failed/dead (v0.6.6).
+        fun awaitHostIp(host: String): Pair<String?, Boolean> {
+            val future = hostFutures[host]
+                ?: return null to false
+            if (future.isDone) {
+                return try {
+                    future.get() to false
                 } catch (_: Throwable) {
-                    null
+                    null to false
                 }
             }
-        } finally {
-            resolvePool.shutdownNow()
+            val remaining = deadlineMs -
+                System.currentTimeMillis()
+            if (remaining <= 0) return null to true
+            return try {
+                future.get(
+                    minOf(20_000L, remaining),
+                    TimeUnit.MILLISECONDS,
+                ) to false
+            } catch (_: java.util.concurrent.TimeoutException) {
+                // Timeout because the deadline (not the
+                // 20 s cap) ran out = deadline-cut.
+                null to (System.currentTimeMillis() >= deadlineMs)
+            } catch (_: Throwable) {
+                null to false
+            }
         }
-        DiagLog.log(
-            "config hosts resolved",
-            "hosts=${hosts.size} resolved=${hostIps.values.count { it != null }}",
-        )
+        fun peekHostIp(host: String): String? {
+            val future = hostFutures[host] ?: return null
+            if (!future.isDone) return null
+            return try {
+                future.get()
+            } catch (_: Throwable) {
+                null
+            }
+        }
         // Endpoint ping cache (v0.7.19): configs sharing
         // ip:port (same server, different uuid/path)
         // share ONE TCP connect instead of one each —
@@ -355,19 +400,19 @@ object ConfigChecker {
                         // pinging, row stays unchecked.
                         CheckedConfig(
                             config,
-                            serverIp = hostIps[config.server],
+                            serverIp = peekHostIp(config.server),
                             checked = false,
                         )
-                    } else if (
-                        config.server in deadlineCutHosts &&
-                        hostIps[config.server] == null
-                    ) {
-                        CheckedConfig(config, checked = false)
                     } else {
-                        checkOne(
-                            config, hostIps[config.server],
-                            pingCache,
-                        )
+                        val (ip, deadlineCut) =
+                            awaitHostIp(config.server)
+                        if (deadlineCut && ip == null) {
+                            CheckedConfig(
+                                config, checked = false,
+                            )
+                        } else {
+                            checkOne(config, ip, pingCache)
+                        }
                     }
                     partial += checked
                     val doneNow = done.incrementAndGet()
@@ -419,7 +464,7 @@ object ConfigChecker {
                 } catch (_: Throwable) {
                     CheckedConfig(
                         config,
-                        serverIp = hostIps[config.server],
+                        serverIp = peekHostIp(config.server),
                         checked = false,
                     )
                 }
@@ -428,6 +473,11 @@ object ConfigChecker {
             val alive = results.count { it.alive }
             val unsupported = results.count { !it.config.isUsable }
             val unchecked = results.count { !it.checked }
+            DiagLog.log(
+                "config hosts resolved",
+                "hosts=${hosts.size} resolved=" +
+                    "${hosts.count { peekHostIp(it) != null }}",
+            )
             DiagLog.log(
                 "config links checked",
                 "total=${configs.size} alive=$alive " +
@@ -448,6 +498,7 @@ object ConfigChecker {
             )
         } finally {
             pool.shutdownNow()
+            resolvePool.shutdownNow()
         }
     }
 
@@ -690,7 +741,7 @@ object ConfigChecker {
             } catch (_: Throwable) {
                 Thread.sleep(
                     minOf(
-                        200L,
+                        50L,
                         (deadline -
                             System.currentTimeMillis())
                             .coerceAtLeast(0),
@@ -956,7 +1007,7 @@ object ConfigChecker {
                     // 12 s: median traces + the short
                     // download sample that ranks (rank 2).
                     val probeCapMs =
-                        if (fastProof) 6_000L else 12_000L
+                        if (fastProof) 7_500L else 12_000L
                     val probeTimeout = minOf(
                         probeCapMs,
                         (deadlineMs -
@@ -973,6 +1024,7 @@ object ConfigChecker {
                                         timeoutMs = probeTimeout,
                                         port = basePort!! + index,
                                         fastAccept = true,
+                                        configProof = true,
                                     )
                                 if (probe.success) {
                                     TunnelProber.RealDelay(

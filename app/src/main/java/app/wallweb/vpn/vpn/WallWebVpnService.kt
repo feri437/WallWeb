@@ -476,12 +476,65 @@ class WallWebVpnService : VpnService() {
     }
 
     private var statsJob: Job? = null
-    /** Pending gated switch (teardown-then-start), see gateSwitch. */
-    private var switchJob: Job? = null
     /** Bumped when a reconnect loop is superseded/cancelled so a
      *  loop that resumes late cannot restart over a newer session. */
     @Volatile private var reconnectEpoch = 0
-    private val cancelled = AtomicBoolean(false)
+    /** Current generation's cancel flag (see
+     *  [generationCancelled]); replaced, never reset, by
+     *  every starter so a superseded probe holding the
+     *  old instance stays cancelled forever. */
+    @Volatile private var cancelled = AtomicBoolean(false)
+    /** Per-generation cancel flags (instant-switch
+     *  audit): the old single shared flag was reset to
+     *  false by the successor starter, reviving the old
+     *  generation's blocking proof/Tor/ByeDPI loops to
+     *  fight the new session for cores/ports. Each
+     *  generation gets its own flag; teardown sets every
+     *  outstanding one. Unknown generation = cancelled. */
+    private val generationCancelled =
+        java.util.concurrent.ConcurrentHashMap<Int, AtomicBoolean>()
+    /** Serializes [stale check + process-core start]
+     *  (Aether/AmneziaWG/Xray exec): a superseded probe
+     *  that passed its stale check just before a switch
+     *  must not exec a core (or reap the successor's via
+     *  the shared SOCKS port) after the successor
+     *  started. The successor's own start queues behind
+     *  an in-flight exec only — never behind proof or
+     *  teardown waits. */
+    private val coreStartLock = Any()
+
+    /** Begin a connect generation with a fresh cancel flag. */
+    private fun beginGeneration(): Int {
+        // Under blockingLock: TUN establishment checks
+        // its generation under the same lock, so a stale
+        // winner can never establish over the switch
+        // placeholder/successor TUN (instant-switch audit).
+        val generation = synchronized(blockingLock) {
+            ++connectGeneration
+        }
+        val flag = AtomicBoolean(false)
+        generationCancelled[generation] = flag
+        cancelled = flag
+        // Prune long-dead generations; their probes read
+        // the unknown-generation default (cancelled).
+        generationCancelled.keys.removeAll {
+            it < generation - 2
+        }
+        return generation
+    }
+
+    /** Cancel flag owned by [generation] (never reset). */
+    private fun cancelledFor(generation: Int): AtomicBoolean =
+        generationCancelled[generation] ?: AtomicBoolean(true)
+
+    /** Run a process-core start only while [generation]
+     *  is still current, atomically against a successor
+     *  core start. Null = superseded, nothing started. */
+    private fun <T> startCoreIfCurrent(
+        generation: Int, start: () -> T,
+    ): T? = synchronized(coreStartLock) {
+        if (stale(generation)) null else start()
+    }
 
     private lateinit var aether: AetherProcess
     private lateinit var amneziaWg: AmneziaWgProcess
@@ -746,18 +799,22 @@ class WallWebVpnService : VpnService() {
     }
 
     @Volatile private var connectGeneration = 0
-    /** Teardown threads still stopping cores (audit P0): the start
-     *  gate must treat this as busy, or a disconnect + immediate
-     *  reconnect lets the old teardown kill the new session's
-     *  cores through the shared route objects. */
+    /** Teardown coordinators still stopping cores. The
+     *  instant gate no longer waits on this: every stop
+     *  is token/identity-guarded, so a successor may
+     *  start immediately and only its own same-core
+     *  exec queues behind that core's predecessor stop
+     *  (inside the core's synchronized start). */
     private val teardownInFlight =
         java.util.concurrent.atomic.AtomicInteger(0)
-    /** True when a probe from [generation] must stop: user cancelled
-     *  or a newer connect superseded it (audit X1 — the shared
-     *  cancelled flag alone is reset by the next startTunnel, letting
-     *  a stale probe thread fight the new connection). */
+    /** True when a probe from [generation] must stop:
+     *  superseded by a newer generation, or its own
+     *  per-generation cancel flag was set by teardown
+     *  (never reset by a successor — see
+     *  [generationCancelled]). */
     private fun stale(generation: Int): Boolean =
-        cancelled.get() || generation != connectGeneration
+        generation != connectGeneration ||
+            cancelledFor(generation).get()
     private var lastSwitchAtMs = 0L
     private var networkCheckJob: Job? = null
     private var reconnectJob: Job? = null
@@ -796,8 +853,16 @@ class WallWebVpnService : VpnService() {
         // session the user did not stop — connect/probe/
         // teardown flows own the placeholder otherwise.
         val onRouteTunDown: () -> Unit = {
-            if (!userStopped.get() && !cancelled.get() &&
-                VpnState.state.value == ConnectionState.CONNECTED
+            // Only a route winner's own TUN death arms the
+            // placeholder: a superseded route dying during
+            // a successor Aether/config session must not
+            // replace the successor TUN.
+            val kind = activeCandidate?.kind
+            if (!userStopped.get() &&
+                VpnState.state.value == ConnectionState.CONNECTED &&
+                (kind?.isOpenVpn == true ||
+                    kind == CandidateKind.SSTP_VPNGATE ||
+                    kind == CandidateKind.SOFTETHER_VPNGATE)
             ) {
                 establishBlockingTun("route tun sudden death")
             }
@@ -810,8 +875,18 @@ class WallWebVpnService : VpnService() {
             onTunDown = onRouteTunDown,
             onTunUp = {
                 // Core re-established after internal reconnect:
-                // placeholder (if armed) is superseded.
-                if (blockingActive) {
+                // placeholder (if armed) is superseded. Only
+                // for a route winner: a superseded route
+                // coming up must not drop the successor's
+                // switch placeholder.
+                val kind = activeCandidate?.kind
+                if (blockingActive &&
+                    VpnState.state.value ==
+                        ConnectionState.CONNECTED &&
+                    (kind?.isOpenVpn == true ||
+                        kind == CandidateKind.SSTP_VPNGATE ||
+                        kind == CandidateKind.SOFTETHER_VPNGATE)
+                ) {
                     stopBlockingTun()
                     VpnState.updateInfo {
                         if (it.noticeRes ==
@@ -1142,16 +1217,10 @@ class WallWebVpnService : VpnService() {
                         )
                     }
                     if (userStopped.get() || epoch != reconnectEpoch) return@launch
-                    // Internal starts bypass the gate: never start
-                    // over a teardown still stopping old cores.
-                    var teardownWaitMs = 0L
-                    while (teardownInFlight.get() > 0 &&
-                        teardownWaitMs < SWITCH_WAIT_MS
-                    ) {
-                        delay(150)
-                        teardownWaitMs += 150
-                    }
-                    if (userStopped.get() || epoch != reconnectEpoch) return@launch
+                    // No teardown wait: token-guarded parallel
+                    // stops cannot kill this attempt's cores,
+                    // and a same-core exec queues only behind
+                    // that core's predecessor stop.
                     DiagLog.log(
                         "auto-reconnect attempt",
                         "attempt=${attempt + 1}/${backoffsMs.size}",
@@ -1244,6 +1313,39 @@ class WallWebVpnService : VpnService() {
         }
     }
 
+    /** True when an external ACTION_START asks for
+     *  exactly the tunnel session already connecting/
+     *  connected (same selection snapshot): a duplicate,
+     *  not a switch. Config/DNS sessions never match. */
+    private fun sameTunnelIntent(): Boolean {
+        if (VpnState.state.value ==
+            ConnectionState.DISCONNECTED ||
+            activeConfig != null ||
+            VpnState.info.value.dnsOnly ||
+            Prefs.persistedSession()?.kind != "tunnel"
+        ) {
+            return false
+        }
+        val pickedCountry = Prefs.targetCountry
+            ?: when (Prefs.selectedLocationId) {
+                "chain" -> Prefs.chainCountry
+                "config" -> Prefs.configCountry
+                "vpngate" -> Prefs.vpnGateCountry
+                "vpnbook" -> Prefs.vpnBookCountry
+                "tor" -> Prefs.torExitCountry
+                else -> null
+            }
+        return sessionLocationId == Prefs.selectedLocationId &&
+            sessionTargetCountry == Prefs.targetCountry &&
+            sessionWarpMode == Prefs.warpModeEnum &&
+            sessionByeDpiEnabled == Prefs.byeDpiEnabled &&
+            (sessionLocationId != "tor" ||
+                app.wallweb.vpn.tor.TorEngine
+                    .sessionTransport == Prefs.torTransport) &&
+            sessionPickedCountry() ==
+            pickedCountry?.uppercase()
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         try {
             when (intent?.action) {
@@ -1291,28 +1393,69 @@ class WallWebVpnService : VpnService() {
                     return START_STICKY
                 }
                 ACTION_START_CONFIG -> {
-                    startForegroundSafe(connected = false)
                     val link = intent.getStringExtra(EXTRA_CONFIG_LINK)
                     val source = intent.getStringExtra(EXTRA_CONFIG_SOURCE)
                         ?: "config"
                     val config = link?.let {
                         V2RayConfigParser.parse(it, source)
                     }
-                    if (config == null) {
-                        VpnState.updateInfo {
-                            it.copy(errorRes = R.string.error_config_invalid)
-                        }
-                        stopTunnel(userInitiated = false)
-                    } else {
-                        startConfigTunnel(
-                            config,
-                            chain = intent.getBooleanExtra(
-                                EXTRA_CONFIG_CHAIN, false,
-                            ),
+                    val chain = intent.getBooleanExtra(
+                        EXTRA_CONFIG_CHAIN, false,
+                    )
+                    // Double-tap / cross-surface duplicate of
+                    // the config already connecting/connected:
+                    // a restart would tear down the very
+                    // session the user just asked for.
+                    if (config != null &&
+                        VpnState.state.value !=
+                        ConnectionState.DISCONNECTED &&
+                        activeConfigMethodId == null &&
+                        activeConfig?.dedupeKey ==
+                        config.dedupeKey &&
+                        activeConfigChain == chain
+                    ) {
+                        DiagLog.log(
+                            "duplicate config start ignored",
+                            "name=${config.name} chain=$chain",
                         )
+                        return START_STICKY
+                    }
+                    if (config == null) {
+                        // An invalid link must not kill or
+                        // repaint a live session it never
+                        // replaced.
+                        if (VpnState.state.value ==
+                            ConnectionState.DISCONNECTED
+                        ) {
+                            startForegroundSafe(connected = false)
+                            VpnState.updateInfo {
+                                it.copy(
+                                    errorRes =
+                                        R.string.error_config_invalid,
+                                )
+                            }
+                            stopTunnel(userInitiated = false)
+                        }
+                    } else {
+                        startForegroundSafe(connected = false)
+                        startConfigTunnel(config, chain = chain)
                     }
                 }
                 ACTION_START_DNS -> {
+                    // Duplicate DNS-only start (same service
+                    // already connecting/connected) is a
+                    // no-op, not a restart.
+                    if (VpnState.state.value !=
+                        ConnectionState.DISCONNECTED &&
+                        Prefs.persistedSession()?.kind == "dns" &&
+                        sessionDnsServiceId ==
+                        Prefs.dnsServiceId &&
+                        sessionDnsAutoPickedId ==
+                        Prefs.dnsAutoPickedId
+                    ) {
+                        DiagLog.log("duplicate dns start ignored")
+                        return START_STICKY
+                    }
                     // Foreground first: startForegroundService gives ~5s to
                     // call startForeground or Android kills the app.
                     startForegroundSafe(connected = false, dnsOnly = true)
@@ -1328,6 +1471,16 @@ class WallWebVpnService : VpnService() {
                         ) && VpnState.state.value !=
                         ConnectionState.DISCONNECTED
                     ) {
+                        return START_STICKY
+                    }
+                    // Identical method intent already
+                    // connecting/connected (double-tap, or
+                    // re-picking the live method): restarting
+                    // it would tear down the session the user
+                    // just asked for. A CHANGED selection is
+                    // an instant switch and falls through.
+                    if (sameTunnelIntent()) {
+                        DiagLog.log("duplicate tunnel start ignored")
                         return START_STICKY
                     }
                     startForegroundSafe(connected = false)
@@ -1545,68 +1698,86 @@ class WallWebVpnService : VpnService() {
 
     /**
      * Single entry gate for every external start (tunnel / config /
-     * DNS-only). Previously each starter silently returned when
-     * something else was CONNECTED/CONNECTING, so tapping a config
-     * while connected (or Connect while a config/DNS session was up)
-     * did nothing with no feedback (audit P0). Now: if anything is
-     * up or in flight, tear it down fully, wait (bounded) for the
-     * old cores to actually exit so ports/TUN are free, then run
-     * [starter] as an internal start. Returns true when the start
-     * was gated (scheduled); false = idle, caller proceeds inline.
+     * DNS-only): if anything is up or in flight, cancel it and run
+     * [starter] IMMEDIATELY in this call stack (instant switch).
+     * The old gate waited up to SWITCH_WAIT_MS for the old
+     * connectJob to join, then up to another SWITCH_WAIT_MS for
+     * cores to exit — up to ~12 s where the tap looked dead and
+     * the old proof/teardown owned the switch. That wait is not
+     * needed for safety anymore:
+     * - teardown bumps the generation and sets the old
+     *   generation's own cancel flag (never reset), so old
+     *   blocking proof/Tor/ByeDPI loops abort at their next
+     *   check instead of reviving under the successor;
+     * - every core stop is token/identity-guarded, so the
+     *   parallel teardown can never kill a successor core;
+     * - a successor core exec queues only behind that same
+     *   core's predecessor stop inside its synchronized
+     *   start() (port safety), never behind unrelated cores,
+     *   the old ladder, or its proof budget;
+     * - the kill-switch placeholder arms BEFORE the starter
+     *   runs, so the gap never leaks direct (DNS-only
+     *   predecessors excepted, as before).
+     * Returns true when the start was gated (already run);
+     * false = idle, caller proceeds inline.
      */
     private fun gateSwitch(starter: () -> Unit): Boolean {
         val busy = VpnState.state.value != ConnectionState.DISCONNECTED ||
-            teardownInFlight.get() > 0 ||
             connectJob?.isActive == true ||
             reconnectJob?.isActive == true ||
-            switchJob?.isActive == true ||
             activeCandidate != null || activeConfig != null || tunFd != null
         if (!busy) return false
         DiagLog.log(
-            "switching connection (gate)",
+            "switching connection (gate, instant)",
             "state=${VpnState.state.value} active=${activeCandidate?.id} " +
                 "config=${activeConfig?.name} dnsOnly=${VpnState.info.value.dnsOnly}",
         )
-        // Newest user intent wins: cancel any pending switch and any
-        // auto-reconnect loop for the session being replaced.
+        // Newest user intent wins: cancel any auto-reconnect
+        // loop for the session being replaced. Its flag must
+        // reset too, or a failed successor starter would keep
+        // the foreground service zombie-CONNECTING (its
+        // stopTunnel reads reconnectLoopActive).
         reconnectEpoch++
-        try { switchJob?.cancel() } catch (_: Throwable) {}
+        reconnectLoopActive = false
         try { reconnectJob?.cancel() } catch (_: Throwable) {}
         reconnectJob = null
         try { networkCheckJob?.cancel() } catch (_: Throwable) {}
         userStopped.set(false)
         val wasDnsOnly = VpnState.info.value.dnsOnly
         activeConfig = null // config starter re-sets it from its capture
-        val oldConnect = connectJob
         teardownConnection(stopService = false)
+        // The placeholder must honour the kill-switch
+        // setting the user has NOW, not the replaced
+        // session's snapshot: toggling it on while
+        // connected then switching leaked the whole gap
+        // direct under the old snapshot. The starter
+        // re-captures the full snapshot right after.
+        sessionKillSwitch = Prefs.killSwitch
         // Kill-switch placeholder for the switch gap
         // (never DNS-only predecessors; ByeDPI included
         // since PART B — see scheduleReconnect).
         if (!wasDnsOnly) {
             establishBlockingTun("switch")
         }
-        VpnState.set(ConnectionState.CONNECTING)
-        switchJob = scope.launch {
-            try {
-                withTimeoutOrNull(SWITCH_WAIT_MS) { oldConnect?.join() }
-                val deadline = System.currentTimeMillis() + SWITCH_WAIT_MS
-                while (System.currentTimeMillis() < deadline && coresRunning()) {
-                    delay(150)
-                }
-                if (coresRunning()) {
-                    // Proceed anyway: each core's start() now refuses
-                    // to double-start over a live predecessor and
-                    // fails that attempt honestly instead.
-                    DiagLog.log("gate switch proceeding", "old core still stopping")
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-            }
-            if (userStopped.get()) return@launch
-            switchJob = null
-            starter()
+        // Clear the replaced session's identity NOW: home /
+        // protocols / notification / QS must not keep showing
+        // the old method, ping and exit as the connecting
+        // target while the successor proves. The starter
+        // publishes its own stage/attempt right after.
+        VpnState.updateInfo {
+            it.copy(
+                methodNameRes = null, ping = PingState(),
+                exitCountry = null, dnsOnly = false,
+                dnsServiceName = null, probeResults = emptyList(),
+                awaitingChoice = false, torBootstrapPct = null,
+                reconnecting = false, reconnectAttempt = 0,
+                reconnectTotal = 0, connectedSinceMs = 0,
+                errorRes = null, noticeRes = null,
+                noticeArgRes = null, upBps = 0, downBps = 0,
+            )
         }
+        VpnState.set(ConnectionState.CONNECTING)
+        starter()
         return true
     }
 
@@ -1635,8 +1806,7 @@ class WallWebVpnService : VpnService() {
         if (!internal) clearShutdownCache()
         if (reconnectJob?.isActive != true) userStopped.set(false)
         activeConfig = null
-        val generation = ++connectGeneration
-        cancelled.set(false)
+        val generation = beginGeneration()
         // New connect snapshots the selection; a recovery
         // reconnect reuses the session's (v0.7.3).
         if (!reuseSessionSnapshot) captureSessionSnapshot()
@@ -1805,7 +1975,7 @@ class WallWebVpnService : VpnService() {
                             25_000
                         } else {
                             60_000
-                        }, cancelled = cancelled,
+                        }, cancelled = cancelledFor(generation),
                         // PART B: same-network complete
                         // failure minutes ago skips the
                         // 60 s reprobe on every connect.
@@ -1885,14 +2055,14 @@ class WallWebVpnService : VpnService() {
                         // Trace failed: do not leave ciadpi running
                         // while Aether probes (port/state confusion).
                         try { probed.first.stop() } catch (_: Throwable) {}
-                        byeDpi = null
+                        if (byeDpi === probed.first) byeDpi = null
                     }
                     if (!sessionAskAfterTest && byeProbe.success) {
                         // Auto mode keeps the old light-mode-first behavior.
                         // Stop any stuck predecessor core first
-                        // (v0.7.7): the gate switch proceeds after
-                        // SWITCH_WAIT_MS even if a core is still
-                        // stopping, and this path never called
+                        // (v0.7.7): the instant gate switch does
+                        // not wait for predecessor stops, and
+                        // this path never called
                         // stopRoutesExcept — the old core kept
                         // running beside the ByeDPI TUN. ByeDPI
                         // itself is not a route core and survives.
@@ -1904,11 +2074,13 @@ class WallWebVpnService : VpnService() {
                         ) {
                             return@launch
                         }
-                        if (!establishTun(Config.BYEDPI_SOCKS_PORT, iranBypassAllowed = true)) {
+                        if (!establishTun(Config.BYEDPI_SOCKS_PORT, generation, iranBypassAllowed = true)) {
+                            if (stale(generation)) return@launch
                             VpnState.updateInfo { it.copy(errorRes = R.string.error_tun_failed) }
                             stopTunnel(userInitiated = false)
                             return@launch
                         }
+                        if (stale(generation)) return@launch
                         Prefs.recordSuccess(
                             activeNetworkKey, activeNetworkLabel, "byedpi",
                             location.id, byeProbe.latencyMs,
@@ -1971,8 +2143,9 @@ class WallWebVpnService : VpnService() {
                 // sat through the whole ask ladder +
                 // choice wait; prove it still works
                 // before claiming CONNECTED.
+                val byeInstance = byeDpi
                 val reproof = withContext(Dispatchers.IO) {
-                    if (byeDpi?.isRunning == true) {
+                    if (byeInstance?.isRunning == true) {
                         val (ok, latency) =
                             ByeDpiProcess.judgedProbe(8_000)
                         TunnelProbe(
@@ -1992,12 +2165,13 @@ class WallWebVpnService : VpnService() {
                     }
                 }
                 if (reproof == null || !reproof.success) {
+                    if (stale(generation)) return@launch
                     DiagLog.log(
                         "byedpi winner re-proof failed",
-                        "running=${byeDpi?.isRunning}",
+                        "running=${byeInstance?.isRunning}",
                     )
-                    try { byeDpi?.stop() } catch (_: Throwable) {}
-                    byeDpi = null
+                    try { byeInstance?.stop() } catch (_: Throwable) {}
+                    if (byeDpi === byeInstance) byeDpi = null
                     Prefs.recordFailure(
                         activeNetworkKey, "byedpi", location.id,
                     )
@@ -2011,11 +2185,13 @@ class WallWebVpnService : VpnService() {
                     return@launch
                 }
                 val byeProbe = reproof
-                if (!establishTun(Config.BYEDPI_SOCKS_PORT, iranBypassAllowed = true)) {
+                if (!establishTun(Config.BYEDPI_SOCKS_PORT, generation, iranBypassAllowed = true)) {
+                    if (stale(generation)) return@launch
                     VpnState.updateInfo { it.copy(errorRes = R.string.error_tun_failed) }
                     stopTunnel(userInitiated = false)
                     return@launch
                 }
+                if (stale(generation)) return@launch
                 if (byeProbe != null && byeProbe.success &&
                     !sessionAskAfterTest
                 ) {
@@ -2049,9 +2225,11 @@ class WallWebVpnService : VpnService() {
                 runForwarderSelfTestAsync(Config.BYEDPI_SOCKS_PORT)
                 return@launch
             }
+            if (stale(generation)) return@launch
             // Tunnel winner: ByeDPI light process is no longer needed.
-            try { byeDpi?.stop() } catch (_: Throwable) {}
-            byeDpi = null
+            val byeToStop = byeDpi
+            try { byeToStop?.stop() } catch (_: Throwable) {}
+            if (byeDpi === byeToStop) byeDpi = null
             val winner = outcome.winner
             if (winner == null) {
                 Log.w(TAG, "no candidate connected")
@@ -2096,10 +2274,13 @@ class WallWebVpnService : VpnService() {
                     CandidateKind.SOFTETHER_VPNGATE ->
                     softEtherRoute.isConnected
                 winner.candidate.kind == CandidateKind.TOR ->
-                    establishTunTor()
+                    establishTunTor(generation)
                 winner.candidate.kind.isXrayConfig ->
-                    establishTun(Config.XRAY_SOCKS_PORT)
+                    establishTun(
+                        Config.XRAY_SOCKS_PORT, generation,
+                    )
                 else -> establishTun(
+                    generation = generation,
                     iranBypassAllowed =
                         !winner.candidate.foreignExit,
                 )
@@ -2115,10 +2296,12 @@ class WallWebVpnService : VpnService() {
                 stopBlockingTun()
             }
             if (!tunOk) {
+                if (stale(generation)) return@launch
                 VpnState.updateInfo { it.copy(errorRes = R.string.error_tun_failed) }
                 stopTunnel(userInitiated = false)
                 return@launch
             }
+            if (stale(generation)) return@launch
             // Learn only once traffic can really flow (TUN up).
             // Ask-mode still-up winner was already recorded as a
             // probe success — recording again double-counted it.
@@ -2216,8 +2399,10 @@ class WallWebVpnService : VpnService() {
           } catch (t: Throwable) {
             Log.e(TAG, "connect failed", t)
             CrashLog.record("connectJob", t)
-            VpnState.updateInfo { it.copy(errorRes = R.string.error_connect_failed) }
-            stopTunnel(userInitiated = false)
+            if (!stale(generation)) {
+                VpnState.updateInfo { it.copy(errorRes = R.string.error_connect_failed) }
+                stopTunnel(userInitiated = false)
+            }
           }
         }
     }
@@ -2579,8 +2764,8 @@ class WallWebVpnService : VpnService() {
                 // WG 21 s, Tor 30 s); OpenVPN/SSTP now fail fast via
                 // reachability + silent-server abort. Auto/explicit
                 // keep full budgets.
-                // v0.6.3 ask caps: foreign Aether 45 s, OpenVPN/SSTP
-                // 40 s, Tor 90 s in Foreign/Auto. Explicit Tor
+                // v0.6.3 ask caps: OpenVPN/SSTP 40 s, Tor
+                // 90 s in Foreign/Auto. Explicit Tor
                 // location is exempt (full 300 s — the user picked
                 // Tor and ask-testing its single route must not
                 // starve bootstrap).
@@ -2588,6 +2773,21 @@ class WallWebVpnService : VpnService() {
                 // VPNBook are exempt the same way — capping the
                 // only route the user picked starves its catalog
                 // load / first hop / page fetch for no benefit.
+                // Foreign Aether ask cap is 75 s, not the
+                // old 45 s (v0.7.63 target-US log): a dead
+                // cached ring burns up to 10 s of sequential
+                // verifies, the verified scan's own core
+                // deadline is 60 s, and exit-loc settle
+                // adds up to 10 s more — 45 s could not
+                // contain one honest hunt, let alone the
+                // core's reconnect/rescan after an
+                // unreadable exit. Target-country foreign
+                // Aether gets its full candidate budget
+                // (masque_foreign 120 s, mim/gool 90 s):
+                // a single-country exit hunt is strictly
+                // harder than the foreign allowlist, and
+                // target mode tests every method by design
+                // (Tor/chain target already had 180 s).
                 val askCapMs = when {
                     !askMode -> Long.MAX_VALUE
                     locationKind == LocationKind.TOR &&
@@ -2608,7 +2808,11 @@ class WallWebVpnService : VpnService() {
                         Long.MAX_VALUE
                     candidate.id in setOf(
                         "masque_foreign", "mim", "gool", "gool_classic",
-                    ) -> 45_000L
+                    ) && candidate.targetCountry != null ->
+                        candidate.budgetMs
+                    candidate.id in setOf(
+                        "masque_foreign", "mim", "gool", "gool_classic",
+                    ) -> 75_000L
                     candidate.kind == CandidateKind.OPENVPN_VPNGATE ||
                         candidate.kind == CandidateKind.SSTP_VPNGATE ||
                         candidate.kind ==
@@ -2669,7 +2873,16 @@ class WallWebVpnService : VpnService() {
                         Candidates.amneziaWg.id,
                         Candidates.warpScan.id -> 45_000L
                         Candidates.masqueForeign.id ->
-                            if (locationKind ==
+                            // Target-country hunt keeps its
+                            // full budget (see askCapMs):
+                            // the 60 s non-Foreign cap
+                            // truncated the single-country
+                            // exit hunt the same way.
+                            if (candidate.targetCountry !=
+                                null
+                            ) {
+                                Long.MAX_VALUE
+                            } else if (locationKind ==
                                 LocationKind.FOREIGN
                             ) {
                                 75_000L
@@ -2714,7 +2927,7 @@ class WallWebVpnService : VpnService() {
                         "excluded exit rejected",
                         "method=${candidate.id} exit=${rawResult.exitCountry}",
                     )
-                    stopRoute(candidate)
+                    stopRoute(rawResult)
                     rawResult.copy(
                         success = false,
                         failureReasonRes =
@@ -2733,7 +2946,7 @@ class WallWebVpnService : VpnService() {
                             "exit=${rawResult.exitCountry} " +
                             "target=${candidate.targetCountry}",
                     )
-                    stopRoute(candidate)
+                    stopRoute(rawResult)
                     rawResult.copy(
                         success = false,
                         failureReasonRes =
@@ -2806,10 +3019,10 @@ class WallWebVpnService : VpnService() {
                     if (candidate.kind.isSocksWarp &&
                         index <= ordered.lastIndex
                     ) {
-                        stopRoute(candidate)
+                        stopRoute(result)
                     }
                 } else {
-                    stopRoute(candidate)
+                    stopRoute(result)
                     if (isPlainWarpRoute(candidate)) {
                         markRouteFailed(candidate.id)
                     }
@@ -3055,7 +3268,7 @@ class WallWebVpnService : VpnService() {
                 )
             }
             stopRoutesExcept(choice.candidate, generation)
-            stopRoute(choice.candidate)
+            stopRoute(choice)
             VpnState.updateInfo {
                 it.copy(
                     stage = ConnectStage.TRYING_ROUTE,
@@ -3100,7 +3313,7 @@ class WallWebVpnService : VpnService() {
                 )
                 return PickOutcome(winner = restarted, choiceTimedOut = choiceTimedOut)
             }
-            stopRoute(choice.candidate)
+            stopRoute(restarted)
             Prefs.recordFailure(
                 activeNetworkKey, choice.candidate.id,
                 if (choice.fellBack) "warp" else sessionLocationId,
@@ -3210,8 +3423,10 @@ class WallWebVpnService : VpnService() {
                 "route ${candidate.id} retrying",
                 "remaining=${remaining}ms (turbo scan flake guard)",
             )
-            aether.stop()
-            aether.invalidateLastConnCache()
+            aether.invalidateLastConnCacheIfProcess(
+                first.aetherToken,
+            )
+            aether.stopIfProcess(first.aetherToken)
             val second = tryCandidateOnce(candidate, remaining, generation)
             return second.copy(
                 connectDurationMs = System.currentTimeMillis() - startedAt,
@@ -3239,8 +3454,10 @@ class WallWebVpnService : VpnService() {
             "masque h3 dead, falling back to h2",
             "remaining=${remaining}ms (UDP/QUIC filtered?)",
         )
-        aether.stop()
-        aether.invalidateLastConnCache()
+        aether.invalidateLastConnCacheIfProcess(
+            first.aetherToken,
+        )
+        aether.stopIfProcess(first.aetherToken)
         val second = tryCandidateOnce(
             // Keep exit pin (target IR / nearest) on the
             // h2 fallback: bare masqueH2 could exit in
@@ -3280,12 +3497,27 @@ class WallWebVpnService : VpnService() {
             )
         }
         // AmneziaWG must not hold the shared SOCKS port.
-        amneziaWg.stop()
-        if (!aether.start(candidate.aetherArgs, candidate.exitLoc, candidate.scanMode)) {
+        // Cross-stop + exec atomically against a successor
+        // core start, stopping only the predecessor core
+        // captured here (instant-switch audit).
+        val predecessorToken = amneziaWg.processToken
+        val started = startCoreIfCurrent(generation) {
+            amneziaWg.stopIfProcess(predecessorToken)
+            aether.start(
+                candidate.aetherArgs, candidate.exitLoc,
+                candidate.scanMode,
+            )
+        }
+        if (started != true) {
             return ProbeResult(
                 candidate, success = false,
-                failureReasonRes = R.string.probe_fail_core,
+                failureReasonRes = if (stale(generation)) {
+                    R.string.probe_fail_timeout
+                } else {
+                    R.string.probe_fail_core
+                },
                 connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
+                aetherToken = aether.processToken,
             )
         }
         val coreToken = aether.processToken
@@ -3297,7 +3529,7 @@ class WallWebVpnService : VpnService() {
         val probe = TunnelProber.awaitReady(
             budgetMs,
             stillAlive = { aether.isRunning },
-            cancelled,
+            cancelledFor(generation),
             socksGatedByValidation = true,
             validatedSignal = {
                 aether.tunnelValidatedAtMs > 0
@@ -3324,6 +3556,7 @@ class WallWebVpnService : VpnService() {
                 candidate, success = false,
                 failureReasonRes = R.string.probe_fail_core,
                 connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
+                aetherToken = coreToken,
             )
         }
         if (!probe.success) {
@@ -3334,6 +3567,7 @@ class WallWebVpnService : VpnService() {
                 failureReasonRes = if (aether.isRunning) R.string.probe_fail_timeout
                     else R.string.probe_fail_core,
                 connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
+                aetherToken = coreToken,
             )
         }
         // Proof strictness (v0.3.8 audit): Aether routes must show
@@ -3363,8 +3597,14 @@ class WallWebVpnService : VpnService() {
                     else -> R.string.probe_fail_core
                 },
                 connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
+                aetherToken = coreToken,
             )
         }
+        // App proof passed warp + exit checks above:
+        // this gateway may enter the per-exitLoc cache
+        // on stop (unproven peers never do — the core
+        // saves its pick before exit-loc settle).
+        aether.markSessionProvenIfProcess(coreToken)
         // Accept immediately: extra latency/throughput sampling here only
         // delayed "Connected" (up to ~30s in v0.2.1). Monitor refreshes ping.
         DiagLog.log(
@@ -3381,6 +3621,7 @@ class WallWebVpnService : VpnService() {
             exitCountry = probe.exitCountry,
             exitIp = probe.exitIp,
             connectDurationMs = System.currentTimeMillis() - attemptStartedAt,
+            aetherToken = coreToken,
         )
     }
 
@@ -3398,11 +3639,13 @@ class WallWebVpnService : VpnService() {
         generation: Int = connectGeneration,
     ): ProbeResult {
         val attemptStartedAt = System.currentTimeMillis()
+        var startedToken: Any? = null
         fun fail(reasonRes: Int) = ProbeResult(
             candidate, success = false,
             failureReasonRes = reasonRes,
             connectDurationMs =
                 System.currentTimeMillis() - attemptStartedAt,
+            amneziaToken = startedToken,
         )
         DiagLog.log("trying route ${candidate.id}", "budget=${budgetMs}ms")
         if (stale(generation)) {
@@ -3457,7 +3700,9 @@ class WallWebVpnService : VpnService() {
             return fail(R.string.probe_fail_timeout)
         }
         // Aether must not hold the shared SOCKS port.
-        aether.stop()
+        // (Cross-stop + exec under coreStartLock below,
+        // stopping only the captured predecessor.)
+        val predecessorToken = aether.processToken
         // Rank 7: endpoint scans stop screen-off —
         // proven/well-known endpoints only (the scan
         // winner is cached per network for next time).
@@ -3471,26 +3716,37 @@ class WallWebVpnService : VpnService() {
                 "route=${candidate.id}",
             )
         }
-        val started = when {
-            nested -> amneziaWg.startWarpInWarp(
-                device, innerDevice!!, activeNetworkKey,
-                scan = scanAllowed,
-            )
-            candidate.kind == CandidateKind.WARP_SCAN ->
-                amneziaWg.start(
-                    device, scan = scanAllowed,
-                    networkKey = activeNetworkKey,
+        val started = startCoreIfCurrent(generation) {
+            aether.stopIfProcess(predecessorToken)
+            when {
+                nested -> amneziaWg.startWarpInWarp(
+                    device, innerDevice!!, activeNetworkKey,
+                    scan = scanAllowed,
                 )
-            else -> amneziaWg.start(device)
+                candidate.kind == CandidateKind.WARP_SCAN ->
+                    amneziaWg.start(
+                        device, scan = scanAllowed,
+                        networkKey = activeNetworkKey,
+                    )
+                else -> amneziaWg.start(device)
+            }
         }
-        if (!started) {
-            return fail(R.string.probe_fail_core)
+        if (started != true) {
+            startedToken = amneziaWg.processToken
+            return fail(
+                if (stale(generation)) {
+                    R.string.probe_fail_timeout
+                } else {
+                    R.string.probe_fail_core
+                },
+            )
         }
         val coreToken = amneziaWg.processToken
+        startedToken = coreToken
         val probe = TunnelProber.awaitReady(
             remaining,
             stillAlive = { amneziaWg.isRunning },
-            cancelled,
+            cancelledFor(generation),
             requireWarp = true,
         )
         if (probe.success &&
@@ -3527,7 +3783,9 @@ class WallWebVpnService : VpnService() {
             )
             return fail(R.string.probe_fail_core)
         }
-        amneziaWg.provenEndpoint()?.let {
+        if (amneziaWg.processToken === coreToken &&
+            !stale(generation)
+        ) amneziaWg.provenEndpoint()?.let {
             amneziaWg.rememberEndpoint(it)
             // Scan winner cached per network (7 d): the
             // next scan on this operator starts from it.
@@ -3553,6 +3811,7 @@ class WallWebVpnService : VpnService() {
             exitIp = probe.exitIp,
             connectDurationMs =
                 System.currentTimeMillis() - attemptStartedAt,
+            amneziaToken = coreToken,
         )
     }
 
@@ -3562,7 +3821,7 @@ class WallWebVpnService : VpnService() {
         budgetMs: Long,
         generation: Int,
         keepConnected: Boolean,
-    ): ProbeResult = when (candidate.kind) {
+    ): ProbeResult = captureCoreTokens(when (candidate.kind) {
         CandidateKind.OPENVPN_VPNGATE ->
             probeOpenVpn(candidate, budgetMs, keepConnected, generation)
         CandidateKind.OPENVPN_VPNBOOK ->
@@ -3579,7 +3838,7 @@ class WallWebVpnService : VpnService() {
         CandidateKind.OUTLINE_VPNBOOK ->
             probeVpnBookOutline(candidate, budgetMs, generation)
         else -> tryCandidate(candidate, budgetMs, generation)
-    }
+    }, generation)
 
 
     // ------------------------------------------------ VPN Gate ranking
@@ -4054,12 +4313,14 @@ class WallWebVpnService : VpnService() {
                 openVpnRoute.connect(
                     server, perServerMs, forceClassic = classic,
                     probeOnly = !keepConnected,
+                    stillWanted = { !stale(generation) },
                 )
             } catch (t: Throwable) {
                 Log.e(TAG, "openvpn connect threw", t)
                 CrashLog.record("probeOpenVpn", t)
                 false
             }
+            val attemptToken = openVpnRoute.sessionToken
             if (connected && !stale(generation)) {
                 // Stability gate (v0.3.6: CONNECTED -> RECONNECTING
                 // 2 s later, twice): require 3 s of continuous
@@ -4081,7 +4342,7 @@ class WallWebVpnService : VpnService() {
                         System.currentTimeMillis() -
                         openVpnRoute.lastConnectedAtMs >= 1_000
                     ) break
-                    Thread.sleep(250)
+                    Thread.sleep(100)
                 }
                 // HTTPS proof pinned to the VPN network
                 // (TunnelProber.probeDirect): default
@@ -4089,7 +4350,7 @@ class WallWebVpnService : VpnService() {
                 // (exit=IR, tunOut=0). Proof counts only
                 // while CONNECTED, exit != IR for a foreign
                 // server, and TUN byte counters move.
-                dropPlaceholderBeforeProof("openvpn")
+                dropPlaceholderBeforeProof("openvpn", generation)
                 val statsBefore = openVpnRoute.stats()
                 var probe = TunnelProber.probeDirect(
                     timeoutMs = 6_000, deadlineMs = deadline,
@@ -4132,7 +4393,7 @@ class WallWebVpnService : VpnService() {
                     // Sleep capped by the deadline too.
                     Thread.sleep(
                         minOf(
-                            1_000L,
+                            500L,
                             (deadline -
                                 System.currentTimeMillis())
                                 .coerceAtLeast(0),
@@ -4157,11 +4418,16 @@ class WallWebVpnService : VpnService() {
                         "host=${server.hostName} ping=${probe.latencyMs}ms exit=$exit",
                     )
                     if (!keepConnected) {
-                        openVpnRoute.stop(waitMs = 3_000)
+                        openVpnRoute.stopIfCurrent(
+                            attemptToken, waitMs = 3_000,
+                        )
                         // Probe TUN replaced the placeholder;
                         // re-arm it for the rest of the ladder.
                         if (blockingWasActive) {
-                            establishBlockingTun("after openvpn probe", force = true)
+                            establishBlockingTun(
+                                "after openvpn probe", force = true,
+                                generation = generation,
+                            )
                         }
                     }
                     return ProbeResult(
@@ -4208,7 +4474,9 @@ class WallWebVpnService : VpnService() {
                     "openvpn classic profile retry after CONNECTED",
                     "host=${server.hostName}",
                 )
-                openVpnRoute.stop(waitMs = 1_500)
+                openVpnRoute.stopIfCurrent(
+                    attemptToken, waitMs = 1_500,
+                )
                 attemptQueue.addFirst(server to true)
                 continue
             }
@@ -4235,12 +4503,17 @@ class WallWebVpnService : VpnService() {
                     openVpnRoute.tlsFailed,
                 ip = server.ip,
             )
-            openVpnRoute.stop(waitMs = 1_500)
+            openVpnRoute.stopIfCurrent(
+                attemptToken, waitMs = 1_500,
+            )
         }
         // Re-arm placeholder after a failed probe that
         // replaced it (v0.7.23).
         if (blockingWasActive) {
-            establishBlockingTun("after openvpn probe failed", force = true)
+            establishBlockingTun(
+                                "after openvpn probe failed", force = true,
+                                generation = generation,
+                            )
         }
         return ProbeResult(
             candidate, success = false,
@@ -4380,14 +4653,19 @@ class WallWebVpnService : VpnService() {
                     "port=$sstpPort attempt=${index + 1}/${attempts.size} budget=${perServerMs}ms",
             )
             val connected = try {
-                sstpRoute.connect(server, perServerMs, sstpPort, probeOnly = !keepConnected)
+                sstpRoute.connect(
+                    server, perServerMs, sstpPort,
+                    probeOnly = !keepConnected,
+                    stillWanted = { !stale(generation) },
+                )
             } catch (t: Throwable) {
                 Log.e(TAG, "sstp connect threw", t)
                 CrashLog.record("probeSstp", t)
                 false
             }
+            val attemptToken = sstpRoute.sessionToken
             if (connected && !stale(generation)) {
-                dropPlaceholderBeforeProof("sstp")
+                dropPlaceholderBeforeProof("sstp", generation)
                 val statsBefore = sstpRoute.stats()
                 var probe = TunnelProber.probeDirect(
                     timeoutMs = 6_000, deadlineMs = deadline,
@@ -4418,7 +4696,7 @@ class WallWebVpnService : VpnService() {
                     // Sleep capped by the deadline too.
                     Thread.sleep(
                         minOf(
-                            1_000L,
+                            500L,
                             (deadline -
                                 System.currentTimeMillis())
                                 .coerceAtLeast(0),
@@ -4440,9 +4718,12 @@ class WallWebVpnService : VpnService() {
                         "host=${server.hostName} ping=${probe.latencyMs}ms exit=${probe.exitCountry}",
                     )
                     if (!keepConnected) {
-                        sstpRoute.stop()
+                        sstpRoute.stopIfCurrentToken(attemptToken)
                         if (blockingWasActive) {
-                            establishBlockingTun("after sstp probe", force = true)
+                            establishBlockingTun(
+                                "after sstp probe", force = true,
+                                generation = generation,
+                            )
                         }
                     }
                     return ProbeResult(
@@ -4485,10 +4766,13 @@ class WallWebVpnService : VpnService() {
                 dead = !sstpRoute.authFailed,
                 ip = server.ip,
             )
-            sstpRoute.stop()
+            sstpRoute.stopIfCurrentToken(attemptToken)
         }
         if (blockingWasActive) {
-            establishBlockingTun("after sstp probe failed", force = true)
+            establishBlockingTun(
+                                "after sstp probe failed", force = true,
+                                generation = generation,
+                            )
         }
         return ProbeResult(
             candidate, success = false,
@@ -4646,14 +4930,16 @@ class WallWebVpnService : VpnService() {
                 softEtherRoute.connect(
                     server, perServerMs, port,
                     probeOnly = !keepConnected,
+                    stillWanted = { !stale(generation) },
                 )
             } catch (t: Throwable) {
                 Log.e(TAG, "softether connect threw", t)
                 CrashLog.record("probeSoftEther", t)
                 false
             }
+            val attemptToken = softEtherRoute.sessionToken
             if (connected && !stale(generation)) {
-                dropPlaceholderBeforeProof("softether")
+                dropPlaceholderBeforeProof("softether", generation)
                 val statsBefore = softEtherRoute.stats()
                 var probe = TunnelProber.probeDirect(
                     timeoutMs = 6_000, deadlineMs = deadline,
@@ -4692,7 +4978,7 @@ class WallWebVpnService : VpnService() {
                 ) {
                     Thread.sleep(
                         minOf(
-                            1_000L,
+                            500L,
                             (deadline -
                                 System.currentTimeMillis())
                                 .coerceAtLeast(0),
@@ -4717,11 +5003,12 @@ class WallWebVpnService : VpnService() {
                             "exit=${probe.exitCountry}",
                     )
                     if (!keepConnected) {
-                        softEtherRoute.stop()
+                        softEtherRoute.stopIfCurrentToken(attemptToken)
                         if (blockingWasActive) {
                             establishBlockingTun(
                                 "after softether probe",
                                 force = true,
+                                generation = generation,
                             )
                         }
                     }
@@ -4774,12 +5061,12 @@ class WallWebVpnService : VpnService() {
                 dead = !softEtherRoute.authFailed,
                 ip = server.ip,
             )
-            softEtherRoute.stop()
+            softEtherRoute.stopIfCurrentToken(attemptToken)
         }
         if (blockingWasActive) {
             establishBlockingTun(
                 "after softether probe failed",
-                force = true,
+                force = true, generation = generation,
             )
         }
         return ProbeResult(
@@ -4802,11 +5089,21 @@ class WallWebVpnService : VpnService() {
             "trying route ${candidate.id}",
             "budget=${budgetMs}ms exit=${sessionTorExitCountry ?: "auto"}",
         )
+        if (stale(generation)) {
+            return ProbeResult(
+                candidate, success = false,
+                failureReasonRes = R.string.probe_fail_timeout,
+                connectDurationMs = 0,
+            )
+        }
         val probe = torEngine.connect(
             exitCountryCode = sessionTorExitCountry,
             budgetMs = budgetMs,
-            cancelled = cancelled,
+            cancelled = cancelledFor(generation),
         ) { stageRes, pct ->
+            // A superseded Tor bootstrap must not paint
+            // its stage/percent over the successor session.
+            if (stale(generation)) return@connect
             VpnState.updateInfo {
                 it.copy(
                     stage = when (stageRes) {
@@ -4825,9 +5122,10 @@ class WallWebVpnService : VpnService() {
             (!candidate.foreignExit ||
             (probe.exitCountry != null &&
                 !probe.exitCountry.equals("IR", ignoreCase = true)))
-        torProven = probe.success && torExitOk &&
+        val provenNow = probe.success && torExitOk &&
             torEngine.isAlive && !stale(generation)
-        return if (torProven) {
+        if (!stale(generation)) torProven = provenNow
+        return if (provenNow) {
             ProbeResult(
                 candidate = candidate,
                 success = true,
@@ -4856,114 +5154,161 @@ class WallWebVpnService : VpnService() {
         }
     }
 
-    /** Stop one route's core. IO dispatcher (OpenVPN stop may wait). */
-    private fun stopRoute(candidate: Candidate) {
-        try {
-            when (candidate.kind) {
-                CandidateKind.OPENVPN_VPNGATE,
-                CandidateKind.OPENVPN_VPNBOOK ->
-                    openVpnRoute.stop(waitMs = 3_000)
-                CandidateKind.SSTP_VPNGATE -> sstpRoute.stop()
-                CandidateKind.SOFTETHER_VPNGATE ->
-                    softEtherRoute.stop()
-                CandidateKind.XRAY_CONFIG -> xrayProcess.stop()
-                CandidateKind.XRAY_CHAIN -> {
-                    xrayProcess.stop()
-                    aether.stop()
+    /** Capture the exact core identity tokens a probe
+     *  left running, while its generation is still
+     *  current. Cleanup then stops only those cores; a
+     *  successor started by an instant switch is never
+     *  captured. Stale at capture = tokens stay null and
+     *  teardown's own token stops own the old core. */
+    private fun captureCoreTokens(
+        result: ProbeResult, generation: Int,
+    ): ProbeResult {
+        if (stale(generation)) return result
+        val kind = result.candidate.kind
+        return result.copy(
+            aetherToken = if (
+                kind.isAether ||
+                kind == CandidateKind.XRAY_CHAIN
+            ) {
+                aether.processToken
+            } else {
+                result.aetherToken
+            },
+            amneziaToken = if (kind.isAmneziaCore) {
+                amneziaWg.processToken
+            } else {
+                result.amneziaToken
+            },
+            xrayToken = if (kind.isXrayConfig) {
+                xrayProcess.sessionToken
+            } else {
+                result.xrayToken
+            },
+            routeToken = when {
+                kind == CandidateKind.TOR ->
+                    torEngine.sessionToken
+                kind.isOpenVpn -> openVpnRoute.sessionToken
+                kind == CandidateKind.SSTP_VPNGATE ->
+                    sstpRoute.sessionToken
+                kind == CandidateKind.SOFTETHER_VPNGATE ->
+                    softEtherRoute.sessionToken
+                else -> result.routeToken
+            },
+        )
+    }
+
+    /** Stop the exact core(s) [result]'s probe started,
+     *  async in parallel. Never blocks the ladder/switch
+     *  on a stop wait: a successor/next candidate that
+     *  needs the same port queues inside that core's
+     *  synchronized start, and token guards keep every
+     *  other core untouched. */
+    private fun stopRoute(result: ProbeResult) {
+        val kind = result.candidate.kind
+        val stops = mutableListOf<() -> Unit>()
+        when {
+            kind.isOpenVpn -> result.routeToken?.let { token ->
+                stops += {
+                    openVpnRoute.stopIfCurrent(
+                        token, waitMs = 3_000,
+                    )
                 }
-                CandidateKind.TOR -> {
-                    torEngine.stop()
-                    torProven = false
-                }
-                CandidateKind.AMNEZIAWG,
-                CandidateKind.WARP_SCAN,
-                CandidateKind.WARP_IN_WARP,
-                CandidateKind.WG_VPNBOOK -> amneziaWg.stop()
-                CandidateKind.OUTLINE_VPNBOOK ->
-                    xrayProcess.stop()
-                else -> aether.stop()
             }
-        } catch (_: Throwable) {
+            kind == CandidateKind.SSTP_VPNGATE ->
+                result.routeToken?.let { token ->
+                    stops += {
+                        sstpRoute.stopIfCurrentToken(token)
+                    }
+                }
+            kind == CandidateKind.SOFTETHER_VPNGATE ->
+                result.routeToken?.let { token ->
+                    stops += {
+                        softEtherRoute.stopIfCurrentToken(token)
+                    }
+                }
+            kind == CandidateKind.TOR ->
+                result.routeToken?.let { token ->
+                    stops += {
+                        torEngine.stopIfCurrent(token)
+                        if (torEngine.sessionToken == token) {
+                            torProven = false
+                        }
+                    }
+                }
+            kind.isXrayConfig -> {
+                result.xrayToken?.let { token ->
+                    stops += { xrayProcess.stopIfCurrent(token) }
+                }
+                if (kind == CandidateKind.XRAY_CHAIN) {
+                    result.aetherToken?.let { token ->
+                        stops += { aether.stopIfProcess(token) }
+                    }
+                }
+            }
+            kind.isAmneziaCore -> result.amneziaToken?.let { token ->
+                stops += { amneziaWg.stopIfProcess(token) }
+            }
+            else -> result.aetherToken?.let { token ->
+                stops += { aether.stopIfProcess(token) }
+            }
         }
+        runParallelStops(stops)
     }
 
     /**
-     * Stop every route except [winner] (null = stop all). IO
-     * dispatcher. Generation guard (v0.7.9): deferred IO stops
-     * (DNS-only / ByeDPI predecessor teardown) are
-     * non-cancellable and can run seconds later, by which time
-     * a newer session may have started its own cores on the
-     * same singletons — an unguarded stop then killed the NEW
-     * session. Re-check [generation] before EACH core stop and
-     * abort the remaining stops once superseded. (User stop
-     * keeps the same generation, so teardown still stops all.)
+     * Stop every route except [winner] (null = stop all),
+     * async in parallel. Tokens/identities are captured
+     * synchronously at entry while [generation] is
+     * current; the stops themselves never block the
+     * winner TUN / next probe / switch, and a successor
+     * core started meanwhile is never captured. Stale
+     * at entry = teardown already owns every core.
      */
     private fun stopRoutesExcept(winner: Candidate?, generation: Int) {
-        fun superseded(): Boolean =
-            generation != connectGeneration
-        if (superseded()) return
-        // Route tokens at entry (all-cores audit): each
-        // stop is atomic against its route generation,
-        // so a session started after entry is never
-        // captured by a loser-stop below.
+        if (stale(generation)) return
+        val aetherToken = aether.processToken
+        val amneziaToken = amneziaWg.processToken
         val torToken = torEngine.sessionToken
         val openVpnToken = openVpnRoute.sessionToken
         val sstpToken = sstpRoute.sessionToken
         val softEtherToken = softEtherRoute.sessionToken
         val xrayToken = xrayProcess.sessionToken
-        try {
-            if (winner?.kind?.isAether != true &&
-                winner?.kind != CandidateKind.XRAY_CHAIN
-            ) {
-                aether.stop()
-            }
-        } catch (_: Throwable) {
+        val stops = mutableListOf<() -> Unit>()
+        if (winner?.kind?.isAether != true &&
+            winner?.kind != CandidateKind.XRAY_CHAIN
+        ) {
+            stops += { aether.stopIfProcess(aetherToken) }
         }
-        if (superseded()) return
-        try {
-            if (winner?.kind?.isAmneziaCore != true) {
-                amneziaWg.stop()
-            }
-        } catch (_: Throwable) {
+        if (winner?.kind?.isAmneziaCore != true) {
+            stops += { amneziaWg.stopIfProcess(amneziaToken) }
         }
-        if (superseded()) return
-        try {
-            if (winner?.kind != CandidateKind.TOR) {
+        if (winner?.kind != CandidateKind.TOR) {
+            stops += {
                 torEngine.stopIfCurrent(torToken)
-                if (!superseded()) torProven = false
+                if (torEngine.sessionToken == torToken) {
+                    torProven = false
+                }
             }
-        } catch (_: Throwable) {
         }
-        if (superseded()) return
-        try {
-            if (winner?.kind?.isOpenVpn != true) {
+        if (winner?.kind?.isOpenVpn != true) {
+            stops += {
                 openVpnRoute.stopIfCurrent(
                     openVpnToken, waitMs = 3_000,
                 )
             }
-        } catch (_: Throwable) {
         }
-        if (superseded()) return
-        try {
-            if (winner?.kind != CandidateKind.SSTP_VPNGATE) {
-                sstpRoute.stopIfCurrentToken(sstpToken)
-            }
-        } catch (_: Throwable) {
+        if (winner?.kind != CandidateKind.SSTP_VPNGATE) {
+            stops += { sstpRoute.stopIfCurrentToken(sstpToken) }
         }
-        if (superseded()) return
-        try {
-            if (winner?.kind != CandidateKind.SOFTETHER_VPNGATE) {
+        if (winner?.kind != CandidateKind.SOFTETHER_VPNGATE) {
+            stops += {
                 softEtherRoute.stopIfCurrentToken(softEtherToken)
             }
-        } catch (_: Throwable) {
         }
-        if (superseded()) return
-        try {
-            if (winner?.kind?.isXrayConfig != true) {
-                xrayProcess.stopIfCurrent(xrayToken)
-            }
-        } catch (_: Throwable) {
+        if (winner?.kind?.isXrayConfig != true) {
+            stops += { xrayProcess.stopIfCurrent(xrayToken) }
         }
+        runParallelStops(stops)
     }
 
     /**
@@ -4979,8 +5324,15 @@ class WallWebVpnService : VpnService() {
      */
     private fun establishBlockingTun(
         reason: String, force: Boolean = false,
+        generation: Int = connectGeneration,
     ): Boolean = synchronized(blockingLock) {
-        establishBlockingTunLocked(reason, force)
+        // A superseded probe/reconnect must not replace
+        // the successor TUN with a placeholder.
+        if (generation != connectGeneration) {
+            false
+        } else {
+            establishBlockingTunLocked(reason, force)
+        }
     }
 
     private fun establishBlockingTunLocked(
@@ -5135,7 +5487,10 @@ class WallWebVpnService : VpnService() {
      * Proof itself is pinned to the VPN network (see
      * TunnelProber.probeDirect).
      */
-    private fun dropPlaceholderBeforeProof(route: String) {
+    private fun dropPlaceholderBeforeProof(
+        route: String, generation: Int,
+    ) {
+        if (generation != connectGeneration) return
         if (blockingActive) {
             DiagLog.log(
                 "placeholder dropped before proof", route,
@@ -5146,13 +5501,19 @@ class WallWebVpnService : VpnService() {
 
     private fun establishTun(
         proxyPort: Int = Config.AETHER_SOCKS_PORT,
+        generation: Int = connectGeneration,
         // Iran bypass only for nearest/Auto-class routes
         // (v0.7.13): chain/config/foreign keep LAN-only
         // direct, so a pinned foreign exit never leaks
         // Iranian destinations direct.
         iranBypassAllowed: Boolean = false,
-    ): Boolean {
-      return try {
+    ): Boolean = synchronized(blockingLock) {
+      if (generation != connectGeneration) {
+        // Superseded winner: never replace the switch
+        // placeholder / successor TUN.
+        return@synchronized false
+      }
+      try {
         sessionIranBypassAllowed = iranBypassAllowed
         val builder = Builder()
             .setSession(getString(R.string.app_name))
@@ -5232,8 +5593,13 @@ class WallWebVpnService : VpnService() {
      * semantics + leak), non-DNS UDP dropped (Tor is TCP-only). Own
      * package excluded so tor/PT/Moat traffic never loops.
      */
-    private fun establishTunTor(): Boolean {
-      return try {
+    private fun establishTunTor(
+        generation: Int = connectGeneration,
+    ): Boolean = synchronized(blockingLock) {
+      if (generation != connectGeneration) {
+        return@synchronized false
+      }
+      try {
         sessionIranBypassAllowed = false
         val builder = Builder()
             .setSession(getString(R.string.app_name))
@@ -5301,7 +5667,8 @@ class WallWebVpnService : VpnService() {
                     dnsUdpPort = if (torMode) Config.TOR_DNS_PORT else null,
                     timeoutMs = selfTestTimeout,
                 )
-                if (!attempt.ok && !cancelled.get()) {
+                if (!attempt.ok &&
+                    generationAtStart == connectGeneration) {
                     delay(3_000)
                     // Retry the CHOSEN service only
                     // (v0.7.13): substituting Cloudflare
@@ -5694,7 +6061,19 @@ class WallWebVpnService : VpnService() {
                     // Skipped/synthetic cycle is not proof:
                     // it must not reset the failure counter
                     // or republish stale ping/exit as fresh.
-                    if (!probeSkipped) failures = 0
+                    if (!probeSkipped) {
+                        failures = 0
+                        // Real monitor proof (warp + exit
+                        // checks above passed): the
+                        // gateway the core is on NOW —
+                        // incl. after an internal
+                        // reconnect/rescan that cleared
+                        // the flag — may enter the
+                        // per-exitLoc cache on stop.
+                        if (activeKind?.isAether == true) {
+                            aether.markSessionProven()
+                        }
+                    }
                     // Publish the ONE ping state. An
                     // unmeasured/skipped cycle keeps the
                     // previous value WITH its old timestamp
@@ -6462,8 +6841,11 @@ class WallWebVpnService : VpnService() {
             if (generation != connectGeneration || userStopped.get()) {
                 return@withContext null
             }
-            aether.stop()
-            amneziaWg.stop()
+            // Identity async stops: rotation starts now;
+            // the first candidate exec queues only on the
+            // same core's predecessor stop.
+            aether.stopAsync()
+            amneziaWg.stopAsync()
             var found: ProbeResult? = null
             for ((index, candidate) in rotated.withIndex()) {
                 if (cancelled.get() || generation != connectGeneration ||
@@ -6508,8 +6890,11 @@ class WallWebVpnService : VpnService() {
                         RECENT_FAIL_BUDGET_MS,
                     )
                 }
-                val result = tryCandidate(
-                    candidate, candidateBudgetMs, generation,
+                val result = captureCoreTokens(
+                    tryCandidate(
+                        candidate, candidateBudgetMs, generation,
+                    ),
+                    generation,
                 )
                 if (generation != connectGeneration) break
                 // Failover stays in the picked country too.
@@ -6523,7 +6908,7 @@ class WallWebVpnService : VpnService() {
                     found = result
                     break
                 }
-                stopRoute(candidate)
+                stopRoute(result)
                 if (isPlainWarpRoute(candidate)) {
                     markRouteFailed(candidate.id)
                 }
@@ -6962,8 +7347,6 @@ class WallWebVpnService : VpnService() {
             reconnectEpoch++
             try { networkCheckJob?.cancel() } catch (_: Throwable) {}
             try { reconnectJob?.cancel() } catch (_: Throwable) {}
-            try { switchJob?.cancel() } catch (_: Throwable) {}
-            switchJob = null
         }
         // Inside a reconnect loop, a failed attempt only
         // tears the tunnel down; the loop (and foreground
@@ -6980,13 +7363,53 @@ class WallWebVpnService : VpnService() {
         }
     }
 
+    /** Run core stops in parallel on daemon threads;
+     *  [onDone] fires once after all finish. A sequential
+     *  teardown stacked every core's stop wait behind the
+     *  slowest unrelated core. */
+    private fun runParallelStops(
+        stops: List<() -> Unit>,
+        onDone: (() -> Unit)? = null,
+    ) {
+        if (stops.isEmpty()) {
+            onDone?.invoke()
+            return
+        }
+        val latch = java.util.concurrent.CountDownLatch(stops.size)
+        stops.forEach { stop ->
+            Thread({
+                try {
+                    stop()
+                } catch (_: Throwable) {
+                } finally {
+                    latch.countDown()
+                }
+            }, "wallweb-core-stop").apply { isDaemon = true }.start()
+        }
+        if (onDone != null) {
+            Thread({
+                try {
+                    latch.await()
+                } catch (_: Throwable) {
+                }
+                onDone()
+            }, "wallweb-teardown").apply { isDaemon = true }.start()
+        }
+    }
+
     /**
      * Tear the tunnel down. With stopService=false the foreground service
      * stays alive so a network-change reconnect can start immediately.
      */
     private fun teardownConnection(stopService: Boolean) {
-        val teardownGen = ++connectGeneration
+        // Atomic vs TUN establishment (see beginGeneration).
+        synchronized(blockingLock) { ++connectGeneration }
         teardownInFlight.incrementAndGet()
+        // Cancel EVERY outstanding generation: their flags
+        // are never reset, so superseded blocking loops
+        // (proof/Tor/ByeDPI) abort instead of reviving
+        // under the successor starter.
+        generationCancelled.values.forEach { it.set(true) }
         cancelled.set(true)
         try { choiceDeferred?.cancel() } catch (_: Throwable) {}
         choiceDeferred = null
@@ -7007,16 +7430,25 @@ class WallWebVpnService : VpnService() {
         try { tunFd?.close() } catch (_: Throwable) {}
         tunFd = null
         torProven = false
-        // Core stops can block (process wait, Tor control SHUTDOWN) and
-        // teardown may run on the main thread: stop cores async. TUN is
-        // already closed above, so user traffic stops immediately.
-        // Capture instances + generation (audit P0): the async
-        // teardown must stop only THIS session's cores. Tor/OpenVPN/
-        // SSTP/Xray are shared route objects a new session reuses,
-        // so each stop is generation-checked — if a newer session
-        // already started, its own start path owns stopping/
-        // replacing that core. ByeDPI/Aether capture process
-        // identity, so they are safe to stop unconditionally.
+        // Core stops can block (process wait, Tor control
+        // SHUTDOWN) and teardown may run on the main thread:
+        // stop cores async, IN PARALLEL. TUN is already
+        // closed above, so user traffic stops immediately
+        // (placeholder re-arms in the gate/reconnect).
+        // Every stop is token/identity-guarded and runs
+        // UNCONDITIONALLY (instant-switch audit): the old
+        // connectGeneration-equality check skipped stops
+        // once a successor generation began, leaking the
+        // old Tor/OpenVPN/SSTP/SoftEther/Xray core forever
+        // when the successor never touched that singleton
+        // (switch to DNS-only/config). Token atomicity is
+        // the real guard: a successor start bumps the
+        // route token, so stopIfCurrent(old) no-ops; a
+        // successor that has not started that route yet
+        // simply finds it stopped. Sequential stops also
+        // stacked Tor 3 s + OpenVPN 3 s + Xray 4 s behind
+        // each other, delaying the one core a same-core
+        // switch actually waits on.
         val byeToStop = byeDpi
         byeDpi = null
         val torToStop = if (::torEngine.isInitialized) torEngine else null
@@ -7027,11 +7459,6 @@ class WallWebVpnService : VpnService() {
             if (::softEtherRoute.isInitialized) softEtherRoute else null
         val xrayToStop =
             if (::xrayProcess.isInitialized) xrayProcess else null
-        // Route tokens captured NOW (all-cores audit):
-        // the connectGeneration check-then-stop below
-        // raced a new session starting between check
-        // and stop; stopIfCurrent makes each stop
-        // atomic against the route's own generation.
         val torToken = torToStop?.sessionToken
         val openVpnToken = openVpnToStop?.sessionToken
         val sstpToken = sstpToStop?.sessionToken
@@ -7039,52 +7466,42 @@ class WallWebVpnService : VpnService() {
         val xrayToken = xrayToStop?.sessionToken
         if (::aether.isInitialized) aether.stopAsync()
         if (::amneziaWg.isInitialized) amneziaWg.stopAsync()
-        Thread({
-            try {
-                if (connectGeneration == teardownGen &&
-                    torToken != null
-                ) {
-                    try {
+        runParallelStops(
+            listOf(
+                {
+                    if (torToken != null) {
                         torToStop?.stopIfCurrent(torToken)
-                    } catch (_: Throwable) {}
-                }
-                if (connectGeneration == teardownGen &&
-                    openVpnToken != null
-                ) {
-                    try {
+                    }
+                },
+                {
+                    if (openVpnToken != null) {
                         openVpnToStop?.stopIfCurrent(
                             openVpnToken, waitMs = 3_000,
                         )
-                    } catch (_: Throwable) {}
-                }
-                if (connectGeneration == teardownGen &&
-                    sstpToken != null
-                ) {
-                    try {
+                    }
+                },
+                {
+                    if (sstpToken != null) {
                         sstpToStop?.stopIfCurrentToken(sstpToken)
-                    } catch (_: Throwable) {}
-                }
-                if (connectGeneration == teardownGen &&
-                    softEtherToken != null
-                ) {
-                    try {
+                    }
+                },
+                {
+                    if (softEtherToken != null) {
                         softEtherToStop?.stopIfCurrentToken(
                             softEtherToken,
                         )
-                    } catch (_: Throwable) {}
-                }
-                if (connectGeneration == teardownGen &&
-                    xrayToken != null
-                ) {
-                    try {
+                    }
+                },
+                {
+                    if (xrayToken != null) {
                         xrayToStop?.stopIfCurrent(xrayToken)
-                    } catch (_: Throwable) {}
-                }
-                try { byeToStop?.stop() } catch (_: Throwable) {}
-            } finally {
-                teardownInFlight.decrementAndGet()
-            }
-        }, "wallweb-teardown").apply { isDaemon = true }.start()
+                    }
+                },
+                { byeToStop?.stop() },
+            ),
+        ) {
+            teardownInFlight.decrementAndGet()
+        }
         activeCandidate = null
         if (stopService && !reconnectLoopActive) {
             // Final teardown drops the kill-switch
@@ -7143,6 +7560,21 @@ class WallWebVpnService : VpnService() {
         val probe: TunnelProbe?,
         val failureReasonRes: Int? = null,
         val hopUp: Boolean = false,
+        /** Proven exit even on country mismatch, so the
+         *  catalog learns the row's real exit country. */
+        val exitCountry: String? = null,
+        /** Xray log proved a deterministic handshake
+         *  failure (TLS cert verify, REALITY auth, WS
+         *  upgrade rejected): endpoint evidence for the
+         *  blacklist, but NOT a network proof timeout —
+         *  it must not count toward consecutive-timeout
+         *  refresh triggers or be retried as transient. */
+        val deterministicFailure: Boolean = false,
+        /** Exact cores this try started (instant-switch
+         *  cleanup stops only these, never a successor's). */
+        val xrayToken: Int? = null,
+        val hopAetherToken: Any? = null,
+        val hopAmneziaToken: Any? = null,
     )
 
     private fun normalizeCountry(code: String?): String? =
@@ -7221,19 +7653,26 @@ class WallWebVpnService : VpnService() {
                 "chain stage first-hop trying",
                 "hop=${hopCandidate.id} budget=${budget}ms",
             )
-            val hop = tryCandidate(hopCandidate, budget, generation)
+            val hop = captureCoreTokens(
+                tryCandidate(hopCandidate, budget, generation),
+                generation,
+            )
             if (stale(generation)) {
-                // Generation stop (v0.7.23): a hop that
-                // lands after cancel/supersede is not
-                // left running orphaned; with no
-                // successor session (user stop) it is
-                // stopped here, else the successor's
-                // teardown/start owns the core.
-                if (userStopped.get()) aether.stop()
+                // Superseded hop: teardown's token stops
+                // own the exact core; never stop whatever
+                // core the successor started meanwhile.
                 return null
             }
             if (hop.success) clearRouteFailure(hop.candidate.id)
-            if (hop.success && aether.isRunning) {
+            val hopCoreRunning =
+                (hop.aetherToken != null &&
+                    aether.processToken === hop.aetherToken &&
+                    aether.isRunning) ||
+                    (hop.amneziaToken != null &&
+                        amneziaWg.processToken ===
+                            hop.amneziaToken &&
+                        amneziaWg.isRunning)
+            if (hop.success && hopCoreRunning) {
                 DiagLog.log(
                     "chain stage first-hop ok",
                     "hop=${hopCandidate.id} ping=${hop.latencyMs}ms " +
@@ -7246,7 +7685,9 @@ class WallWebVpnService : VpnService() {
                 "chain stage first-hop failed",
                 "hop=${hopCandidate.id} reason=${hop.failureReasonRes}",
             )
-            if (!stale(generation)) aether.stop()
+            // Exact-core cleanup (a WG hop must not leave
+            // AmneziaWG running nor stop a successor Aether).
+            stopRoute(hop)
         }
         return null
     }
@@ -7281,7 +7722,10 @@ class WallWebVpnService : VpnService() {
             DiagLog.log("config stage failed", "xray binary missing")
             return ConfigTryResult(null, R.string.probe_fail_core)
         }
-        var hopUp = hopAlreadyUp && aether.isRunning
+        var hopUp = hopAlreadyUp &&
+            (aether.isRunning || amneziaWg.isRunning)
+        var hopAetherToken: Any? = null
+        var hopAmneziaToken: Any? = null
         if (chain && !hopUp) {
             val hop = startChainFirstHop(generation, deadlineMs)
             if (hop == null) {
@@ -7290,6 +7734,11 @@ class WallWebVpnService : VpnService() {
                 )
             }
             hopUp = true
+            hopAetherToken = hop.aetherToken
+            hopAmneziaToken = hop.amneziaToken
+        } else if (chain && hopUp) {
+            hopAetherToken = aether.processToken
+            hopAmneziaToken = amneziaWg.processToken
         }
         // Deadline-threaded resolve (v0.7.4): capped
         // at 6 s and always leaving 4 s of the
@@ -7378,15 +7827,28 @@ class WallWebVpnService : VpnService() {
                 null, R.string.probe_fail_core, hopUp,
             )
         }
-        if (!xrayProcess.start(json)) {
+        val xrayStarted = startCoreIfCurrent(generation) {
+            xrayProcess.start(json)
+        }
+        if (xrayStarted != true) {
             DiagLog.log(
                 "config stage xray-start-failed",
                 "name=${config.name} tail=${xrayProcess.logTail().takeLast(3)}",
             )
             return ConfigTryResult(
-                null, R.string.probe_fail_core, hopUp,
+                null,
+                if (stale(generation)) {
+                    R.string.probe_fail_timeout
+                } else {
+                    R.string.probe_fail_core
+                },
+                hopUp,
+                xrayToken = xrayProcess.sessionToken,
+                hopAetherToken = hopAetherToken,
+                hopAmneziaToken = hopAmneziaToken,
             )
         }
+        val xrayToken = xrayProcess.sessionToken
         DiagLog.log(
             "config stage xray-started",
             "name=${config.name} proving through SOCKS chain=$chain",
@@ -7407,6 +7869,7 @@ class WallWebVpnService : VpnService() {
                     .coerceAtLeast(500).toInt(),
                 port = Config.XRAY_SOCKS_PORT,
                 fastAccept = true,
+                configProof = true,
             )
             if (attempt.success) {
                 result = attempt
@@ -7414,20 +7877,40 @@ class WallWebVpnService : VpnService() {
             }
             if (!xrayProcess.isRunning) break
             val delayMs = minOf(
-                150L,
+                50L,
                 deadline - System.currentTimeMillis(),
             )
             if (delayMs <= 0) break
             delay(delayMs)
         }
         if (result == null || !result.success) {
+            val tail = xrayProcess.logTail()
             DiagLog.log(
                 "config stage proof failed",
                 "name=${config.name} chain=$chain " +
-                    "tail=${xrayProcess.logTail().takeLast(3)}",
+                    "tail=${tail.takeLast(3)}",
             )
             val coreDied = !xrayProcess.isRunning
-            if (!stale(generation)) xrayProcess.stop()
+            // Deterministic handshake failures read in
+            // the core log (cert mismatch on WS/TLS rows
+            // was the v0.7.63 pattern): the endpoint can
+            // never prove as configured, whatever the
+            // network does. Classify it so the caller
+            // blacklists/marks the row without counting
+            // a network proof timeout.
+            val tailText = tail.joinToString("\n").lowercase()
+            val deterministic = !coreDied && (
+                "certificate" in tailText ||
+                    "failed to verify" in tailText ||
+                    "tls handshake" in tailText ||
+                    "reality" in tailText &&
+                    ("handshake" in tailText ||
+                        "authentication" in tailText) ||
+                    "websocket" in tailText &&
+                    ("403" in tailText || "404" in tailText ||
+                        "bad handshake" in tailText)
+                )
+            xrayProcess.stopIfCurrent(xrayToken)
             return ConfigTryResult(
                 null,
                 if (coreDied) {
@@ -7436,6 +7919,10 @@ class WallWebVpnService : VpnService() {
                     R.string.probe_fail_timeout
                 },
                 hopUp,
+                deterministicFailure = deterministic,
+                xrayToken = xrayToken,
+                hopAetherToken = hopAetherToken,
+                hopAmneziaToken = hopAmneziaToken,
             )
         }
         if (!xrayProcess.isRunning || (chain && !aether.isRunning)) {
@@ -7443,9 +7930,12 @@ class WallWebVpnService : VpnService() {
                 "config stage proof rejected",
                 "xrayRunning=${xrayProcess.isRunning} chain=$chain",
             )
-            if (!stale(generation)) xrayProcess.stop()
+            xrayProcess.stopIfCurrent(xrayToken)
             return ConfigTryResult(
                 null, R.string.probe_fail_core, hopUp,
+                xrayToken = xrayToken,
+                hopAetherToken = hopAetherToken,
+                hopAmneziaToken = hopAmneziaToken,
             )
         }
         // Exit proof (v0.6.5): a PINNED country must match the
@@ -7465,7 +7955,7 @@ class WallWebVpnService : VpnService() {
                 "name=${config.name} expected=$expected " +
                     "exit=$exit exitIp=${result?.exitIp} chain=$chain",
             )
-            if (!stale(generation)) xrayProcess.stop()
+            xrayProcess.stopIfCurrent(xrayToken)
             return ConfigTryResult(
                 null,
                 if (exit == "IR") {
@@ -7474,6 +7964,10 @@ class WallWebVpnService : VpnService() {
                     R.string.probe_fail_exit_mismatch
                 },
                 hopUp,
+                exitCountry = exit,
+                xrayToken = xrayToken,
+                hopAetherToken = hopAetherToken,
+                hopAmneziaToken = hopAmneziaToken,
             )
         }
         // Ping = median HTTPS real delay, measured now
@@ -7481,13 +7975,13 @@ class WallWebVpnService : VpnService() {
         // its cold duration is not ping). Bounded by the
         // caller's hard deadline; too little left leaves
         // ping unmeasured (—) for the monitor to fill.
-        // 4 s cap (was 6): proof already passed, this
-        // only fills the ping value — a working tunnel
-        // medians 3 traces well inside 4 s, and an
-        // unmeasured ping is filled by the monitor
-        // instead of delaying the TUN.
+        // 2.5 s cap: proof already passed, this only
+        // fills the ping value — a working tunnel medians
+        // its traces well inside 2.5 s, and an unmeasured
+        // ping is filled by the monitor instead of
+        // delaying the TUN (instant-switch audit).
         val measureDeadline = minOf(
-            deadlineMs, System.currentTimeMillis() + 4_000,
+            deadlineMs, System.currentTimeMillis() + 2_500,
         )
         if (measureDeadline - System.currentTimeMillis() >= 1_500 &&
             !stale(generation)
@@ -7509,7 +8003,12 @@ class WallWebVpnService : VpnService() {
                 "${result?.latencyMs?.takeIf { result.pingMeasured } ?: -1}ms " +
                 "exit=$exit exitIp=${result?.exitIp} chain=$chain",
         )
-        return ConfigTryResult(result, null, hopUp)
+        return ConfigTryResult(
+            result, null, hopUp,
+            xrayToken = xrayToken,
+            hopAetherToken = hopAetherToken,
+            hopAmneziaToken = hopAmneziaToken,
+        )
     }
 
     /**
@@ -7654,10 +8153,30 @@ class WallWebVpnService : VpnService() {
                 pool
             } else {
                 pool.withIndex().sortedWith(
+                    // Feasibility band first: lowest-risk
+                    // PROVEN is the goal, but a known-risk
+                    // tcpPing>900 row cannot pass proof
+                    // inside any budget and must not lead
+                    // the race ahead of feasible rows
+                    // (unknown risk ranks last only inside
+                    // the feasible band). Transport shape
+                    // breaks risk ties before ping: the
+                    // pool re-read + risk re-sort used to
+                    // undo tcpFirstPool's shape/diversity
+                    // order entirely.
                     compareBy<IndexedValue<CheckedConfig>> {
+                        if (app.wallweb.vpn.configs
+                                .ConfigRanking.proofFeasible(
+                                    it.value,
+                                    System.currentTimeMillis(),
+                                )
+                        ) 0 else 1
+                    }.thenBy {
                         it.value.ipInfo?.riskScore
                             ?.takeIf { r -> r >= 0 }
                             ?: Int.MAX_VALUE
+                    }.thenBy {
+                        configTransportRank(it.value.config)
                     }.thenBy {
                         it.value.freshRealDelayMs()
                             ?: it.value.freshTcpPingMs()
@@ -7746,7 +8265,7 @@ class WallWebVpnService : VpnService() {
                 System.currentTimeMillis() < waitDeadline &&
                 !stale(generation)
             ) {
-                delay(400)
+                delay(100)
             }
         }
         if (!warmEnough() &&
@@ -7761,9 +8280,7 @@ class WallWebVpnService : VpnService() {
             // concurrent first hop must not outlive a
             // cancelled/superseded connect.
             hopDeferred?.cancel()
-            if (chain && userStopped.get()) {
-                withContext(Dispatchers.IO) { aether.stop() }
-            }
+            // Teardown token stops own the hop core.
             return ProbeResult(
                 candidate, success = false,
                 failureReasonRes = R.string.probe_fail_skipped,
@@ -7855,6 +8372,8 @@ class WallWebVpnService : VpnService() {
             ConfigCatalog.candidatesFor(
                 country,
                 scope = if (chainEffective) "chain" else "direct",
+                includeReserve = country != null &&
+                    !chainEffective,
             ),
         )
         if (candidates.isEmpty() &&
@@ -7877,7 +8396,7 @@ class WallWebVpnService : VpnService() {
                     deadline - 20_000 &&
                     !stale(generation)
                 ) {
-                    delay(400)
+                    delay(100)
                     candidates = tcpFirstPool(
                         ConfigCatalog.candidatesFor(
                             country,
@@ -7915,8 +8434,13 @@ class WallWebVpnService : VpnService() {
         }
         if (candidates.isEmpty()) {
             hopDeferred?.cancel()
-            if (chain) {
-                withContext(Dispatchers.IO) { aether.stop() }
+            if (chain && !stale(generation)) {
+                val aetherToken = aether.processToken
+                val amneziaToken = amneziaWg.processToken
+                runParallelStops(listOf(
+                    { aether.stopIfProcess(aetherToken) },
+                    { amneziaWg.stopIfProcess(amneziaToken) },
+                ))
             }
             return ProbeResult(
                 candidate, success = false,
@@ -7934,8 +8458,16 @@ class WallWebVpnService : VpnService() {
         // (ACTIONABLE rank 1) instead of failing it — the
         // config pool, country pin and exit proof are the
         // same, only the first hop is gone.
-        var hopUp = hopDeferred?.await() != null &&
-            aether.isRunning
+        val hopResult = hopDeferred?.await()
+        var hopUp = hopResult != null &&
+            ((hopResult.aetherToken != null &&
+                aether.processToken ===
+                    hopResult.aetherToken &&
+                aether.isRunning) ||
+                (hopResult.amneziaToken != null &&
+                    amneziaWg.processToken ===
+                        hopResult.amneziaToken &&
+                    amneziaWg.isRunning))
         if (chainEffective && !hopUp && !stale(generation)) {
             chainEffective = false
             chainHopDeadAtMs = System.currentTimeMillis()
@@ -7987,6 +8519,8 @@ class WallWebVpnService : VpnService() {
                     } else {
                         "direct"
                     },
+                    includeReserve = country != null &&
+                        !chainEffective,
                 ),
             )
             if (refreshed.isNotEmpty()) {
@@ -8002,44 +8536,65 @@ class WallWebVpnService : VpnService() {
                         },
             )
         }
-        // Parallel proof race state (v0.7.63, target
-        // country): endpointKey -> proven exit. The try
-        // loop spends its sequential tries ONLY on
-        // race-proven rows first (risk order = best risk
-        // among proven), and race-failed rows go last
-        // (connect-local evidence, never persisted).
+        // Parallel proof race state (target country):
+        // endpointKey -> proven exit, plus every endpoint
+        // a wave actually tested. Sequential tries spend
+        // themselves ONLY on race-proven matching rows
+        // (best risk first) or never-tested rows;
+        // race-failed and wrong-exit rows are NEVER
+        // retried sequentially in this connect — a 3.5 s
+        // sequential proof is a strictly weaker test
+        // than the 7.5 s parallel one they just failed,
+        // and the v0.7.63 log burned 18 sequential tries
+        // re-proving exactly those rows. Instead the
+        // next WAVE races the next 16 untested rows
+        // (reserve/hinted/post-refresh pool included).
+        // Race failures stay connect-local (never
+        // persisted as realDelayFailed: parallel tunnels
+        // can congest each other); proven EXITS are
+        // persisted via recordProvenExits.
         val raceProven =
             mutableMapOf<String, TunnelProber.RealDelay>()
         val raceFailed = mutableSetOf<String>()
-        // Best = best REAL ping: test the untested head (top 8)
-        // when none of the head has a real result yet.
-        val head = riskRanked(candidates).take(8)
-        // Skip the head batch when TCP pings already order
-        // the pool (v0.7.14): phone log tested 12, all
-        // dead, burned ~8 s, then proof attempts found a
-        // winner anyway. Proof IS the real test.
-        // Parallel candidate race (v0.7.21): direct
-        // attempts proof-failed one-by-one on the phone;
-        // race the head in one Xray batch first so a
-        // proven candidate leads the try loop.
-        // Stale catalogs skip the head race entirely:
-        // batch-proving rotten rows for up to 12 s before
-        // the first real try is pure delay when a refresh
-        // is about to replace the pool anyway.
-        if (!chainEffective && !staleCatalog &&
-            !catalogRefreshed &&
-            candidate.targetCountry != null &&
-            System.currentTimeMillis() < deadline - 25_000 &&
-            !stale(generation)
-        ) {
-            // Choose-a-location proof race: top 16 by
-            // risk, ONE Xray batch, single-trace proof
-            // each in parallel (~6 s total) instead of
-            // 21 sequential ~4 s proofs (117 s log).
-            val racePool = riskRanked(candidates).take(16)
+        val raceTested = mutableSetOf<String>()
+        // Declared here (was phase section): race waves
+        // must not re-test endpoints already tried.
+        val triedEndpoints = mutableSetOf<String>()
+        val triedItems = mutableListOf<CheckedConfig>()
+        fun matchingProvenCount(): Int =
+            raceProven.values.count { delay ->
+                country == null ||
+                    delay.exitCountry == null ||
+                    delay.exitCountry.equals(
+                        country, ignoreCase = true,
+                    )
+            }
+        // One proof wave over the best untested feasible
+        // rows of [candidates]. Returns rows actually
+        // tested (omitted = untested, 0 = no wave ran).
+        suspend fun raceWave(
+            candidates: List<CheckedConfig>,
+            label: String,
+        ): Int {
+            if (chainEffective ||
+                candidate.targetCountry == null ||
+                System.currentTimeMillis() >= deadline - 20_000 ||
+                stale(generation)
+            ) {
+                return 0
+            }
+            val nowMs = System.currentTimeMillis()
+            val racePool = riskRanked(candidates).filter {
+                it.endpointKey !in raceTested &&
+                    it.endpointKey !in triedEndpoints &&
+                    app.wallweb.vpn.configs.ConfigRanking
+                        .proofFeasible(it, nowMs)
+            }.take(16)
+            if (racePool.isEmpty()) return 0
             DiagLog.log(
                 "config method proof race",
-                "country=$country testing=${racePool.size}",
+                "country=$country testing=${racePool.size} " +
+                    "wave=$label",
             )
             val raceStartedAt = System.currentTimeMillis()
             val raceResults = withContext(Dispatchers.IO) {
@@ -8047,27 +8602,39 @@ class WallWebVpnService : VpnService() {
                     .realDelayBatch(
                         this@WallWebVpnService, racePool,
                         deadlineMs = minOf(
-                            deadline - 20_000,
-                            raceStartedAt + 8_000,
+                            deadline - 15_000,
+                            raceStartedAt + 9_000,
                         ),
                         fastProof = true,
                     )
             }
+            var tested = 0
+            val exits = mutableMapOf<String, String>()
             for (item in racePool) {
                 if (item.config.dedupeKey !in raceResults) {
                     continue // omitted = untested
                 }
+                tested++
+                raceTested += item.endpointKey
                 val delay =
                     raceResults[item.config.dedupeKey]
                 if (delay != null) {
                     raceProven[item.endpointKey] = delay
+                    delay.exitCountry?.let { exit ->
+                        exits[item.config.dedupeKey] = exit
+                    }
                 } else {
                     raceFailed += item.endpointKey
                 }
             }
+            if (exits.isNotEmpty()) {
+                ConfigCatalog.recordProvenExits(exits)
+            }
             DiagLog.log(
                 "config method proof race done",
-                "country=$country proven=${raceProven.size} " +
+                "country=$country wave=$label " +
+                    "proven=${raceProven.size} " +
+                    "matching=${matchingProvenCount()} " +
                     "failed=${raceFailed.size} " +
                     "omitted=${racePool.size - raceResults.size} " +
                     "elapsedMs=" +
@@ -8084,6 +8651,31 @@ class WallWebVpnService : VpnService() {
                                 "${raceProven[it.endpointKey]?.exitCountry}"
                         },
             )
+            return tested
+        }
+        // Best = best REAL ping: test the untested head (top 8)
+        // when none of the head has a real result yet.
+        val head = riskRanked(candidates).take(8)
+        // Stale catalogs skip the head race entirely:
+        // batch-proving rotten rows before the first
+        // real try is pure delay when a refresh is
+        // about to replace the pool anyway. Post-refresh
+        // waves in the try loop race the fresh pool.
+        if (!chainEffective && !staleCatalog &&
+            !catalogRefreshed &&
+            candidate.targetCountry != null &&
+            System.currentTimeMillis() < deadline - 25_000 &&
+            !stale(generation)
+        ) {
+            raceWave(candidates, "initial")
+            if (matchingProvenCount() == 0 &&
+                raceTested.size >= 8
+            ) {
+                // Whole head dead/wrong-exit: refresh
+                // NOW, in parallel with wave 2 / tries,
+                // instead of after 3 sequential timeouts.
+                launchConnectRefresh("proof-race-empty")
+            }
         } else if (!chainEffective && !staleCatalog &&
             !catalogRefreshed &&
             head.none { it.freshThroughputKbps() != null } &&
@@ -8119,6 +8711,11 @@ class WallWebVpnService : VpnService() {
             launchConnectRefresh("stale-catalog")
         }
         var lastFailure: Int? = null
+        var lastXrayToken: Int? = null
+        var lastHopAetherToken: Any? =
+            hopResult?.aetherToken
+        var lastHopAmneziaToken: Any? =
+            hopResult?.amneziaToken
         // Tries run in phases (pool re-read between
         // attempts, v0.7.16). Phase 1 on the current
         // catalog: 10 tries / 36 s when fresh, but only
@@ -8153,17 +8750,20 @@ class WallWebVpnService : VpnService() {
         var phaseCapMs = directPhaseCapMs()
         var phaseAttempts = 0
         var maxTries = phaseTryLimit
-        // v0.7.22: dedupe tries by ENDPOINT (IP+port+
-        // protocol), not full outbound — attempts 1-2 on
-        // the phone were the same endpoint.
-        val triedEndpoints = mutableSetOf<String>()
-        val triedItems = mutableListOf<CheckedConfig>()
+        // Tries dedupe by ENDPOINT (triedEndpoints /
+        // triedItems declared with the race state above).
         var phaseStartedAt = System.currentTimeMillis()
         var attemptCount = 0
         var directProofFailures = 0
         var consecutiveProofTimeouts = 0
 
         var postRefreshPhaseUsed = false
+        // A phase was already armed while the refresh
+        // was still running: re-arming again on the
+        // same pool is how 6+6+6 sequential tries
+        // happened (v0.7.63). The next arm waits for
+        // the refresh to actually land.
+        var runningPhaseArmed = false
         fun armRefreshPhase() {
             refreshPhaseArmed = true
             phaseStartedAt = System.currentTimeMillis()
@@ -8225,16 +8825,24 @@ class WallWebVpnService : VpnService() {
                 armRefreshPhase()
                 return true
             }
-            // Refresh still running: wait one bounded
-            // slice for it (reserving 18 s of tries),
-            // then arm a phase on whatever pool exists —
-            // partial publishes included — instead of
-            // idling until the pipeline returns.
-            val waitMs = minOf(
-                6_000L,
+            // Refresh still running: first time, wait
+            // one bounded slice (reserving 18 s of
+            // tries), then arm a phase on whatever pool
+            // exists — partial publishes included. A
+            // SECOND arm while it still runs would just
+            // re-try the same pool in another 6-try
+            // phase, so it waits for completion instead
+            // (still reserving 18 s of tries).
+            val waitMs = if (runningPhaseArmed) {
                 deadline - System.currentTimeMillis() -
-                    18_000,
-            )
+                    18_000
+            } else {
+                minOf(
+                    6_000L,
+                    deadline - System.currentTimeMillis() -
+                        18_000,
+                )
+            }
             if (waitMs < 2_000) return false
             val waitStartedAt = System.currentTimeMillis()
             while (refreshDeferred?.isCompleted == false &&
@@ -8242,12 +8850,18 @@ class WallWebVpnService : VpnService() {
                 waitMs &&
                 !stale(generation)
             ) {
-                delay(250)
+                delay(100)
             }
             if (stale(generation)) return false
             if (refreshDeferred?.isCompleted == true) {
                 if (postRefreshPhaseUsed) return false
                 postRefreshPhaseUsed = true
+            } else if (runningPhaseArmed) {
+                // Still running after the long wait: no
+                // new pool, no new phase.
+                return false
+            } else {
+                runningPhaseArmed = true
             }
             DiagLog.log(
                 "config method refresh phase",
@@ -8302,6 +8916,8 @@ class WallWebVpnService : VpnService() {
                     } else {
                         "direct"
                     },
+                    includeReserve = country != null &&
+                        !chainEffective,
                 ),
                 alreadyTried = triedItems,
             )
@@ -8316,17 +8932,26 @@ class WallWebVpnService : VpnService() {
                     alreadyTried = triedItems,
                 )
             }
-            if (poolNow.size < 3 && catalogRefreshed &&
+            // Effective pool, not raw size: 20 pinned
+            // rows with 16 race-dead + 1 wrong-exit is a
+            // pool of 3, and the old size<3 gate never
+            // admitted hint-grouped rows to rescue it.
+            // Hint rows join whenever untried, non-race-
+            // failed rows run thin — exit proof still
+            // enforces the country, and waves test them
+            // in parallel before any sequential try.
+            val effectivePool = poolNow.count {
+                it.endpointKey !in triedEndpoints &&
+                    it.endpointKey !in raceFailed &&
+                    it.endpointKey !in raceProven
+            }
+            if (effectivePool < 6 &&
                 !chainEffective && country != null
             ) {
-                // Post-refresh pinned pool can be thin
-                // while country lookup still lags the
-                // pipeline: hint-grouped rows of the
-                // pinned country join the queue — exit
-                // proof still enforces the country.
                 val hinted = tcpFirstPool(
                     ConfigCatalog.candidatesFor(
                         null, scope = "direct",
+                        includeReserve = true,
                     ).filter {
                         it.groupCountryCode.equals(
                             country, ignoreCase = true,
@@ -8340,12 +8965,8 @@ class WallWebVpnService : VpnService() {
             val orderedPool = riskRanked(poolNow).filter {
                 it.endpointKey !in triedEndpoints
             }
-            // Best risk among PROVEN first (race exit
-            // already matches the pin, or exit unread);
-            // then never-race-tested rows; race-failed
-            // rows only when nothing else remains (batch
-            // congestion can false-fail a working row).
-            val item = orderedPool.firstOrNull {
+            // Best risk among PROVEN matching first.
+            val provenItem = orderedPool.firstOrNull {
                 val proven = raceProven[it.endpointKey]
                 proven != null &&
                     (country == null ||
@@ -8353,10 +8974,49 @@ class WallWebVpnService : VpnService() {
                         proven.exitCountry.equals(
                             country, ignoreCase = true,
                         ))
-            } ?: orderedPool.firstOrNull {
+            }
+            if (provenItem == null &&
+                !chainEffective &&
+                candidate.targetCountry != null &&
+                deadline - System.currentTimeMillis() > 20_000 &&
+                orderedPool.any {
+                    it.endpointKey !in raceTested
+                }
+            ) {
+                // No proven row yet but untested rows
+                // remain (reserve / hinted / post-refresh
+                // pool): race the next wave in parallel
+                // instead of sequential-proving them one
+                // by one. A wave that tested nothing
+                // (omitted/core) falls through to the
+                // sequential pick below, never loops.
+                val tested = raceWave(orderedPool, "wave")
+                if (tested > 0) {
+                    // Wave time is not try-phase time:
+                    // proven rows get a fresh phase cap.
+                    phaseStartedAt =
+                        System.currentTimeMillis()
+                    if (matchingProvenCount() == 0 &&
+                        raceTested.size >= 8
+                    ) {
+                        launchConnectRefresh(
+                            "proof-race-empty",
+                        )
+                    }
+                    continue
+                }
+            }
+            // Then never-race-tested rows only.
+            // Race-failed and wrong-exit proven rows are
+            // never sequential-retried in this connect
+            // (see race state): when nothing else
+            // remains the pool is exhausted and the
+            // refresh phase decides, not another lap
+            // over rows that just failed a stronger test.
+            val item = provenItem ?: orderedPool.firstOrNull {
                 it.endpointKey !in raceFailed &&
                     it.endpointKey !in raceProven
-            } ?: orderedPool.firstOrNull()
+            }
             if (item == null) {
                 if (!tryRefreshCatalog("pool-exhausted")) {
                     break
@@ -8383,6 +9043,26 @@ class WallWebVpnService : VpnService() {
                     "throughput=${item.throughputKbps}kbps " +
                     "realPing=${item.realDelayMs} tcpPing=${item.tcpPingMs}",
             )
+            // Proof budget scales with the row's own
+            // RTT: TLS + upgrade + inner trace is ~5
+            // RTTs, so a fixed 3.5 s budget arithmetically
+            // fails a tcpPing=900 row that could prove
+            // in 7 s — and the per-probe cap must be the
+            // whole budget (one full attempt), not 2.5 s
+            // slices that restart the endpoint shares.
+            val tcpPing = item.freshTcpPingMs()
+            val proofBudgetMs = when {
+                chainEffective -> 8_000L
+                // Race-proven rows prove again in
+                // ~1-2 s; a shorter cap fails over
+                // to the next proven row sooner.
+                item.endpointKey in raceProven -> 4_000L
+                tcpPing != null && tcpPing > 600 ->
+                    minOf(8_000L, 3_000L + 4L * tcpPing)
+                index == 0 -> 5_000L
+                consecutiveProofTimeouts >= 2 -> 3_000L
+                else -> 3_500L
+            }
             val outcome = tryConfigOnce(
                 item = item,
                 config = item.config,
@@ -8401,31 +9081,21 @@ class WallWebVpnService : VpnService() {
                         deadline, phaseStartedAt + phaseCapMs,
                     )
                 },
-                // Faster failover: first candidate 5 s
-                // cold (a working config proves in ~2 s
-                // even cold; v0.7.14: a dead head burned
-                // 25 s before attempt 2 connected in 2 s),
-                // then 4 s, and 3.5 s once two proofs in
-                // a row timed out (rotten pool / filtered
-                // network — move on, refresh is running).
-                // Chain keeps 8 s for the extra hop.
-                proofBudgetMs = when {
-                    chainEffective -> 8_000
-                    // Race-proven rows prove again in
-                    // ~1-2 s; a shorter cap fails over
-                    // to the next proven row sooner.
-                    item.endpointKey in raceProven -> 4_000
-                    index == 0 -> 5_000
-                    consecutiveProofTimeouts >= 2 -> 3_000
-                    else -> 3_500
-                },
+                proofBudgetMs = proofBudgetMs,
                 probeTimeoutMs = if (chainEffective) {
                     4_000
                 } else {
-                    2_500
+                    proofBudgetMs
                 },
             )
             hopUp = outcome.hopUp
+            lastXrayToken = outcome.xrayToken
+            outcome.hopAetherToken?.let {
+                lastHopAetherToken = it
+            }
+            outcome.hopAmneziaToken?.let {
+                lastHopAmneziaToken = it
+            }
             val probe = outcome.probe
             if (probe != null && probe.success &&
                 !stale(generation)
@@ -8440,6 +9110,11 @@ class WallWebVpnService : VpnService() {
                         ?: item.countryCode,
                     item.config.protocol, true, probe.latencyMs,
                 )
+                probe.exitCountry?.let { exit ->
+                    ConfigCatalog.recordProvenExits(
+                        mapOf(item.config.dedupeKey to exit),
+                    )
+                }
                 // Chain that fell back to direct wins as
                 // config_direct everywhere (UI, learning,
                 // monitor): never dressed as chain.
@@ -8497,6 +9172,9 @@ class WallWebVpnService : VpnService() {
                         },
                     connectDurationMs =
                         System.currentTimeMillis() - startedAt,
+                    aetherToken = outcome.hopAetherToken,
+                    amneziaToken = outcome.hopAmneziaToken,
+                    xrayToken = outcome.xrayToken,
                 )
             }
             lastFailure = outcome.failureReasonRes ?: lastFailure
@@ -8515,15 +9193,37 @@ class WallWebVpnService : VpnService() {
             // the first hop died, not because the config
             // is dead direct.
             val hopDiedThisTry = chainEffective &&
-                !aether.isRunning
+                !aether.isRunning && !amneziaWg.isRunning
             val proofEvidence = !stale(generation) &&
                 !hopDiedThisTry &&
                 (outcome.failureReasonRes ==
                     R.string.probe_fail_timeout ||
                     outcome.failureReasonRes ==
                     R.string.probe_fail_exit_ir)
+            // Country mismatch is a WORKING row with a
+            // learned exit: record it (regroups out of
+            // the pin, backfills) and never blacklist it
+            // as proof-dead. Deterministic handshake
+            // failure IS endpoint evidence (proofEvidence
+            // via the timeout reason) but not a network
+            // timeout for refresh-trigger counting.
+            outcome.exitCountry?.let { exit ->
+                ConfigCatalog.recordProvenExits(
+                    mapOf(item.config.dedupeKey to exit),
+                )
+                raceProven[item.endpointKey] =
+                    TunnelProber.RealDelay(
+                        ms = 1,
+                        measuredAtMs =
+                            System.currentTimeMillis(),
+                        samples = 1,
+                        exitCountry = exit,
+                    )
+                raceTested += item.endpointKey
+            }
             if (outcome.failureReasonRes ==
-                R.string.probe_fail_timeout
+                R.string.probe_fail_timeout &&
+                !outcome.deterministicFailure
             ) {
                 consecutiveProofTimeouts++
             } else {
@@ -8600,8 +9300,25 @@ class WallWebVpnService : VpnService() {
                 launchConnectRefresh("proof-timeouts")
             }
         }
-        if (!stale(generation)) xrayProcess.stop()
-        if (chain && !stale(generation)) aether.stop()
+        runParallelStops(listOfNotNull(
+            lastXrayToken?.let { token ->
+                { xrayProcess.stopIfCurrent(token) }
+            },
+            if (chain) {
+                { aether.stopIfProcess(lastHopAetherToken) }
+            } else {
+                null
+            },
+            if (chain) {
+                {
+                    amneziaWg.stopIfProcess(
+                        lastHopAmneziaToken,
+                    )
+                }
+            } else {
+                null
+            },
+        ))
         DiagLog.log(
             "config method failed",
             "method=${candidate.id} country=${country ?: "best"} " +
@@ -8690,8 +9407,12 @@ class WallWebVpnService : VpnService() {
             val ports = (listOf(config.endpointPort) +
                 VpnBookWireGuard.PORTS).distinct()
             val endpoints = ports.map { "$ip:$it" }
-            aether.stop()
-            if (!amneziaWg.startVpnBookWg(config, endpoints)) {
+            val predecessorToken = aether.processToken
+            val wgStarted = startCoreIfCurrent(generation) {
+                aether.stopIfProcess(predecessorToken)
+                amneziaWg.startVpnBookWg(config, endpoints)
+            }
+            if (wgStarted != true) {
                 lastFailure = R.string.probe_fail_core
                 continue
             }
@@ -8708,7 +9429,7 @@ class WallWebVpnService : VpnService() {
             val probe = TunnelProber.awaitReady(
                 perConfigMs,
                 stillAlive = { amneziaWg.isRunning },
-                cancelled,
+                cancelledFor(generation),
             )
             if (!probe.success ||
                 !amneziaWg.isRunning ||
@@ -8720,7 +9441,7 @@ class WallWebVpnService : VpnService() {
                     "host=${config.hostName} " +
                         "tail=${amneziaWg.logTail().takeLast(2)}",
                 )
-                if (!stale(generation)) amneziaWg.stop()
+                amneziaWg.stopIfProcess(coreToken)
                 lastFailure = if (amneziaWg.isRunning) {
                     R.string.probe_fail_timeout
                 } else {
@@ -8737,7 +9458,7 @@ class WallWebVpnService : VpnService() {
                     "host=${config.hostName} " +
                         "expected=${config.countryCode} exit=$exit",
                 )
-                if (!stale(generation)) amneziaWg.stop()
+                amneziaWg.stopIfProcess(coreToken)
                 lastFailure = if (exit == "IR") {
                     R.string.probe_fail_exit_ir
                 } else {
@@ -8760,6 +9481,7 @@ class WallWebVpnService : VpnService() {
                 exitIp = probe.exitIp,
                 connectDurationMs =
                     System.currentTimeMillis() - startedAt,
+                amneziaToken = coreToken,
             )
         }
         return fail(lastFailure)
@@ -8816,6 +9538,7 @@ class WallWebVpnService : VpnService() {
             return fail(R.string.probe_fail_vpnbook_page)
         }
         var lastFailure: Int = R.string.probe_fail_timeout
+        var lastXrayToken: Int? = null
         for (key in keys) {
             if (stale(generation) ||
                 System.currentTimeMillis() >= deadline - 5_000
@@ -8849,6 +9572,7 @@ class WallWebVpnService : VpnService() {
                 deadlineMs = deadline,
                 proofBudgetMs = 12_000,
             )
+            lastXrayToken = outcome.xrayToken
             val probe = outcome.probe
             if (probe != null && probe.success &&
                 !stale(generation)
@@ -8873,11 +9597,16 @@ class WallWebVpnService : VpnService() {
                     exitIp = probe.exitIp,
                     connectDurationMs =
                         System.currentTimeMillis() - startedAt,
+                    xrayToken = outcome.xrayToken,
                 )
             }
             lastFailure = outcome.failureReasonRes ?: lastFailure
         }
-        if (!stale(generation)) xrayProcess.stop()
+        lastXrayToken?.let { token ->
+            runParallelStops(listOf(
+                { xrayProcess.stopIfCurrent(token) },
+            ))
+        }
         return fail(lastFailure)
     }
 
@@ -9042,12 +9771,14 @@ class WallWebVpnService : VpnService() {
                     usesUdp = protocol.startsWith("udp"),
                     timeoutMs = perAttemptMs,
                     probeOnly = !keepConnected,
+                    stillWanted = { !stale(generation) },
                 )
             } catch (t: Throwable) {
                 Log.e(TAG, "vpnbook connect threw", t)
                 CrashLog.record("probeVpnBook", t)
                 false
             }
+            val attemptToken = openVpnRoute.sessionToken
             var authFailedNow = false
             if (connected && !stale(generation)) {
                 // Stability + proof, same bar as VPN Gate.
@@ -9069,9 +9800,9 @@ class WallWebVpnService : VpnService() {
                     ) {
                         break
                     }
-                    Thread.sleep(250)
+                    Thread.sleep(100)
                 }
-                dropPlaceholderBeforeProof("vpnbook")
+                dropPlaceholderBeforeProof("vpnbook", generation)
                 val statsBefore = openVpnRoute.stats()
                 var probe = TunnelProber.probeDirect(
                     timeoutMs = 6_000, deadlineMs = deadline,
@@ -9105,7 +9836,7 @@ class WallWebVpnService : VpnService() {
                     // Sleep capped by the deadline too.
                     Thread.sleep(
                         minOf(
-                            1_000L,
+                            500L,
                             (deadline -
                                 System.currentTimeMillis())
                                 .coerceAtLeast(0),
@@ -9129,7 +9860,9 @@ class WallWebVpnService : VpnService() {
                             "exitIp=${probe.exitIp}",
                     )
                     if (!keepConnected) {
-                        openVpnRoute.stop(waitMs = 3_000)
+                        openVpnRoute.stopIfCurrent(
+                            attemptToken, waitMs = 3_000,
+                        )
                         // Re-arm placeholder (v0.7.23):
                         // VPNBook ask-probe was the one
                         // route that dropped it.
@@ -9137,6 +9870,7 @@ class WallWebVpnService : VpnService() {
                             establishBlockingTun(
                                 "after vpnbook probe",
                                 force = true,
+                                generation = generation,
                             )
                         }
                     }
@@ -9181,9 +9915,9 @@ class WallWebVpnService : VpnService() {
             if (openVpnRoute.pollTimedOut || openVpnRoute.tlsFailed || openVpnRoute.decryptFailed) {
                 queue.removeAll { it.first.hostName == server.hostName }
             }
-            if (!stale(generation)) {
-                openVpnRoute.stop(waitMs = 1_500)
-            }
+            openVpnRoute.stopIfCurrent(
+                attemptToken, waitMs = 1_500,
+            )
             if (authFailedNow && !stale(generation)) {
                 authFails++
                 // Password may have rotated (or the cached page
@@ -9234,6 +9968,7 @@ class WallWebVpnService : VpnService() {
         if (blockingWasActive) {
             establishBlockingTun(
                 "after vpnbook probe failed", force = true,
+                generation = generation,
             )
         }
         return fail(lastFailure ?: R.string.probe_fail_timeout)
@@ -9255,8 +9990,7 @@ class WallWebVpnService : VpnService() {
         ) return
         if (!internal) clearShutdownCache()
         if (reconnectJob?.isActive != true) userStopped.set(false)
-        val generation = ++connectGeneration
-        cancelled.set(false)
+        val generation = beginGeneration()
         // Session snapshot for the config route too
         // (v0.7.23): a fresh tap snapshots DNS/ask/etc;
         // a reconnect-loop restart reuses the session's.
@@ -9386,11 +10120,9 @@ class WallWebVpnService : VpnService() {
                     }
                     result to effective
                 }
+                if (stale(generation)) return@launch
                 activeConfigChain = chainEffective
                 val probe = outcome.probe
-                if (cancelled.get() || generation != connectGeneration) {
-                    return@launch
-                }
                 if (probe != null && probe.success &&
                     (!xrayProcess.isRunning ||
                         (chainEffective && !aether.isRunning))
@@ -9401,7 +10133,12 @@ class WallWebVpnService : VpnService() {
                         "config proof rejected",
                         "xrayRunning=${xrayProcess.isRunning} chain=$chainEffective",
                     )
-                    withContext(Dispatchers.IO) { xrayProcess.stop() }
+                    outcome.xrayToken?.let { token ->
+                        withContext(Dispatchers.IO) {
+                            xrayProcess.stopIfCurrent(token)
+                        }
+                    }
+                    if (stale(generation)) return@launch
                     VpnState.updateInfo {
                         it.copy(errorRes = R.string.error_config_failed)
                     }
@@ -9442,7 +10179,12 @@ class WallWebVpnService : VpnService() {
                         "config connect failed",
                         "name=${config.name} tail=${xrayProcess.logTail().takeLast(3)}",
                     )
-                    withContext(Dispatchers.IO) { xrayProcess.stop() }
+                    outcome.xrayToken?.let { token ->
+                        withContext(Dispatchers.IO) {
+                            xrayProcess.stopIfCurrent(token)
+                        }
+                    }
+                    if (stale(generation)) return@launch
                     VpnState.updateInfo {
                         it.copy(errorRes = R.string.error_config_failed)
                     }
@@ -9467,7 +10209,8 @@ class WallWebVpnService : VpnService() {
                     manualItem?.reputationKeys
                         ?: config.reputationKeys(null),
                 )
-                if (!establishTun(Config.XRAY_SOCKS_PORT)) {
+                if (!establishTun(Config.XRAY_SOCKS_PORT, generation)) {
+                    if (stale(generation)) return@launch
                     VpnState.updateInfo {
                         it.copy(errorRes = R.string.error_tun_failed)
                     }
@@ -9518,11 +10261,13 @@ class WallWebVpnService : VpnService() {
             } catch (t: Throwable) {
                 Log.e(TAG, "config connect failed", t)
                 CrashLog.record("startConfigTunnel", t)
-                VpnState.updateInfo {
-                    it.copy(errorRes = R.string.error_config_failed)
+                if (!stale(generation)) {
+                    VpnState.updateInfo {
+                        it.copy(errorRes = R.string.error_config_failed)
+                    }
+                    activeConfig = null
+                    stopTunnel(userInitiated = false)
                 }
-                activeConfig = null
-                stopTunnel(userInitiated = false)
             }
         }
     }
@@ -9600,14 +10345,7 @@ class WallWebVpnService : VpnService() {
                         )
                     }
                     if (userStopped.get() || epoch != reconnectEpoch) return@launch
-                    var teardownWaitMs = 0L
-                    while (teardownInFlight.get() > 0 &&
-                        teardownWaitMs < SWITCH_WAIT_MS
-                    ) {
-                        delay(150)
-                        teardownWaitMs += 150
-                    }
-                    if (userStopped.get() || epoch != reconnectEpoch) return@launch
+                    // No teardown wait (see scheduleReconnect).
                     DiagLog.log(
                         "config auto-reconnect attempt",
                         "attempt=${attempt + 1}/${backoffsMs.size} name=${config.name}",
@@ -9692,57 +10430,24 @@ class WallWebVpnService : VpnService() {
      * are forwarded directly. No Aether, no full tunnel — for gaming and
      * sanction-blocked services that only need a different resolver.
      */
-    private fun startDnsOnly(
-        internal: Boolean = false,
-        routesStopped: Boolean = false,
-    ) {
+    private fun startDnsOnly(internal: Boolean = false) {
         if (!internal && gateSwitch { startDnsOnly(internal = true) }) return
-        if (!routesStopped && coresRunning()) {
-            // Stuck predecessor core (v0.7.7): the gate switch
-            // proceeds after SWITCH_WAIT_MS even if a core is
-            // still stopping, and DNS-only never stopped the
-            // routes — establish() would replace the TUN while
-            // the old core kept running. Stop routes on IO
-            // (OpenVPN stop can wait), then start for real.
-            // Supersede guard (v0.7.8): teardown cancelling
-            // connectJob is NOT enough — the IO stop below
-            // is non-cancellable, and a newer session
-            // resets userStopped to false, so this start
-            // established DNS-only over the new session.
-            // Capture a generation and re-check
-            // cancelled/generation/userStopped after the
-            // IO stop, before establishing (ByeDPI path
-            // parity).
-            userStopped.set(false)
-            cancelled.set(false)
-            val deferredGeneration = ++connectGeneration
-            VpnState.set(ConnectionState.CONNECTING)
-            connectJob = scope.launch {
-                val byeToStop = byeDpi
-                withContext(Dispatchers.IO) {
-                    stopRoutesExcept(null, deferredGeneration)
-                    try { byeToStop?.stop() } catch (_: Throwable) {}
-                }
-                if (byeDpi === byeToStop) byeDpi = null
-                if (cancelled.get() ||
-                    deferredGeneration != connectGeneration ||
-                    userStopped.get()
-                ) {
-                    DiagLog.log(
-                        "dns-only start superseded",
-                        "gen=$deferredGeneration " +
-                            "current=$connectGeneration",
-                    )
-                    return@launch
-                }
-                startDnsOnly(internal = true, routesStopped = true)
-            }
-            return
+        // Instant switch: predecessor cores are already
+        // stopping via teardown's parallel token stops;
+        // the DNS TUN establishes NOW and replaces the
+        // placeholder interface. A still-stopping core
+        // holds no TUN and its next start reaps it; it
+        // must not delay DNS-only by its stop wait.
+        if (coresRunning()) {
+            DiagLog.log(
+                "dns-only start",
+                "predecessor cores still stopping (not waited)",
+            )
         }
         userStopped.set(false)
         activeConfig = null
         activeCandidate = null
-        val generation = ++connectGeneration
+        val generation = beginGeneration()
         val snapshot = NetworkIdentity.snapshot(this)
         if (snapshot.key == "none" || !snapshot.hasInternetCapability) {
             VpnState.updateInfo { it.copy(errorRes = R.string.error_no_internet) }
@@ -9756,7 +10461,6 @@ class WallWebVpnService : VpnService() {
         }
         activeNetworkKey = snapshot.key
         activeNetworkLabel = snapshot.label
-        cancelled.set(false)
         captureSessionSnapshot()
         Prefs.savePersistedSession(
             Prefs.PersistedSession(kind = "dns"),
@@ -9844,12 +10548,24 @@ class WallWebVpnService : VpnService() {
             stopSelf()
             return
         }
-        val fd = try {
-            builder.establish()
-        } catch (t: Throwable) {
-            Log.e(TAG, "DNS-only establish failed", t)
-            CrashLog.record("startDnsOnly establish", t)
-            null
+        val fd = synchronized(blockingLock) {
+            if (generation != connectGeneration) {
+                null
+            } else {
+                try {
+                    builder.establish()
+                } catch (t: Throwable) {
+                    Log.e(TAG, "DNS-only establish failed", t)
+                    CrashLog.record(
+                        "startDnsOnly establish", t,
+                    )
+                    null
+                }
+            }
+        }
+        if (generation != connectGeneration) {
+            try { fd?.close() } catch (_: Throwable) {}
+            return
         }
         if (fd == null) {
             VpnState.updateInfo { it.copy(errorRes = R.string.error_tun_failed) }
@@ -9857,6 +10573,9 @@ class WallWebVpnService : VpnService() {
             stopSelf()
             return
         }
+        // DNS TUN replaced the switch placeholder
+        // interface; drop its fd/forwarder.
+        stopBlockingTun()
         tunFd = fd
         val forwarder = try {
             DnsOnlyForwarder(
@@ -9884,9 +10603,7 @@ class WallWebVpnService : VpnService() {
                     false
                 }
             }
-            if (generation != connectGeneration || cancelled.get()) {
-                return@launch
-            }
+            if (stale(generation)) return@launch
             if (!ok) {
                 DiagLog.log("DNS-only probe failed", "service=${service.name}")
                 VpnState.updateInfo {
@@ -9999,6 +10716,7 @@ class WallWebVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        generationCancelled.values.forEach { it.set(true) }
         cancelled.set(true)
         clearSessionSnapshots()
         try {
@@ -10010,7 +10728,6 @@ class WallWebVpnService : VpnService() {
         userStopped.set(true)
         try { networkCheckJob?.cancel() } catch (_: Throwable) {}
         try { reconnectJob?.cancel() } catch (_: Throwable) {}
-        try { switchJob?.cancel() } catch (_: Throwable) {}
         try { connectJob?.cancel() } catch (_: Throwable) {}
         try { monitorJob?.cancel() } catch (_: Throwable) {}
         try { statsJob?.cancel() } catch (_: Throwable) {}
@@ -10028,16 +10745,88 @@ class WallWebVpnService : VpnService() {
         try { tunFd?.close() } catch (_: Throwable) {}
         val bye = byeDpi
         byeDpi = null
-        Thread({
-            try { if (::aether.isInitialized) aether.stop() } catch (_: Throwable) {}
-            try { if (::amneziaWg.isInitialized) amneziaWg.stop() } catch (_: Throwable) {}
-            try { if (::torEngine.isInitialized) torEngine.stop() } catch (_: Throwable) {}
-            try { if (::openVpnRoute.isInitialized) openVpnRoute.stop(waitMs = 3_000) } catch (_: Throwable) {}
-            try { if (::sstpRoute.isInitialized) sstpRoute.stop() } catch (_: Throwable) {}
-            try { if (::softEtherRoute.isInitialized) softEtherRoute.stop() } catch (_: Throwable) {}
-            try { if (::xrayProcess.isInitialized) xrayProcess.stop() } catch (_: Throwable) {}
-            try { bye?.stop() } catch (_: Throwable) {}
-        }, "wallweb-ondestroy").apply { isDaemon = true }.start()
+        // Parallel token/identity stops: a successor
+        // service instance may already own fresh cores.
+        val aetherToken =
+            if (::aether.isInitialized) aether.processToken else null
+        val amneziaToken = if (::amneziaWg.isInitialized) {
+            amneziaWg.processToken
+        } else {
+            null
+        }
+        val torToken =
+            if (::torEngine.isInitialized) torEngine.sessionToken else null
+        val openVpnToken = if (::openVpnRoute.isInitialized) {
+            openVpnRoute.sessionToken
+        } else {
+            null
+        }
+        val sstpToken =
+            if (::sstpRoute.isInitialized) sstpRoute.sessionToken else null
+        val softEtherToken = if (::softEtherRoute.isInitialized) {
+            softEtherRoute.sessionToken
+        } else {
+            null
+        }
+        val xrayToken = if (::xrayProcess.isInitialized) {
+            xrayProcess.sessionToken
+        } else {
+            null
+        }
+        runParallelStops(
+            listOf(
+                {
+                    if (::aether.isInitialized) {
+                        aether.stopIfProcess(aetherToken)
+                    }
+                },
+                {
+                    if (::amneziaWg.isInitialized) {
+                        amneziaWg.stopIfProcess(amneziaToken)
+                    }
+                },
+                {
+                    if (torToken != null &&
+                        ::torEngine.isInitialized
+                    ) {
+                        torEngine.stopIfCurrent(torToken)
+                    }
+                },
+                {
+                    if (openVpnToken != null &&
+                        ::openVpnRoute.isInitialized
+                    ) {
+                        openVpnRoute.stopIfCurrent(
+                            openVpnToken, waitMs = 3_000,
+                        )
+                    }
+                },
+                {
+                    if (sstpToken != null &&
+                        ::sstpRoute.isInitialized
+                    ) {
+                        sstpRoute.stopIfCurrentToken(sstpToken)
+                    }
+                },
+                {
+                    if (softEtherToken != null &&
+                        ::softEtherRoute.isInitialized
+                    ) {
+                        softEtherRoute.stopIfCurrentToken(
+                            softEtherToken,
+                        )
+                    }
+                },
+                {
+                    if (xrayToken != null &&
+                        ::xrayProcess.isInitialized
+                    ) {
+                        xrayProcess.stopIfCurrent(xrayToken)
+                    }
+                },
+                { bye?.stop() },
+            ),
+        )
         try { choiceDeferred?.cancel() } catch (_: Throwable) {}
         choiceDeferred = null
         try { scope.coroutineContext[kotlinx.coroutines.Job]?.cancel() } catch (_: Throwable) {}
@@ -10415,7 +11204,6 @@ class WallWebVpnService : VpnService() {
         private const val SSTP_PER_SERVER_MS = 15_000L
         // SoftEther adds DHCP + ARP inside the tunnel.
         private const val SOFTETHER_PER_SERVER_MS = 20_000L
-        private const val SWITCH_WAIT_MS = 6_000L
         // Rank 3: shutdown/whitelist re-probe cadence —
         // one ~4 s probe per 15 min, max ~2 h, instead
         // of ladder attempts burning battery.

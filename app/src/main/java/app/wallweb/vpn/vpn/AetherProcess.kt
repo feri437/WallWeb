@@ -118,6 +118,10 @@ class AetherProcess(private val context: Context) {
         logGeneration++
         synchronized(logLock) { recentLog.clear() }
         tunnelValidatedAtMs = 0
+        // New core, nothing proven yet (stop() above
+        // already snapshotted the previous session
+        // under its own proven flag).
+        sessionProven = false
         // Shared port with AmneziaWG: reap either orphan.
         if (!app.wallweb.vpn.CorePidFile.reapOrphanAny(
                 context, Config.AETHER_SOCKS_PORT,
@@ -286,28 +290,37 @@ class AetherProcess(private val context: Context) {
     @Volatile
     private var lastExitLoc: String? = null
 
-    /** Content hash of the live lastconn file as
-     *  restored at start. snapshotLastConn only writes
-     *  back when the core actually changed it (chose /
-     *  re-proved a gateway): the old unconditional
-     *  snapshot refreshed the cache mtime on every stop
-     *  — including a hung verify the user aborted — so
-     *  a stale gateway ring looked forever fresh and
-     *  was restored on every connect (field log
-     *  v0.7.45: h2 cache hit, 39 s hang). */
+    /** True only after the app itself proved this
+     *  session (HTTPS trace through SOCKS: warp=on +
+     *  exit accepted for the candidate, incl. target
+     *  country). The core writes its chosen peer to
+     *  lastconn BEFORE the exit-loc settle, so an
+     *  unproven session's peer may exit in the wrong
+     *  country or have an unreadable exit — snapshotting
+     *  it poisoned the per-exitLoc cache and the next
+     *  hunt (e.g. target US) quick-reconnected straight
+     *  back to that gateway (v0.7.63 log: cached gateway
+     *  dead, exit unreadable, rescan, route dead).
+     *  Cleared when the core reports its tunnel ended /
+     *  exit policy failed: the replacement gateway is
+     *  unproven until the monitor proof re-marks it. */
     @Volatile
-    private var restoredLastConnHash: Int? = null
+    private var sessionProven: Boolean = false
 
-    @Volatile
-    private var restoredLastConnPeer: String? = null
+    /** App proof landed for the running core. */
+    fun markSessionProven() {
+        sessionProven = true
+    }
 
-    /** Set when this session's cached ring proved dead
-     *  (core log / explicit invalidate): stop() must
-     *  not resurrect it via snapshot. A NEW gateway
-     *  saved by a later scan still snapshots, because
-     *  its content differs from the restored hash. */
-    @Volatile
-    private var lastConnInvalidated: Boolean = false
+    /** Mark proven only if [token] is still the live
+     *  core: a superseded probe's proof must not mark
+     *  the successor's unproven gateway cacheable. */
+    @Synchronized
+    fun markSessionProvenIfProcess(token: Any?) {
+        if (token != null && process === token) {
+            sessionProven = true
+        }
+    }
 
     private fun lastConnCacheFile(
         dir: File, carrier: String, exitLoc: String?,
@@ -378,9 +391,6 @@ class AetherProcess(private val context: Context) {
     private fun restoreLastConn(
         dir: File, carrier: String, exitLoc: String?,
     ) {
-        restoredLastConnHash = null
-        restoredLastConnPeer = null
-        lastConnInvalidated = false
         if (carrier == "none") return
         try {
             val live = liveLastConnFile(dir, carrier)
@@ -397,7 +407,8 @@ class AetherProcess(private val context: Context) {
             // to burn the budget in sequential 5 s core
             // verifies (up to 8 peers = 40 s, the v0.7.45
             // h2 hang) than to skip a scan. Age is honest
-            // now that snapshot only writes on change.
+            // now that snapshot only writes for a session
+            // the app itself proved (sessionProven).
             val cacheAgeMs = if (cache.exists()) {
                 System.currentTimeMillis() - cache.lastModified()
             } else {
@@ -413,10 +424,6 @@ class AetherProcess(private val context: Context) {
                 val text = cache.readText()
                 val trimmed = trimLastConnRing(text, LASTCONN_RING_MAX)
                 live.writeText(trimmed)
-                restoredLastConnHash = trimmed.hashCode()
-                restoredLastConnPeer = Regex(
-                    "peer\\s*=\\s*\"([^\"]+)\"",
-                ).find(trimmed)?.groupValues?.get(1)
                 CrashLog.note("restored cached $carrier gateway, quick-reconnect")
                 DiagLog.log(
                     "aether gateway cache hit",
@@ -477,29 +484,27 @@ class AetherProcess(private val context: Context) {
     private fun snapshotLastConn() {
         val carrier = lastCarrier ?: return
         if (carrier == "none") return
+        // Never cache an unproven peer (see
+        // sessionProven): the core saves its pick before
+        // exit-loc settle, so a failed hunt would
+        // otherwise store a wrong-country / unreadable-
+        // exit gateway under this exitLoc policy.
+        if (!sessionProven) return
         try {
             val dir = identityDir()
             val live = liveLastConnFile(dir, carrier)
             if (lastConnCarrier(live) != carrier) return
             val text = live.readText()
-            // Unchanged since restore = the core never
-            // chose/re-proved a gateway this session
-            // (hung verify, aborted scan). Writing it
-            // back would refresh the cache age and, after
-            // an invalidation, resurrect the dead ring.
-            if (text.hashCode() == restoredLastConnHash) return
-            // Invalidated ring, same peer: never resurrect.
-            // A different peer was chosen by a fresh scan
-            // after the invalidation (which deleted the
-            // live file) and may snapshot normally.
-            val livePeer = Regex(
-                "peer\\s*=\\s*\"([^\"]+)\"",
-            ).find(text)?.groupValues?.get(1)
-            if (lastConnInvalidated &&
-                livePeer == restoredLastConnPeer
-            ) {
-                return
-            }
+            // Proven session (gate above): writing back
+            // is honest even when the file is unchanged
+            // since restore (cached gateway just proved
+            // again — its age SHOULD refresh) or the peer
+            // is the one an earlier invalidation dropped
+            // (exit unreadable once, then the same
+            // gateway settled and proved). The old
+            // unchanged/invalidated blocks only mattered
+            // for unproven sessions, which no longer
+            // snapshot at all.
             File(
                 dir,
                 lastConnCacheFile(dir, carrier, lastExitLoc).name,
@@ -528,6 +533,27 @@ class AetherProcess(private val context: Context) {
         snapshotLastConn()
         val current = process ?: return
         stopProcess(current)
+    }
+
+    /** Stop ONLY the exact core [token] (instant-switch
+     *  audit): a deferred cleanup from a superseded
+     *  generation must never kill the successor core a
+     *  switch already started on this singleton. */
+    @Synchronized
+    fun stopIfProcess(token: Any?) {
+        val current = process ?: return
+        if (token == null || current !== token) return
+        snapshotLastConn()
+        stopProcess(current)
+    }
+
+    /** Invalidate the gateway cache only while [token]
+     *  is still the live core: a stale h3 cleanup used
+     *  to delete the successor carrier's cache. */
+    @Synchronized
+    fun invalidateLastConnCacheIfProcess(token: Any?) {
+        if (token == null || process !== token) return
+        invalidateLastConnCache()
     }
 
     // Synchronized with start()/stop() (cores audit
@@ -561,7 +587,7 @@ class AetherProcess(private val context: Context) {
     /** Drop cached last-connection gateways (after a failed scan, the
      *  cached gateway is likely the one that just failed). */
     fun invalidateLastConnCache() {
-        lastConnInvalidated = true
+        sessionProven = false
         try {
             // Only the current carrier's cache: invalidating h3 must
             // not delete the WireGuard gateway cache (v0.3.8 audit).
@@ -602,15 +628,40 @@ class AetherProcess(private val context: Context) {
                 // gateway...) are suppressed, so a dead-ring
                 // verify looked like a silent hang for 39 s
                 // (v0.7.45). Surface its warnings in DiagLog
-                // (peer addresses stripped) and, when the
-                // whole remembered ring is dead, invalidate
-                // the cache ourselves — the service only
-                // invalidated on the h3 paths, so a plain
-                // h2 failure restored the same dead ring on
-                // the next connect.
-                if (line.contains("[-]") ||
+                // (peer addresses stripped) and invalidate
+                // the gateway cache ourselves when the
+                // remembered ring is dead OR the exit-loc
+                // settle failed (unreadable / rejected /
+                // changed): that gateway must not be
+                // quick-reconnected under this exitLoc
+                // policy again (v0.7.63 target-US log). The
+                // service only invalidated on the h3 paths,
+                // so a plain h2 failure restored the same
+                // dead/wrong ring on the next connect.
+                // Deleting the live file mid-session is
+                // safe: the running core already loaded the
+                // ring, and its next save (new peer, before
+                // settle) recreates it — snapshot then
+                // still requires app proof. A tunnel-ended
+                // line also clears sessionProven: whatever
+                // gateway the core reconnects to is
+                // unproven until app proof re-marks it.
+                val exitLocFailed =
+                    line.contains(
+                        "exit location could not be read",
+                    ) || (line.contains("exit location") &&
+                        (line.contains("rejected") ||
+                            line.contains("changed to")))
+                val cachedDead =
                     line.contains("no longer answers") ||
-                    line.contains("no remembered gateway")
+                        line.contains("no remembered gateway")
+                if (line.contains("tunnel ended") ||
+                    line.contains("tunnel closed; reconnecting")
+                ) {
+                    sessionProven = false
+                }
+                if (line.contains("[-]") || cachedDead ||
+                    exitLocFailed
                 ) {
                     DiagLog.log(
                         "aether core warn",
@@ -619,7 +670,7 @@ class AetherProcess(private val context: Context) {
                             "<peer>",
                         ).take(160),
                     )
-                    if (line.contains("no remembered gateway")) {
+                    if (cachedDead || exitLocFailed) {
                         invalidateLastConnCache()
                     }
                 }
@@ -705,10 +756,10 @@ object TunnelProber {
     /** HTTPS samples per ping measure (median). */
     const val SAMPLES: Int = 3
 
-    /** Proof window once the core validated its tunnel:
+    /** Proof grace once the core validated its tunnel:
      *  long enough for a cold first-stream TLS handshake
-     *  plus endpoint fallback, short enough that a
-     *  validated-but-blackholing tunnel fails fast. */
+     *  plus endpoint fallback. It only extends a route
+     *  budget (late validation), never shrinks it. */
     const val VALIDATED_PROOF_MS: Long = 12_000
 
     /** Validation grace may extend a route budget by at
@@ -940,10 +991,54 @@ object TunnelProber {
         torExit: Boolean = false,
         requireWarp: Boolean = false,
         race: Boolean = false,
+        configProof: Boolean = false,
     ): String? {
         if (race) return proofTraceRace(
             proxy, deadlineMs, torExit, requireWarp,
         )
+        if (configProof) {
+            // Config proof budgets are 2.5-6 s, not the
+            // 12 s route window the shares below were
+            // tuned for: 45% of a 2.5 s probe chopped the
+            // first trace at ~0.85 s (after the fallback
+            // reserve), before TLS+WS+inner-TLS could
+            // finish on any >200 ms-RTT server — the
+            // v0.7.63 all-proof-fail log. IP-literal
+            // endpoints only (hostname traces need DNS
+            // through the very config under test, and
+            // the fallback oracle needs it too): the
+            // first endpoint gets 75% of the budget, the
+            // second the rest, and a fast failure still
+            // leaves the remainder to the next attempt.
+            val endpoints = TRACE_ENDPOINTS.take(2)
+            for ((index, endpoint) in endpoints.withIndex()) {
+                val remaining =
+                    deadlineMs - System.currentTimeMillis()
+                if (remaining < 300) break
+                val attemptDeadline = if (index == 0) {
+                    minOf(
+                        deadlineMs,
+                        startedMs + budgetMs * 3 / 4,
+                    )
+                } else {
+                    deadlineMs
+                }
+                if (attemptDeadline -
+                    System.currentTimeMillis() < 300
+                ) {
+                    continue
+                }
+                val hit = traceAttempt(
+                    endpoint, proxy, attemptDeadline,
+                )
+                if (hit != null &&
+                    traceIsProof(
+                        hit.second, torExit, requireWarp,
+                    )
+                ) return hit.second
+            }
+            return null
+        }
         // Cumulative shares, not fair thirds: 1.1.1.1 is
         // the reliable IP-literal endpoint and a cold
         // tunnel (Tor circuit attach, h2 first stream)
@@ -1199,15 +1294,22 @@ object TunnelProber {
     fun timedTraceMs(port: Int, timeoutMs: Int = 8_000): Long? {
         val started = System.currentTimeMillis()
         val deadlineMs = started + timeoutMs
+        // First endpoint gets the whole sample cap; the
+        // second runs only when the first fails FAST
+        // (filtered/reset, budget left). The old fair
+        // split chopped each attempt at half the cap,
+        // so a slow-but-working tunnel (sample cap
+        // ~2.8 s in a batch) failed both halves and
+        // read as real-ping-dead.
         for ((index, endpoint) in
             TRACE_ENDPOINTS.take(2).withIndex()) {
-            // Fair split (v0.7.35): filtered endpoint 1
-            // must not eat the whole sample cap.
-            val attemptDeadline = minOf(
-                deadlineMs, started + timeoutMs * (index + 1) / 2,
-            )
+            if (index > 0 &&
+                deadlineMs - System.currentTimeMillis() < 800
+            ) {
+                break
+            }
             val hit = traceAttempt(
-                endpoint, socksProxy(port), attemptDeadline,
+                endpoint, socksProxy(port), deadlineMs,
             )
             if (hit != null) return hit.first
         }
@@ -1224,11 +1326,13 @@ object TunnelProber {
         val deadlineMs = started + timeoutMs
         for ((index, endpoint) in
             TRACE_ENDPOINTS.take(2).withIndex()) {
-            val attemptDeadline = minOf(
-                deadlineMs, started + timeoutMs * (index + 1) / 2,
-            )
+            if (index > 0 &&
+                deadlineMs - System.currentTimeMillis() < 800
+            ) {
+                break
+            }
             val hit = traceAttempt(
-                endpoint, null, attemptDeadline, network,
+                endpoint, null, deadlineMs, network,
             )
             if (hit != null) return hit.first
         }
@@ -1305,12 +1409,19 @@ object TunnelProber {
         allowTorExit: Boolean = false,
         requireWarp: Boolean = false,
         raceProof: Boolean = false,
+        // Short-budget config proof (see proofTrace):
+        // no fallback-oracle reserve — reserving 25%
+        // of a 2.5 s probe for a DNS-dependent oracle
+        // starved the IP-literal trace that actually
+        // proves. The oracle still runs when the trace
+        // fails FAST with budget left.
+        configProof: Boolean = false,
     ): TunnelProbe {
         val started = System.currentTimeMillis()
         val deadlineMs = started + timeoutMs
         // Non-WARP routes reserve the last quarter of
         // the budget for the second proof oracle.
-        val traceDeadlineMs = if (requireWarp) {
+        val traceDeadlineMs = if (requireWarp || configProof) {
             deadlineMs
         } else {
             started + timeoutMs * 3L / 4
@@ -1320,6 +1431,7 @@ object TunnelProber {
             (traceDeadlineMs - started).coerceAtLeast(300),
             torExit = allowTorExit,
             requireWarp = requireWarp, race = raceProof,
+            configProof = configProof,
         )
         val fields = if (body != null) {
             parseTrace(body)
@@ -1533,9 +1645,17 @@ object TunnelProber {
      * capped at budget + 15 s) — field log 2026-12-13, h2
      * validated in the tail at ~75 s and the route still
      * failed because no proof poll fit in what remained.
-     * The same window bounds the other side: a validated
-     * tunnel whose proof never lands fails in 12 s instead
-     * of burning the whole route budget.
+     * Validation NEVER shrinks the deadline, though: an
+     * exit-loc hunt's first validated tunnel can still be
+     * rejected by the core's settle (exit unreadable /
+     * wrong country), which then reconnects and rescans
+     * inside the same core process — truncating the route
+     * at validated+25 s killed that rescan mid-flight
+     * (v0.7.63 target-US log: validated ~15 s, route
+     * failed at exactly 40 s of a 45 s budget). The route
+     * budget is the bound; per-route caps in the service
+     * keep a validated-but-blackholing tunnel from
+     * holding the ladder beyond it.
      */
     suspend fun awaitReady(
         budgetMs: Long,
@@ -1561,17 +1681,20 @@ object TunnelProber {
             if (socksGatedByValidation && validatedAtMs == 0L) {
                 if (validatedSignal() || socksGreetingOk()) {
                     validatedAtMs = System.currentTimeMillis()
-                    // Never SHRINK the deadline to
-                    // validated+12 s (v0.7.62 audit): early
-                    // validation killed routes at ~14 s
-                    // while the core was still rotating
-                    // gateways / proof endpoints were
-                    // transiently filtered. At least 25 s
-                    // of proof rounds, capped by budget;
-                    // late validation still gets the 12 s
-                    // grace past budget (hardCap).
+                    // Never SHRINK the deadline (v0.7.63
+                    // target-US log): the old
+                    // min(budget, validated+25 s) cap
+                    // failed the route at validated 15 s
+                    // + 25 s = 40 s while the core was
+                    // still reconnecting/rescanning after
+                    // an unreadable exit. Validation only
+                    // EXTENDS: late validation gets its
+                    // 12 s proof grace past budget
+                    // (hardCap), early validation keeps
+                    // the full remaining route budget for
+                    // proof rounds + core gateway rotation.
                     deadline = maxOf(
-                        minOf(deadline, validatedAtMs + 25_000),
+                        deadline,
                         minOf(
                             hardCap,
                             validatedAtMs + VALIDATED_PROOF_MS,
@@ -1591,7 +1714,7 @@ object TunnelProber {
                     // last stretch falls back to HTTPS
                     // polling in case a core variant serves
                     // without answering greetings our way.
-                    delay(minOf(150L, remaining))
+                    delay(minOf(50L, remaining))
                     continue
                 }
             }
@@ -1614,13 +1737,13 @@ object TunnelProber {
                 raceProof = true,
             )
             if (last.success) {
-                // 5 s measure cap (was 9 s): proof already
-                // landed, Connected must not wait on the
-                // median; unmeasured ping is filled by the
+                // 2.5 s measure cap: proof already landed,
+                // Connected must not wait on the median;
+                // unmeasured ping is filled by the
                 // monitor's first cycle instead.
                 val measureDeadline = minOf(
                     hardCap,
-                    System.currentTimeMillis() + 5_000,
+                    System.currentTimeMillis() + 2_500,
                 )
                 val delay = if (
                     measureDeadline - System.currentTimeMillis() >= 1_500 &&
@@ -1644,14 +1767,12 @@ object TunnelProber {
             }
             val left = deadline - System.currentTimeMillis()
             if (left <= 0) break
-            // Readiness poll 350 ms (data pass): each
-            // poll is a full HTTPS trace attempt; at
-            // 75 ms a slow scan burned several TLS
-            // handshakes a second for no faster win
-            // (scan itself takes seconds). +~140 ms
-            // average readiness latency, ~5x fewer
-            // probe bytes during connect.
-            delay(minOf(200L, left))
+            // Readiness poll 100 ms: each poll is a full
+            // HTTPS trace attempt, so tighter polling
+            // burns handshakes for no faster win while
+            // the core scans; 100 ms keeps readiness
+            // latency low after validation.
+            delay(minOf(100L, left))
         }
         last
     }

@@ -26,20 +26,27 @@ android {
         applicationId = "app.wallweb.vpn"
         minSdk = 29 // Aether v2.5.0 Android builds require API 29+
         targetSdk = 35
-        versionCode = 92
-        versionName = "0.7.63"
+        versionCode = 93
+        versionName = "1.0"
         // FA/EN only: strip the ~100 library locales
         // (Material/AppCompat/emoji2) from resources.arsc
         // + res/. Other system locales fall back to EN,
         // which is already the app's behaviour (only
         // values/ + values-fa/ exist).
         resourceConfigurations += listOf("en", "fa")
-        // arm64-only APK: Xray/Aether/Tor/DNS cores already
-        // ship arm64-v8a only, so armeabi-v7a/x86_64 copies
-        // of AmneziaWG/OpenVPN/ByeDPI/IPtProxy (~8.7 MB
-        // compressed) could never produce a working app.
-        // One APK, ~43 MB instead of ~52 MB.
-        ndk { abiFilters += listOf("arm64-v8a") }
+        // Universal + arm64 + arm32 APKs. All cores
+        // now ship both ABIs (Aether/Xray/DNS/Tor arm32
+        // built/fetched 2026-12-13).
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = true
+        }
     }
 
     signingConfigs {
@@ -90,7 +97,7 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
-            // abiFilters (arm64-v8a) already drops every
+            // abiFilters already drop every
             // other ABI incl. IPtProxy libgojni copies.
         }
         resources {

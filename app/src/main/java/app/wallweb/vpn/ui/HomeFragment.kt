@@ -736,16 +736,14 @@ class HomeFragment : Fragment() {
                 }
             }
             if (VpnState.state.value != ConnectionState.DISCONNECTED) {
-                // Changing protocol/country mid-session does
-                // not switch the live tunnel; say so on the
-                // card instead of implying an instant change
-                // (the route line above still shows the live
-                // method, which otherwise looks like a bug).
+                // Picking another protocol/country switches
+                // the live session instantly; the hint
+                // invites that tap.
                 hint.text = if (country != null) {
                     (exitLabel(country) ?: country) + "  \u2022  " +
-                        getString(R.string.applies_next_connect)
+                        getString(R.string.home_protocol_pick_hint)
                 } else {
-                    getString(R.string.applies_next_connect)
+                    getString(R.string.home_protocol_pick_hint)
                 }
                 hint.visibility = View.VISIBLE
             }
@@ -989,18 +987,8 @@ class HomeFragment : Fragment() {
             suggestionButton.visibility = View.VISIBLE
             suggestionButton.setOnClickListener {
                 // State may have flipped since render (tile /
-                // notification connect): applying now would not
-                // switch the live tunnel, so do not claim it did.
-                if (VpnState.state.value !=
-                    ConnectionState.DISCONNECTED
-                ) {
-                    suggestionButton.visibility = View.GONE
-                    Toast.makeText(
-                        ctx, R.string.applies_next_connect,
-                        Toast.LENGTH_LONG,
-                    ).show()
-                    return@setOnClickListener
-                }
+                // notification connect): applying switches
+                // the live session instantly.
                 targetByeDpi?.let { Prefs.byeDpiEnabled = it }
                 targetLocation?.let { Prefs.selectLocation(it) }
                 targetMode?.let { Prefs.warpMode = it }
@@ -1024,7 +1012,15 @@ class HomeFragment : Fragment() {
                 }
                 refreshLocationRow()
                 suggestionButton.visibility = View.GONE
-                Toast.makeText(ctx, R.string.suggestion_applied, Toast.LENGTH_SHORT).show()
+                if (!SwitchDispatch.switchNow(
+                        ctx, getString(bestRes),
+                    )
+                ) {
+                    Toast.makeText(
+                        ctx, R.string.suggestion_applied,
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
             }
         }
         // No explicit refreshMemoryUi() here: the first

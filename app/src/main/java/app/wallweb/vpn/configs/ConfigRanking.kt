@@ -26,6 +26,26 @@ object ConfigRanking {
     /** Below this a proven tunnel is throttled, not usable. */
     const val USABLE_KBPS: Long = 100
 
+    /**
+     * TCP-connect time above which an UNPROVEN row is
+     * not a realistic proof candidate: one connect RTT
+     * >900 ms means TLS + transport upgrade + inner
+     * trace TLS needs ~5 RTTs, past every proof budget
+     * (v0.7.63 log tried tcpPing>1000 rows sequentially
+     * at a 3.5 s budget — arithmetically dead before
+     * they started). Such rows rank below every feasible
+     * unproven row whatever their transport shape or IP
+     * risk; proven rows are exempt (proof already landed
+     * at that RTT, throughput tier decides).
+     */
+    const val FEASIBLE_TCP_MS: Long = 900
+
+    fun proofFeasible(item: CheckedConfig, nowMs: Long): Boolean {
+        if (item.freshRealDelayMs(nowMs) != null) return true
+        val tcp = item.freshTcpPingMs(nowMs) ?: return true
+        return tcp <= FEASIBLE_TCP_MS
+    }
+
     data class Signals(
         /** Burnt IP/SNI/domain (Prefs strikes >= threshold). */
         val burnt: Boolean = false,
@@ -108,7 +128,10 @@ object ConfigRanking {
         }
         if (item.freshRealDelayMs(nowMs) != null) return 1
         if (item.realDelayFailed) return 5
-        return if (verifiedSplit && item.countryCode != null) {
+        return if (verifiedSplit &&
+            (item.countryCode != null ||
+                item.provenExitCountry != null)
+        ) {
             2
         } else {
             3
@@ -125,6 +148,7 @@ object ConfigRanking {
         data class Row(
             val item: CheckedConfig,
             val memoryTier: Int,
+            val feasible: Int,
             val tier: Int,
             val bucket: Int,
             val preference: Int,
@@ -154,6 +178,9 @@ object ConfigRanking {
                         sig.proofFailed -> 1
                         else -> 0
                     },
+                    feasible = if (
+                        proofFeasible(item, nowMs)
+                    ) 0 else 1,
                     tier = evidenceTier(
                         item, nowMs, verifiedSplit,
                     ),
@@ -181,6 +208,14 @@ object ConfigRanking {
             val ra = row(a)
             val rb = row(b)
             var cmp = ra.memoryTier.compareTo(rb.memoryTier)
+            // Feasibility before evidence tier/shape: an
+            // unproven >900 ms-RTT row cannot pass proof
+            // inside any budget, so it must not fill a
+            // cap slot or a race wave ahead of feasible
+            // rows. Proven rows are feasible by definition.
+            if (cmp == 0) {
+                cmp = ra.feasible.compareTo(rb.feasible)
+            }
             if (cmp == 0) cmp = ra.tier.compareTo(rb.tier)
             // Throughput bucket primary inside tier 0.
             if (cmp == 0) cmp = rb.bucket.compareTo(ra.bucket)

@@ -624,6 +624,15 @@ class AmneziaWgProcess(private val context: Context) {
         stopProcess(current)
     }
 
+    /** Stop ONLY the exact core [token] (instant-switch
+     *  audit, AetherProcess.stopIfProcess parity). */
+    @Synchronized
+    fun stopIfProcess(token: Any?) {
+        val current = process ?: return
+        if (token == null || current !== token) return
+        stopProcess(current)
+    }
+
     // Synchronized with start()/stop() (cores audit
     // PART A): stopAsync's thread raced a fresh start —
     // it could delete the new core's core.conf between

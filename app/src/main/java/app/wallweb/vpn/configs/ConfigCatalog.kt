@@ -115,7 +115,9 @@ object ConfigCatalog {
             get() {
                 if (cachedVerifiedCount < 0) {
                     cachedVerifiedCount = items.count {
-                        it.alive && it.countryCode != null
+                        it.alive &&
+                            (it.countryCode != null ||
+                                it.provenExitCountry != null)
                     }
                 }
                 return cachedVerifiedCount
@@ -353,6 +355,14 @@ object ConfigCatalog {
                 throughputAtMs = prev.throughputAtMs,
             )
         }
+        if (out.provenExitCountry == null &&
+            prev.provenExitCountry != null
+        ) {
+            out = out.copy(
+                provenExitCountry = prev.provenExitCountry,
+                provenExitAtMs = prev.provenExitAtMs,
+            )
+        }
         if (out.ipInfo == null && prev.ipInfo != null &&
             prev.ipInfo.ip.equals(
                 item.serverIp, ignoreCase = true,
@@ -540,7 +550,8 @@ object ConfigCatalog {
             app.wallweb.vpn.Prefs.configSmartBonuses(
                 items.map {
                     Triple(
-                        it.endpointKey, it.countryCode,
+                        it.endpointKey,
+                        it.provenExitCountry ?: it.countryCode,
                         it.config.protocol,
                     )
                 },
@@ -918,6 +929,15 @@ object ConfigCatalog {
                             .put("throughputKbps", item.throughputKbps ?: org.json.JSONObject.NULL)
                             .put("throughputAtMs", item.throughputAtMs)
                             .put("checked", item.checked)
+                            .put(
+                                "provenExitCountry",
+                                item.provenExitCountry
+                                    ?: org.json.JSONObject.NULL,
+                            )
+                            .put(
+                                "provenExitAtMs",
+                                item.provenExitAtMs,
+                            )
                             .put("ipInfo", item.ipInfo?.toJson() ?: org.json.JSONObject.NULL)
                         writer.write(row.toString())
                         writer.newLine()
@@ -1073,6 +1093,18 @@ object ConfigCatalog {
                         },
                         // Absent = never proven checked.
                         checked = row.optBoolean("checked", false),
+                        provenExitCountry = row
+                            .optStringOrEmpty("provenExitCountry")
+                            .uppercase()
+                            .takeIf {
+                                it.matches(Regex("[A-Z]{2}")) &&
+                                    it !in setOf(
+                                        "XX", "T1", "ZZ", "EU",
+                                        "A1", "A2",
+                                    )
+                            },
+                        provenExitAtMs =
+                            row.optLong("provenExitAtMs"),
                     )
                 } catch (_: Throwable) {
                     return null
@@ -1586,29 +1618,87 @@ object ConfigCatalog {
             // the publish lock via mutateChecked's guard.
             val checkFinished =
                 java.util.concurrent.atomic.AtomicBoolean(false)
-            // Connect-fast + pinned country: the target's
-            // hint rows resolve/TCP-check first, so a
-            // deadline-cut check still yields a usable
-            // pinned pool (exit proof still enforces the
-            // verified country; the hint only orders work).
-            // Stable sort: merge order (rare-country-first
-            // sampling) decides inside each band, so other
-            // countries still refill toward min5/max20.
+            // Connect-fast + pinned country: check only
+            // the target-relevant SUBSET, target first.
+            // Re-checking the whole ~1500-row world
+            // catalog inside a 32 s connect refresh is
+            // what deadline-cut 651 rows unchecked and
+            // shrank the catalog to 161 (v0.7.63 log):
+            // fetch ate ~15 s, resolve+TCP for every
+            // country ate the rest, and the pinned pool
+            // was no fresher than the kept one. Bands:
+            // kept rows already grouped/pinned to the
+            // target (proven exit included), target-hint
+            // rows, no-hint rows (true target rows hide
+            // here; capped), then a few per other hint
+            // country. Everything not checked is carried
+            // from the kept snapshot below, so the
+            // catalog never shrinks; the subset cut is
+            // honest truncation (loadComplete stays
+            // false, manual refresh still checks all).
             val orderedConfigs = if (connectFast &&
                 targetCountry != null
             ) {
-                fresh.configs.sortedBy { config ->
+                val keptByKey = (
+                    (keptSnapshot?.checked ?: emptyList()) +
+                        (keptSnapshot?.reserve ?: emptyList())
+                    ).associateBy { it.config.dedupeKey }
+                fun band(config: V2RayConfig): Int {
+                    val kept = keptByKey[config.dedupeKey]
+                    if (kept != null &&
+                        (kept.matchesPinnedCountry(
+                            targetCountry,
+                        ) || kept.groupCountryCode.equals(
+                            targetCountry, ignoreCase = true,
+                        ))
+                    ) {
+                        return 0
+                    }
                     val hint = ConfigSources.hintCountry(
                         config.name,
                     )
-                    when {
+                    return when {
                         hint.equals(
                             targetCountry, ignoreCase = true,
-                        ) -> 0
-                        hint == null -> 1
-                        else -> 2
+                        ) -> 1
+                        hint == null -> 2
+                        else -> 3
                     }
                 }
+                val sorted = fresh.configs.sortedBy { band(it) }
+                val selected = mutableListOf<V2RayConfig>()
+                var noHintTaken = 0
+                val perOtherHint = mutableMapOf<String, Int>()
+                for (config in sorted) {
+                    if (selected.size >= 600) break
+                    when (band(config)) {
+                        0, 1 -> selected += config
+                        2 -> if (noHintTaken < 350) {
+                            selected += config
+                            noHintTaken++
+                        }
+                        else -> {
+                            val hint = ConfigSources
+                                .hintCountry(config.name)
+                                ?: "?"
+                            val n = perOtherHint[hint] ?: 0
+                            if (n < 8) {
+                                selected += config
+                                perOtherHint[hint] = n + 1
+                            }
+                        }
+                    }
+                }
+                if (selected.size < fresh.configs.size) {
+                    truncated = true
+                    DiagLog.log(
+                        "config catalog connect check subset",
+                        "target=$targetCountry " +
+                            "checking=${selected.size} " +
+                            "of=${fresh.configs.size}",
+                    )
+                }
+                selected
             } else {
                 fresh.configs
             }
@@ -1644,6 +1734,25 @@ object ConfigCatalog {
                             val known = oldList.associateBy {
                                 it.config.dedupeKey
                             }
+                            val partialKeys = partial.map {
+                                it.config.dedupeKey
+                            }.toSet()
+                            // Connect refresh partials must
+                            // not wipe the kept catalog
+                            // (other countries / reserve
+                            // backfill) while the subset
+                            // checks: kept rows ride along
+                            // until a fresh row replaces
+                            // them by dedupeKey.
+                            val carriedKept = (
+                                (keptSnapshot?.checked
+                                    ?: emptyList()) +
+                                    (keptSnapshot?.reserve
+                                        ?: emptyList())
+                                ).filter {
+                                    it.config.dedupeKey !in
+                                        partialKeys
+                                }
                             partial.map { item ->
                                 // Delay/throughput/IP info
                                 // carried with ORIGINAL
@@ -1654,7 +1763,7 @@ object ConfigCatalog {
                                     item,
                                     known[item.config.dedupeKey],
                                 )
-                            }
+                            } + carriedKept
                         }
                     },
                 )
@@ -1671,22 +1780,58 @@ object ConfigCatalog {
             // snapshot) keeps full-replace semantics.
             if (keptSnapshot != null &&
                 keptSnapshot.checked.isNotEmpty() &&
-                current.any { !it.checked }
+                (current.any { !it.checked } ||
+                    orderedConfigs.size < fresh.configs.size)
             ) {
-                val freshKeys = current
+                // A fresh UNCHECKED row must not supersede
+                // the kept checked row for the same config:
+                // the old merge keyed carried rows against
+                // ALL fresh keys including unchecked ones,
+                // so every overlapping kept row was dropped
+                // and its unchecked twin was then trimmed
+                // as not-alive — the merge carried almost
+                // nothing and the catalog shrank anyway
+                // (651 unchecked, shrink-guarded disk save,
+                // v0.7.63 log). Unchecked = untested, the
+                // kept verdict stands. Checked fresh rows
+                // (alive or dead) still win.
+                val keptByKey = keptSnapshot.checked
+                    .associateBy { it.config.dedupeKey }
+                var replacedUnchecked = 0
+                val mergedFresh = current.map { item ->
+                    if (!item.checked) {
+                        keptByKey[item.config.dedupeKey]
+                            ?.also { replacedUnchecked++ }
+                            ?: item
+                    } else {
+                        item
+                    }
+                }
+                val freshKeys = mergedFresh
                     .map { it.config.dedupeKey }.toSet()
                 val carried = keptSnapshot.checked.filter {
                     it.config.dedupeKey !in freshKeys
                 }
-                if (carried.isNotEmpty()) {
-                    DiagLog.log(
-                        "config catalog truncated refresh kept-merge",
-                        "fresh=${current.size} " +
-                            "carried=${carried.size} " +
-                            "kept=${keptSnapshot.checked.size}",
-                    )
-                    current = current + carried
-                }
+                // Reserve survives the refresh too, or
+                // backfill/proof waves lose their pool
+                // every connect refresh.
+                val carriedReserve = keptSnapshot.reserve
+                    .filter {
+                        it.config.dedupeKey !in freshKeys &&
+                            carried.none { row ->
+                                row.config.dedupeKey ==
+                                    it.config.dedupeKey
+                            }
+                    }
+                DiagLog.log(
+                    "config catalog truncated refresh kept-merge",
+                    "fresh=${current.size} " +
+                        "carried=${carried.size} " +
+                        "carriedReserve=${carriedReserve.size} " +
+                        "replacedUnchecked=$replacedUnchecked " +
+                        "kept=${keptSnapshot.checked.size}",
+                )
+                current = mergedFresh + carried + carriedReserve
             }
             updateChecked(current, generation)
             if (current.any { !it.checked }) truncated = true
@@ -2270,6 +2415,20 @@ object ConfigCatalog {
                         throughputKbps = delay?.throughputKbps,
                         throughputAtMs =
                             delay?.throughputAtMs ?: 0,
+                        provenExitCountry =
+                            delay?.exitCountry?.uppercase()
+                                ?.takeIf {
+                                    it.matches(
+                                        Regex("[A-Z]{2}"),
+                                    )
+                                }
+                                ?: item.provenExitCountry,
+                        provenExitAtMs =
+                            if (delay?.exitCountry != null) {
+                                delay.measuredAtMs
+                            } else {
+                                item.provenExitAtMs
+                            },
                     )
                 } else {
                     item
@@ -2514,6 +2673,92 @@ object ConfigCatalog {
                     "refill=${refill.map { it.config.name }}",
             )
         }
+        scheduleSaveToDisk()
+    }
+
+    /**
+     * Record proven exit countries (dedupeKey -> exit)
+     * from a proof race / connect attempt. The row
+     * regroups to its real exit country at publish
+     * (trim buckets by groupCountryCode), so a US-edge /
+     * DE-exit row stops filling the US cap and the US
+     * slot backfills from reserve; a DE-server / US-exit
+     * row becomes a real US candidate. Persisted with
+     * the catalog, so the next connect does not re-learn
+     * it by burning tries. Reserve rows are updated too:
+     * a reserve row proven wrong-exit must not backfill
+     * the pinned country later.
+     */
+    fun recordProvenExits(exits: Map<String, String>) {
+        val clean = exits.mapNotNull { (key, code) ->
+            val c = code.trim().uppercase()
+                .let { if (it == "UK") "GB" else it }
+            if (c.matches(Regex("[A-Z]{2}")) &&
+                c !in setOf("XX", "T1", "ZZ", "EU", "A1", "A2")
+            ) {
+                key to c
+            } else {
+                null
+            }
+        }.toMap()
+        if (clean.isEmpty()) return
+        val now = System.currentTimeMillis()
+        var moved = 0
+        mutateCheckedCurrent { current ->
+            current.map { item ->
+                val exit = clean[item.config.dedupeKey]
+                if (exit == null ||
+                    exit == item.provenExitCountry
+                ) {
+                    item
+                } else {
+                    if (!exit.equals(
+                            item.groupCountryCode,
+                            ignoreCase = true,
+                        )
+                    ) {
+                        moved++
+                    }
+                    item.copy(
+                        provenExitCountry = exit,
+                        provenExitAtMs = now,
+                    )
+                }
+            }
+        }
+        synchronized(lock) {
+            reserveItems = reserveItems.map { item ->
+                val exit = clean[item.config.dedupeKey]
+                if (exit == null) {
+                    item
+                } else {
+                    item.copy(
+                        provenExitCountry = exit,
+                        provenExitAtMs = now,
+                    )
+                }
+            }
+            chainReserveItems = chainReserveItems.map { item ->
+                val exit = clean[item.config.dedupeKey]
+                if (exit == null) {
+                    item
+                } else {
+                    item.copy(
+                        provenExitCountry = exit,
+                        provenExitAtMs = now,
+                    )
+                }
+            }
+        }
+        val refill = takeReserveRefill()
+        if (refill.isNotEmpty()) {
+            mutateCheckedCurrent { cur -> cur + refill }
+        }
+        DiagLog.log(
+            "config catalog proven exits recorded",
+            "exits=$clean regrouped=$moved " +
+                "refill=${refill.size}",
+        )
         scheduleSaveToDisk()
     }
 
@@ -2883,24 +3128,40 @@ object ConfigCatalog {
         // Chain reserve of the caller's snapshot, so
         // snapshot readers rank one publish's state.
         chainReserve: List<CheckedConfig> = chainReserveItems,
+        // Direct reserve (ranked excess past the
+        // per-country cap): connect-only. The cap is a
+        // UI/storage bound, not a connect bound — a
+        // pinned pool of 20 with 16 race-dead and 1
+        // wrong-exit row is effectively 3, while 40
+        // ranked reserve rows sat unused until a
+        // sequential failure backfilled one at a time
+        // (v0.7.63 US log). Proof waves draw from here.
+        includeReserve: Boolean = false,
+        reserve: List<CheckedConfig> = reserveItems,
     ): List<CheckedConfig> {
         // Best pool and pinned pool both exclude IR
         // (v0.6.6): pinning IR can never connect.
-        // Pinned country = VERIFIED country only
-        // (v0.7.23): a name-flag hint is provisional
-        // grouping, never proof of exit country, so a
-        // pinned pick must not spend its tries on
-        // hint-only rows. Best-overall may still use
-        // them (exit proof decides). IR excluded via
-        // the merged group code either way.
+        // Pinned country = proven exit when known,
+        // else VERIFIED server-IP country only
+        // (matchesPinnedCountry): a name-flag hint is
+        // provisional grouping, never proof of exit
+        // country, so a pinned pick must not spend its
+        // tries on hint-only rows, and a row proven to
+        // exit elsewhere never re-enters the pin.
+        // Best-overall may still use hint rows (exit
+        // proof decides). IR excluded via the merged
+        // group code either way.
         // Chain pool (v0.7.26): TCP-dead direct rows are
         // exactly what the Aether first hop rescues, so
         // chain scope admits resolved usable rows even
         // when direct TCP failed (proof decides).
-        val source = if (scope == "chain" &&
-            chainReserve.isNotEmpty()
-        ) {
-            (items.asSequence() + chainReserve.asSequence())
+        val extra = when {
+            scope == "chain" -> chainReserve
+            includeReserve -> reserve
+            else -> emptyList()
+        }
+        val source = if (extra.isNotEmpty()) {
+            (items.asSequence() + extra.asSequence())
                 .distinctBy { it.config.dedupeKey }
                 .toList()
         } else {
@@ -2923,9 +3184,7 @@ object ConfigCatalog {
             }) && !it.excludedExit &&
                 !it.groupCountryCode.equals("IR", ignoreCase = true) &&
                 (countryCode == null ||
-                    it.countryCode.equals(
-                        countryCode, ignoreCase = true,
-                    ))
+                    it.matchesPinnedCountry(countryCode))
         }
         // Candidate quality: throughput-first ranking
         // with on-device memory. Burnt IP/SNI and

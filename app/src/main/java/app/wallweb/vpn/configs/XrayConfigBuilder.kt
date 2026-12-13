@@ -309,6 +309,19 @@ object XrayConfigBuilder {
         return outbound
     }
 
+    /** Share links spell path=ws (no slash) often
+     *  enough; emitted verbatim the HTTP upgrade line
+     *  is malformed and the proof fails deterministically.
+     *  Query (?ed= early data) is preserved. */
+    private fun normalizedPath(path: String): String {
+        val p = path.trim()
+        return when {
+            p.isEmpty() -> "/"
+            p.startsWith("/") -> p
+            else -> "/$p"
+        }
+    }
+
     private fun streamSettings(config: V2RayConfig, dialerProxyTag: String? = null): JSONObject {
         if (config.protocol == "hysteria2") {
             return hysteriaStreamSettings(config, dialerProxyTag)
@@ -337,7 +350,7 @@ object XrayConfigBuilder {
             "ws" -> stream.put(
                 "wsSettings",
                 JSONObject()
-                    .put("path", config.path.ifEmpty { "/" })
+                    .put("path", normalizedPath(config.path))
                     .apply {
                         // Independent host field (PART B):
                         // headers.Host is deprecated in
@@ -370,7 +383,7 @@ object XrayConfigBuilder {
             "httpupgrade" -> stream.put(
                 "httpupgradeSettings",
                 JSONObject()
-                    .put("path", config.path.ifEmpty { "/" })
+                    .put("path", normalizedPath(config.path))
                     .apply {
                         if (config.host.isNotEmpty()) put("host", config.host)
                     },
@@ -378,7 +391,7 @@ object XrayConfigBuilder {
             "xhttp" -> stream.put(
                 "xhttpSettings",
                 JSONObject()
-                    .put("path", config.path.ifEmpty { "/" })
+                    .put("path", normalizedPath(config.path))
                     .apply {
                         if (config.host.isNotEmpty()) put("host", config.host)
                         // Unknown modes fail config load (verified);
@@ -441,7 +454,7 @@ object XrayConfigBuilder {
                                 .put(
                                     "request",
                                     JSONObject()
-                                        .put("path", JSONArray().put(config.path.ifEmpty { "/" }))
+                                        .put("path", JSONArray().put(normalizedPath(config.path)))
                                         .put(
                                             "headers",
                                             JSONObject().put(
@@ -522,8 +535,33 @@ object XrayConfigBuilder {
                                 network == "xhttp" ||
                                     !it.equals("h3", ignoreCase = true)
                             }
-                        if (alpn.isNotEmpty()) {
-                            put("alpn", JSONArray(alpn))
+                        // ALPN must match the transport's
+                        // HTTP version, not just avoid h3:
+                        // WS/httpupgrade upgrade over
+                        // HTTP/1.1 — offering h2 (links
+                        // commonly spell alpn=h2,http/1.1)
+                        // lets a CDN edge negotiate h2 and
+                        // the upgrade then fails inside an
+                        // otherwise-valid TLS session;
+                        // gRPC is h2-only symmetrically.
+                        // XHTTP/TCP keep the link's list.
+                        val transportAlpn = when (network) {
+                            "ws", "httpupgrade" ->
+                                if (alpn.isEmpty()) {
+                                    alpn
+                                } else {
+                                    listOf("http/1.1")
+                                }
+                            "grpc" ->
+                                if (alpn.isEmpty()) {
+                                    alpn
+                                } else {
+                                    listOf("h2")
+                                }
+                            else -> alpn
+                        }
+                        if (transportAlpn.isNotEmpty()) {
+                            put("alpn", JSONArray(transportAlpn))
                         }
                     },
             )

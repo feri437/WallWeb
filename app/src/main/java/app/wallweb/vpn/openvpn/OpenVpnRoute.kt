@@ -181,6 +181,7 @@ class OpenVpnRoute(
         timeoutMs: Long,
         forceClassic: Boolean = false,
         probeOnly: Boolean = false,
+        stillWanted: () -> Boolean = { true },
     ): Boolean {
         // CLASSIC-FIRST, one profile per host (phone log
         // v0.7.45, SamanTel): SoftEther does no NCP — it
@@ -211,6 +212,7 @@ class OpenVpnRoute(
             server.countryShort, server.usesUdp, timeoutMs,
             classicProfile = true, genericProfile = false,
             vpnGateServer = server, probeOnly = probeOnly,
+            stillWanted = stillWanted,
         )
         if (first || !authFailed || lastConnectedAtMs != 0L) {
             return first
@@ -244,6 +246,7 @@ class OpenVpnRoute(
             server.usesUdp, remaining,
             classicProfile = true, genericProfile = false,
             vpnGateServer = server, probeOnly = probeOnly,
+            stillWanted = stillWanted,
         )
     }
 
@@ -262,11 +265,12 @@ class OpenVpnRoute(
         usesUdp: Boolean,
         timeoutMs: Long,
         probeOnly: Boolean = false,
+        stillWanted: () -> Boolean = { true },
     ): Boolean = connectOnce(
         configText, username, password, hostLabel, countryShort,
         usesUdp, timeoutMs, classicProfile = false,
         genericProfile = true, vpnGateServer = null,
-        probeOnly = probeOnly,
+        probeOnly = probeOnly, stillWanted = stillWanted,
     )
 
     private fun connectOnce(
@@ -281,7 +285,11 @@ class OpenVpnRoute(
         genericProfile: Boolean,
         vpnGateServer: VpnGateServer?,
         probeOnly: Boolean = false,
+        stillWanted: () -> Boolean = { true },
     ): Boolean {
+        // Superseded before start: touch nothing (a
+        // successor session may already own this route).
+        if (!stillWanted()) return false
         stop(waitMs = 3_000)
         if (thread?.isAlive == true) {
             // Old core thread did not die inside the stop wait:
@@ -327,7 +335,7 @@ class OpenVpnRoute(
             // and replace the next route's / placeholder
             // TUN, or re-establish after user disconnect.
             // The host refuses TUN work for a stale gen.
-            isCurrent = { gen == generation.get() },
+            isCurrent = { gen == generation.get() && stillWanted() },
             fallbackDns = try {
                 fallbackDns()
             } catch (_: Throwable) {

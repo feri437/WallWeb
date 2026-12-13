@@ -328,6 +328,28 @@ data class V2RayConfig(
             if (host.isNotBlank() && !isValidSni(host)) {
                 return "invalid host"
             }
+            if ((security == "tls" || security == "reality") &&
+                pinnedPeerCertSha256.isBlank() &&
+                verifyPeerCertByName.isBlank()
+            ) {
+                // Effective serverName (builder: sni, else
+                // host, else server) is an IP literal:
+                // TLS certs are essentially never issued
+                // for the bare IP and a REALITY dest site
+                // is a name, so the handshake is a
+                // deterministic cert-mismatch / reality
+                // failure (v0.7.63 log: WS/TLS rows burned
+                // sequential proof tries on exactly this).
+                // Reject at parse/merge instead of letting
+                // TCP-alive ranking fill cap slots with
+                // rows that can never prove. A pcs pin or
+                // vcn name replaces verification and stays.
+                val effectiveName = sni.ifBlank { host }
+                    .ifBlank { server }
+                if (isIpLiteralName(effectiveName)) {
+                    return "tls serverName is IP literal"
+                }
+            }
             if (pinnedPeerCertSha256.isNotBlank()) {
                 val hex = pinnedPeerCertSha256.replace(":", "")
                 if (hex.length != 64 ||
@@ -664,6 +686,18 @@ data class V2RayConfig(
          */
         fun isValidSni(sni: String): Boolean =
             !sni.contains(":") && isValidServerHost(sni.trim())
+
+        /** IPv4/IPv6 literal as a TLS serverName. */
+        fun isIpLiteralName(name: String): Boolean {
+            val h = name.trim().trim('[', ']')
+            if (h.contains(":")) return isValidIpv6(h)
+            val parts = h.split(".")
+            return parts.size == 4 && parts.all { part ->
+                part.length in 1..3 &&
+                    part.all { it.isDigit() } &&
+                    (part.toIntOrNull() ?: -1) in 0..255
+            }
+        }
 
         /** Strict IPv6 literal: :: at most once, hextets
          *  1-4 hex, optional embedded IPv4 tail. */

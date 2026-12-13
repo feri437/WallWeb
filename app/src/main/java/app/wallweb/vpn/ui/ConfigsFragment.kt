@@ -151,6 +151,7 @@ class ConfigsFragment : Fragment() {
     // still wrote to the dead copy.
     private var detailDialog: AlertDialog? = null
     private var lastConnectTapMs: Long = 0
+    private var lastConnectKey: String? = null
 
     // Async render (v0.7.49, configs-tab hang): grouping,
     // ranking (Prefs JSON reads), search folding and the
@@ -527,22 +528,44 @@ class ConfigsFragment : Fragment() {
             paintToggleCell(
                 view.findViewById(R.id.configs_chain_cell), isChecked,
             )
+            val prevLocation = Prefs.selectedLocationId
             if (isChecked) {
                 Prefs.selectLocation("chain")
             } else if (Prefs.selectedLocationId == "chain") {
                 Prefs.selectLocation("config")
             }
-            // The toggle also selects the Home protocol;
-            // say what changed instead of flipping silently.
-            Toast.makeText(
-                requireContext(),
+            val ctx = requireContext()
+            val label = ctx.getString(
                 if (isChecked) {
                     R.string.configs_chain_on
                 } else {
                     R.string.configs_chain_off
                 },
-                Toast.LENGTH_SHORT,
-            ).show()
+            )
+            // Instant switch when the live session IS a
+            // config/chain session: flipping the toggle
+            // re-routes it now. From another method the
+            // toggle only re-points the next config
+            // connect (no surprise method switch).
+            val switched = prevLocation in
+                listOf("chain", "config") &&
+                SwitchDispatch.switchNow(ctx, label)
+            if (!switched) {
+                Toast.makeText(
+                    ctx,
+                    if (SwitchDispatch.busy() &&
+                        prevLocation !in
+                            listOf("chain", "config")
+                    ) {
+                        label + "\n" + ctx.getString(
+                            R.string.applies_next_connect,
+                        )
+                    } else {
+                        label
+                    },
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
         }
         // The whole cell is the tap target, not just the switch.
         // One TalkBack/keyboard stop (the switch, labelled);
@@ -2048,20 +2071,21 @@ class ConfigsFragment : Fragment() {
             ).show()
             return
         }
-        // UI guard only (the service gate is authoritative): never
-        // silently replace a live/connecting session from here.
-        if (VpnState.state.value != ConnectionState.DISCONNECTED) {
-            Toast.makeText(
-                ctx, R.string.config_already_busy, Toast.LENGTH_LONG,
-            ).show()
+        // Instant switch: tapping a config while
+        // connected/connecting switches to it NOW (the
+        // service gate cancels the old session; tapping
+        // the SAME config again is deduped there).
+        // Double-tap guard is keyed by config+chain: a
+        // rapid tap on a DIFFERENT config is a switch,
+        // not a duplicate.
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        val tapKey = item.config.dedupeKey + "|" + chainEnabled()
+        if (tapKey == lastConnectKey &&
+            nowMs - lastConnectTapMs < 700
+        ) {
             return
         }
-        // Double-tap guard: state is still DISCONNECTED
-        // until the service flips it, so a second tap
-        // re-sent START_CONFIG over the fresh session
-        // (a restart/switch) or stacked consent dialogs.
-        val nowMs = android.os.SystemClock.elapsedRealtime()
-        if (nowMs - lastConnectTapMs < 700) return
+        lastConnectKey = tapKey
         lastConnectTapMs = nowMs
         try {
             val prepareIntent = VpnService.prepare(ctx)
@@ -2091,12 +2115,8 @@ class ConfigsFragment : Fragment() {
         chain: Boolean = chainEnabled(),
     ) {
         val ctx = context ?: appContext ?: return
-        if (VpnState.state.value != ConnectionState.DISCONNECTED) {
-            Toast.makeText(
-                ctx, R.string.config_already_busy, Toast.LENGTH_LONG,
-            ).show()
-            return
-        }
+        // Busy is fine: the service gate-switches to this
+        // config instantly (identical re-tap deduped).
         // Sync the shared selection with what is about
         // to connect (inter-section audit): tapping a
         // config used to leave Home/Protocols showing

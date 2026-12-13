@@ -51,7 +51,7 @@ object ConfigSources {
      * 400-config cache, so all-locations never arrived.
      * Normal manual-refresh rule is untouched.
      */
-    const val CATALOG_VERSION = "v5-cap1500-src11-offlinegeoip"
+    const val CATALOG_VERSION = "v7-cap1500-src13-provenexit"
     /**
      * Merge cap 1500 -> 3000 (v0.7.19, Farham:
      * «لوکیشنا هم کانفیگاشون خیلی کمه»): live measure
@@ -160,6 +160,17 @@ object ConfigSources {
             "4n0nymou3",
             "4n0nymou3/multi-proxy-config-fetcher/main/" +
                 "configs/proxy_configs.txt",
+        ),
+        // 1.0 yebekhe priorities (MIT, live 2026-12-13):
+        // PSG lite xray mix (154 lines) + Simorgh
+        // high_speed (45 lines, hourly tested/sorted).
+        ConfigSource(
+            "PSG-lite",
+            "itsyebekhe/PSG/main/lite/subscriptions/xray/mix",
+        ),
+        ConfigSource(
+            "Simorgh-fast",
+            "itsyebekhe/Simorgh/main/subscriptions/normal/high_speed",
         ),
         // V2RayRoot dropped v0.7.40: file frozen
         // 2026-07-05 (live check), dead configs.
@@ -738,10 +749,17 @@ object ConfigSources {
         val taken = HashSet<V2RayConfig>()
         val hostCount = mutableMapOf<String, Int>()
         val hintCount = mutableMapOf<String, Int>()
+        // Pass 3 is capped too: the old uncapped fill
+        // undid both caps whenever the deduped pool was
+        // under MAX_CONFIGS, so one host / one hint
+        // country could flood the check stage (and the
+        // catalog cap then kept its rows). A smaller,
+        // diverse catalog checks faster and proofs
+        // better than 1500 rows of one provider.
         val passes = listOf(
             MAX_PER_HOST to MAX_PER_HINT_COUNTRY,
             MAX_PER_HOST_PASS2 to MAX_PER_HINT_COUNTRY_PASS2,
-            Int.MAX_VALUE to Int.MAX_VALUE,
+            6 to 120,
         )
         for ((perHost, perHint) in passes) {
             for (config in ordered) {
@@ -961,10 +979,28 @@ object ConfigSources {
             byProtocol.getOrPut(config.protocol) { ArrayDeque() }
                 .addLast(config)
         }
+        // Weighted round-robin, not equal quotas: equal
+        // shares gave plain Shadowsocks (no TLS shape,
+        // first thing filtering kills) the same sample/
+        // merge head as VLESS-Reality, so cap slots and
+        // check time went to the weakest shapes while
+        // Reality rows were sampled away. Every protocol
+        // still keeps a quota; TCP/TLS shapes lead.
+        val weight = mapOf(
+            "vless" to 3, "trojan" to 2, "vmess" to 2,
+            "hysteria2" to 1, "ss" to 1,
+        )
+        val queues = byProtocol.entries.sortedByDescending {
+            weight[it.key] ?: 1
+        }
         val out = mutableListOf<V2RayConfig>()
-        while (byProtocol.values.any { it.isNotEmpty() }) {
-            for (queue in byProtocol.values) {
-                if (queue.isNotEmpty()) out += queue.removeFirst()
+        while (queues.any { it.value.isNotEmpty() }) {
+            for ((protocol, queue) in queues) {
+                repeat(weight[protocol] ?: 1) {
+                    if (queue.isNotEmpty()) {
+                        out += queue.removeFirst()
+                    }
+                }
             }
         }
         return out

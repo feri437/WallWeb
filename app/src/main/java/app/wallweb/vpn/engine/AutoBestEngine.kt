@@ -687,6 +687,21 @@ data class ProbeResult(
     val connectDurationMs: Long = 0,
     /** Short plain reason when this route failed (results sheet). */
     @StringRes val failureReasonRes: Int? = null,
+    /**
+     * Core identity tokens captured while this probe's
+     * generation was still current (instant-switch audit):
+     * cleanup stops ONLY these exact cores. A switch that
+     * already started a successor core on the same shared
+     * singleton can never be killed by this result's
+     * deferred cleanup — the old check-stale-then-stop()
+     * raced the successor's start and killed it. Null =
+     * nothing captured (stale at capture / never started);
+     * teardown's own token stops own that core then.
+     */
+    val aetherToken: Any? = null,
+    val amneziaToken: Any? = null,
+    val xrayToken: Int? = null,
+    val routeToken: Int? = null,
 ) {
     /** Lower is better: latency dominates, throughput breaks ties. */
     val score: Double
