@@ -20,3 +20,4 @@ presence-server/presence
 
 # Release signing key + passwords (NEVER commit)
 release-keystore/
+dist/release-*/
