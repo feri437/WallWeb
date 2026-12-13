@@ -182,6 +182,7 @@ class AetherProcess(private val context: Context) {
         val carrier = carrierOf(effectiveArgs)
         lastCarrier = carrier
         lastExitLoc = exitLoc
+        lastNetworkKey = snapshot.key
         restoreLastConn(dir, carrier, exitLoc)
         val args = mutableListOf(
             binary.absolutePath,
@@ -297,6 +298,7 @@ class AetherProcess(private val context: Context) {
 
     @Volatile
     private var lastCarrier: String? = null
+    @Volatile private var lastNetworkKey: String = "none"
 
     /** Exit-loc policy of the current/last core: part of the
      *  gateway cache key (core audit P1). A nearest/IR gateway
@@ -548,7 +550,13 @@ class AetherProcess(private val context: Context) {
         dir: File, carrier: String, exitLoc: String?,
     ): File = File(
         dir,
+        // Keyed by network/operator too: a gateway
+        // proven on MCI must not burn the MASQUE
+        // budget in sequential verifies after a
+        // data-SIM switch to SamanTel (or Wi-Fi).
         "lastconn-cache-$carrier-" +
+            Integer.toHexString(lastNetworkKey.hashCode()) +
+            "-" +
             (exitLoc?.let { Integer.toHexString(it.hashCode()) }
                 ?: "any") + ".toml",
     )

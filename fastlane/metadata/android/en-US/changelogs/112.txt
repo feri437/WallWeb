@@ -1,0 +1,1 @@
+MASQUE priority strengthened (20s grace), ask/location tests get full budgets, explicit chain never falls back to direct/WireGuard, chain-kept configs get race slots, SamanTel SNI and per-network gateway cache.

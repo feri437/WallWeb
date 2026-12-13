@@ -200,7 +200,14 @@ object NetworkIdentity {
         masqueSniFor(snapshot.operator)
 
     fun masqueSniFor(operator: Operator): String =
-        if (operator == Operator.MCI) {
+        // SamanTel is an MVNO riding MCI's network,
+        // so it gets MCI's proven grok.com first
+        // (overnight audit; chatgpt.com was the
+        // non-MCI default and could be cut on the
+        // host network).
+        if (operator == Operator.MCI ||
+            operator == Operator.SAMANTEL
+        ) {
             "grok.com"
         } else {
             "chatgpt.com"
