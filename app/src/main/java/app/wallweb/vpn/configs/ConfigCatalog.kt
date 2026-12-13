@@ -1659,6 +1659,35 @@ object ConfigCatalog {
                     },
                 )
             checkFinished.set(true)
+            // Truncated connect refresh must not SHRINK
+            // the catalog (v0.7.62 log: deadline-cut check
+            // left 794 unchecked, catalog fell 261 -> 162
+            // and the shrink was saved to disk, thinning
+            // every country incl. the pinned one). Merge
+            // kept rows the pipeline never reached back
+            // in; fresh rows win by dedupeKey, and the
+            // 24 h proof-failed memory still guards the
+            // connect pool. Manual refresh (no kept
+            // snapshot) keeps full-replace semantics.
+            if (keptSnapshot != null &&
+                keptSnapshot.checked.isNotEmpty() &&
+                current.any { !it.checked }
+            ) {
+                val freshKeys = current
+                    .map { it.config.dedupeKey }.toSet()
+                val carried = keptSnapshot.checked.filter {
+                    it.config.dedupeKey !in freshKeys
+                }
+                if (carried.isNotEmpty()) {
+                    DiagLog.log(
+                        "config catalog truncated refresh kept-merge",
+                        "fresh=${current.size} " +
+                            "carried=${carried.size} " +
+                            "kept=${keptSnapshot.checked.size}",
+                    )
+                    current = current + carried
+                }
+            }
             updateChecked(current, generation)
             if (current.any { !it.checked }) truncated = true
             synchronized(lock) {
@@ -2384,7 +2413,7 @@ object ConfigCatalog {
                 item.serverIp?.let { it to item.ipInfo }
             }.toMap()
         if (unknownRisk.isNotEmpty() &&
-            System.currentTimeMillis() < deadlineMs
+            deadlineMs - System.currentTimeMillis() > 3_000
         ) {
             val filled = IpInfoLookup.fillRiskBatch(
                 context, unknownRisk,
@@ -2688,7 +2717,25 @@ object ConfigCatalog {
                                         it.serverIp != null &&
                                         it.ipInfo
                                             ?.cleanlinessPercent ==
-                                            null
+                                            null &&
+                                        // Attempted-unknown
+                                        // rows are suppressed
+                                        // 15 min inside the
+                                        // fill; including
+                                        // them re-chunked the
+                                        // same head every
+                                        // round and starved
+                                        // the rest (badges
+                                        // stayed unknown).
+                                        !(it.ipInfo
+                                            ?.lookupAttempted ==
+                                            true &&
+                                            System
+                                                .currentTimeMillis() -
+                                                (it.ipInfo
+                                                    ?.fetchedAtMs
+                                                    ?: 0) <
+                                                15 * 60_000L)
                                 }
                                 .sortedWith(
                                     rankingComparator(checked),

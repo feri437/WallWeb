@@ -749,6 +749,16 @@ object ConfigChecker {
         context: Context,
         items: List<CheckedConfig>,
         deadlineMs: Long = System.currentTimeMillis() + 240_000,
+        // Fast-proof race (v0.7.63): ONE trace proof per
+        // config in parallel (exit country read), 6 s
+        // cap, no median/throughput. The v0.7.62 US log
+        // spent 11 s on the median head race (ok=1,
+        // omitted=7) then proved 21 configs one by one
+        // at ~4 s each = 117 s, all dead. A race failure
+        // is connect-local evidence only: callers must
+        // NOT persist it as realDelayFailed (16 parallel
+        // tunnels can congest each other).
+        fastProof: Boolean = false,
         onProgress: (Int, Int) -> Unit = { _, _ -> },
     ): Map<String, TunnelProber.RealDelay?> {
         val result =
@@ -945,25 +955,54 @@ object ConfigChecker {
                 try {
                     // 12 s: median traces + the short
                     // download sample that ranks (rank 2).
+                    val probeCapMs =
+                        if (fastProof) 6_000L else 12_000L
                     val probeTimeout = minOf(
-                        12_000L,
+                        probeCapMs,
                         (deadlineMs -
                             System.currentTimeMillis())
                             .coerceAtLeast(500),
                     ).toInt()
                     val futures = chunk.mapIndexed { index, item ->
                         item to pool.submit(Callable {
-                            // Median of 3 HTTPS traces
-                            // (proof+ping) then a capped
-                            // download sample (throughput),
-                            // one shared cap per config.
-                            TunnelProber.measureRealDelayMs(
-                                port = basePort!! + index,
-                                deadlineMs =
-                                    System.currentTimeMillis() +
-                                        probeTimeout,
-                                sampleThroughput = true,
-                            )
+                            if (fastProof) {
+                                val t0 =
+                                    System.currentTimeMillis()
+                                val probe =
+                                    TunnelProber.probeOnce(
+                                        timeoutMs = probeTimeout,
+                                        port = basePort!! + index,
+                                        fastAccept = true,
+                                    )
+                                if (probe.success) {
+                                    TunnelProber.RealDelay(
+                                        ms = (System
+                                            .currentTimeMillis() -
+                                            t0).coerceAtLeast(1),
+                                        measuredAtMs = System
+                                            .currentTimeMillis(),
+                                        samples = 1,
+                                        exitCountry =
+                                            probe.exitCountry,
+                                        exitIp = probe.exitIp,
+                                    )
+                                } else {
+                                    null
+                                }
+                            } else {
+                                // Median of 3 HTTPS traces
+                                // (proof+ping) then a capped
+                                // download sample
+                                // (throughput), one shared
+                                // cap per config.
+                                TunnelProber.measureRealDelayMs(
+                                    port = basePort!! + index,
+                                    deadlineMs =
+                                        System.currentTimeMillis() +
+                                            probeTimeout,
+                                    sampleThroughput = true,
+                                )
+                            }
                         })
                     }
                     for ((item, future) in futures) {
@@ -978,7 +1017,7 @@ object ConfigChecker {
                                 null
                             }
                             if (delay == null &&
-                                probeTimeout < 12_000
+                                probeTimeout < probeCapMs
                             ) {
                                 continue
                             }
@@ -1033,7 +1072,9 @@ object ConfigChecker {
                         // nothing. A success still counts, and
                         // a null at the full 12 s is a genuine
                         // real-ping failure.
-                        if (delay == null && probeTimeout < 12_000) {
+                        if (delay == null &&
+                            probeTimeout < probeCapMs
+                        ) {
                             omit = true
                         }
                         if (omit) continue

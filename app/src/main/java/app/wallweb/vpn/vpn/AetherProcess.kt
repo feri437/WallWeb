@@ -725,6 +725,10 @@ object TunnelProber {
          *  (null = unmeasured; 0 = ~zero bytes moved). */
         val throughputKbps: Long? = null,
         val throughputAtMs: Long = 0,
+        /** Fast-proof race exit (v0.7.63); null on the
+         *  median-ping path, which never reads loc. */
+        val exitCountry: String? = null,
+        val exitIp: String? = null,
     )
 
     /** Download-sample caps: small + short (data/battery). */

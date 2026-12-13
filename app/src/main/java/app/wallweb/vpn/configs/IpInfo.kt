@@ -1417,10 +1417,14 @@ object IpInfoLookup {
                         0..INCOMPLETE_REUSE_MS))
         }.keys.toList()
         if (targets.isEmpty()) return emptyMap()
-        // ipquery fair-use: 6 workers, not 16 (the old
-        // pool also blew freeipapi's burst limit).
+        // 12 workers (v0.7.63): 6 left most badges
+        // unknown inside connect/tab deadlines (log:
+        // targets=227 filled=0; background round only
+        // 25 filled). ipquery is one small HTTPS GET;
+        // the burst-sensitive proxycheck call is capped
+        // to the head below + its daily budget.
         val pool = java.util.concurrent.Executors
-            .newFixedThreadPool(6)
+            .newFixedThreadPool(12)
         val out = mutableMapOf<String, IpInfo>()
         val pending = mutableMapOf<String, IpInfo>()
         try {
@@ -1432,7 +1436,7 @@ object IpInfoLookup {
                             // proxycheck enrichment for the
                             // head of the pool only (daily
                             // budget inside fetchRiskSignals).
-                            allowProxycheck = index < 40,
+                            allowProxycheck = index < 16,
                         )
                     },
                 )

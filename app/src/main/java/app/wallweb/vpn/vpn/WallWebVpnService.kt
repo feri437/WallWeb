@@ -7965,12 +7965,17 @@ class WallWebVpnService : VpnService() {
             deadline - System.currentTimeMillis() > 25_000
         ) {
             withContext(Dispatchers.IO) {
+                // 5 s cap (v0.7.63): the log burned the
+                // full 12 s to learn 4 risks before the
+                // first proof; unknown risk ranks last
+                // honestly and the background fill keeps
+                // going for the tab.
                 ConfigCatalog.fillRiskForItems(
                     this@WallWebVpnService,
-                    candidates.take(20),
+                    candidates.take(16),
                     deadlineMs = minOf(
                         deadline - 20_000,
-                        System.currentTimeMillis() + 12_000,
+                        System.currentTimeMillis() + 5_000,
                     ),
                 )
             }
@@ -7997,6 +8002,15 @@ class WallWebVpnService : VpnService() {
                         },
             )
         }
+        // Parallel proof race state (v0.7.63, target
+        // country): endpointKey -> proven exit. The try
+        // loop spends its sequential tries ONLY on
+        // race-proven rows first (risk order = best risk
+        // among proven), and race-failed rows go last
+        // (connect-local evidence, never persisted).
+        val raceProven =
+            mutableMapOf<String, TunnelProber.RealDelay>()
+        val raceFailed = mutableSetOf<String>()
         // Best = best REAL ping: test the untested head (top 8)
         // when none of the head has a real result yet.
         val head = riskRanked(candidates).take(8)
@@ -8013,6 +8027,64 @@ class WallWebVpnService : VpnService() {
         // the first real try is pure delay when a refresh
         // is about to replace the pool anyway.
         if (!chainEffective && !staleCatalog &&
+            !catalogRefreshed &&
+            candidate.targetCountry != null &&
+            System.currentTimeMillis() < deadline - 25_000 &&
+            !stale(generation)
+        ) {
+            // Choose-a-location proof race: top 16 by
+            // risk, ONE Xray batch, single-trace proof
+            // each in parallel (~6 s total) instead of
+            // 21 sequential ~4 s proofs (117 s log).
+            val racePool = riskRanked(candidates).take(16)
+            DiagLog.log(
+                "config method proof race",
+                "country=$country testing=${racePool.size}",
+            )
+            val raceStartedAt = System.currentTimeMillis()
+            val raceResults = withContext(Dispatchers.IO) {
+                app.wallweb.vpn.configs.ConfigChecker
+                    .realDelayBatch(
+                        this@WallWebVpnService, racePool,
+                        deadlineMs = minOf(
+                            deadline - 20_000,
+                            raceStartedAt + 8_000,
+                        ),
+                        fastProof = true,
+                    )
+            }
+            for (item in racePool) {
+                if (item.config.dedupeKey !in raceResults) {
+                    continue // omitted = untested
+                }
+                val delay =
+                    raceResults[item.config.dedupeKey]
+                if (delay != null) {
+                    raceProven[item.endpointKey] = delay
+                } else {
+                    raceFailed += item.endpointKey
+                }
+            }
+            DiagLog.log(
+                "config method proof race done",
+                "country=$country proven=${raceProven.size} " +
+                    "failed=${raceFailed.size} " +
+                    "omitted=${racePool.size - raceResults.size} " +
+                    "elapsedMs=" +
+                    "${System.currentTimeMillis() - raceStartedAt} " +
+                    "provenOrder=" +
+                    riskRanked(racePool)
+                        .filter {
+                            it.endpointKey in raceProven
+                        }
+                        .joinToString(",") {
+                            "${it.config.name}:" +
+                                "risk=${it.ipInfo?.riskScore}" +
+                                ":exit=" +
+                                "${raceProven[it.endpointKey]?.exitCountry}"
+                        },
+            )
+        } else if (!chainEffective && !staleCatalog &&
             !catalogRefreshed &&
             head.none { it.freshThroughputKbps() != null } &&
             head.none { it.freshRealDelayMs() != null } &&
@@ -8059,13 +8131,16 @@ class WallWebVpnService : VpnService() {
         // of it) and never refreshes under a live hop; a
         // chain->direct flip re-arms the direct phase.
         fun directPhaseTries(): Int = when {
-            refreshPhaseArmed -> 8
+            // 6 (was 8): with the proof race up front,
+            // long sequential tails only re-prove a dead
+            // pool (log: phases of 8+8+5 all failed).
+            refreshPhaseArmed -> 6
             veryStaleCatalog -> 2
             staleCatalog -> 4
             else -> 10
         }
         fun directPhaseCapMs(): Long = when {
-            refreshPhaseArmed -> 30_000L
+            refreshPhaseArmed -> 20_000L
             veryStaleCatalog -> 10_000L
             staleCatalog -> 16_000L
             else -> 36_000L
@@ -8156,7 +8231,7 @@ class WallWebVpnService : VpnService() {
             // partial publishes included — instead of
             // idling until the pipeline returns.
             val waitMs = minOf(
-                12_000L,
+                6_000L,
                 deadline - System.currentTimeMillis() -
                     18_000,
             )
@@ -8262,9 +8337,26 @@ class WallWebVpnService : VpnService() {
                 poolNow = (poolNow + hinted)
                     .distinctBy { it.endpointKey }
             }
-            val item = riskRanked(poolNow).firstOrNull {
+            val orderedPool = riskRanked(poolNow).filter {
                 it.endpointKey !in triedEndpoints
             }
+            // Best risk among PROVEN first (race exit
+            // already matches the pin, or exit unread);
+            // then never-race-tested rows; race-failed
+            // rows only when nothing else remains (batch
+            // congestion can false-fail a working row).
+            val item = orderedPool.firstOrNull {
+                val proven = raceProven[it.endpointKey]
+                proven != null &&
+                    (country == null ||
+                        proven.exitCountry == null ||
+                        proven.exitCountry.equals(
+                            country, ignoreCase = true,
+                        ))
+            } ?: orderedPool.firstOrNull {
+                it.endpointKey !in raceFailed &&
+                    it.endpointKey !in raceProven
+            } ?: orderedPool.firstOrNull()
             if (item == null) {
                 if (!tryRefreshCatalog("pool-exhausted")) {
                     break
@@ -8319,9 +8411,13 @@ class WallWebVpnService : VpnService() {
                 // Chain keeps 8 s for the extra hop.
                 proofBudgetMs = when {
                     chainEffective -> 8_000
+                    // Race-proven rows prove again in
+                    // ~1-2 s; a shorter cap fails over
+                    // to the next proven row sooner.
+                    item.endpointKey in raceProven -> 4_000
                     index == 0 -> 5_000
-                    consecutiveProofTimeouts >= 2 -> 3_500
-                    else -> 4_000
+                    consecutiveProofTimeouts >= 2 -> 3_000
+                    else -> 3_500
                 },
                 probeTimeoutMs = if (chainEffective) {
                     4_000
