@@ -1223,9 +1223,9 @@ class HomeFragment : Fragment() {
                 landscape &&
                     (effective < 250f || optionalExtra > 110) -> 3
                 landscape -> 2
-                adjusted >= 660f -> 0
-                adjusted >= 560f -> 1
-                adjusted >= 500f -> 5
+                adjusted >= 700f -> 0
+                adjusted >= 600f -> 1
+                adjusted >= 540f -> 5
                 else -> 4
             }
             if (tier == homeSizeTier) return

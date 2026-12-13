@@ -72,13 +72,13 @@ class GlobeView @JvmOverloads constructor(
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-        // Readable floor only: a tall floor (was 148dp)
-        // overrode the flexible weight slot on short
-        // screens and pushed the bottom stats card
-        // off-screen. The slot normally gives far more;
-        // this floor just keeps the map legible when
-        // optional rows squeeze it.
-        val minH = (96f * resources.displayMetrics.density).toInt()
+        // Floor only: even 96dp overrode the flexible
+        // weight slot when route+notice+target-country+
+        // tested-methods rows were all visible, cutting
+        // the bottom button in half (v1.0.5 screenshot).
+        // The slot normally gives far more; this floor
+        // just keeps the map present when squeezed.
+        val minH = (56f * resources.displayMetrics.density).toInt()
         if (measuredHeight < minH) {
             setMeasuredDimension(measuredWidth, minH)
         }
