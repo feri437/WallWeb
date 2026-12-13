@@ -162,6 +162,22 @@ class ConfigsFragment : Fragment() {
 
     private var adapter: ConfigAdapter? = null
 
+    // Async render (v0.7.49, configs-tab hang): grouping,
+    // ranking (Prefs JSON reads), search folding and the
+    // DiffUtil pass all ran on the main thread on every
+    // tab entry / publish / keystroke. They now compute
+    // on Dispatchers.Default; a generation counter drops
+    // stale results, and only painting touches Main.
+    private var renderGen = 0
+    private var renderJob: Job? = null
+
+    // Row window (v0.7.49): the adapter only ever holds
+    // the first [rowWindow] rows; scrolling near the end
+    // grows it. Diff/layout cost stays bounded no matter
+    // how large the catalog gets.
+    private var rowWindow = ROW_WINDOW
+    private var fullRows: List<ConfigRow> = emptyList()
+
     /** Retained list scroll applied once per view. */
     private var scrollRestored = false
 
@@ -286,8 +302,22 @@ class ConfigsFragment : Fragment() {
         // on diff updates (scroll/search smoothness).
         list.setHasFixedSize(true)
         list.itemAnimator = null
-        list.setItemViewCacheSize(12)
-        val configAdapter = ConfigAdapter(emptyList(), ::showDetail)
+        list.setItemViewCacheSize(6)
+        // Retained rows paint instantly on tab return
+        // when the catalog + filter are unchanged; the
+        // async render below then confirms/replaces them.
+        val retained = retainedRows?.takeIf {
+            retainedRowsKey == rowsKey()
+        }.orEmpty()
+        fullRows = retained
+        rowWindow = maxOf(
+            ROW_WINDOW,
+            minOf(retained.size, retainedListIndex + ROW_WINDOW),
+        )
+        val configAdapter = ConfigAdapter(
+            retained.subList(0, minOf(rowWindow, retained.size)),
+            ::showDetail,
+        )
         adapter = configAdapter
         list.adapter = configAdapter
         // Scroll position survives rotation / tab switch
@@ -308,6 +338,19 @@ class ConfigsFragment : Fragment() {
                     retainedListIndex = first
                     retainedListOffset =
                         lm.findViewByPosition(first)?.top ?: 0
+                    // Grow the row window before the user
+                    // reaches its end (v0.7.49).
+                    val last = lm.findLastVisibleItemPosition()
+                    if (dy > 0 && last >= rowWindow - 20 &&
+                        rowWindow < fullRows.size
+                    ) {
+                        rowWindow = minOf(
+                            fullRows.size, rowWindow + ROW_WINDOW,
+                        )
+                        adapter?.submit(
+                            fullRows.subList(0, rowWindow),
+                        )
+                    }
                 }
             },
         )
@@ -418,6 +461,7 @@ class ConfigsFragment : Fragment() {
                         if (!isAdded || this@ConfigsFragment.view !== view) {
                             return@Runnable
                         }
+                        rowWindow = ROW_WINDOW
                         render(view)
                         // New filter = new list: start at
                         // its top, not deep in the
@@ -586,6 +630,16 @@ class ConfigsFragment : Fragment() {
         // refreshes only via the Refresh button (no auto-refresh on
         // every tab entry). A retained job already running (tab
         // switch mid-load) just re-renders with its progress.
+        // First render deferred a frame (v0.7.49): the
+        // tab transition paints before header/chips work;
+        // retained rows already show via the adapter.
+        view.post {
+            if (!isAdded || this.view !== view) return@post
+            entryRender(view)
+        }
+    }
+
+    private fun entryRender(view: View) {
         when {
             ConfigCatalog.loading || ConfigCatalog.pinging ->
                 render(view)
@@ -607,6 +661,8 @@ class ConfigsFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        renderGen++
+        renderJob?.cancel()
         myRefresh?.let { ConfigCatalog.removeListener(it) }
         // Identity-guarded: a newer fragment may already
         // own the progress listener by the time this
@@ -852,7 +908,9 @@ class ConfigsFragment : Fragment() {
         render(view)
     }
 
-    private fun render(view: View) {
+    /** Status pill + buttons + chips: cheap paints only.
+     *  The heavy rows computation is async (render). */
+    private fun paintHeader(view: View) {
         if (!isAdded) return
         val status = view.findViewById<TextView>(R.id.configs_status)
         val loading = ConfigCatalog.loading
@@ -996,7 +1054,109 @@ class ConfigsFragment : Fragment() {
             }
         }
         renderChips(view)
-        val query = normalizeSearch(searchQuery.trim())
+    }
+
+    /** Cache key for the computed rows: catalog identity
+     *  + filter + footer state. A new publish replaces
+     *  the catalog list, so identity changes with it. */
+    private fun rowsKey(): String =
+        System.identityHashCode(ConfigCatalog.checked).toString() +
+            "|" + ConfigCatalog.checked.size +
+            "|" + selectedCountry + "|" + searchQuery +
+            "|" + retainedSourcesExpanded +
+            "|" + ConfigCatalog.loading
+
+    private fun render(view: View) {
+        if (!isAdded) return
+        paintHeader(view)
+        val key = rowsKey()
+        val cached = retainedRows?.takeIf {
+            retainedRowsKey == key
+        }
+        if (cached != null) {
+            // Tab return / unchanged publish: paint the
+            // retained rows, no recomputation at all.
+            fullRows = cached
+            submitWindow(view)
+            return
+        }
+        val snapshot = checked
+        val selected = selectedCountry
+        val queryText = searchQuery
+        val sourcesExpanded = retainedSourcesExpanded
+        val loadingIn = ConfigCatalog.loading
+        val ctx = appContext ?: view.context.applicationContext
+        val localeIn = try {
+            resources.configuration.locales[0]
+        } catch (_: Throwable) {
+            java.util.Locale.getDefault()
+        }
+        val gen = ++renderGen
+        renderJob?.cancel()
+        renderJob = viewLifecycleOwner.lifecycleScope.launch {
+            val rows = withContext(Dispatchers.Default) {
+                computeRows(
+                    ctx, snapshot, selected, queryText,
+                    sourcesExpanded, loadingIn, localeIn,
+                )
+            }
+            if (gen != renderGen || !isAdded ||
+                this@ConfigsFragment.view !== view
+            ) {
+                return@launch
+            }
+            fullRows = rows
+            retainedRows = rows
+            retainedRowsKey = key
+            submitWindow(view)
+        }
+    }
+
+    /** Paint the current row window + scroll restore. */
+    private fun submitWindow(view: View) {
+        val rows = fullRows
+        if (!scrollRestored && retainedListIndex >= rowWindow) {
+            rowWindow = minOf(
+                rows.size, retainedListIndex + ROW_WINDOW,
+            ).coerceAtLeast(minOf(ROW_WINDOW, rows.size))
+        }
+        // Single adapter, rows swapped in place, scroll preserved.
+        val list = view.findViewById<RecyclerView>(R.id.configs_list)
+        val current = adapter ?: return
+        val scrollState = list.layoutManager?.onSaveInstanceState()
+        current.submit(rows.subList(0, minOf(rowWindow, rows.size)))
+        list.invalidateItemDecorations()
+        if (!scrollRestored && rows.isNotEmpty()) {
+            // First render of a fresh view (rotation /
+            // tab return): back to where the user was,
+            // clamped if the catalog shrank meanwhile.
+            scrollRestored = true
+            if (retainedListIndex > 0) {
+                (list.layoutManager as? LinearLayoutManager)
+                    ?.scrollToPositionWithOffset(
+                        retainedListIndex
+                            .coerceAtMost(rows.lastIndex),
+                        retainedListOffset,
+                    )
+            }
+        } else if (scrollState != null && rows.isNotEmpty()) {
+            list.layoutManager?.onRestoreInstanceState(scrollState)
+        }
+    }
+
+    /** Heavy part of render (filter / group / rank /
+     *  search folding; ranking reads Prefs JSON). Runs
+     *  on Dispatchers.Default only (v0.7.49). */
+    private fun computeRows(
+        ctx: Context,
+        snapshot: List<CheckedConfig>,
+        selected: String?,
+        queryText: String,
+        sourcesExpanded: Boolean,
+        loadingIn: Boolean,
+        localeIn: java.util.Locale,
+    ): List<ConfigRow> {
+        val query = normalizeSearch(queryText.trim())
         // Country-name matches resolved ONCE per render
         // over the distinct codes: the old filter called
         // shortName (Locale display-country lookup) for
@@ -1004,13 +1164,11 @@ class ConfigsFragment : Fragment() {
         val queryCountries: Set<String?> = if (query.isEmpty()) {
             emptySet()
         } else {
-            checked.map { it.groupCountryCode }.distinct()
+            snapshot.map { it.groupCountryCode }.distinct()
                 .filter { cc ->
                     if (cc == null) {
                         normalizeSearch(
-                            getString(
-                                R.string.configs_unknown_country,
-                            ),
+                            ctx.getString(R.string.configs_unknown_country),
                         ).contains(query) ||
                             "unknown".contains(query)
                     } else {
@@ -1032,12 +1190,12 @@ class ConfigsFragment : Fragment() {
                     }
                 }.toSet()
         }
-        val visible = checked.filter { item ->
+        val visible = snapshot.filter { item ->
             item.alive &&
-                (selectedCountry == null ||
-                    (selectedCountry == UNKNOWN_COUNTRY &&
+                (selected == null ||
+                    (selected == UNKNOWN_COUNTRY &&
                         item.groupCountryCode == null) ||
-                    item.groupCountryCode == selectedCountry) &&
+                    item.groupCountryCode == selected) &&
                 (query.isEmpty() ||
                     item.groupCountryCode in queryCountries ||
                     normalizeSearch(item.config.name)
@@ -1082,13 +1240,9 @@ class ConfigsFragment : Fragment() {
             // then the Locale display name, then the code.
             // Short common name (v0.7.17), same as picker.
             val name = code?.let {
-                val locale = try {
-                    resources.configuration.locales[0]
-                } catch (_: Throwable) {
-                    java.util.Locale.getDefault()
-                }
+                val locale = localeIn
                 app.wallweb.vpn.CountryNames.shortName(it, locale)
-            } ?: getString(R.string.configs_unknown_country)
+            } ?: ctx.getString(R.string.configs_unknown_country)
             rows += ConfigRow.Header("$flag $name", items.size)
             rows += items.map { ConfigRow.Item(it) }
         }
@@ -1100,38 +1254,17 @@ class ConfigsFragment : Fragment() {
             // after a failed refresh alike.
             rows += ConfigRow.Empty(
                 when {
-                    loading && checked.isEmpty() ->
+                    loadingIn && snapshot.isEmpty() ->
                         R.string.configs_loading
-                    checked.isEmpty() -> R.string.configs_empty
+                    snapshot.isEmpty() -> R.string.configs_empty
                     else -> R.string.configs_no_results
                 },
             )
         }
         if (visible.isNotEmpty()) {
-            rows += ConfigRow.Footer(retainedSourcesExpanded)
+            rows += ConfigRow.Footer(sourcesExpanded)
         }
-        // Single adapter, rows swapped in place, scroll preserved.
-        val list = view.findViewById<RecyclerView>(R.id.configs_list)
-        val current = adapter ?: return
-        val scrollState = list.layoutManager?.onSaveInstanceState()
-        current.submit(rows)
-        list.invalidateItemDecorations()
-        if (!scrollRestored && rows.isNotEmpty()) {
-            // First render of a fresh view (rotation /
-            // tab return): back to where the user was,
-            // clamped if the catalog shrank meanwhile.
-            scrollRestored = true
-            if (retainedListIndex > 0) {
-                (list.layoutManager as? LinearLayoutManager)
-                    ?.scrollToPositionWithOffset(
-                        retainedListIndex
-                            .coerceAtMost(rows.lastIndex),
-                        retainedListOffset,
-                    )
-            }
-        } else if (scrollState != null && rows.isNotEmpty()) {
-            list.layoutManager?.onRestoreInstanceState(scrollState)
-        }
+        return rows
     }
 
     /** Chip highlight: selected gets the tonal pill +
@@ -1216,7 +1349,15 @@ class ConfigsFragment : Fragment() {
         var selectedChip: Button? = null
         var focusedChip: Button? = null
         container.removeAllViews()
+        // Lazy chips (v0.7.49): creating ~56 Buttons with
+        // spans in one frame was part of the entry hang.
+        // Specs are collected first; buttons are created
+        // 14 per frame, first batch synchronously.
+        val chipSpecs = mutableListOf<Pair<String, String?>>()
         fun chip(label: String, code: String?) {
+            chipSpecs += label to code
+        }
+        fun createChip(label: String, code: String?) {
             val button = Button(
                 ctx, null, 0, R.style.Widget_WallWeb_Button_Chip,
             ).apply {
@@ -1280,6 +1421,7 @@ class ConfigsFragment : Fragment() {
                         } else {
                             code
                         }
+                    rowWindow = ROW_WINDOW
                     render(view)
                     // New filter = new list, from its top.
                     view.findViewById<RecyclerView>(
@@ -1290,6 +1432,37 @@ class ConfigsFragment : Fragment() {
             if (selectedCountry == code) selectedChip = button
             if (button.tag == focusedTag) focusedChip = button
             container.addView(button)
+        }
+        fun createChipBatch(from: Int) {
+            // A newer rebuild superseded this one.
+            if (lastChipSignature != signature ||
+                !isAdded || this@ConfigsFragment.view !== view
+            ) {
+                return
+            }
+            val until = minOf(chipSpecs.size, from + 14)
+            for (i in from until until) {
+                createChip(chipSpecs[i].first, chipSpecs[i].second)
+            }
+            if (until < chipSpecs.size) {
+                container.post { createChipBatch(until) }
+            } else {
+                focusedChip?.post { focusedChip?.requestFocus() }
+                if (freshChips && selectedCountry != null &&
+                    chipScrollX == 0
+                ) {
+                    selectedChip?.let { chip ->
+                        chip.post {
+                            chip.requestRectangleOnScreen(
+                                android.graphics.Rect(
+                                    0, 0, chip.width, chip.height,
+                                ),
+                                false,
+                            )
+                        }
+                    }
+                }
+            }
         }
         val aliveTotal = countries.sumOf { it.value }
         chip(
@@ -1324,6 +1497,7 @@ class ConfigsFragment : Fragment() {
                 )
             }
         }
+        createChipBatch(0)
         // Track chip-row scroll for rotation/tab return.
         chipScroll?.setOnScrollChangeListener { _, x, _, _, _ ->
             retainedChipScrollX = x
@@ -1827,6 +2001,13 @@ class ConfigsFragment : Fragment() {
         private var retainedSourcesExpanded = false
         private var retainedSearchQuery = ""
         private var retainedPendingConfig: CheckedConfig? = null
+        private const val ROW_WINDOW = 90
+
+        // Last computed rows + their key, retained across
+        // the fragment recreation on every tab switch so
+        // re-entry paints without recomputing (v0.7.49).
+        private var retainedRows: List<ConfigRow>? = null
+        private var retainedRowsKey: String? = null
         private var retainedListIndex = 0
         private var retainedListOffset = 0
         private var retainedChipScrollX = 0
@@ -1846,44 +2027,148 @@ class ConfigsFragment : Fragment() {
 
         private var rows: List<ConfigRow> = initialRows
 
+        private var submitGen = 0
+
+        // Cached row views (v0.7.49): bindItem ran ~10
+        // findViewById + getColor/getString lookups per
+        // bind; scrolling rebinds constantly.
+        private class ItemHolder(view: View) :
+            RecyclerView.ViewHolder(view) {
+            val flag: TextView =
+                view.findViewById(R.id.config_flag)
+            val name: TextView =
+                view.findViewById(R.id.config_name)
+            val meta: TextView =
+                view.findViewById(R.id.config_meta)
+            val source: TextView =
+                view.findViewById(R.id.config_source)
+            val risk: TextView =
+                view.findViewById(R.id.config_risk)
+            val ping: TextView =
+                view.findViewById(R.id.config_ping)
+        }
+
+        private var colorText = 0
+        private var colorDim = 0
+        private var colorGreen = 0
+        private var colorOrange = 0
+        private var colorRed = 0
+        private var strUnknown = ""
+        private var strDead = ""
+        private var strUdp = ""
+        private var strFailed = ""
+        private var strIr = ""
+        private val flagCache = mutableMapOf<String, String>()
+
+        private fun initCaches(ctx: Context) {
+            if (colorText != 0) return
+            colorText = ContextCompat.getColor(ctx, R.color.ww_text)
+            colorDim =
+                ContextCompat.getColor(ctx, R.color.ww_text_dim)
+            colorGreen =
+                ContextCompat.getColor(ctx, R.color.ww_green)
+            colorOrange =
+                ContextCompat.getColor(ctx, R.color.ww_orange)
+            colorRed = ContextCompat.getColor(ctx, R.color.ww_red)
+            strUnknown =
+                ctx.getString(R.string.ip_cleanliness_unknown)
+            strDead = ctx.getString(R.string.config_dead)
+            strUdp = ctx.getString(R.string.config_udp_real_ping)
+            strFailed = ctx.getString(R.string.config_ping_failed)
+            strIr = ctx.getString(R.string.config_ir_no_connect)
+        }
+
         fun submit(newRows: List<ConfigRow>) {
-            // Diff instead of notifyDataSetChanged: a full
-            // rebind of every visible row on each publish /
-            // search keystroke was part of the tab hang.
+            // Async diff (v0.7.49): DiffUtil over the full
+            // list ran synchronously on Main in every
+            // publish/search render. First paint and small
+            // lists skip it entirely; larger diffs compute
+            // on Default and dispatch back on Main, with a
+            // generation guard against stale results.
             val oldRows = rows
-            val diff = androidx.recyclerview.widget.DiffUtil
-                .calculateDiff(
-                    object : androidx.recyclerview.widget
-                        .DiffUtil.Callback() {
-                        override fun getOldListSize() = oldRows.size
-                        override fun getNewListSize() = newRows.size
-                        override fun areItemsTheSame(
-                            oldPos: Int, newPos: Int,
-                        ): Boolean {
-                            val old = oldRows[oldPos]
-                            val new = newRows[newPos]
-                            return when {
-                                old is ConfigRow.Header &&
-                                    new is ConfigRow.Header ->
-                                    old.title == new.title
-                                old is ConfigRow.Item &&
-                                    new is ConfigRow.Item ->
-                                    old.checked.config.dedupeKey ==
-                                        new.checked.config.dedupeKey
-                                old is ConfigRow.Footer &&
-                                    new is ConfigRow.Footer -> true
-                                old is ConfigRow.Empty &&
-                                    new is ConfigRow.Empty -> true
-                                else -> false
-                            }
-                        }
-                        override fun areContentsTheSame(
-                            oldPos: Int, newPos: Int,
-                        ): Boolean = oldRows[oldPos] == newRows[newPos]
-                    },
-                )
-            rows = newRows
-            diff.dispatchUpdatesTo(this)
+            val gen = ++submitGen
+            if (oldRows.isEmpty() || newRows.size < 30) {
+                rows = newRows
+                notifyDataSetChanged()
+                return
+            }
+            viewLifecycleOwner.lifecycleScope.launch {
+                val diff = withContext(Dispatchers.Default) {
+                    androidx.recyclerview.widget.DiffUtil
+                        .calculateDiff(
+                            object : androidx.recyclerview.widget
+                                .DiffUtil.Callback() {
+                                override fun getOldListSize() =
+                                    oldRows.size
+                                override fun getNewListSize() =
+                                    newRows.size
+                                override fun areItemsTheSame(
+                                    oldPos: Int, newPos: Int,
+                                ): Boolean {
+                                    val old = oldRows[oldPos]
+                                    val new = newRows[newPos]
+                                    return when {
+                                        old is ConfigRow.Header &&
+                                            new is ConfigRow.Header ->
+                                            old.title == new.title
+                                        old is ConfigRow.Item &&
+                                            new is ConfigRow.Item ->
+                                            old.checked.config
+                                                .dedupeKey ==
+                                                new.checked.config
+                                                    .dedupeKey
+                                        old is ConfigRow.Footer &&
+                                            new is ConfigRow.Footer ->
+                                            true
+                                        old is ConfigRow.Empty &&
+                                            new is ConfigRow.Empty ->
+                                            true
+                                        else -> false
+                                    }
+                                }
+
+                                override fun areContentsTheSame(
+                                    oldPos: Int, newPos: Int,
+                                ): Boolean {
+                                    val old = oldRows[oldPos]
+                                    val new = newRows[newPos]
+                                    // Cheap field compare: data
+                                    // equals walked the whole
+                                    // CheckedConfig + IpInfo
+                                    // graph per row pair.
+                                    return when {
+                                        old === new -> true
+                                        old is ConfigRow.Item &&
+                                            new is ConfigRow.Item -> {
+                                            val a = old.checked
+                                            val b = new.checked
+                                            a === b ||
+                                                (a.alive == b.alive &&
+                                                    a.tcpPingMs ==
+                                                    b.tcpPingMs &&
+                                                    a.realDelayMs ==
+                                                    b.realDelayMs &&
+                                                    a.realDelayFailed ==
+                                                    b.realDelayFailed &&
+                                                    a.throughputKbps ==
+                                                    b.throughputKbps &&
+                                                    a.ipInfo ===
+                                                    b.ipInfo &&
+                                                    a.groupCountryCode ==
+                                                    b.groupCountryCode &&
+                                                    a.countryCode ==
+                                                    b.countryCode)
+                                        }
+                                        else -> old == new
+                                    }
+                                }
+                            },
+                        )
+                }
+                if (gen != submitGen) return@launch
+                rows = newRows
+                diff.dispatchUpdatesTo(this@ConfigAdapter)
+            }
         }
 
         /** Group header governing [position] (itself or the
@@ -1919,7 +2204,12 @@ class ConfigsFragment : Fragment() {
                 else -> R.layout.item_config
             }
             val view = inflater.inflate(layoutRes, parent, false)
-            return object : RecyclerView.ViewHolder(view) {}
+            initCaches(parent.context)
+            return if (viewType == 1) {
+                ItemHolder(view)
+            } else {
+                object : RecyclerView.ViewHolder(view) {}
+            }
         }
 
         override fun getItemCount(): Int = rows.size
@@ -1936,7 +2226,7 @@ class ConfigsFragment : Fragment() {
                         R.id.country_header_count,
                     ).text = row.count.toString()
                 }
-                is ConfigRow.Item -> bindItem(holder.itemView, row.checked)
+                is ConfigRow.Item -> bindItem(holder as ItemHolder, row.checked)
                 is ConfigRow.Footer -> bindFooter(holder, row)
                 is ConfigRow.Empty -> holder.itemView
                     .findViewById<TextView>(
@@ -1985,20 +2275,22 @@ class ConfigsFragment : Fragment() {
                 }
         }
 
-        private fun bindItem(view: View, item: CheckedConfig) {
+        private fun bindItem(holder: ItemHolder, item: CheckedConfig) {
+            val view = holder.itemView
             val ctx = view.context
             // Flag follows the GROUP country (verified,
             // else name hint): a hint-grouped row under a
             // 🇩🇪 header used to show 🌐 and no code, as
             // if it belonged to no country at all.
-            val flag = item.groupCountryCode?.let {
-                VpnGateCountry.flagEmoji(it)
+            val flag = item.groupCountryCode?.let { code ->
+                flagCache.getOrPut(code) {
+                    VpnGateCountry.flagEmoji(code)
+                }
             } ?: "🌐"
-            view.findViewById<TextView>(R.id.config_flag).text = flag
-            view.findViewById<TextView>(R.id.config_name).text =
-                item.config.name
+            holder.flag.text = flag
+            holder.name.text = item.config.name
             val city = item.ipInfo?.city
-            view.findViewById<TextView>(R.id.config_meta).text =
+            holder.meta.text =
                 buildString {
                     // IR label first (v0.7.2) so the
                     // single-line meta cannot ellipsize
@@ -2006,11 +2298,7 @@ class ConfigsFragment : Fragment() {
                     if (item.groupCountryCode
                             .equals("IR", ignoreCase = true)
                     ) {
-                        append(
-                            ctx.getString(
-                                R.string.config_ir_no_connect,
-                            ),
-                        )
+append(strIr)
                         append(" • ")
                     }
                     // Country code stays explicit in the row
@@ -2033,9 +2321,8 @@ class ConfigsFragment : Fragment() {
                     // detail dialog is the heavy-on-tap place.
                     if (!city.isNullOrEmpty()) append(" • $city")
                 }
-            view.findViewById<TextView>(R.id.config_source).text =
-                item.config.source
-            val riskView = view.findViewById<TextView>(R.id.config_risk)
+            holder.source.text = item.config.source
+            val riskView = holder.risk
             val info = item.ipInfo
             // Lean badge: cleanliness % + risk label, read
             // from the cached IpInfo only — rendering a
@@ -2050,10 +2337,10 @@ class ConfigsFragment : Fragment() {
                         info.riskScore,
                     )
                 } else {
-                    ctx.getString(R.string.ip_cleanliness_unknown)
+                    strUnknown
                 }
             } else {
-                ctx.getString(R.string.ip_cleanliness_unknown)
+                strUnknown
             }
             if (info != null) {
                 val cleanliness = info.cleanlinessPercent
@@ -2063,28 +2350,25 @@ class ConfigsFragment : Fragment() {
                         cleanliness, riskLabel(ctx, info),
                     )
                 } else {
-                    ctx.getString(R.string.ip_cleanliness_unknown)
+                    strUnknown
                 }
                 riskView.setTextColor(
-                    ContextCompat.getColor(
-                        ctx,
-                        when {
-                            info.riskScore < 0 -> R.color.ww_text_dim
-                            info.riskScore < 34 -> R.color.ww_green
-                            info.riskScore <= 66 -> R.color.ww_orange
-                            else -> R.color.ww_red
-                        },
-                    ),
+                    when {
+                        info.riskScore < 0 -> colorDim
+                        info.riskScore < 34 -> colorGreen
+                        info.riskScore <= 66 -> colorOrange
+                        else -> colorRed
+                    },
                 )
             } else {
                 // Honest unknown, not a blank that looks like "clean".
                 riskView.text =
-                    ctx.getString(R.string.ip_cleanliness_unknown)
+                    strUnknown
                 riskView.setTextColor(
-                    ContextCompat.getColor(ctx, R.color.ww_text_dim),
+                    colorDim,
                 )
             }
-            val pingView = view.findViewById<TextView>(R.id.config_ping)
+            val pingView = holder.ping
             when {
                 item.realDelayMs != null -> {
                     setPingText(
@@ -2106,30 +2390,23 @@ class ConfigsFragment : Fragment() {
                         ).joinToString(" · ").ifEmpty { null },
                     )
                     pingView.setTextColor(
-                        ContextCompat.getColor(
-                            ctx,
-                            when {
-                                // IR exit cannot connect:
-                                // never paint its ping green.
-                                item.groupCountryCode.equals(
-                                    "IR", ignoreCase = true,
-                                ) -> R.color.ww_text_dim
-                                item.freshRealDelayMs() == null ->
-                                    R.color.ww_text_dim
-                                item.realDelayMs < 400 ->
-                                    R.color.ww_green
-                                item.realDelayMs < 900 ->
-                                    R.color.ww_orange
-                                else -> R.color.ww_red
-                            },
-                        ),
+                        when {
+                            // IR exit cannot connect:
+                            // never paint its ping green.
+                            item.groupCountryCode.equals(
+                                "IR", ignoreCase = true,
+                            ) -> colorDim
+                            item.freshRealDelayMs() == null ->
+                                colorDim
+                            item.realDelayMs < 400 -> colorGreen
+                            item.realDelayMs < 900 -> colorOrange
+                            else -> colorRed
+                        },
                     )
                 }
                 item.realDelayFailed -> {
-                    pingView.text = ctx.getString(R.string.config_ping_failed)
-                    pingView.setTextColor(
-                        ContextCompat.getColor(ctx, R.color.ww_red),
-                    )
+                    pingView.text = strFailed
+                    pingView.setTextColor(colorRed)
                 }
                 item.tcpPingMs != null -> {
                     // TCP connect only: labelled TCP, always
@@ -2147,47 +2424,31 @@ class ConfigsFragment : Fragment() {
                             .takeIf { it.isNotEmpty() },
                     )
                     pingView.setTextColor(
-                        ContextCompat.getColor(
-                            ctx, R.color.ww_text_dim,
-                        ),
+                        colorDim,
                     )
                 }
                 item.config.isUdpTransport && item.pingable -> {
-                    pingView.text =
-                        ctx.getString(R.string.config_udp_real_ping)
-                    pingView.setTextColor(
-                        ContextCompat.getColor(ctx, R.color.ww_orange),
-                    )
+                    pingView.text = strUdp
+                    pingView.setTextColor(colorOrange)
                 }
                 else -> {
-                    pingView.text = ctx.getString(R.string.config_dead)
-                    pingView.setTextColor(
-                        ContextCompat.getColor(ctx, R.color.ww_red),
-                    )
+                    pingView.text = strDead
+                    pingView.setTextColor(colorRed)
                 }
             }
             // No whole-row alpha (v0.7.23 M13): it
             // crushed text contrast; dead rows use the
             // dim text token instead.
             view.alpha = 1f
-            view.findViewById<TextView>(R.id.config_name)
-                .setTextColor(
-                    ContextCompat.getColor(
-                        view.context,
-                        if (item.alive) {
-                            R.color.ww_text
-                        } else {
-                            R.color.ww_text_dim
-                        },
-                    ),
-                )
+            holder.name.setTextColor(
+                if (item.alive) colorText else colorDim,
+            )
             // One TalkBack stop per row (name, meta,
             // cleanliness, ping, source), not five
             // disconnected fragments.
             val summary = listOf(
                 item.config.name,
-                view.findViewById<TextView>(R.id.config_meta)
-                    .text?.toString().orEmpty(),
+                holder.meta.text?.toString().orEmpty(),
                 riskView.contentDescription?.toString().orEmpty(),
                 pingView.text?.toString().orEmpty(),
                 item.config.source,
