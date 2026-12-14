@@ -125,14 +125,23 @@ class DiagnosticsFragment : Fragment() {
         val logText = view.findViewById<TextView>(R.id.diag_log_text)
 
         var logReadGeneration = 0
+        var logReadInFlight = false
         fun refreshLog() {
             if (this@DiagnosticsFragment.view !== view) return
             val ctx = context ?: return
+            // Code 125 (Farham: log empty): the 2 s
+            // loop used to supersede every read still
+            // running (generation++ each tick), so a
+            // slow read NEVER painted. One read at a
+            // time; its result always applies.
+            if (logReadInFlight) return
+            logReadInFlight = true
             val appContext = ctx.applicationContext
             val generation = ++logReadGeneration
             // File read off the main thread: entry used
             // to block the first frame on readText().
             viewLifecycleOwner.lifecycleScope.launch {
+              try {
                 val log = withContext(Dispatchers.IO) {
                     DiagLog.read(appContext)
                 }
@@ -162,7 +171,16 @@ class DiagnosticsFragment : Fragment() {
                             logText.selectionStart >= 0 &&
                                 logText.selectionEnd >
                                 logText.selectionStart
-                        if (!selecting) {
+                        // Selection freeze (code 125): a
+                        // selection on the blank/placeholder
+                        // view discarded every refresh and
+                        // the log stayed empty forever.
+                        // Defer only when real log text is
+                        // already showing.
+                        val blankShown = logText.text.isNullOrBlank() ||
+                            logText.text.toString() ==
+                            getString(R.string.diag_log_empty)
+                        if (!selecting || blankShown) {
                             logText.text = shown
                             if (atBottom) {
                                 scroller?.post {
@@ -174,6 +192,12 @@ class DiagnosticsFragment : Fragment() {
                         }
                     }
                 }
+              } catch (_: Throwable) {
+                // Log read must never crash the screen;
+                // next tick retries.
+              } finally {
+                logReadInFlight = false
+              }
             }
         }
         refreshLog()
@@ -387,8 +411,11 @@ class DiagnosticsFragment : Fragment() {
                     }
                 } catch (t: Throwable) {
                     CrashLog.record("diag copy", t)
+                    // Specific toast (code 125): the
+                    // generic «That did not work» told
+                    // Farham nothing about what failed.
                     Toast.makeText(
-                        ctx, R.string.action_failed,
+                        ctx, R.string.diag_copy_failed,
                         Toast.LENGTH_LONG,
                     ).show()
                 } finally {

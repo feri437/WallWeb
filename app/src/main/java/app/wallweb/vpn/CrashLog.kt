@@ -115,9 +115,24 @@ object CrashLog {
         // Central secret redaction (v0.7.23 H2): core
         // tails / stack messages can carry config links
         // or tokens; they never reach disk.
-        val text = DiagLog.redactSecrets(
-            rawText.take(MAX_RECORD_CHARS),
-        )
+        // Code 125: redaction ran BEFORE the try, so
+        // if redaction itself was the thrower (the
+        // diag-copy failure), record() swallowed it
+        // and NO stack was ever saved — the error log
+        // stayed empty and the bug was invisible.
+        // Fallback keeps only the header line (where +
+        // exception class live there), never raw text.
+        val text = try {
+            DiagLog.redactSecrets(
+                rawText.take(MAX_RECORD_CHARS),
+            )
+        } catch (_: Throwable) {
+            rawText.lineSequence()
+                .firstOrNull { it.isNotBlank() }
+                ?.take(200)
+                ?.replace(Regex("[^A-Za-z0-9 _\\-.:=]"), " ")
+                ?: "[record redacted]"
+        }
         synchronized(this) {
             try {
                 val file = File(context.filesDir, FILE_NAME)

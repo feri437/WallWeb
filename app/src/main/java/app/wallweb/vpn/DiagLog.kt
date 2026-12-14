@@ -45,6 +45,75 @@ object DiagLog {
         "(?i)(?<![0-9a-z])(?:fe80:(?::[0-9a-f]{0,4}){0,4}%[0-9a-z]+|::(?:ffff(?::0{1,4})?:)?\\[ip\\]|(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,7}:|(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,5}(?::[0-9a-f]{1,4}){1,2}|(?:[0-9a-f]{1,4}:){1,4}(?::[0-9a-f]{1,4}){1,3}|(?:[0-9a-f]{1,4}:){1,3}(?::[0-9a-f]{1,4}){1,4}|(?:[0-9a-f]{1,4}:){1,2}(?::[0-9a-f]{1,4}){1,5}|[0-9a-f]{1,4}:(?:(?::[0-9a-f]{1,4}){1,6})|:(?:(?::[0-9a-f]{1,4}){1,7}|:)|(?:[0-9a-f]{2}:){5}[0-9a-f]{2})(?![0-9a-z])",
     )
 
+    // Precompiled once (code 125): redactSecrets used
+    // to compile ~14 regexes on EVERY log line and
+    // every report, and the unbounded key-prefix
+    // classes ([A-Za-z0-9_.\-]* before a secret word)
+    // are quadratic on long dotted tokens (hostnames,
+    // class names, base64) — on Farham's phone the
+    // report copy died with «That did not work» and
+    // the log stayed empty. Prefixes are now bounded
+    // to 64 chars (real keys are far shorter) and
+    // share redaction runs per capped line below.
+    private const val SECRET_WORD =
+        "token|secret|auth|key|cookie|psk|ssid|" +
+            "password|passwd|pwd|cert|credential|private|username"
+    private val RE_LINK = Regex(
+        "(?i)\\b(vless|vmess|trojan|ss|ssr|tuic|anytls|shadowtls|ssconf|wireguard|hysteria2|hy2|socks5?|https?)://" +
+            "[^\\s\"']+",
+    )
+    private val RE_CRED_URL = Regex(
+        "(?i)\\b([a-z][a-z0-9+.-]*)://" +
+            "[^\\s\"'/@]+@[^\\s\"']+",
+    )
+    private val RE_UUID = Regex(
+        "(?i)\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-" +
+            "[0-9a-f]{4}-[0-9a-f]{12}\\b",
+    )
+    private val RE_JSON_SECRET = Regex(
+        "(?i)\"((?:[^\"]{0,128}(?:$SECRET_WORD)[^\"]{0,128})|id)\"" +
+            "\\s*:\\s*" +
+            "(\"(?:[^\"\\\\]|\\\\.)*\"|" +
+            "'(?:[^'\\\\]|\\\\.)*'|[^,\\s}\\]]+)",
+    )
+    private val RE_SSID_EQ = Regex(
+        "(?i)(?<![\\w\"'])" +
+            "([A-Za-z0-9_.\\-]{0,64}ssid[A-Za-z0-9_.\\-]{0,64}" +
+            "\\s*[:=]\\s*)[^\\n]*",
+    )
+    private val RE_SSID_SPACE = Regex(
+        "(?i)(?<![\\w\"'])" +
+            "([A-Za-z0-9_.\\-]{0,64}ssid[A-Za-z0-9_.\\-]{0,64}" +
+            "\\s+)[\"'][^\\n]*",
+    )
+    private val RE_COOKIE = Regex(
+        "(?i)(?<![\\w\"'])" +
+            "([A-Za-z0-9_.\\-]{0,64}(?:cookie|authorization)" +
+            "[A-Za-z0-9_.\\-]{0,64}\\s*:\\s*)[^\\n]*",
+    )
+    private val RE_BARE_SECRET = Regex(
+        "(?i)\\b([A-Za-z0-9_.\\-]{0,64}(?:$SECRET_WORD)" +
+            "[A-Za-z0-9_.\\-]{0,64})" +
+            "\\s*[:=]\\s*" +
+            "(\"[^\"]*\"|'[^']*'|[^&\\s,;}\\])\"'[]+)",
+    )
+    private val RE_EMAIL = Regex(
+        "[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,255}\\.[A-Za-z]{2,24}",
+    )
+    private val RE_BEARER = Regex(
+        "(?i)Bearer\\s+[A-Za-z0-9._\\-+/=]+",
+    )
+    private val RE_BASIC = Regex(
+        "(?i)\\bBasic\\s+[A-Za-z0-9+/]{8,}={0,2}",
+    )
+    private val RE_IPV4 = Regex(
+        "\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b",
+    )
+    private val RE_HOST = Regex(
+        "(?i)\\b(?:[a-z0-9-]{1,63}\\.){1,8}" +
+            "[a-z]{2,24}\\b",
+    )
+
     @Volatile
     private var appContext: Context? = null
 
@@ -120,28 +189,10 @@ object DiagLog {
      */
     fun redactSecrets(text: String): String {
         var out = text
-        out = out.replace(
-            Regex(
-                "(?i)\\b(vless|vmess|trojan|ss|ssr|tuic|anytls|shadowtls|ssconf|wireguard|hysteria2|hy2|socks5?|https?)://" +
-                    "[^\\s\"']+",
-            ),
-            "\$1://[redacted]",
-        )
+        out = out.replace(RE_LINK, "$1://[redacted]")
         // Any other credential-bearing URL scheme.
-        out = out.replace(
-            Regex(
-                "(?i)\\b([a-z][a-z0-9+.-]*)://" +
-                    "[^\\s\"'/@]+@[^\\s\"']+",
-            ),
-            "$1://[redacted]",
-        )
-        out = out.replace(
-            Regex(
-                "(?i)\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-" +
-                    "[0-9a-f]{4}-[0-9a-f]{12}\\b",
-            ),
-            "[uuid]",
-        )
+        out = out.replace(RE_CRED_URL, "$1://[redacted]")
+        out = out.replace(RE_UUID, "[uuid]")
         // Key-CONTAINING redaction (audit): any key
         // that merely contains token/secret/auth/key/
         // cookie/psk/ssid (access_token, client_secret,
@@ -149,85 +200,34 @@ object DiagLog {
         // secret-bearing, in JSON, bare key=value,
         // header key: value and URL query/fragment
         // forms alike. The old exact-word list let
-        // access_token=/client_secret= through.
-        val secretWord =
-            "token|secret|auth|key|cookie|psk|ssid|" +
-                "password|passwd|pwd|cert|credential|private|username"
+        // access_token= through. Patterns are the
+        // precompiled bounded ones above (code 125).
         // 1) JSON: quoted key, quoted or bare value.
         //    Exact "id" stays redacted too (config ids).
-        out = out.replace(
-            Regex(
-                "(?i)\"((?:[^\"]*(?:$secretWord)[^\"]*)|id)\"" +
-                    "\\s*:\\s*" +
-                    "(\"(?:[^\"\\\\]|\\\\.)*\"|" +
-                    "'(?:[^'\\\\]|\\\\.)*'|[^,\\s}\\]]+)",
-            ),
-            "\"$1\": \"[redacted]\"",
-        )
+        out = out.replace(RE_JSON_SECRET, "\"$1\": \"[redacted]\"")
         // 2) SSID to end of line: SSIDs contain spaces
         //    ("ssid=Home Wifi 5G"), so a token value
         //    would leak everything after the first
-        //    space. Unquoted keys only — the JSON form
-        //    above already handled quoted ones without
-        //    eating the rest of the object.
-        out = out.replace(
-            Regex(
-                "(?i)(?<![\\w\"'])" +
-                    "([A-Za-z0-9_.\\-]*ssid[A-Za-z0-9_.\\-]*" +
-                    "\\s*[:=]\\s*)[^\\n]*",
-            ),
-            "\$1[redacted]",
-        )
+        //    space. Unquoted keys only.
+        out = out.replace(RE_SSID_EQ, "$1[redacted]")
         // Quoted space form: ssid "Home Wifi 5G" ...
-        out = out.replace(
-            Regex(
-                "(?i)(?<![\\w\"'])" +
-                    "([A-Za-z0-9_.\\-]*ssid[A-Za-z0-9_.\\-]*" +
-                    "\\s+)[\"'][^\\n]*",
-            ),
-            "\$1[redacted]",
-        )
+        out = out.replace(RE_SSID_SPACE, "$1[redacted]")
         // 3) Cookie / Authorization headers to end of
         //    line: "Cookie: a=b; c=d" and
         //    "Authorization: Basic <cred>" would leak
         //    past the first ;/space otherwise.
-        out = out.replace(
-            Regex(
-                "(?i)(?<![\\w\"'])" +
-                    "([A-Za-z0-9_.\\-]*(?:cookie|authorization)" +
-                    "[A-Za-z0-9_.\\-]*\\s*:\\s*)[^\\n]*",
-            ),
-            "\$1[redacted]",
-        )
+        out = out.replace(RE_COOKIE, "$1[redacted]")
         // 4) Bare / query / header form: key=value or
         //    key: value, value stops at &, ;, space or
         //    closing punctuation so neighbours survive.
-        out = out.replace(
-            Regex(
-                "(?i)\\b([A-Za-z0-9_.\\-]*(?:$secretWord)" +
-                    "[A-Za-z0-9_.\\-]*)" +
-                    "\\s*[:=]\\s*" +
-                    // '[' excluded so the to-end passes'
-                    // own "[redacted]" is not re-matched
-                    // into "[redacted]]".
-                    "(\"[^\"]*\"|'[^']*'|[^&\\s,;}\\])\"'[]+)",
-            ),
-            "\$1=[redacted]",
-        )
-        out = out.replace(
-            Regex("[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,255}\\.[A-Za-z]{2,24}"),
-            "[email]",
-        )
-        out = out.replace(
-            Regex("(?i)Bearer\\s+[A-Za-z0-9._\\-+/=]+"),
-            "Bearer [redacted]",
-        )
+        //    '[' excluded so "[redacted]" is not
+        //    re-matched into "[redacted]]".
+        out = out.replace(RE_BARE_SECRET, "$1=[redacted]")
+        out = out.replace(RE_EMAIL, "[email]")
+        out = out.replace(RE_BEARER, "Bearer [redacted]")
         // Basic credentials are base64 (length-gated
         // so prose like "basic check" survives).
-        out = out.replace(
-            Regex("(?i)\\bBasic\\s+[A-Za-z0-9+/]{8,}={0,2}"),
-            "Basic [redacted]",
-        )
+        out = out.replace(RE_BASIC, "Basic [redacted]")
         return out
     }
 
@@ -237,23 +237,34 @@ object DiagLog {
      * in destinations are masked so a shared report does
      * not carry the user's exit IPs or visited hosts.
      * Country codes and stage names survive.
+     *
+     * Code 125 (Farham: log empty, copy «That did not
+     * work»): runs PER LINE with each line capped at
+     * [MAX_LINE_CHARS] before any regex sees it — a
+     * crash record can carry one 32 KB line, and the
+     * regex set over an uncapped 30 KB tail could die
+     * (stack/OOM) inside fullReport, killing copy and
+     * share with a bare action_failed toast. A line
+     * whose redaction still throws becomes a fixed
+     * placeholder, never raw text.
      */
-    fun redactForShare(text: String): String {
-        var out = redactSecrets(text)
-        out = out.replace(
-            Regex("\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b"),
-            "[ip]",
-        )
-        out = out.replace(IPV6_OR_MAC_REGEX, "[ip6]")
-        out = out.replace(
-            Regex(
-                "(?i)\\b(?:[a-z0-9-]{1,63}\\.){1,8}" +
-                    "[a-z]{2,24}\\b",
-            ),
-            "[host]",
-        )
-        return out
-    }
+    fun redactForShare(text: String): String =
+        text.split("\n").joinToString("\n") { line ->
+            val capped = if (line.length > MAX_LINE_CHARS) {
+                line.take(MAX_LINE_CHARS) + " […]"
+            } else {
+                line
+            }
+            try {
+                var out = redactSecrets(capped)
+                out = out.replace(RE_IPV4, "[ip]")
+                out = out.replace(IPV6_OR_MAC_REGEX, "[ip6]")
+                out = out.replace(RE_HOST, "[host]")
+                out
+            } catch (_: Throwable) {
+                "[line redacted]"
+            }
+        }
 
     /**
      * Sensitive clipboard clip (v0.7.23 H2): marks the
@@ -397,15 +408,28 @@ object DiagLog {
     fun log(stage: String, detail: String? = null) {
         try {
             val stamp = SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date())
-            val cleanStage = redactSecrets(
-                stage.take(MAX_INPUT_CHARS)
-                    .replace(Regex("[\r\n]+"), " "),
-            )
-            val cleanDetail = detail?.let {
+            // Code 125: if redaction itself throws on
+            // hostile content, the line must still land
+            // (stage only, detail dropped) — a silent
+            // empty log is undebuggable (Farham).
+            val cleanStage = try {
                 redactSecrets(
-                    it.take(MAX_INPUT_CHARS)
+                    stage.take(MAX_INPUT_CHARS)
                         .replace(Regex("[\r\n]+"), " "),
                 )
+            } catch (_: Throwable) {
+                stage.take(120)
+                    .replace(Regex("[^A-Za-z0-9 _\\-]"), " ")
+            }
+            val cleanDetail = detail?.let {
+                try {
+                    redactSecrets(
+                        it.take(MAX_INPUT_CHARS)
+                            .replace(Regex("[\r\n]+"), " "),
+                    )
+                } catch (_: Throwable) {
+                    "[detail redacted]"
+                }
             }
             val body = (if (cleanDetail.isNullOrBlank()) {
                 cleanStage
@@ -472,9 +496,14 @@ object DiagLog {
         // newest lines because the file was preferred
         // wholesale (Farham log-copy complaint).
         val fileLines = fromFile.split("\n")
-        val lastShared = mem.lastOrNull { it in fileLines }
+        // HashSet (code 125): List.contains made the
+        // merge O(memory x file lines); a slow read
+        // starved the diagnostics refresh loop and
+        // the log never painted.
+        val fileLineSet = fileLines.toHashSet()
+        val lastShared = mem.lastOrNull { it in fileLineSet }
         val tail = if (lastShared == null) {
-            mem.filter { it !in fileLines }
+            mem.filter { it !in fileLineSet }
         } else {
             mem.drop(mem.lastIndexOf(lastShared) + 1)
         }
@@ -577,15 +606,23 @@ object DiagLog {
         )
         // Cap BEFORE redaction: regexes over the full
         // 128+256 KB logs to share 60 KB was pure waste.
+        // Code 125: report generation must never
+        // throw — copy/share died with a bare
+        // «That did not work» when it did. Fallback
+        // is a placeholder, never raw log text.
         sb.append(
-            redactForShare(
-                capTail(
-                    read(context).ifBlank {
-                        context.getString(R.string.log_empty)
-                    },
-                    SHARE_LOG_BYTES / 2, note,
-                ),
-            ),
+            try {
+                redactForShare(
+                    capTail(
+                        read(context).ifBlank {
+                            context.getString(R.string.log_empty)
+                        },
+                        SHARE_LOG_BYTES / 2, note,
+                    ),
+                )
+            } catch (_: Throwable) {
+                "[log unavailable]"
+            },
         )
         sb.append(
             "\n\n--- " +
@@ -593,14 +630,18 @@ object DiagLog {
                 " ---\n",
         )
         sb.append(
-            redactForShare(
-                capTail(
-                    CrashLog.read(context).ifBlank {
-                        context.getString(R.string.log_empty)
-                    },
-                    SHARE_LOG_BYTES / 2, note,
-                ),
-            ),
+            try {
+                redactForShare(
+                    capTail(
+                        CrashLog.read(context).ifBlank {
+                            context.getString(R.string.log_empty)
+                        },
+                        SHARE_LOG_BYTES / 2, note,
+                    ),
+                )
+            } catch (_: Throwable) {
+                "[log unavailable]"
+            },
         )
         return sb.toString()
     }

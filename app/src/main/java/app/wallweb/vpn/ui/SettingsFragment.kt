@@ -1854,6 +1854,11 @@ class SettingsFragment : Fragment() {
                         // on the UI thread froze the tap.
                         val appCtx = ctx.applicationContext
                         viewLifecycleOwner.lifecycleScope.launch {
+                          // Code 125: try INSIDE the launch —
+                          // the outer try only covered the
+                          // launch call, so a copy exception
+                          // was uncaught (crash, no toast).
+                          try {
                             val text = withContext(Dispatchers.IO) {
                                 app.wallweb.vpn.DiagLog.redactForShare(
                                     app.wallweb.vpn.DiagLog.capTail(
@@ -1877,6 +1882,13 @@ class SettingsFragment : Fragment() {
                                 },
                                 Toast.LENGTH_LONG,
                             ).show()
+                          } catch (t: Throwable) {
+                            CrashLog.record("error log copy", t)
+                            Toast.makeText(
+                                ctx, R.string.diag_copy_failed,
+                                Toast.LENGTH_LONG,
+                            ).show()
+                          }
                         }
                     } catch (t: Throwable) {
                         CrashLog.record("error log copy", t)

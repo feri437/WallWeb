@@ -1,0 +1,2 @@
+• Fixed empty log and Copy report failing («That did not work»): report generation can no longer die on long log lines, and the log always paints
+• Log redaction is faster and bounded; failures are now recorded instead of silently lost
