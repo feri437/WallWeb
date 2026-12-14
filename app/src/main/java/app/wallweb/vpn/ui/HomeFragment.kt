@@ -1666,20 +1666,34 @@ class HomeFragment : Fragment() {
             // notice/suggestion and shrinks error/diag
             // so the bottom is never clipped.
             val fontExtra =
-                ((fontScale - 1f) * 120f).coerceAtLeast(0f)
+                ((fontScale - 1f) * 130f).coerceAtLeast(0f)
             fun fixedDp(t: Int): Float = when (t) {
-                // pad + header + map228 + frame + cards
-                // Card budgets include real content
-                // (stats value+2-line label+session,
-                // location caption+value+hint): pass-2
-                // audit found ~30dp undercount that
-                // could re-clip the bottom at borderline
-                // heights. Map stays fixed 228.
-                0 -> 12f + 64f + 228f + 120f + 78f + 80f
-                1 -> 12f + 64f + 228f + 108f + 78f + 80f
-                5 -> 10f + 62f + 228f + 100f + 70f + 72f
-                4 -> 8f + 60f + 228f + 92f + 66f + 68f
-                else -> 8f + 56f + 228f + 74f + 56f + 58f
+                // pad + header + map228 + frame + cards.
+                // Connected-state truth (Farham screenshot
+                // 2026-12-14 17:16, MASQUE connected): the
+                // tested-methods button was pushed below
+                // the fold. Optional rows (route, target
+                // row, probe button) were measured, but
+                // fixed rows under-counted connected
+                // extras by ~45dp: header (title +
+                // online/operator + status pill) and the
+                // stats card (value + 2-line live-ping
+                // label + session line) are taller than
+                // the old allowances, and the location
+                // hint line appears while connected.
+                // Budgets below use the screenshot's real
+                // row heights; compact tiers also shrink
+                // for real (1-line ping label/hint, 44dp
+                // probe/target rows, smaller disc) so the
+                // whole connected page — route, disc,
+                // Auto, location, stats, tested methods —
+                // fits above the bottom nav, no scrolling.
+                // Map stays fixed 224dp + 4dp margin.
+                0 -> 12f + 72f + 228f + 120f + 78f + 96f
+                1 -> 12f + 72f + 228f + 108f + 78f + 96f
+                5 -> 10f + 76f + 228f + 96f + 66f + 84f
+                4 -> 8f + 72f + 228f + 86f + 62f + 80f
+                else -> 8f + 64f + 228f + 74f + 52f + 72f
             } + fontExtra
             if (errorText.visibility != View.VISIBLE) {
                 emergencySticky = false
@@ -1689,10 +1703,14 @@ class HomeFragment : Fragment() {
                     (effective < 250f || optionalExtra > 110) -> 3
                 landscape -> 2
                 emergencySticky -> 6
-                fixedDp(0) + optionalExtra <= heightDp -> 0
-                fixedDp(1) + optionalExtra <= heightDp -> 1
-                fixedDp(5) + optionalExtra <= heightDp -> 5
-                fixedDp(4) + optionalExtra <= heightDp -> 4
+                // 6dp safety: never pick a tier that only
+                // fits on paper — the last row (tested
+                // methods / diagnostics) must be fully
+                // visible, not a sliver above the nav.
+                fixedDp(0) + optionalExtra <= heightDp - 6f -> 0
+                fixedDp(1) + optionalExtra <= heightDp - 6f -> 1
+                fixedDp(5) + optionalExtra <= heightDp - 6f -> 5
+                fixedDp(4) + optionalExtra <= heightDp - 6f -> 4
                 else -> 6
             }
             if (tier == 6) emergencySticky = true
@@ -1746,9 +1764,9 @@ class HomeFragment : Fragment() {
                 1 -> listOf(104, 90, 98, 92)
                 2 -> listOf(88, 76, 80, 76)
                 3 -> listOf(80, 70, 74, 70)
-                5 -> listOf(96, 84, 90, 86)
-                6 -> listOf(72, 64, 68, 64)
-                else -> listOf(88, 78, 84, 80)
+                5 -> listOf(92, 82, 88, 84)
+                6 -> listOf(70, 62, 66, 62)
+                else -> listOf(82, 74, 80, 76)
             }
             fun resize(child: View, sizeDp: Int) {
                 child.layoutParams = child.layoutParams.apply {
@@ -1831,6 +1849,21 @@ class HomeFragment : Fragment() {
                     }
                 statPingLabel.minLines =
                     if (compact || mid) 1 else 2
+                // Connected extras shrink for real in
+                // compact/mid tiers (17:16 screenshot):
+                // the live-ping label wrapped to 2 lines
+                // and the location hint added a line,
+                // pushing tested-methods off-screen.
+                // One line each (ellipsized) + a 44dp
+                // probe row reclaim ~30dp; full tiers
+                // keep the roomy two-line labels.
+                statPingLabel.maxLines =
+                    if (compact || mid) 1 else 2
+                locationHint.maxLines =
+                    if (compact || mid) 1 else 2
+                probeButton.minimumHeight =
+                    ((if (compact || mid) 44 else 48) *
+                        density).toInt()
                 sessionReserve = tier == 0
                 syncSessionReserve()
                 val pad = ((when {

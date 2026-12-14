@@ -22,11 +22,12 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * Home world-map card: a chic, flashy take on the flat map —
- * deep violet-charcoal (warm ivory in light theme) with aurora
- * glows, a starfield, curved graticule ellipses, tilted orbit
- * rings, dashed hub-to-hub links and gradient-filled
- * continents with a glossy orange outline. Drawn with Canvas
+ * Home world map, borderless (Farham 2026-12-14: no frame —
+ * it blends into the home background): aurora glows, a
+ * starfield, curved graticule ellipses, tilted orbit rings,
+ * dashed hub-to-hub links, gradient-filled continents with a
+ * glossy orange outline, a dot-matrix land texture, faint
+ * country-border detail and many island marks. Drawn with Canvas
  * from the embedded simplified lon/lat outlines below — no
  * bitmap, no network, static: it redraws only when the exit
  * country changes (zero idle battery).
@@ -48,6 +49,12 @@ class GlobeView @JvmOverloads constructor(
     private val ovalRect = RectF()
     private var cachedOrange = 0
     private var cachedOrangeNight: Boolean? = null
+    // Dot-matrix land texture cache (x,y pairs in view
+    // px), rebuilt only when the view size changes:
+    // point-in-polygon over a 2.2-degree grid is a few
+    // ms once, zero per redraw after that.
+    private var dotCache: FloatArray? = null
+    private var dotCacheKey: String? = null
     private val night: Boolean get() =
         (resources.configuration.uiMode and
             android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
@@ -103,55 +110,23 @@ class GlobeView @JvmOverloads constructor(
         // than the connect disc below it.
         // Bigger map (v1.0.4): taller card, tighter
         // padding, continents fill the card.
-        val cardH = min(h, w * 0.62f)
-        val cardTop = (h - cardH) * 0.5f
-        cardRect.set(0.5f * dp, cardTop, w - 0.5f * dp, cardTop + cardH)
-        val radius = 20f * dp
+        // Borderless: no card, no frame, no fill — the
+        // map floats on the home background in both
+        // themes (fixed 224dp slot from the layout).
+        cardRect.set(0f, 0f, w, h)
         // Preserve the lon/lat aspect (355 x 146 degrees):
         // filling the card stretched continents ~30% tall
         // and turned Greenland into a diamond.
-        val availW = cardRect.width() - 8f * dp
-        val availH = cardRect.height() - 6f * dp
+        val availW = cardRect.width() - 4f * dp
+        val availH = cardRect.height() - 4f * dp
         val mapW = min(availW, availH * 2.43f)
         val mapH = mapW / 2.43f
         val mapLeft = cardRect.left + (cardRect.width() - mapW) / 2f
         val mapTop = cardRect.top + (cardRect.height() - mapH) / 2f
         mapRect.set(mapLeft, mapTop, mapLeft + mapW, mapTop + mapH)
 
-        // Soft shadow (light theme), then card fill + border.
-        paint.style = Paint.Style.FILL
-        paint.shader = null
-        if (!isNight) {
-            paint.color = Color.argb(36, 90, 50, 10)
-            canvas.save()
-            canvas.translate(0f, 2f * dp)
-            canvas.drawRoundRect(cardRect, radius, radius, paint)
-            canvas.restore()
-        }
-        paint.shader = LinearGradient(
-            cardRect.left, cardRect.top,
-            cardRect.right, cardRect.bottom,
-            if (isNight) {
-                intArrayOf(
-                    0xFF1D1430.toInt(), 0xFF120E18.toInt(),
-                    0xFF07090F.toInt(),
-                )
-            } else {
-                intArrayOf(
-                    0xFFFFFBF2.toInt(), 0xFFFFF1DE.toInt(),
-                    0xFFFDE0C2.toInt(),
-                )
-            },
-            floatArrayOf(0f, 0.55f, 1f),
-            Shader.TileMode.CLAMP,
-        )
-        canvas.drawRoundRect(cardRect, radius, radius, paint)
-        paint.shader = null
-
-        canvas.save()
-        scratchPath.reset()
-        scratchPath.addRoundRect(cardRect, radius, radius, Path.Direction.CW)
-        canvas.clipPath(scratchPath)
+        // No card fill/shadow/clip: glows and rings fade
+        // into the background; the view bounds clip.
 
         // Aurora glows: orange over Europe/Middle East,
         // violet over the Americas, teal over Asia-Pacific.
@@ -289,6 +264,66 @@ class GlobeView @JvmOverloads constructor(
             canvas.drawPath(path, paint)
             paint.alpha = 255
         }
+
+        // Dot-matrix land texture + faint country borders
+        // (Farham 2026-12-14: map had no detail). Dots sit
+        // inside the continent outlines on a 2.2-degree
+        // grid — cached per size, static redraw only.
+        val dotKey = "${width}x$height"
+        if (dotCacheKey != dotKey) {
+            dotCacheKey = dotKey
+            val pts = ArrayList<Float>(4096)
+            var lon = LON_MIN + 1.0
+            while (lon < LON_MAX) {
+                var lat = LAT_MIN + 6.0
+                while (lat < LAT_MAX) {
+                    if (CONTINENTS.any { land ->
+                            land.points.none { it.second < -60.0 } &&
+                                pointInLand(lon, lat, land.points)
+                        }
+                    ) {
+                        val (x, y) = project(lon, lat, mapRect)
+                        pts.add(x); pts.add(y)
+                    }
+                    lat += 2.2
+                }
+                lon += 2.2
+            }
+            dotCache = pts.toFloatArray()
+        }
+        paint.style = Paint.Style.FILL
+        paint.shader = null
+        paint.color = orange
+        paint.alpha = if (isNight) 96 else 78
+        dotCache?.let { dots ->
+            var i = 0
+            while (i + 1 < dots.size) {
+                canvas.drawCircle(
+                    dots[i], dots[i + 1], 0.95f * dp, paint,
+                )
+                i += 2
+            }
+        }
+        // Country-border detail: short faint segments
+        // (Europe, Iran's neighbours, South/East Asia,
+        // Americas, Africa) — suggestion of borders at
+        // phone size, not a survey map.
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 0.55f * dp
+        paint.color = if (isNight) Color.WHITE else 0xFF8A4B12.toInt()
+        paint.alpha = if (isNight) 42 else 52
+        for (i in BORDERS.indices step 4) {
+            val (x1, y1) = project(
+                BORDERS[i].toDouble(),
+                BORDERS[i + 1].toDouble(), mapRect,
+            )
+            val (x2, y2) = project(
+                BORDERS[i + 2].toDouble(),
+                BORDERS[i + 3].toDouble(), mapRect,
+            )
+            canvas.drawLine(x1, y1, x2, y2, paint)
+        }
+        paint.alpha = 255
 
         // Island detail (v1.0.4): small land ellipses the
         // simplified outlines miss — Iceland, Cuba,
@@ -441,61 +476,30 @@ class GlobeView @JvmOverloads constructor(
             else -> null
         }
 
-        // Glass sheen across the top of the card.
-        paint.style = Paint.Style.FILL
-        paint.shader = LinearGradient(
-            cardRect.left, cardRect.top,
-            cardRect.left + cardRect.width() * 0.55f,
-            cardRect.top + cardRect.height() * 0.6f,
-            Color.argb(if (isNight) 30 else 84, 255, 255, 255),
-            Color.argb(0, 255, 255, 255),
-            Shader.TileMode.CLAMP,
-        )
-        scratchPath.reset()
-        scratchPath.moveTo(cardRect.left, cardRect.top)
-        scratchPath.lineTo(cardRect.right, cardRect.top)
-        scratchPath.lineTo(
-            cardRect.left + cardRect.width() * 0.34f,
-            cardRect.bottom,
-        )
-        scratchPath.lineTo(cardRect.left, cardRect.bottom)
-        scratchPath.close()
-        canvas.drawPath(scratchPath, paint)
-        paint.shader = null
-        canvas.restore()
         if (flagCode != null && flagAt != null) {
             drawFlag(canvas, flagAt.first, flagAt.second, flagCode, dp)
         }
 
-        // Gradient border (orange -> amber -> violet) plus a
-        // faint inner hairline, on top of the clipped art.
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 1.5f * dp
-        paint.shader = LinearGradient(
-            cardRect.left, cardRect.top,
-            cardRect.right, cardRect.bottom,
-            intArrayOf(
-                orange, 0xFFFFB25E.toInt(),
-                if (isNight) 0xFF8B5CF6.toInt()
-                else 0xFFE88BB0.toInt(),
-            ),
-            floatArrayOf(0f, 0.55f, 1f),
-            Shader.TileMode.CLAMP,
-        )
-        paint.alpha = if (isNight) 205 else 190
-        canvas.drawRoundRect(cardRect, radius, radius, paint)
-        paint.shader = null
-        paint.strokeWidth = 0.7f * dp
-        paint.color = Color.WHITE
-        paint.alpha = if (isNight) 36 else 110
-        ovalRect.set(
-            cardRect.left + 2f * dp, cardRect.top + 2f * dp,
-            cardRect.right - 2f * dp, cardRect.bottom - 2f * dp,
-        )
-        canvas.drawRoundRect(
-            ovalRect, radius - 2f * dp, radius - 2f * dp, paint,
-        )
-        paint.alpha = 255
+    }
+
+    /** Ray-cast point-in-polygon on (lon, lat) pairs. */
+    private fun pointInLand(
+        lon: Double, lat: Double,
+        points: List<Pair<Double, Double>>,
+    ): Boolean {
+        var inside = false
+        var j = points.size - 1
+        for (i in points.indices) {
+            val (xi, yi) = points[i]
+            val (xj, yj) = points[j]
+            if ((yi > lat) != (yj > lat) &&
+                lon < (xj - xi) * (lat - yi) / (yj - yi) + xi
+            ) {
+                inside = !inside
+            }
+            j = i
+        }
+        return inside
     }
 
     private fun drawGlowDot(
@@ -721,6 +725,38 @@ class GlobeView @JvmOverloads constructor(
             -122.4f, 37.8f, // San Francisco
             3.4f, 6.5f,     // Lagos
             36.8f, -1.3f,   // Nairobi
+            19.1f, 47.5f,   // Budapest
+            25.6f, 45.7f,   // Bucharest
+            30.5f, 50.4f,   // Kyiv
+            44.4f, 40.2f,   // Yerevan
+            49.9f, 40.4f,   // Baku
+            60.6f, 41.3f,   // Tashkent
+            74.6f, 42.9f,   // Bishkek
+            77.2f, 28.6f,   // Delhi
+            80.3f, 13.1f,   // Chennai
+            88.4f, 22.6f,   // Kolkata
+            96.2f, 16.8f,   // Yangon
+            101.7f, 3.1f,   // Kuala Lumpur
+            106.8f, -6.2f,  // Jakarta
+            121.0f, 14.6f,  // Manila
+            127.0f, 37.6f,  // Seoul (dup-safe glow)
+            135.5f, 34.7f,  // Osaka
+            145.0f, -37.8f, // Melbourne
+            153.0f, -27.5f, // Brisbane
+            -43.2f, -22.9f, // Rio
+            -74.1f, 4.7f,   // Bogota
+            -77.0f, -12.0f, // Lima
+            -90.5f, 14.6f,  // Guatemala
+            -103.3f, 20.7f, // Guadalajara
+            -95.4f, 29.8f,  // Houston
+            -84.4f, 33.7f,  // Atlanta
+            -71.1f, 42.4f,  // Boston
+            31.6f, -17.8f,  // Harare
+            13.2f, -8.8f,   // Luanda
+            -7.6f, 33.6f,   // Casablanca
+            10.2f, 36.8f,   // Tunis
+            32.6f, 15.6f,   // Khartoum
+            38.8f, 9.0f,    // Addis Ababa
         )
 
         /** Island ellipses (lon, lat, rxDp, ryDp). */
@@ -745,6 +781,85 @@ class GlobeView @JvmOverloads constructor(
             47.5f, -18.9f, 0.1f, 0.1f,   // (Madagascar drawn)
             -17.0f, 32.7f, 1.2f, 0.9f,   // Madeira
             55.5f, -4.7f, 1.0f, 0.8f,    // Seychelles
+            -56.0f, 49.0f, 2.6f, 1.8f,   // Newfoundland
+            -77.0f, 25.0f, 2.2f, 1.0f,   // Bahamas
+            -66.5f, 18.2f, 2.0f, 0.9f,   // Puerto Rico
+            -90.5f, -0.7f, 1.4f, 1.0f,   // Galapagos
+            -15.6f, 28.1f, 1.6f, 1.0f,   // Canary
+            2.9f, 39.6f, 1.6f, 1.0f,     // Balearic
+            24.8f, 35.2f, 2.4f, 0.8f,    // Crete
+            28.2f, 36.2f, 1.0f, 0.8f,    // Rhodes
+            14.4f, 35.9f, 0.9f, 0.7f,    // Malta
+            73.5f, 3.2f, 0.8f, 1.6f,     // Maldives
+            92.9f, 11.7f, 1.0f, 2.2f,    // Andaman
+            117.0f, 9.5f, 1.2f, 2.6f,    // Palawan
+            128.0f, -1.5f, 1.8f, 1.6f,   // Halmahera
+            150.0f, -5.5f, 2.6f, 1.2f,   // New Britain
+            160.0f, -9.5f, 2.4f, 1.0f,   // Solomon Is.
+            178.0f, -17.8f, 1.6f, 1.2f,  // Fiji
+            -171.8f, -13.8f, 1.4f, 1.0f, // Samoa
+            -157.0f, 20.9f, 1.8f, 1.1f,  // Hawaii
+            15.6f, 78.2f, 2.2f, 1.4f,    // Svalbard
+            56.0f, 73.5f, 2.6f, 1.6f,    // Novaya Zemlya
+            156.5f, 50.8f, 1.2f, 2.4f,   // Kuril
+            126.5f, 33.4f, 1.1f, 0.8f,   // Jeju
+            127.8f, 26.3f, 1.0f, 1.4f,   // Okinawa
+            39.3f, -6.8f, 1.0f, 1.4f,    // Zanzibar
+            43.9f, -11.9f, 1.1f, 0.9f,   // Comoros
+            57.5f, -20.2f, 1.0f, 0.9f,  // Mauritius
+            -28.0f, 38.6f, 1.5f, 0.9f,   // Azores
+            -64.8f, 32.3f, 0.9f, 0.7f,   // Bermuda
+            -125.5f, 49.6f, 2.0f, 1.6f,  // Vancouver I.
+            -153.0f, 57.8f, 1.8f, 1.2f,  // Kodiak
+            -73.8f, -42.6f, 1.2f, 2.4f,  // Chiloe
+            51.5f, 26.2f, 0.9f, 1.2f,    // Qatar/Bahrain
+            35.5f, 33.9f, 0.7f, 0.7f,    // Beirut coast mark
+        )
+
+        /** Faint border segments (lon1, lat1, lon2, lat2):
+         *  approximate country borders for detail. */
+        val BORDERS = floatArrayOf(
+            // Europe
+            -2f, 43f, 3f, 42f,  6f, 49f, 8f, 47f,
+            8f, 47f, 13f, 47f,  14f, 50f, 19f, 52f,
+            19f, 52f, 23f, 54f,  24f, 58f, 28f, 59f,
+            21f, 45f, 28f, 45f,  22f, 41f, 28f, 41f,
+            10f, 46f, 18f, 46f,  12f, 44f, 18f, 42f,
+            -9f, 37f, -7f, 44f,  5f, 43f, 7f, 44f,
+            18f, 56f, 21f, 60f,  24f, 65f, 31f, 70f,
+            // Middle East / Iran neighbours
+            44f, 37f, 48f, 30f,  48f, 30f, 54f, 26f,
+            54f, 26f, 61f, 25f,  61f, 25f, 66f, 29f,
+            66f, 29f, 70f, 35f,  70f, 35f, 74f, 37f,
+            44f, 37f, 44f, 42f,  39f, 42f, 44f, 37f,
+            36f, 36f, 42f, 37f,  35f, 31f, 39f, 32f,
+            39f, 32f, 48f, 30f,  43f, 12f, 55f, 17f,
+            55f, 17f, 59f, 22f,  34f, 31f, 35f, 28f,
+            // South / East Asia (no RU/CN hubs; borders only)
+            70f, 35f, 78f, 35f,  78f, 35f, 88f, 28f,
+            88f, 28f, 92f, 22f,  92f, 22f, 94f, 17f,
+            68f, 24f, 72f, 20f,  80f, 13f, 80f, 22f,
+            72f, 20f, 80f, 22f,  88f, 22f, 89f, 26f,
+            98f, 16f, 101f, 6f,  100f, 8f, 104f, 9f,
+            104f, 9f, 108f, 12f,  108f, 12f, 107f, 17f,
+            127f, 40f, 129f, 38f,  122f, 38f, 127f, 40f,
+            95f, 29f, 97f, 28f,  85f, 28f, 88f, 28f,
+            // Americas
+            -125f, 49f, -95f, 49f,  -95f, 49f, -75f, 45f,
+            -117f, 33f, -106f, 32f,  -106f, 32f, -97f, 26f,
+            -83f, 9f, -77f, 7f,  -72f, 12f, -60f, 8f,
+            -70f, -18f, -70f, -30f,  -58f, -22f, -58f, -34f,
+            -52f, -33f, -58f, -39f,  -66f, 0f, -60f, -10f,
+            -60f, -10f, -58f, -22f,  -75f, -5f, -70f, -18f,
+            // Africa
+            -6f, 35f, 10f, 37f,  10f, 32f, 20f, 32f,
+            20f, 32f, 25f, 22f,  25f, 22f, 32f, 22f,
+            32f, 22f, 35f, 12f,  35f, 12f, 42f, 12f,
+            42f, 12f, 48f, 11f,  33f, -2f, 40f, -10f,
+            13f, -18f, 20f, -22f,  20f, -22f, 28f, -26f,
+            28f, -26f, 33f, -26f,  9f, 4f, 14f, 4f,
+            -8f, 5f, -2f, 5f,  4f, 6f, 9f, 4f,
+            22f, 10f, 22f, 22f,  14f, 4f, 22f, 10f,
         )
 
         /** Hub index pairs joined by dashed links. */
@@ -776,16 +891,25 @@ class GlobeView @JvmOverloads constructor(
             Land(pts(
                 -168.0, 65.0, -161.0, 70.0, -150.0, 70.0, -140.0, 70.0,
                 -130.0, 70.0, -120.0, 69.0, -110.0, 68.0, -100.0, 69.0,
-                -92.0, 66.0, -85.0, 69.0, -80.0, 73.0, -75.0, 72.0,
-                -68.0, 58.0, -65.0, 50.0, -60.0, 46.0, -70.0, 44.0,
-                -74.0, 40.0, -76.0, 35.0, -80.0, 32.0, -81.0, 26.0,
-                -84.0, 30.0, -89.0, 30.0, -94.0, 29.0, -97.0, 26.0,
+                -92.0, 66.0, -94.0, 69.0, -90.0, 72.0, -85.0, 70.0,
+                -82.0, 66.0, -78.0, 62.0, -80.0, 58.0, -84.0, 55.0,
+                -82.0, 52.0, -79.0, 51.0, -76.0, 55.0, -72.0, 58.0,
+                -68.0, 58.0, -65.0, 52.0, -64.0, 49.0, -60.0, 46.0,
+                -66.0, 45.0, -70.0, 44.0, -71.0, 42.0, -74.0, 40.0,
+                -75.0, 38.0, -76.0, 35.0, -79.0, 33.0, -81.0, 31.0,
+                -80.0, 27.0, -81.0, 25.0, -82.0, 28.0, -84.0, 30.0,
+                -87.0, 30.0, -89.0, 29.0, -92.0, 29.0, -94.0, 29.0,
+                -97.0, 26.0,
                 -97.0, 22.0, -94.0, 18.0, -90.0, 21.0, -87.0, 21.0,
                 -88.0, 16.0, -83.0, 9.0, -79.0, 9.0, -83.0, 15.0,
                 -92.0, 15.0, -97.0, 16.0, -102.0, 18.0, -105.0, 20.0,
-                -110.0, 24.0, -114.0, 29.0, -117.0, 33.0, -122.0, 37.0,
-                -124.0, 46.0, -130.0, 54.0, -140.0, 60.0, -152.0, 60.0,
-                -158.0, 58.0, -162.0, 61.0,
+                -110.0, 24.0, -112.0, 27.0, -114.0, 30.0,
+                -117.0, 33.0, -120.0, 34.0, -122.0, 37.0,
+                -124.0, 40.0, -124.0, 46.0, -123.0, 49.0,
+                -128.0, 51.0, -132.0, 55.0, -137.0, 58.0,
+                -145.0, 60.0, -152.0, 60.0, -156.0, 58.0,
+                -158.0, 56.0, -162.0, 58.0, -165.0, 60.0,
+                -162.0, 62.0,
             )),
             Land(pts(
                 -45.0, 60.0, -53.0, 64.0, -54.0, 68.0, -56.0, 71.0,
@@ -805,9 +929,11 @@ class GlobeView @JvmOverloads constructor(
             Land(pts(
                 -17.0, 15.0, -16.0, 21.0, -13.0, 27.0, -9.0, 31.0,
                 -6.0, 35.0, 0.0, 36.0, 10.0, 37.0, 11.0, 34.0,
-                20.0, 32.0, 30.0, 31.0, 32.0, 31.0, 34.0, 28.0,
-                35.0, 24.0, 38.0, 22.0, 40.0, 15.0, 43.0, 12.0,
-                48.0, 11.0, 51.0, 12.0, 48.0, 5.0, 42.0, -2.0,
+                20.0, 32.0, 25.0, 32.0, 30.0, 31.0, 32.0, 31.0,
+                34.0, 28.0, 35.0, 24.0, 37.0, 22.0, 38.0, 20.0,
+                40.0, 15.0, 41.0, 13.0, 43.0, 12.0, 45.0, 11.0,
+                48.0, 11.0, 51.0, 12.0, 50.0, 10.0, 48.0, 5.0,
+                46.0, 2.0, 42.0, -2.0,
                 40.0, -10.0, 39.0, -18.0, 36.0, -22.0, 33.0, -26.0,
                 28.0, -33.0, 20.0, -35.0, 17.0, -32.0, 15.0, -27.0,
                 13.0, -18.0, 12.0, -10.0, 9.0, -1.0, 9.0, 4.0,
@@ -820,23 +946,40 @@ class GlobeView @JvmOverloads constructor(
             Land(pts(
                 -9.0, 37.0, -9.0, 43.0, -2.0, 44.0, -1.0, 46.0,
                 -5.0, 48.0, 0.0, 49.0, 2.0, 51.0, 5.0, 53.0,
-                8.0, 55.0, 8.0, 57.0, 10.0, 59.0, 5.0, 60.0,
-                5.0, 62.0, 10.0, 65.0, 14.0, 67.0, 18.0, 69.0,
+                8.0, 55.0, 8.0, 57.0, 10.0, 57.0, 12.0, 56.0,
+                18.0, 56.0, 21.0, 55.0, 21.0, 60.0, 23.0, 64.0,
+                25.0, 66.0, 23.0, 61.0, 18.0, 59.0, 12.0, 59.0,
+                10.0, 59.0, 5.0, 60.0, 5.0, 62.0, 8.0, 64.0,
+                11.0, 65.0, 14.0, 67.0, 18.0, 69.0,
                 25.0, 71.0, 32.0, 70.0, 40.0, 68.0, 50.0, 69.0,
                 60.0, 69.0, 70.0, 72.0, 80.0, 73.0, 90.0, 75.0,
                 100.0, 77.0, 110.0, 74.0, 120.0, 73.0, 130.0, 72.0,
                 140.0, 72.0, 150.0, 70.0, 160.0, 70.0, 170.0, 67.0,
                 178.0, 65.0, 170.0, 60.0, 162.0, 60.0, 156.0, 52.0,
-                142.0, 50.0, 141.0, 45.0, 135.0, 38.0, 127.0, 40.0,
-                122.0, 38.0, 120.0, 34.0, 122.0, 31.0, 118.0, 25.0,
-                110.0, 20.0, 108.0, 12.0, 104.0, 9.0, 101.0, 6.0,
-                100.0, 8.0, 98.0, 13.0, 94.0, 17.0, 92.0, 21.0,
-                88.0, 22.0, 86.0, 20.0, 80.0, 13.0, 77.0, 8.0,
-                72.0, 19.0, 66.0, 25.0, 61.0, 25.0, 57.0, 27.0,
-                52.0, 24.0, 59.0, 22.0, 55.0, 17.0, 45.0, 12.0,
-                43.0, 12.0, 39.0, 20.0, 35.0, 28.0, 34.0, 31.0,
-                36.0, 36.0, 30.0, 36.0, 27.0, 37.0, 23.0, 36.0,
-                19.0, 40.0, 15.0, 38.0, 16.0, 40.0, 12.0, 44.0,
+                142.0, 50.0, 141.0, 46.0, 140.0, 42.0,
+                135.0, 38.0, 130.0, 38.0, 127.0, 40.0,
+                126.0, 38.0, 122.0, 38.0, 120.0, 35.0,
+                122.0, 31.0, 120.0, 28.0, 118.0, 25.0,
+                114.0, 22.0, 110.0, 20.0, 108.0, 16.0,
+                109.0, 12.0, 106.0, 9.0, 104.0, 8.0,
+                101.0, 6.0, 100.0, 8.0, 99.0, 10.0,
+                98.0, 13.0, 96.0, 16.0, 94.0, 17.0,
+                92.0, 21.0, 89.0, 22.0, 86.0, 20.0,
+                82.0, 16.0, 80.0, 13.0, 78.0, 9.0,
+                77.0, 8.0, 75.0, 12.0, 72.0, 19.0,
+                70.0, 22.0, 66.0, 25.0, 62.0, 25.0,
+                61.0, 25.0, 57.0, 27.0, 56.0, 27.0,
+                54.0, 26.0, 51.0, 28.0, 49.0, 30.0,
+                48.0, 30.0, 50.0, 26.0, 52.0, 24.0,
+                56.0, 24.0, 59.0, 22.0, 58.0, 20.0,
+                55.0, 17.0, 52.0, 15.0, 48.0, 14.0,
+                45.0, 12.0, 43.0, 12.0, 42.0, 15.0,
+                39.0, 20.0, 37.0, 24.0, 35.0, 28.0,
+                34.0, 28.0, 34.0, 31.0, 36.0, 36.0,
+                33.0, 36.0, 30.0, 36.0, 27.0, 37.0,
+                26.0, 38.0, 23.0, 36.0, 22.0, 37.0,
+                19.0, 40.0, 18.0, 40.0, 16.0, 38.0,
+                16.0, 40.0, 15.0, 40.0, 12.0, 44.0,
                 7.0, 44.0, 3.0, 43.0, 0.0, 39.0, -2.0, 37.0,
                 -6.0, 36.0,
             )),
@@ -864,10 +1007,14 @@ class GlobeView @JvmOverloads constructor(
             Land(pts(
                 113.0, -22.0, 114.0, -28.0, 115.0, -34.0, 118.0, -35.0,
                 124.0, -33.0, 130.0, -32.0, 135.0, -35.0, 138.0, -36.0,
-                140.0, -38.0, 145.0, -38.0, 150.0, -37.0, 153.0, -30.0,
-                153.0, -25.0, 151.0, -20.0, 149.0, -15.0, 146.0, -11.0,
-                142.0, -11.0, 142.0, -14.0, 141.0, -17.0, 136.0, -15.0,
-                136.0, -12.0, 132.0, -11.0, 130.0, -13.0, 126.0, -14.0,
+                140.0, -38.0, 144.0, -38.0, 147.0, -38.0,
+                150.0, -37.0, 151.0, -34.0, 153.0, -30.0,
+                153.0, -27.0, 151.0, -24.0, 149.0, -20.0,
+                146.0, -19.0, 146.0, -15.0, 144.0, -13.0,
+                142.0, -11.0, 142.0, -14.0, 141.0, -17.0,
+                139.0, -17.0, 136.0, -15.0, 136.0, -12.0,
+                134.0, -12.0, 132.0, -11.0, 130.0, -12.0,
+                128.0, -14.0, 126.0, -14.0,
                 122.0, -17.0, 118.0, -20.0,
             )),
             Land(pts(

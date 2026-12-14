@@ -460,12 +460,12 @@ object TargetCountryPicker {
         fun setCompact(compact: Boolean) {
             subtitleView.visibility =
                 if (compact) View.GONE else View.VISIBLE
-            minimumHeight = dp(context, if (compact) 48 else 56)
+            minimumHeight = dp(context, if (compact) 44 else 56)
             setPadding(
-                dp(context, 10), dp(context, if (compact) 4 else 7),
-                dp(context, 12), dp(context, if (compact) 4 else 7),
+                dp(context, 10), dp(context, if (compact) 3 else 7),
+                dp(context, 12), dp(context, if (compact) 3 else 7),
             )
-            val icon = dp(context, if (compact) 32 else 38)
+            val icon = dp(context, if (compact) 30 else 38)
             iconView.layoutParams = LayoutParams(icon, icon)
         }
 
