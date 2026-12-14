@@ -1,6 +1,6 @@
 <div align="center">
 
-# WallWeb
+# WallWeb VPN
 
 ### وی‌پی‌ان رایگان و متن‌باز — اندروید و ویندوز
 

@@ -1,4 +1,4 @@
-# WallWeb 1.0 — نسخه اول رسمی 🎉
+# WallWeb VPN 1.0 — نسخه اول رسمی 🎉
 
 اولین نسخه رسمی وال‌وب منتشر شد؛ اندروید و ویندوز، با هم.
 
@@ -38,7 +38,7 @@ Version code: 117
 
 ---
 
-# WallWeb 1.0 — official first release 🎉
+# WallWeb VPN 1.0 — official first release 🎉
 
 The first official WallWeb release — Android and Windows together.
 
