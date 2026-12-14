@@ -157,7 +157,12 @@ class AetherProcess(private val context: Context) {
         // hop and both diagnostics probes, and re-picks
         // after a network switch / failover restart.
         val snapshot = NetworkIdentity.snapshot(context)
-        val masqueSni = NetworkIdentity.masqueSni(snapshot)
+        // Autopilot SNI that proved on this network
+        // wins; otherwise the per-operator pin.
+        val masqueSni = app.wallweb.vpn.NetworkAutopilot
+            .preferredSni(context, snapshot)
+            ?: NetworkIdentity.masqueSni(snapshot)
+        lastMasqueSni = masqueSni
         val effectiveArgs = withMasqueSni(modeArgs, masqueSni)
         if (effectiveArgs != modeArgs ||
             "--masque-sni" in effectiveArgs
@@ -298,6 +303,9 @@ class AetherProcess(private val context: Context) {
 
     @Volatile
     private var lastCarrier: String? = null
+    /** SNI used by the latest start (Autopilot learn). */
+    @Volatile var lastMasqueSni: String? = null
+        private set
     @Volatile private var lastNetworkKey: String = "none"
 
     /** Exit-loc policy of the current/last core: part of the

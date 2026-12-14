@@ -1,0 +1,6 @@
+• Fixed configs collapsing to a handful after a mass real-delay failure: chain-held configs stay visible and marked, and the catalog refills itself
+• Network Autopilot: remembers what worked on each network (MASQUE carrier/SNI, config transport, broken IPv6) for a faster next connect
+• Anti-flapping: a momentary dip no longer restarts the connection; real disconnects still recover fast
+• Hot/low battery backs off background probes and radar
+• Background/autostart shortcuts for Xiaomi/MIUI in Settings
+• Updates are verified in-app (SHA-256 + signing certificate) before download

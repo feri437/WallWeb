@@ -209,6 +209,40 @@ object ConfigCatalog {
     const val VERY_STALE_CONNECT_AGE_MS: Long =
         24L * 60 * 60 * 1000
 
+    /**
+     * Rows the Configs section shows (v1.0.21 collapse
+     * fix): direct catalog PLUS chain-held reserve.
+     * Chain-held rows used to vanish from count/groups
+     * entirely, so a mass real-delay failure read as
+     * "only 5 configs" while hundreds sat in the chain
+     * pool. They render marked as chain rows; direct
+     * connect pools still use [checked] only.
+     */
+    fun displayItems(): List<CheckedConfig> =
+        synchronized(lock) {
+            val directKeys = checked.map {
+                it.config.dedupeKey
+            }.toSet()
+            checked + chainReserveItems.filter {
+                it.config.dedupeKey !in directKeys
+            }
+        }
+
+    fun chainHeldKeys(): Set<String> = synchronized(lock) {
+        val directKeys = checked.map {
+            it.config.dedupeKey
+        }.toSet()
+        chainReserveItems.map { it.config.dedupeKey }
+            .filter { it !in directKeys }.toSet()
+    }
+
+    /** Direct rows below this = collapsed catalog. */
+    const val DIRECT_FLOOR = 50
+
+    fun directCollapsed(): Boolean =
+        checked.count { it.alive } < DIRECT_FLOOR &&
+            chainReserveItems.isNotEmpty()
+
     /** Age of the current catalog by its fetch/save
      *  stamp; null = stamp unknown (legacy cache). */
     fun catalogAgeMs(
@@ -357,8 +391,14 @@ object ConfigCatalog {
         // refresh used to resurrect a chain-kept
         // config into the direct catalog as untested
         // and drop it from the chain pool.
+        // Collapse rescue: when the direct catalog is
+        // already collapsed, a carried failed verdict
+        // would re-exile the whole fresh fetch and the
+        // refill could never recover. Fresh rows then
+        // start unmeasured instead.
         if (out.realDelayMs == null && !out.realDelayFailed &&
             prev.realDelayFailed &&
+            checked.count { it.alive } >= DIRECT_FLOOR &&
             prev.realDelayAtMs > 0 &&
             System.currentTimeMillis() - prev.realDelayAtMs in
             -60_000L..CheckedConfig.FRESH_MS
@@ -1418,6 +1458,23 @@ object ConfigCatalog {
             claimLoadingLocked()
         }
         val app = context.applicationContext
+        if (forceFetch) {
+            // Manual refresh re-arms automatic real-delay
+            // (v1.0.21, Farham: "refresh, auto real-delay
+            // did not run"): the once-per-process done
+            // flag from the first appearance blocked the
+            // pass on the refreshed unmeasured rows.
+            // Fresh successes still skip via skipFresh;
+            // failed verdicts never block the pass.
+            firstRealPingDone = false
+            firstRealPingPending = true
+            firstRealPingAttempts = 0
+            firstRealPingBlockedRetries = 0
+            firstRealPingRetryAtMs = 0L
+            DiagLog.log(
+                "config refresh re-arms auto real delay", "",
+            )
+        }
         publish()
         loadJob = scope.launch {
             try {
@@ -2495,7 +2552,33 @@ object ConfigCatalog {
      * 2026-12-13) — TCP numbers alone are not ping.
      * Once per process; later refreshes stay manual.
      */
+    @Volatile private var lastCollapseRefillMs: Long = 0L
+
+    /**
+     * Collapsed direct catalog (v1.0.21): refill from
+     * sources instead of sitting at a handful of rows.
+     * Bounded to once an hour; chain-held rows stay
+     * visible meanwhile, so this never loops or nags.
+     */
+    fun maybeRefillCollapsed(context: Context): Boolean {
+        if (loading || pinging || !directCollapsed()) {
+            return false
+        }
+        val now = System.currentTimeMillis()
+        if (now - lastCollapseRefillMs < 3_600_000L) {
+            return false
+        }
+        lastCollapseRefillMs = now
+        DiagLog.log(
+            "config catalog collapsed refill",
+            "direct=${checked.count { it.alive }} " +
+                "chainHeld=${chainReserveItems.size}",
+        )
+        return load(context, forceFetch = true)
+    }
+
     fun requestFirstRealPing(context: Context) {
+        maybeRefillCollapsed(context)
         if (firstRealPingDone) return
         val app = context.applicationContext
         appContext = app
@@ -2642,7 +2725,14 @@ object ConfigCatalog {
      */
     fun radarWarm(context: Context): Boolean {
         // Battery profile (v1.0.12): no radar probing.
+        // Thermal/battery QoS (v1.0.21): hot or low
+        // battery also skips radar.
         if (Prefs.batteryProfile) return false
+        if (app.wallweb.vpn.NetworkIdentity
+                .qosConstrained(context)
+        ) {
+            return false
+        }
         val now = System.currentTimeMillis()
         synchronized(lock) {
             if (pingJob?.isActive == true ||
@@ -2789,6 +2879,7 @@ object ConfigCatalog {
             } finally {
                 pinging = false
                 publish()
+                maybeRefillCollapsed(app)
                 onDone()
                 // Manual ping ending revives pending
                 // auto; auto incomplete respects its
@@ -2815,6 +2906,27 @@ object ConfigCatalog {
             String,
             app.wallweb.vpn.vpn.TunnelProber.RealDelay?>,
     ) {
+        // Mass-failure guard (v1.0.21, Farham phone bug
+        // "configs became 5 total"): a chunk where almost
+        // everything fails is a network/filtering event,
+        // not proof every config died. Exiling all of
+        // them to the invisible chain reserve collapsed
+        // the direct catalog to the handful of successes
+        // and persisted that way. Such failures are
+        // inconclusive: row stays direct, unmeasured
+        // (TCP label), still chain-eligible via the
+        // direct pool. Only a batch with a sane success
+        // rate may exile its failures to chain-held.
+        val successCount = results.values.count { it != null }
+        val massFailure = results.size >= 10 &&
+            successCount * 4 < results.size
+        if (massFailure) {
+            DiagLog.log(
+                "config real delay mass failure inconclusive",
+                "tested=${results.size} ok=$successCount " +
+                    "failures kept direct, not exiled",
+            )
+        }
         mutateChecked(generation) { current ->
             current.map { item ->
                 if (item.config.dedupeKey in results) {
@@ -2823,7 +2935,8 @@ object ConfigCatalog {
                         realDelayMs = delay?.ms,
                         realDelayAtMs = delay?.measuredAtMs
                             ?: System.currentTimeMillis(),
-                        realDelayFailed = delay == null,
+                        realDelayFailed =
+                            delay == null && !massFailure,
                         throughputKbps = delay?.throughputKbps,
                         throughputAtMs =
                             delay?.throughputAtMs ?: 0,
@@ -2870,7 +2983,7 @@ object ConfigCatalog {
             for ((key, delay) in results) {
                 val item = byKey[key] ?: continue
                 when {
-                    delay == null -> if (anySuccess) {
+                    delay == null -> if (anySuccess && !massFailure) {
                         burntOps += true to item.reputationKeys
                     }
                     delay.throughputKbps != null &&

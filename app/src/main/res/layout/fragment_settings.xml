@@ -1742,6 +1742,30 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
+                android:text="@string/settings_background"
+                android:textColor="@color/ww_orange"
+                android:textStyle="bold" />
+            <Button
+                android:id="@+id/background_battery_button"
+                style="@style/Widget.WallWeb.Button.Secondary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="@string/settings_battery_exemption"
+                android:textSize="14sp" />
+            <Button
+                android:id="@+id/background_autostart_button"
+                style="@style/Widget.WallWeb.Button.Secondary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="@string/settings_autostart"
+                android:textSize="14sp" />
+            <TextView
+                style="@style/TextAppearance.WallWeb.Caption"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
                 android:text="@string/settings_update"
                 android:textColor="@color/ww_orange"
                 android:textStyle="bold" />

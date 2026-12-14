@@ -58,6 +58,12 @@
     <string name="update_available">نسخه جدید %1$s آماده است</string>
     <string name="update_download">دانلود</string>
     <string name="update_failed">بررسی به‌روزرسانی ممکن نشد. بعداً دوباره تلاش کن.</string>
+    <string name="settings_background">پس‌زمینه</string>
+    <string name="settings_battery_exemption">اجازه پس‌زمینه (باتری)</string>
+    <string name="settings_autostart">شروع خودکار (شیائومی)</string>
+    <string name="update_verifying">در حال دانلود و بررسی…</string>
+    <string name="update_verified">بررسی شد ✓ باز کردن دانلود…</string>
+    <string name="update_verify_failed">بررسی ناموفق — دانلود متوقف شد.</string>
     <string name="loc_foreign">خارج از ایران — IP خارجی</string>
     <string name="loc_foreign_desc">خروجی خارجی؛ ممکن است کانفیگ/سرور عمومی یا تور استفاده شود. وگرنه نزدیک‌ترین، با اطلاع</string>
     <string name="loc_psiphon">سایفون</string>
@@ -289,6 +295,7 @@
     <string name="configs_most_stable">پایدارترین</string>
     <string name="configs_stable_badge">● پایدار</string>
     <string name="configs_pinned">سنجاق‌شده</string>
+    <string name="configs_chain_held">زنجیره</string>
     <string name="configs_pinned_badge">★</string>
     <string name="config_pin">★ سنجاق</string>
     <string name="config_unpin">★ حذف سنجاق</string>

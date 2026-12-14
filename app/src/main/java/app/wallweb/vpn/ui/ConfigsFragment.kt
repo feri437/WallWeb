@@ -77,8 +77,10 @@ import kotlinx.coroutines.withContext
 class ConfigsFragment : Fragment() {
 
     /** Shared catalog (also feeds Methods picker + connect). */
+    /** Direct + chain-held rows (v1.0.21): chain-held
+     *  configs stay visible/marked, never vanished. */
     private val checked: List<CheckedConfig>
-        get() = ConfigCatalog.checked
+        get() = ConfigCatalog.displayItems()
 
     /** Age suffix for a ping measure ("" when just measured
      *  or timestamp unknown — unknown-age values are dropped
@@ -974,7 +976,7 @@ class ConfigsFragment : Fragment() {
         // excluded for them (detail dialog + connect()).
         val alive = checked.count { it.alive && !it.excludedExit }
         val countries = checked
-            .filter { it.alive && !it.excludedExit }
+            .filter { !it.excludedExit }
             .mapNotNull { it.groupCountryCode }
             .distinct().size
         // Vanished selection (v0.7.9): the selected country
@@ -984,8 +986,7 @@ class ConfigsFragment : Fragment() {
         // have published that country yet.
         if (!loading && selectedCountry != null &&
             checked.none {
-                it.alive &&
-                    (if (selectedCountry == UNKNOWN_COUNTRY) {
+                (if (selectedCountry == UNKNOWN_COUNTRY) {
                         it.groupCountryCode == null
                     } else {
                         it.groupCountryCode == selectedCountry
@@ -1046,7 +1047,7 @@ class ConfigsFragment : Fragment() {
                 // it (v0.7.9): dead/unchecked unknowns made
                 // the counter line inconsistent with chips.
                 val unknown = checked.count {
-                    it.alive && it.groupCountryCode == null
+                    it.groupCountryCode == null
                 }
                 // Capped catalog holds alive rows only:
                 // print the clean line. counters.dead is
@@ -1106,6 +1107,7 @@ class ConfigsFragment : Fragment() {
     private fun rowsKey(): String =
         System.identityHashCode(ConfigCatalog.checked).toString() +
             "|" + ConfigCatalog.checked.size +
+            "|" + ConfigCatalog.chainHeldKeys().size +
             "|" + selectedCountry + "|" + searchQuery +
             "|" + retainedSourcesExpanded +
             "|" + retainedCollapsedContinents.sorted().joinToString(",") +
@@ -1261,6 +1263,7 @@ class ConfigsFragment : Fragment() {
                 snapshot.filter { pinId(it) in pinnedIds }
                     .map { it.config.dedupeKey }.toSet()
             }
+        val chainKeys = ConfigCatalog.chainHeldKeys()
         val visible = snapshot.filter { item ->
             // RU/CN exits never render (ExitPolicy); the
             // catalog already drops them, this is the
@@ -1268,6 +1271,7 @@ class ConfigsFragment : Fragment() {
             // even when temporarily dead/failed so the
             // user can retry them (audit).
             (item.alive ||
+                item.config.dedupeKey in chainKeys ||
                 item.config.dedupeKey in pinnedSnapshotKeys) &&
                 !item.excludedExit &&
                 (selected == null ||
@@ -1331,7 +1335,9 @@ class ConfigsFragment : Fragment() {
         // its continent below, like the design image.
         visible
             .filter {
-                !it.groupCountryCode.equals("IR", ignoreCase = true)
+                it.alive &&
+                    it.config.dedupeKey !in chainKeys &&
+                    !it.groupCountryCode.equals("IR", ignoreCase = true)
             }
             .minWithOrNull(rankCmp)
             ?.let { best ->
@@ -1369,6 +1375,8 @@ class ConfigsFragment : Fragment() {
                         it, countryName(it.groupCountryCode),
                         speedPct(it), stable(it),
                         pinned = true, inPinnedSection = true,
+                        chainHeld =
+                            it.config.dedupeKey in chainKeys,
                     )
                 }
             }
@@ -1428,6 +1436,8 @@ class ConfigsFragment : Fragment() {
                     ConfigRow.Item(
                         it, name, speedPct(it), stable(it),
                         pinned = it.config.dedupeKey in pinnedKeys,
+                        chainHeld =
+                            it.config.dedupeKey in chainKeys,
                     )
                 }
             }
@@ -1511,7 +1521,7 @@ class ConfigsFragment : Fragment() {
         )
         val ctx = container.context
         val countries = checked
-            .filter { it.alive && !it.excludedExit }
+            .filter { !it.excludedExit }
             .groupingBy { it.groupCountryCode }.eachCount()
             .entries.sortedWith(
                 compareByDescending<Map.Entry<String?, Int>> {
@@ -2223,6 +2233,10 @@ class ConfigsFragment : Fragment() {
     private fun chainEnabled(): Boolean =
         Prefs.selectedLocationId == "chain"
 
+    private fun chainFor(item: CheckedConfig): Boolean =
+        chainEnabled() ||
+            item.config.dedupeKey in ConfigCatalog.chainHeldKeys()
+
     private fun connect(item: CheckedConfig) {
         val ctx = context ?: return
         // IR exit excluded from connect (v0.7.2), same
@@ -2250,7 +2264,7 @@ class ConfigsFragment : Fragment() {
         // rapid tap on a DIFFERENT config is a switch,
         // not a duplicate.
         val nowMs = android.os.SystemClock.elapsedRealtime()
-        val tapKey = item.config.dedupeKey + "|" + chainEnabled()
+        val tapKey = item.config.dedupeKey + "|" + chainFor(item)
         if (tapKey == lastConnectKey &&
             nowMs - lastConnectTapMs < 700
         ) {
@@ -2266,12 +2280,12 @@ class ConfigsFragment : Fragment() {
                 // during the consent dialog does not lose
                 // the tapped config.
                 Prefs.savePendingConfig(
-                    item.config.dedupeKey, chainEnabled(),
+                    item.config.dedupeKey, chainFor(item),
                 )
                 vpnPermissionLauncher.launch(prepareIntent)
             } else {
                 Prefs.clearPendingConfig()
-                startConfigService(item)
+                startConfigService(item, chainFor(item))
             }
         } catch (t: Throwable) {
             CrashLog.record("config VpnService.prepare", t)
@@ -2445,6 +2459,9 @@ class ConfigsFragment : Fragment() {
              *  DiffUtil identity so the two copies never
              *  match each other. */
             val inPinnedSection: Boolean = false,
+            /** Chain-held reserve row: kept for the proxy
+             *  chain, marked, tap connects via chain. */
+            val chainHeld: Boolean = false,
         ) : ConfigRow()
         data class Footer(val expanded: Boolean) : ConfigRow()
         data class Empty(val textRes: Int) : ConfigRow()
@@ -2512,6 +2529,7 @@ class ConfigsFragment : Fragment() {
         private var strMeasuring = ""
         private var strIr = ""
         private var strPinned = ""
+        private var strChain = ""
         private val flagCache = mutableMapOf<String, String>()
 
         private fun initCaches(ctx: Context) {
@@ -2533,6 +2551,7 @@ class ConfigsFragment : Fragment() {
                 ctx.getString(R.string.config_ping_measuring)
             strIr = ctx.getString(R.string.config_ir_no_connect)
             strPinned = ctx.getString(R.string.configs_pinned)
+            strChain = ctx.getString(R.string.configs_chain_held)
         }
 
         private fun sameItemContents(
@@ -2718,7 +2737,9 @@ class ConfigsFragment : Fragment() {
          *  never called ping), failed/UDP/dead honest. */
         private fun pingPart(
             ctx: Context, item: CheckedConfig,
+            chainHeld: Boolean = false,
         ): String = when {
+            chainHeld -> strChain
             item.realDelayMs != null -> ctx.getString(
                 R.string.configs_meta_ping, item.realDelayMs.toInt(),
             )
@@ -2928,7 +2949,7 @@ class ConfigsFragment : Fragment() {
                     append(" \u2022 ${item.config.security.uppercase()}")
                 }
                 append(" \u2022 ")
-                append(pingPart(ctx, item))
+                append(pingPart(ctx, item, row.chainHeld))
                 append(" \u2022 ")
                 append(speedPart(ctx, row.speedPct))
                 // Measure age rides at the end; a stale

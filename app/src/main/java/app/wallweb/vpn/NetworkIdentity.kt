@@ -1,6 +1,8 @@
 package app.wallweb.vpn
 
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiInfo
@@ -515,6 +517,40 @@ object NetworkIdentity {
             false
         }
     }
+
+    /**
+     * Thermal QoS (v1.0.21, Mirrly idea): phone hot
+     * (thermal status severe+, or battery >= 42 C) means
+     * background probes/radar/monitor cadence back off.
+     * Disconnect/death detection never uses this.
+     */
+    fun thermalConstrained(context: Context): Boolean {
+        return try {
+            val power = context.getSystemService(
+                PowerManager::class.java,
+            )
+            val status = power?.currentThermalStatus
+                ?: PowerManager.THERMAL_STATUS_NONE
+            if (status >= PowerManager.THERMAL_STATUS_SEVERE) {
+                return true
+            }
+            val sticky = context.registerReceiver(
+                null,
+                IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+            )
+            val tenths = sticky?.getIntExtra(
+                BatteryManager.EXTRA_TEMPERATURE, -1,
+            ) ?: -1
+            tenths >= 420
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /** Hot or low battery: QoS backoff for probes only. */
+    fun qosConstrained(context: Context): Boolean =
+        batteryConstrained(context) ||
+            thermalConstrained(context)
 
     /** 0=night, 1=morning, 2=afternoon, 3=evening — learning time bucket. */
     fun timeBucket(atMs: Long = System.currentTimeMillis()): Int {

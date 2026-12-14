@@ -58,6 +58,12 @@
     <string name="update_available">New version %1$s is available</string>
     <string name="update_download">Download</string>
     <string name="update_failed">Could not check for updates. Try again later.</string>
+    <string name="settings_background">Background</string>
+    <string name="settings_battery_exemption">Allow background (battery)</string>
+    <string name="settings_autostart">Autostart (Xiaomi/MIUI)</string>
+    <string name="update_verifying">Downloading and verifying…</string>
+    <string name="update_verified">Verified ✓ Opening download…</string>
+    <string name="update_verify_failed">Verification failed — download blocked.</string>
     <string name="loc_foreign">Outside Iran — foreign IP</string>
     <string name="loc_foreign_desc">Foreign exit; may use public config/server or Tor. Nearest fallback, with notice</string>
     <string name="loc_psiphon">Psiphon</string>
@@ -289,6 +295,7 @@
     <string name="configs_most_stable">most stable</string>
     <string name="configs_stable_badge">● Stable</string>
     <string name="configs_pinned">Pinned</string>
+    <string name="configs_chain_held">Chain</string>
     <string name="configs_pinned_badge">★</string>
     <string name="config_pin">★ Pin</string>
     <string name="config_unpin">★ Unpin</string>

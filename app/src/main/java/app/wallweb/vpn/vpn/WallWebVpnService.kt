@@ -136,10 +136,55 @@ class WallWebVpnService : VpnService() {
         if (now - batteryConstrainedAtMs < 30_000) {
             return batteryConstrainedCache
         }
-        val value = NetworkIdentity.batteryConstrained(this)
+        // Thermal/battery QoS (v1.0.21): hot phone backs
+        // off probes/monitor cadence like low battery.
+        // Death detection never reads this.
+        val value = NetworkIdentity.qosConstrained(this)
         batteryConstrainedCache = value
         batteryConstrainedAtMs = now
         return value
+    }
+
+    /** Autopilot-lite (v1.0.21): calibration off the
+     *  connect path; cached profile orders, never gates. */
+    private fun calibrateAutopilotAsync(
+        snapshot: NetworkIdentity.Snapshot,
+    ) {
+        activeSnapshot = snapshot
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                app.wallweb.vpn.NetworkAutopilot
+                    .calibrate(this@WallWebVpnService, snapshot)
+            }
+        }
+    }
+
+    private fun recordAutopilotSuccess(candidateId: String) {
+        val snapshot = activeSnapshot ?: return
+        val carrier = when (candidateId) {
+            Candidates.masqueH3.id -> "h3"
+            Candidates.masqueH2.id -> "h2"
+            else -> null
+        }
+        val config = activeConfig
+        app.wallweb.vpn.NetworkAutopilot.recordSuccess(
+            this, snapshot,
+            masqueCarrier = carrier,
+            masqueSni = if (carrier != null &&
+                ::aether.isInitialized
+            ) {
+                aether.lastMasqueSni
+            } else {
+                null
+            },
+            configTransport = config?.let {
+                app.wallweb.vpn.NetworkAutopilot
+                    .configTransportKey(
+                        it.protocol, it.network,
+                        it.security, it.port,
+                    )
+            },
+        )
     }
 
     // isInteractive is a binder IPC and the stats job
@@ -640,6 +685,9 @@ class WallWebVpnService : VpnService() {
     @Volatile private var lastSstpHost: String? = null
     @Volatile private var lastSoftEtherHost: String? = null
     private var activeNetworkKey: String = "unknown"
+    @Volatile private var activeSnapshot:
+        NetworkIdentity.Snapshot? = null
+    private val connectionHealth = ConnectionHealth()
     private var activeNetworkLabel: String = "—"
     /**
      * Session location/country snapshot (v0.7.3), taken
@@ -1937,6 +1985,7 @@ class WallWebVpnService : VpnService() {
         }
         activeNetworkKey = snapshot.key
         activeNetworkLabel = snapshot.label
+        calibrateAutopilotAsync(snapshot)
         // Kill-switch first connect (cores audit PART A):
         // the placeholder used to arm only on reconnect/
         // switch, so the whole first ladder (minutes on
@@ -2396,6 +2445,7 @@ class WallWebVpnService : VpnService() {
             // Learn only once traffic can really flow (TUN up).
             // Ask-mode still-up winner was already recorded as a
             // probe success — recording again double-counted it.
+            recordAutopilotSuccess(winner.candidate.id)
             if (!outcome.winnerAlreadyRecorded) {
                 Prefs.recordSuccess(
                     activeNetworkKey, activeNetworkLabel, winner.candidate.id,
@@ -3925,6 +3975,16 @@ class WallWebVpnService : VpnService() {
      * h2 demonstrably does not (2026-12-13 field log).
      */
     private fun masqueH3Preferred(generation: Int): Boolean {
+        // Autopilot profile for THIS network first
+        // (ordering only; both carriers still tried).
+        activeSnapshot?.let { snapshot ->
+            when (app.wallweb.vpn.NetworkAutopilot
+                .preferredCarrier(this, snapshot)) {
+                "h3" -> return true
+                "h2" -> return false
+                else -> Unit
+            }
+        }
         if (masqueH2FailedGeneration == generation &&
             System.currentTimeMillis() - masqueH2FailedAtMs <
             120_000
@@ -6635,6 +6695,7 @@ class WallWebVpnService : VpnService() {
             kind?.isRouteTun != true
 
     private fun startMonitor(candidates: List<Candidate>) {
+        connectionHealth.reset()
         lastSwitchAtMs = System.currentTimeMillis()
         // Generation captured at start: teardown cancels this job,
         // but a monitor parked in an IO probe can resume after a
@@ -7341,7 +7402,34 @@ class WallWebVpnService : VpnService() {
                     badSamples = 0
                 }
                 val degraded = badSamples >= AutoBestPolicy.FAILOVER_SAMPLES
+                // Anti-flapping FSM (v1.0.21): degraded-only
+                // verdicts hold one window before failover;
+                // a dip that recovers never restarts. Real
+                // death bypasses the hold at once.
+                if (tunnelDead) {
+                    connectionHealth.onDead()
+                } else if (!degraded && probe.success &&
+                    badSamples == 0
+                ) {
+                    connectionHealth.onGood(
+                        System.currentTimeMillis(),
+                    )
+                }
                 if (!tunnelDead && !degraded) continue
+                if (degraded && !tunnelDead &&
+                    !connectionHealth.onDegraded(
+                        System.currentTimeMillis(),
+                    )
+                ) {
+                    DiagLog.log(
+                        "quality degraded hold",
+                        "state=${connectionHealth.state} " +
+                            "badSamples=$badSamples",
+                    )
+                    badSamples =
+                        AutoBestPolicy.FAILOVER_SAMPLES - 1
+                    continue
+                }
                 if (degraded && !tunnelDead && !Prefs.smartAutoSwitch) {
                     // User turned auto-switch off: warn plainly, stay put.
                     VpnState.updateInfo { it.copy(noticeRes = R.string.notice_quality_weak) }
@@ -7951,6 +8039,7 @@ class WallWebVpnService : VpnService() {
             sessionLocationId == "foreign" -> "warp"
             else -> effectiveBucket
         }
+        recordAutopilotSuccess(winner.candidate.id)
         Prefs.recordSuccess(
             activeNetworkKey, activeNetworkLabel, winner.candidate.id,
             successBucket,
@@ -9146,7 +9235,23 @@ class WallWebVpnService : VpnService() {
             security == "tls" -> 3
             else -> 4
         }
-        return shape * 2 + if (config.port == 443) 0 else 1
+        val base = shape * 2 + if (config.port == 443) 0 else 1
+        // Autopilot: transport shape that proved on this
+        // network moves one step up (ordering only).
+        val preferred = activeSnapshot?.let {
+            app.wallweb.vpn.NetworkAutopilot
+                .preferredConfigTransport(this, it)
+        }
+        val key = app.wallweb.vpn.NetworkAutopilot
+            .configTransportKey(
+                config.protocol, network, security,
+                config.port,
+            )
+        return if (preferred == key) {
+            (base - 1).coerceAtLeast(0)
+        } else {
+            base
+        }
     }
 
     /**
@@ -11330,6 +11435,7 @@ class WallWebVpnService : VpnService() {
         val snapshot = NetworkIdentity.snapshot(this)
         activeNetworkKey = snapshot.key
         activeNetworkLabel = snapshot.label
+        calibrateAutopilotAsync(snapshot)
         connectJob = scope.launch {
             try {
                 val (outcome, chainEffective) =
@@ -11508,6 +11614,13 @@ class WallWebVpnService : VpnService() {
                     Candidates.xrayConfig
                 }
                 activeFellBack = false
+                recordAutopilotSuccess(
+                    if (chainEffective) {
+                        Candidates.configChain.id
+                    } else {
+                        Candidates.xrayConfig.id
+                    },
+                )
                 Prefs.recordSuccess(
                     activeNetworkKey, activeNetworkLabel,
                     if (chainEffective) "config_chain" else "xray_config",

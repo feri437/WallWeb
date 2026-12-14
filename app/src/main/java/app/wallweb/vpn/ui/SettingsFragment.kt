@@ -615,6 +615,60 @@ class SettingsFragment : Fragment() {
             summarizeRow(view.findViewById(id))
         }
 
+        // Background survival (v1.0.21, Mirrly idea):
+        // Xiaomi/MIUI kills background apps hard; lean
+        // deep links, no nagging. Battery list first
+        // (no extra permission), app details fallback.
+        view.findViewById<Button>(
+            R.id.background_battery_button,
+        ).setOnClickListener {
+            val ctx = context ?: return@setOnClickListener
+            val intents = listOf(
+                Intent(
+                    android.provider.Settings
+                        .ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS,
+                ),
+                Intent(
+                    android.provider.Settings
+                        .ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + ctx.packageName),
+                ),
+            )
+            for (intent in intents) {
+                try {
+                    startActivity(intent)
+                    return@setOnClickListener
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        view.findViewById<Button>(
+            R.id.background_autostart_button,
+        ).setOnClickListener {
+            val ctx = context ?: return@setOnClickListener
+            val intents = listOf(
+                Intent().setComponent(
+                    android.content.ComponentName(
+                        "com.miui.securitycenter",
+                        "com.miui.permcenter.autostart" +
+                            ".AutoStartManagementActivity",
+                    ),
+                ),
+                Intent(
+                    android.provider.Settings
+                        .ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + ctx.packageName),
+                ),
+            )
+            for (intent in intents) {
+                try {
+                    startActivity(intent)
+                    return@setOnClickListener
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
         // Update check against GitHub Releases.
         view.findViewById<TextView>(R.id.current_version).text =
             getString(R.string.current_version, version)
@@ -667,19 +721,58 @@ class SettingsFragment : Fragment() {
                                     getString(R.string.update_available, result.latestVersion)
                                 )
                                 .setPositiveButton(R.string.update_download) { _, _ ->
-                                    try {
-                                        startActivity(
-                                            Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                        )
-                                    } catch (t: Throwable) {
-                                        // No browser / blocked intent:
-                                        // say so instead of crashing.
-                                        CrashLog.record("update ACTION_VIEW", t)
-                                        context?.let { ctx ->
-                                            Toast.makeText(
-                                                ctx, R.string.update_failed,
-                                                Toast.LENGTH_LONG,
-                                            ).show()
+                                    // Verify first (v1.0.21):
+                                    // SHA-256 + signing-cert
+                                    // continuity in-app; a
+                                    // mismatch blocks the
+                                    // download honestly.
+                                    updateStatus.visibility =
+                                        View.VISIBLE
+                                    updateStatus.setText(
+                                        R.string.update_verifying,
+                                    )
+                                    viewLifecycleOwner
+                                        .lifecycleScope.launch {
+                                        val ctx = context
+                                            ?: return@launch
+                                        when (UpdateChecker
+                                            .downloadAndVerify(
+                                                ctx, result,
+                                            )) {
+                                            is UpdateChecker
+                                                .VerifyResult
+                                                .Verified -> {
+                                                updateStatus.setText(
+                                                    R.string
+                                                        .update_verified,
+                                                )
+                                                try {
+                                                    startActivity(
+                                                        Intent(
+                                                            Intent.ACTION_VIEW,
+                                                            Uri.parse(url),
+                                                        ),
+                                                    )
+                                                } catch (t: Throwable) {
+                                                    CrashLog.record(
+                                                        "update ACTION_VIEW",
+                                                        t,
+                                                    )
+                                                    Toast.makeText(
+                                                        ctx,
+                                                        R.string.update_failed,
+                                                        Toast.LENGTH_LONG,
+                                                    ).show()
+                                                }
+                                            }
+                                            is UpdateChecker
+                                                .VerifyResult
+                                                .Failed -> {
+                                                updateStatus.setText(
+                                                    R.string
+                                                        .update_verify_failed,
+                                                )
+                                            }
                                         }
                                     }
                                 }

@@ -30,6 +30,11 @@ object UpdateChecker {
             val latestVersion: String,
             val downloadUrl: String?,
             val releaseUrl: String?,
+            /** SHA-256 of the chosen APK from the release
+             *  (asset digest / release notes), if published. */
+            val expectedSha256: String? = null,
+            /** Signing-cert SHA-256 stated in the release. */
+            val expectedCertSha256: String? = null,
         ) : Result()
         data class Failed(val reason: String) : Result()
     }
@@ -123,6 +128,7 @@ object UpdateChecker {
             // at an arbitrary host, and an arm64 phone
             // must not get the armeabi build.
             val apkCandidates = mutableListOf<Pair<String, String>>()
+            val apkDigests = mutableMapOf<String, String>()
             val assets = json.optJSONArray("assets")
             if (assets != null) {
                 for (i in 0 until assets.length()) {
@@ -133,6 +139,12 @@ object UpdateChecker {
                         isAllowedUpdateUrl(url)
                     ) {
                         apkCandidates += name.lowercase() to url
+                        asset.optString("digest")
+                            .removePrefix("sha256:")
+                            .lowercase()
+                            .takeIf {
+                                it.matches(Regex("[0-9a-f]{64}"))
+                            }?.let { apkDigests[url] = it }
                     }
                 }
             }
@@ -149,7 +161,20 @@ object UpdateChecker {
                 ?.takeIf { isAllowedUpdateUrl(it) }
 
             if (isNewer(chosenTag, currentVersion)) {
-                Result.UpdateAvailable(chosenTag, apkUrl, releaseUrl)
+                val bodyText = json.optString("body")
+                fun hexAfter(label: String): String? =
+                    Regex(
+                        label + "[^0-9a-fA-F]*([0-9a-fA-F]{64})",
+                    ).find(bodyText)?.groupValues?.get(1)
+                        ?.lowercase()
+                Result.UpdateAvailable(
+                    chosenTag, apkUrl, releaseUrl,
+                    expectedSha256 = apkUrl?.let {
+                        apkDigests[it]
+                    } ?: hexAfter("APK SHA-256"),
+                    expectedCertSha256 =
+                        hexAfter("Signing certificate SHA-256"),
+                )
             } else {
                 Result.UpToDate(currentVersion, chosenTag)
             }
@@ -162,6 +187,152 @@ object UpdateChecker {
                 conn?.disconnect()
             } catch (_: Throwable) {
             }
+        }
+    }
+
+    sealed class VerifyResult {
+        data object Verified : VerifyResult()
+        data class Failed(val reason: String) : VerifyResult()
+    }
+
+    /**
+     * Download the update APK to cache and verify it
+     * (v1.0.21, Mirrly idea): SHA-256 against the
+     * release digest when published, package name,
+     * newer versionCode, and signing-certificate
+     * continuity with the installed app (plus the
+     * release-stated cert when present). Any mismatch
+     * deletes the file and fails honestly — the caller
+     * must not open the download then. No install
+     * permission is added; after verification the
+     * browser download remains the install path.
+     */
+    suspend fun downloadAndVerify(
+        context: android.content.Context,
+        update: Result.UpdateAvailable,
+    ): VerifyResult = withContext(Dispatchers.IO) {
+        val url = update.downloadUrl
+            ?: return@withContext VerifyResult.Failed("no apk url")
+        if (!isAllowedUpdateUrl(url)) {
+            return@withContext VerifyResult.Failed("url not allowed")
+        }
+        val file = java.io.File(
+            context.cacheDir, "wallweb-update.apk",
+        )
+        try {
+            val digest = java.security.MessageDigest
+                .getInstance("SHA-256")
+            var total = 0L
+            val conn = (URL(url).openConnection()
+                as HttpURLConnection).apply {
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                setRequestProperty("User-Agent", "WallWeb-Android")
+            }
+            try {
+                if (conn.responseCode !in 200..299) {
+                    return@withContext VerifyResult.Failed(
+                        "HTTP ${conn.responseCode}",
+                    )
+                }
+                conn.inputStream.use { input ->
+                    file.outputStream().use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            total += read
+                            if (total > 250L * 1024 * 1024) {
+                                return@withContext VerifyResult
+                                    .Failed("apk too large")
+                            }
+                            digest.update(buffer, 0, read)
+                            output.write(buffer, 0, read)
+                        }
+                    }
+                }
+            } finally {
+                conn.disconnect()
+            }
+            val sha = digest.digest()
+                .joinToString("") { "%02x".format(it) }
+            val expected = update.expectedSha256
+            if (expected != null && sha != expected) {
+                DiagLog.log(
+                    "update verify sha mismatch",
+                    "expected=$expected actual=$sha",
+                )
+                return@withContext VerifyResult.Failed(
+                    "sha256 mismatch",
+                )
+            }
+            val pm = context.packageManager
+            val flags = android.content.pm.PackageManager
+                .GET_SIGNING_CERTIFICATES
+            val archive = pm.getPackageArchiveInfo(
+                file.absolutePath, flags,
+            ) ?: return@withContext VerifyResult.Failed(
+                "unreadable apk",
+            )
+            if (archive.packageName != context.packageName) {
+                return@withContext VerifyResult.Failed(
+                    "package mismatch",
+                )
+            }
+            val installed = pm.getPackageInfo(
+                context.packageName, flags,
+            )
+            if (archive.longVersionCode <=
+                installed.longVersionCode
+            ) {
+                return@withContext VerifyResult.Failed(
+                    "not newer",
+                )
+            }
+            fun certHashes(
+                info: android.content.pm.PackageInfo,
+            ): Set<String> =
+                info.signingInfo?.apkContentsSigners
+                    ?.map { signature ->
+                        java.security.MessageDigest
+                            .getInstance("SHA-256")
+                            .digest(signature.toByteArray())
+                            .joinToString("") {
+                                "%02x".format(it)
+                            }
+                    }?.toSet() ?: emptySet()
+            val archiveCerts = certHashes(archive)
+            val installedCerts = certHashes(installed)
+            if (archiveCerts.isEmpty() ||
+                archiveCerts.intersect(installedCerts)
+                    .isEmpty()
+            ) {
+                return@withContext VerifyResult.Failed(
+                    "signing cert mismatch",
+                )
+            }
+            val expectedCert = update.expectedCertSha256
+            if (expectedCert != null &&
+                expectedCert !in archiveCerts
+            ) {
+                return@withContext VerifyResult.Failed(
+                    "release cert mismatch",
+                )
+            }
+            DiagLog.log(
+                "update verified",
+                "sha256=${sha.take(12)}… cert=continuous " +
+                    "digestPublished=${expected != null}",
+            )
+            VerifyResult.Verified
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            VerifyResult.Failed(
+                e.message ?: e.javaClass.simpleName,
+            )
+        } finally {
+            runCatching { file.delete() }
         }
     }
 
