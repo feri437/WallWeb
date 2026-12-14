@@ -2733,6 +2733,31 @@ object ConfigCatalog {
             return
         }
         firstRealPingBlockedRetries = 0
+        // Entry cooldown (code 127): one automatic pass
+        // per 2 h across processes. A budget-cut or
+        // mass-failure tail stays cached/TCP on entry
+        // instead of re-probing every app open; manual
+        // refresh (forceFailed) and the manual button
+        // remain explicit and bypass this.
+        if (!firstRealPingForceFailed) {
+            val lastAuto = try {
+                Prefs.autoRealDelayLastMs
+            } catch (_: Throwable) {
+                0L
+            }
+            val age = System.currentTimeMillis() - lastAuto
+            if (lastAuto > 0 && age in -60_000L until
+                CheckedConfig.FAILED_FRESH_MS
+            ) {
+                firstRealPingDone = true
+                firstRealPingPending = false
+                DiagLog.log(
+                    "config first real delay cached",
+                    "auto cooldown ageMs=$age, no pass",
+                )
+                return
+            }
+        }
         // Cached entry is instant: fresh successes (6 h)
         // and fresh failures (2 h) already on screen are
         // the result; no pass, no spinner, every entry.
@@ -2758,6 +2783,11 @@ object ConfigCatalog {
         // Explicit order: first grouped appearance
         // always auto-measures, battery profile too.
         firstRealPingPending = false
+        try {
+            Prefs.autoRealDelayLastMs =
+                System.currentTimeMillis()
+        } catch (_: Throwable) {
+        }
         DiagLog.log(
             "config first real delay auto",
             "grouped=${checked.count { it.groupCountryCode != null }} " +
@@ -2874,8 +2904,14 @@ object ConfigCatalog {
             ) {
                 return false
             }
+            // Stale/untested only (code 127): radar used
+            // to take the freshest successes first and
+            // re-probe them on every Home entry, which
+            // read as "real delay on every app open"
+            // despite the entry cache.
             val head = checked.filter {
                 it.alive && !it.excludedExit &&
+                    it.needsAutoRealDelay(now) &&
                     !it.groupCountryCode.equals(
                         "IR", ignoreCase = true,
                     ) &&
@@ -2885,11 +2921,9 @@ object ConfigCatalog {
                     !it.groupCountryCode.equals(
                         "CN", ignoreCase = true,
                     )
-            }.sortedWith(
-                compareBy<CheckedConfig> {
-                    it.freshRealDelayMs(now) ?: Long.MAX_VALUE
-                }.thenBy { it.tcpPingMs ?: Long.MAX_VALUE },
-            ).take(16)
+            }.sortedBy {
+                it.tcpPingMs ?: Long.MAX_VALUE
+            }.take(16)
             if (head.isEmpty()) return false
             lastRadarMs = now
             try {
@@ -3096,15 +3130,34 @@ object ConfigCatalog {
             current.map { item ->
                 if (item.config.dedupeKey in results) {
                     val delay = results[item.config.dedupeKey]
+                    // Mass failure is inconclusive: never
+                    // erase a prior measured success.
+                    val keepPrior = delay == null &&
+                        massFailure && item.realDelayMs != null
                     item.copy(
-                        realDelayMs = delay?.ms,
-                        realDelayAtMs = delay?.measuredAtMs
-                            ?: System.currentTimeMillis(),
+                        realDelayMs = if (keepPrior) {
+                            item.realDelayMs
+                        } else {
+                            delay?.ms
+                        },
+                        realDelayAtMs = if (keepPrior) {
+                            item.realDelayAtMs
+                        } else {
+                            delay?.measuredAtMs
+                                ?: System.currentTimeMillis()
+                        },
                         realDelayFailed =
                             delay == null && !massFailure,
-                        throughputKbps = delay?.throughputKbps,
-                        throughputAtMs =
-                            delay?.throughputAtMs ?: 0,
+                        throughputKbps = if (keepPrior) {
+                            item.throughputKbps
+                        } else {
+                            delay?.throughputKbps
+                        },
+                        throughputAtMs = if (keepPrior) {
+                            item.throughputAtMs
+                        } else {
+                            delay?.throughputAtMs ?: 0
+                        },
                         provenExitCountry =
                             delay?.exitCountry?.uppercase()
                                 ?.takeIf {
@@ -3125,6 +3178,10 @@ object ConfigCatalog {
                 }
             }
         }
+        // Persist each chunk promptly (debounced):
+        // closing the app mid-pass must not lose the
+        // cache and re-probe everything next entry.
+        if (results.isNotEmpty()) scheduleSaveToDisk()
         try {
             val byKey = items.associateBy {
                 it.config.dedupeKey

@@ -143,6 +143,14 @@ data class CheckedConfig(
         realDelayFailed && !forceFailed ->
             realDelayAtMs <= 0 ||
                 nowMs - realDelayAtMs !in -60_000..FAILED_FRESH_MS
+        // Mass-failure/inconclusive attempt: no number
+        // and no failed verdict, but a timestamp. It is
+        // a cached attempt for 2 h, not "untested" on
+        // every entry (code 127; existing catalogs
+        // already carry this shape).
+        realDelayMs == null && !realDelayFailed &&
+            realDelayAtMs > 0 && !forceFailed ->
+            nowMs - realDelayAtMs !in -60_000..FAILED_FRESH_MS
         else -> true
     }
 

@@ -1,0 +1,2 @@
+• Automatic real delay no longer reruns on every app entry; cached results show instantly
+• Only stale or untested configs are auto-tested; manual refresh and the real-delay button still test on demand

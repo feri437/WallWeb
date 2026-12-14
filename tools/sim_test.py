@@ -11146,5 +11146,30 @@ check("134 startup inits isolated, changelog 126",
       and len(_read("fastlane/metadata/android/en-US/changelogs/126.txt"))>10
       and len(_read("fastlane/metadata/android/fa/changelogs/126.txt"))>10)
 
+# --- 135 entry real-delay cache (code 127) ---
+_cat135=_read("app/src/main/java/app/wallweb/vpn/configs/ConfigCatalog.kt")
+_chk135=_read("app/src/main/java/app/wallweb/vpn/configs/ConfigChecker.kt")
+_prefs135=_read("app/src/main/java/app/wallweb/vpn/Prefs.kt")
+def _needs135(ms,failed,at_age_h,force=False):
+    if ms is not None and not failed and at_age_h<=6: return False
+    if failed and not force: return at_age_h>2
+    if ms is None and not failed and at_age_h is not None and not force:
+        return at_age_h>2
+    return True
+check("135 inconclusive attempt cached 2h, manual bypass",
+      not _needs135(None,False,1) and _needs135(None,False,3)
+      and _needs135(None,False,1,True)
+      and "Mass-failure/inconclusive attempt" in _chk135
+      and "keepPrior" in _cat135)
+check("135 entry cooldown persisted, radar stale-only",
+      "auto_real_delay_last_ms" in _prefs135
+      and "Prefs.autoRealDelayLastMs" in _cat135
+      and "auto cooldown ageMs" in _cat135
+      and "it.needsAutoRealDelay(now)" in _cat135
+      and "scheduleSaveToDisk()" in _cat135
+      and "versionCode = 127" in _read("app/build.gradle.kts")
+      and len(_read("fastlane/metadata/android/en-US/changelogs/127.txt"))>10
+      and len(_read("fastlane/metadata/android/fa/changelogs/127.txt"))>10)
+
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

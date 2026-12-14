@@ -148,6 +148,20 @@ object Prefs {
         set(value) = prefs.edit()
             .putLong("radar_last_ms", value).apply()
 
+    /** Last automatic entry real-delay attempt (code
+     *  127): persisted, so an incomplete/mass-failure
+     *  pass cannot rerun on every app entry/process.
+     *  Manual refresh and the manual button bypass it. */
+    var autoRealDelayLastMs: Long
+        get() = try {
+            prefs.getLong("auto_real_delay_last_ms", 0L)
+        } catch (_: Throwable) {
+            0L
+        }
+        set(value) = prefs.edit()
+            .putLong("auto_real_delay_last_ms", value)
+            .apply()
+
     /** App theme: "system" | "light" | "dark" | "amoled". */
     var themeMode: String
         get() = safeString("theme_mode", "system")
