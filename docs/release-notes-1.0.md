@@ -8,7 +8,7 @@
 
 <div dir="ltr" align="center">
 
-Version code: 124
+Version code: 126
 
 </div>
 
@@ -21,7 +21,12 @@ Version code: 124
 - **پروکسی چین** — اول ⁦MASQUE⁩، بعد کانفیگ از داخلش؛ خروجی کشور کانفیگه.
 - **تور** با پل خودکار، به‌علاوه ⁦VPN Gate⁩، ‏⁦ByeDPI⁩ و ⁦DNS⁩ تحریم‌شکن.
 - **نقشه زنده** با پرچم کشور خروجی و پینگ واقعی داخل تونل.
+- **مسیریابی هوشمند ایران** — سایت ایرانی مستقیم، بقیه از تونل؛ بانک و سایت داخلی با خروجی خارجی هم باز می‌شه و سایتی ثبت نمی‌شه.
+- **تعویض شبکه پایدار** — وای‌فای و موبایل عوض بشه، اتصال سالم قطع نمی‌شه.
+- **ویندوز کامل‌تر** — کنار ساعت (⁦tray⁩)، اتصال خودکار هنگام اجرا و انتخاب برنامه‌ها (⁦per-app⁩).
+- **لاگ مسیر** — مسیر اتصال توی لاگ، بدون ذخیره سایت‌های بازدیدشده.
 - **اعلان داخل برنامه** و کد خطای مشخص برای عیب‌یابی راحت.
+- **دسترسی خاصی نمی‌خواد** — فقط اجازه اعلان و تأیید ⁦VPN⁩ خود اندروید.
 - فارسی و انگلیسی، تم روشن و تیره. بدون حساب، بدون اشتراک، بدون کانفیگ دستی.
 
 ## 📥 کدوم فایل رو بگیرم؟
@@ -64,7 +69,12 @@ Version code: 124
 - **Proxy chain** — MASQUE first, then a config through it; the exit is the config's country.
 - **Tor** with automatic bridges, plus VPN Gate, ByeDPI and anti-sanction DNS.
 - **Live map** with the exit-country flag and real in-tunnel ping.
+- **Smart Iran routing** — Iranian sites go direct, the rest through the tunnel; banking and local sites open with a foreign exit, and no visited sites are recorded.
+- **Stable network switching** — swapping Wi-Fi and mobile data keeps a healthy connection alive.
+- **Fuller Windows build** — system tray, connect on launch and per-app routing.
+- **Route log** — the connection path in the log, without storing visited sites.
 - **In-app notifications** and clear error codes.
+- **No special permissions** — only notification permission and Android's own VPN confirmation.
 - Persian and English, light and dark themes. No account, no subscription, no manual configs.
 
 ## 📥 Which file?
