@@ -725,10 +725,7 @@ class HomeFragment : Fragment() {
             }
             when {
                 target != null -> {
-                    hint.text = (exitLabel(target) ?: target) +
-                        "  \u2022  " + getString(
-                            R.string.home_country_pick_hint,
-                        )
+                    hint.text = exitLabel(target) ?: target
                     hint.visibility = View.VISIBLE
                 }
                 country == null &&
@@ -742,10 +739,7 @@ class HomeFragment : Fragment() {
                 country != null &&
                     (location.id == "chain" ||
                         location.id == "config") -> {
-                    hint.text = (exitLabel(country) ?: country) +
-                        "  \u2022  " + getString(
-                            R.string.home_country_pick_hint,
-                        )
+                    hint.text = exitLabel(country) ?: country
                     hint.visibility = View.VISIBLE
                 }
                 country != null -> {
@@ -1258,6 +1252,11 @@ class HomeFragment : Fragment() {
         // only a very short/large-font landscape shrinks further.
         var sessionReserve = true
         var homeSizeTier = -1
+        // Emergency tier sticks while the error row is
+        // up: hiding droppable rows shrinks the next
+        // measurement, which would bounce tier 6<->4
+        // and loop layout forever.
+        var emergencySticky = false
         val locationCaption =
             view.findViewById<View>(R.id.location_caption)
         val locationIconView =
@@ -1338,24 +1337,64 @@ class HomeFragment : Fragment() {
                     .toInt()
             }
             val optionalExtra = optionalRows.filterNotNull().sumOf { extraDp(it) }
-            val adjusted = effective -
-                (optionalExtra - 30).coerceAtLeast(0)
-            // Portrait tiers step the disc down gradually
-            // (140/124/112/104 frame): the old 540dp cliff
-            // dropped straight to compact, so a medium phone
-            // got a smaller globe than a short one.
+            // v1.0.22 height budget (Farham screenshot
+            // 2026-12-14: disconnected 2-line error +
+            // diagnostics button clipped above the tab
+            // bar). Threshold tiers under-counted the
+            // fixed rows, so pick the largest tier whose
+            // REAL total fits the measured fragment
+            // height: fixed rows at tier sizes (map
+            // stays fixed 224dp) + measured optional
+            // rows + font-scale growth of fixed text.
+            // Tier 6 (emergency) also drops last-used/
+            // notice/suggestion and shrinks error/diag
+            // so the bottom is never clipped.
+            val fontExtra =
+                ((fontScale - 1f) * 120f).coerceAtLeast(0f)
+            fun fixedDp(t: Int): Float = when (t) {
+                // pad + header + map228 + frame + cards
+                // Card budgets include real content
+                // (stats value+2-line label+session,
+                // location caption+value+hint): pass-2
+                // audit found ~30dp undercount that
+                // could re-clip the bottom at borderline
+                // heights. Map stays fixed 228.
+                0 -> 12f + 64f + 228f + 120f + 78f + 80f
+                1 -> 12f + 64f + 228f + 108f + 78f + 80f
+                5 -> 10f + 62f + 228f + 100f + 70f + 72f
+                4 -> 8f + 60f + 228f + 92f + 66f + 68f
+                else -> 8f + 56f + 228f + 74f + 56f + 58f
+            } + fontExtra
+            if (errorText.visibility != View.VISIBLE) {
+                emergencySticky = false
+            }
             val tier = when {
                 landscape &&
                     (effective < 250f || optionalExtra > 110) -> 3
                 landscape -> 2
-                // Fixed 224dp map + permanent location
-                // card raised the real one-page floor:
-                // old 700/600/540 tiers left stats cut
-                // off on Farham's phone (2026-12-13).
-                adjusted >= 820f -> 0
-                adjusted >= 750f -> 1
-                adjusted >= 680f -> 5
-                else -> 4
+                emergencySticky -> 6
+                fixedDp(0) + optionalExtra <= heightDp -> 0
+                fixedDp(1) + optionalExtra <= heightDp -> 1
+                fixedDp(5) + optionalExtra <= heightDp -> 5
+                fixedDp(4) + optionalExtra <= heightDp -> 4
+                else -> 6
+            }
+            if (tier == 6) emergencySticky = true
+            val emergency = tier == 6
+            if (emergency) {
+                // Non-essential rows yield to error/diag.
+                lastUsedText.visibility = View.GONE
+                noticeText.visibility = View.GONE
+                suggestionButton.visibility = View.GONE
+                errorText.textSize = 13f
+                errorText.maxLines = 2
+                diagButton.minimumHeight =
+                    (44 * density).toInt()
+            } else {
+                errorText.textSize = 14f
+                errorText.maxLines = 3
+                diagButton.minimumHeight =
+                    (48 * density).toInt()
             }
             if (tier == homeSizeTier) return
             homeSizeTier = tier
@@ -1370,6 +1409,7 @@ class HomeFragment : Fragment() {
                 2 -> listOf(88, 76, 80, 76)
                 3 -> listOf(80, 70, 74, 70)
                 5 -> listOf(96, 84, 90, 86)
+                6 -> listOf(72, 64, 68, 64)
                 else -> listOf(88, 78, 84, 80)
             }
             fun resize(child: View, sizeDp: Int) {
@@ -1404,7 +1444,7 @@ class HomeFragment : Fragment() {
                 }
             }
             if (!landscape) {
-                val compact = tier == 4
+                val compact = tier == 4 || tier == 6
                 val mid = tier == 5
                 locationCaption.visibility =
                     if (compact || mid) View.GONE
@@ -1419,8 +1459,11 @@ class HomeFragment : Fragment() {
                     else -> 7
                 }) * density).toInt()
                 locationRow.minimumHeight =
-                    ((if (compact || mid) 52 else 58) *
-                        density).toInt()
+                    ((when {
+                        tier == 6 -> 44
+                        compact || mid -> 52
+                        else -> 58
+                    }) * density).toInt()
                 locationRow.setPadding(
                     locationRow.paddingLeft, cardPad,
                     locationRow.paddingRight, cardPad,
@@ -1432,14 +1475,18 @@ class HomeFragment : Fragment() {
                         height = (iconDp * density).toInt()
                     }
                 statsCard.minimumHeight =
-                    ((if (compact || mid) 50 else 58) *
-                        density).toInt()
+                    ((when {
+                        tier == 6 -> 44
+                        compact || mid -> 50
+                        else -> 58
+                    }) * density).toInt()
                 statsCard.setPadding(
                     statsCard.paddingLeft, cardPad,
                     statsCard.paddingRight, cardPad,
                 )
                 targetButton?.setCompact(compact || mid)
                 homeTitle.textSize = when {
+                        tier == 6 -> 18f
                         compact -> 20f
                         mid -> 22f
                         else -> 24f

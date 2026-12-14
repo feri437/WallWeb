@@ -16,6 +16,7 @@ import android.view.View
 import android.view.animation.LinearInterpolator
 import androidx.core.content.ContextCompat
 import app.wallweb.vpn.R
+import app.wallweb.vpn.vpngate.VpnGateCountry
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
@@ -426,6 +427,20 @@ class GlobeView @JvmOverloads constructor(
                 canvas, exitPoint.first, exitPoint.second, orange, dp,
             )
         }
+        // Exit flag on the map while connected (Farham
+        // 2026-12-14): pill above the pin, or above the
+        // home dot for an honest Iran exit. Inside the
+        // fixed map card — no layout growth. Drawn after
+        // the sheen below via drawFlagLate values.
+        val flagCode = exitCountry
+        val flagAt: Pair<Float, Float>? = when {
+            flagCode == null || flagCode.length != 2 -> null
+            exitPoint != null && flagCode != "IR" ->
+                exitPoint.first to exitPoint.second - 26f * dp
+            flagCode == "IR" -> homeX to homeY - 18f * dp
+            else -> null
+        }
+
         // Glass sheen across the top of the card.
         paint.style = Paint.Style.FILL
         paint.shader = LinearGradient(
@@ -448,6 +463,9 @@ class GlobeView @JvmOverloads constructor(
         canvas.drawPath(scratchPath, paint)
         paint.shader = null
         canvas.restore()
+        if (flagCode != null && flagAt != null) {
+            drawFlag(canvas, flagAt.first, flagAt.second, flagCode, dp)
+        }
 
         // Gradient border (orange -> amber -> violet) plus a
         // faint inner hairline, on top of the clipped art.
@@ -600,6 +618,51 @@ class GlobeView @JvmOverloads constructor(
         canvas.drawPath(pin, paint)
         paint.style = Paint.Style.FILL
         canvas.drawCircle(headX, headY, headR * 0.42f, paint)
+    }
+
+
+    private val flagPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    /** Flag emoji in a pill, clamped inside the card so
+     *  edge exits (US/JP) never clip it; readable on
+     *  both themes via the pill backing. */
+    private fun drawFlag(
+        canvas: Canvas, cx: Float, cy: Float,
+        code: String, dp: Float,
+    ) {
+        val flag = VpnGateCountry.flagEmoji(code)
+        flagPaint.style = Paint.Style.FILL
+        flagPaint.textSize = 17f * dp
+        flagPaint.textAlign = Paint.Align.CENTER
+        val tw = flagPaint.measureText(flag)
+        val pillW = tw + 10f * dp
+        val pillH = 23f * dp
+        val left = (cx - pillW / 2f).coerceIn(
+            cardRect.left + 3f * dp,
+            cardRect.right - pillW - 3f * dp,
+        )
+        val top = (cy - pillH / 2f).coerceIn(
+            cardRect.top + 3f * dp,
+            cardRect.bottom - pillH - 3f * dp,
+        )
+        ovalRect.set(left, top, left + pillW, top + pillH)
+        flagPaint.color = if (night) {
+            Color.argb(215, 24, 22, 38)
+        } else {
+            Color.argb(225, 255, 255, 255)
+        }
+        canvas.drawRoundRect(ovalRect, pillH / 2f, pillH / 2f, flagPaint)
+        flagPaint.style = Paint.Style.STROKE
+        flagPaint.strokeWidth = 1f * dp
+        flagPaint.color = Color.argb(if (night) 160 else 120, 255, 140, 40)
+        canvas.drawRoundRect(ovalRect, pillH / 2f, pillH / 2f, flagPaint)
+        flagPaint.style = Paint.Style.FILL
+        val fm = flagPaint.fontMetrics
+        canvas.drawText(
+            flag, left + pillW / 2f,
+            top + pillH / 2f - (fm.ascent + fm.descent) / 2f,
+            flagPaint,
+        )
     }
 
     private data class Land(val points: List<Pair<Double, Double>>)

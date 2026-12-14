@@ -215,6 +215,26 @@ object NetworkIdentity {
             "chatgpt.com"
         }
 
+    /**
+     * MASQUE SNI rotation list per operator (Narcic
+     * 4.3.7 idea, clean-room): MCI/SamanTel try
+     * grok.com first, then chatgpt.com; Irancell and
+     * others the reverse. Only the two field-proven
+     * names — www.cloudflare.com is never in the list
+     * (Patt rule: cut on h2/IPv4). AetherProcess
+     * advances the list after an unproven MASQUE
+     * start on the same network; proof pins the name
+     * via NetworkAutopilot learning.
+     */
+    fun masqueSniList(operator: Operator): List<String> =
+        if (operator == Operator.MCI ||
+            operator == Operator.SAMANTEL
+        ) {
+            listOf("grok.com", "chatgpt.com")
+        } else {
+            listOf("chatgpt.com", "grok.com")
+        }
+
     /** Pure form of [masqueSni] for sim checks. */
     fun masqueSniFor(key: String, label: String): String =
         masqueSniFor(classifyOperator(key, label))
@@ -249,8 +269,19 @@ object NetworkIdentity {
                     // "mobile data always active" (the
                     // +8 data-SIM bonus used to make
                     // Home show SamanTel on modem Wi-Fi).
-                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) score += 20
-                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) score += 20
+                    // +20 only when VALIDATED: modem
+                    // Wi-Fi with dead WAN/captive must
+                    // not beat working validated mobile
+                    // data (wrong operator + SNI).
+                    val validatedNow = caps.hasCapability(
+                        NetworkCapabilities.NET_CAPABILITY_VALIDATED,
+                    )
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                        score += if (validatedNow) 20 else 2
+                    }
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
+                        score += if (validatedNow) 20 else 2
+                    }
                     if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) score += 1
                     // Both SIMs can expose a cellular
                     // network; among cellular candidates
@@ -325,7 +356,9 @@ object NetworkIdentity {
                     // is actually on (SAMANTEL / 43210).
                     // Network values stay as fallback for
                     // blank/numeric SIM reads.
-                    val carrier = usableCarrierName(tm?.simOperatorName)
+                    val simName =
+                        usableCarrierName(tm?.simOperatorName)
+                    val carrier = simName
                         ?: usableCarrierName(tm?.networkOperatorName)
                         ?: "?"
                     // Normalized key: field log showed the same carrier
@@ -334,9 +367,18 @@ object NetworkIdentity {
                     // h3 burned 40 s first again). Label keeps display.
                     val keyCarrier = carrier.trim().lowercase()
                         .replace(Regex("\\s+"), " ")
+                    // Host MCCMNC must not override a
+                    // known SIM carrier name (MVNO on a
+                    // host network read as the host).
                     val operatorCode =
                         usableOperatorCode(tm?.simOperator)
-                            ?: usableOperatorCode(tm?.networkOperator)
+                            ?: if (simName != null) {
+                                null
+                            } else {
+                                usableOperatorCode(
+                                    tm?.networkOperator,
+                                )
+                            }
                     Snapshot(
                         "cell:$keyCarrier", carrier, "cellular",
                         internet, validated, captive,

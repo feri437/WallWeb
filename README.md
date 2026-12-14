@@ -15,8 +15,10 @@ Persian (RTL) and English UI.
 
 ## Status
 
-v0.3.0 (phase 3): Aether/WARP + ByeDPI + DNS + OpenVPN/VPN Gate + Tor.
-See `PHASE1.md`, `PHASE2.md`, `PHASE3.md`.
+Version 1.0 — official first release. Aether/WARP (MASQUE + WireGuard),
+public configs grouped by country, VPN Gate (OpenVPN/SSTP/SoftEther),
+Tor, ByeDPI, VPNBook and anti-sanction DNS. Releases:
+https://github.com/feri437/WallWeb/releases
 
 ## Build
 

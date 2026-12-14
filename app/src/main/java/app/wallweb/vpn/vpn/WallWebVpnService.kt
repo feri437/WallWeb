@@ -2819,12 +2819,26 @@ class WallWebVpnService : VpnService() {
                 // failed. Ask mode keeps its own test.
                 val raceTor =
                     ordered.firstOrNull { it.id == "tor" }
+                // Second plain MASQUE carrier (h3 when h2
+                // leads and vice versa) races sequentially
+                // inside the MASQUE deferred: config/Tor
+                // must not win before BOTH carriers had
+                // their verdict (pass-2 P1; h2 cut + h3
+                // 134 ms field shape).
+                val raceMasqueSecond = ordered.filter {
+                    it.id in MASQUE_IDS &&
+                        it.id != raceMasque?.id &&
+                        it.id != "masque_foreign"
+                }.firstOrNull()
                 if (raceMasque != null && raceConfig != null &&
                     !stale(generation) &&
                     deadline - System.currentTimeMillis() >
                     20_000
                 ) {
                     ordered.remove(raceMasque)
+                    if (raceMasqueSecond != null) {
+                        ordered.remove(raceMasqueSecond)
+                    }
                     ordered.remove(raceConfig)
                     if (raceTor != null) ordered.remove(raceTor)
                     attempt += if (raceTor != null) 3 else 2
@@ -2848,12 +2862,42 @@ class WallWebVpnService : VpnService() {
                     val raceResults = run {
                         val masqueDeferred =
                             raceScope.async {
-                                probeCandidate(
+                                val first = probeCandidate(
                                     raceMasque,
-                                    if (askMode) 60_000L else 30_000L,
+                                    if (askMode) {
+                                        60_000L
+                                    } else {
+                                        raceMasque.budgetMs
+                                            .coerceIn(
+                                                45_000L, 75_000L,
+                                            )
+                                    },
                                     generation,
                                     keepConnected = !askMode,
                                 ).copy(fellBack = fellBack)
+                                if (first.success ||
+                                    raceMasqueSecond == null ||
+                                    stale(generation)
+                                ) {
+                                    listOf(first)
+                                } else {
+                                    listOf(
+                                        first,
+                                        probeCandidate(
+                                            raceMasqueSecond,
+                                            if (askMode) {
+                                                60_000L
+                                            } else {
+                                                45_000L
+                                            },
+                                            generation,
+                                            keepConnected =
+                                                !askMode,
+                                        ).copy(
+                                            fellBack = fellBack,
+                                        ),
+                                    )
+                                }
                             }
                         val configDeferred =
                             raceScope.async {
@@ -2868,7 +2912,7 @@ class WallWebVpnService : VpnService() {
                             raceScope.async {
                                 probeCandidate(
                                     tor,
-                                    if (askMode) 90_000L else 45_000L,
+                                    if (askMode) 90_000L else 60_000L,
                                     generation,
                                     keepConnected = true,
                                 ).copy(fellBack = fellBack)
@@ -2879,11 +2923,11 @@ class WallWebVpnService : VpnService() {
                             // protocol is tested (Farham
                             // 2026-12-13) — no first-win
                             // shortcut in the race.
-                            listOfNotNull(
-                                masqueDeferred.await(),
-                                configDeferred.await(),
-                                torDeferred?.await(),
-                            )
+                            masqueDeferred.await() +
+                                listOfNotNull(
+                                    configDeferred.await(),
+                                    torDeferred?.await(),
+                                )
                         } else {
                             var winner: ProbeResult? = null
                             var winnerAtMs = 0L
@@ -2946,7 +2990,7 @@ class WallWebVpnService : VpnService() {
                                     // (MASQUE priority; a
                                     // 12-30 s MASQUE landing
                                     // is normal in Iran).
-                                    (raceStartedAtMs + 20_000L -
+                                    (raceStartedAtMs + 60_000L -
                                         winnerAtMs)
                                         .coerceAtLeast(0L)
                                 } else {
@@ -2963,9 +3007,8 @@ class WallWebVpnService : VpnService() {
                                     winnerAtMs < graceMs)
                             ) {
                                 if (masqueDeferred.isCompleted) {
-                                    noteWinner(
-                                        masqueDeferred.await(),
-                                    )
+                                    masqueDeferred.await()
+                                        .forEach { noteWinner(it) }
                                 }
                                 if (configDeferred.isCompleted) {
                                     noteWinner(
@@ -2993,12 +3036,12 @@ class WallWebVpnService : VpnService() {
                                 }
                                 delay(100)
                             }
-                            val done = listOfNotNull(
+                            val done = (
                                 if (masqueDeferred.isCompleted) {
                                     masqueDeferred.await()
                                 } else {
-                                    null
-                                },
+                                    emptyList()
+                                }) + listOfNotNull(
                                 if (configDeferred.isCompleted) {
                                     configDeferred.await()
                                 } else {
@@ -3761,7 +3804,19 @@ class WallWebVpnService : VpnService() {
                 if (sessionTargetCountry != null) {
                     it.sortedByLocationBest()
                 } else {
-                    it.sortedBy { r -> r.latencyMs }
+                    // MASQUE priority (Farham): a proven
+                    // MASQUE beats a lower-ping config in
+                    // plain Auto; latency only orders the
+                    // rest. Ask sheet shows the same order.
+                    it.sortedWith(
+                        compareBy<ProbeResult> { r ->
+                            if (r.candidate.id in MASQUE_IDS) {
+                                0
+                            } else {
+                                1
+                            }
+                        }.thenBy { r -> r.latencyMs },
+                    )
                 }
             }
         var byeSuccess = results.firstOrNull { it.candidateId == "byedpi" && it.success }
@@ -11442,7 +11497,9 @@ class WallWebVpnService : VpnService() {
                     withContext(Dispatchers.IO) {
                     // Tab-picked config: expected country from the
                     // catalog entry when known (exit must match).
-                    val item = ConfigCatalog.checked.firstOrNull {
+                    val snap = ConfigCatalog.snapshot()
+                    val item = (snap.checked +
+                        snap.chainReserve).firstOrNull {
                         it.config.dedupeKey == config.dedupeKey
                     }
                     // Chain -> direct fallback (ACTIONABLE
@@ -11450,11 +11507,17 @@ class WallWebVpnService : VpnService() {
                     // recently dead on this network = direct
                     // from the start; hop dies now = same
                     // config direct. Reported as direct.
-                    var effective = chain &&
-                        !(chainHopDeadNetwork ==
-                            activeNetworkKey &&
-                            System.currentTimeMillis() -
-                            chainHopDeadAtMs < 600_000)
+                    // Chain-held / real-delay-failed rows
+                    // must stay chain: direct is exactly
+                    // what already failed for them, and
+                    // explicit chain never becomes direct.
+                    // Explicit chain (toggle or chain-held
+                    // row) NEVER falls back to direct
+                    // (Farham rule; pass-2 P1): the user
+                    // agreed to reach this public config
+                    // only through WARP. Hop dead = honest
+                    // chain failure, not a direct connect.
+                    var effective = chain
                     if (chain && !effective) {
                         DiagLog.log(
                             "chain hop recently dead, direct config",
@@ -11482,30 +11545,16 @@ class WallWebVpnService : VpnService() {
                     )
                     if (effective &&
                         result.probe?.success != true &&
-                        !stale(generation) &&
                         (result.failureReasonRes ==
                             R.string.probe_fail_chain_hop ||
                             !aether.isRunning)
                     ) {
-                        effective = false
                         chainHopDeadAtMs =
                             System.currentTimeMillis()
                         chainHopDeadNetwork = activeNetworkKey
                         DiagLog.log(
-                            "chain hop dead, falling back to direct config",
+                            "chain hop dead, chain fails honestly",
                             "name=${config.name}",
-                        )
-                        result = tryConfigOnce(
-                            item = item,
-                            config = config,
-                            chain = false,
-                            generation = generation,
-                            expectedCountry = item?.countryCode,
-                            hopAlreadyUp = false,
-                            deadlineMs =
-                                System.currentTimeMillis() +
-                                    60_000,
-                            proofBudgetMs = 10_000,
                         )
                     }
                     result to effective

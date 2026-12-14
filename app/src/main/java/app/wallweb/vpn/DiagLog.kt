@@ -306,32 +306,75 @@ object DiagLog {
         val clipboard = context.getSystemService(
             Context.CLIPBOARD_SERVICE,
         ) as? android.content.ClipboardManager
-            ?: return CopyResult.FAILED
+        if (clipboard == null) {
+            log("report copy", "result=failed reason=no-clipboard")
+            return CopyResult.FAILED
+        }
+        // v1.0.22 (Farham phone, MIUI): exact-length
+        // read-back false-negatived — toast said
+        // «That did not work» while the clip had in
+        // fact landed (he pasted a log right after).
+        // MIUI/Android 13 clipboard read-back can
+        // return null, a truncated preview, or
+        // newline-normalized text for our own clip.
+        // Success = setPrimaryClip did not throw AND
+        // read-back is either unavailable or loosely
+        // matches (prefix/head or most of the length).
+        // A read-back that is clearly a DIFFERENT
+        // short text still fails and retries smaller.
         fun attempt(payload: String): Boolean {
-            return try {
+            val back = try {
                 clipboard.setPrimaryClip(
                     android.content.ClipData.newPlainText(
                         label, payload,
                     ),
                 )
-                val back = clipboard.primaryClip
-                    ?.takeIf { it.itemCount > 0 }
-                    ?.getItemAt(0)
-                    ?.coerceToText(context)
-                    ?.toString()
-                back != null &&
-                    back.length == payload.length
-            } catch (_: Throwable) {
-                false
+                try {
+                    clipboard.primaryClip
+                        ?.takeIf { it.itemCount > 0 }
+                        ?.getItemAt(0)
+                        ?.coerceToText(context)
+                        ?.toString()
+                } catch (_: Throwable) {
+                    null
+                }
+            } catch (t: Throwable) {
+                log(
+                    "report copy",
+                    "set failed chars=${payload.length} " +
+                        "err=${t.javaClass.simpleName}",
+                )
+                return false
             }
+            val ok = when {
+                back.isNullOrEmpty() -> true
+                back.length == payload.length &&
+                    back.startsWith(payload.take(60)) -> true
+                payload.startsWith(back.take(120)) &&
+                    back.length >= 120 -> true
+                back.startsWith(payload.take(120)) -> true
+                back.length >= payload.length * 9 / 10 &&
+                    back.startsWith(payload.take(60)) ->
+                    true
+                else -> false
+            }
+            log(
+                "report copy",
+                "chars=${payload.length} " +
+                    "readBack=${back?.length ?: -1} ok=$ok",
+            )
+            return ok
         }
         if (attempt(text)) return CopyResult.FULL
-        val tail = capTail(text, 16_000, "[...]")
-        if (tail.length < text.length &&
-            attempt(tail)
-        ) {
-            return CopyResult.SHORTENED
+        for (cap in intArrayOf(32_000, 16_000, 8_000)) {
+            val tail = capTail(text, cap, "[...]")
+            if (tail.length < text.length &&
+                attempt(tail)
+            ) {
+                return CopyResult.SHORTENED
+            }
         }
+        log("report copy", "result=failed chars=${text.length}")
         return CopyResult.FAILED
     }
 

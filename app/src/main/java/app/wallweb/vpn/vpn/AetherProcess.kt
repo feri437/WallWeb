@@ -118,6 +118,12 @@ class AetherProcess(private val context: Context) {
         logGeneration++
         synchronized(logLock) { recentLog.clear() }
         tunnelValidatedAtMs = 0
+        // SNI rotation evidence from the previous core
+        // (captured before the proven flag resets).
+        val prevSniProven = sessionProven
+        val prevSni = lastMasqueSni
+        val prevSniKey = lastNetworkKey
+        val prevValidated = tunnelValidatedAtMs > 0
         // New core, nothing proven yet (stop() above
         // already snapshotted the previous session
         // under its own proven flag).
@@ -157,11 +163,35 @@ class AetherProcess(private val context: Context) {
         // hop and both diagnostics probes, and re-picks
         // after a network switch / failover restart.
         val snapshot = NetworkIdentity.snapshot(context)
-        // Autopilot SNI that proved on this network
-        // wins; otherwise the per-operator pin.
-        val masqueSni = app.wallweb.vpn.NetworkAutopilot
-            .preferredSni(context, snapshot)
-            ?: NetworkIdentity.masqueSni(snapshot)
+        // SNI rotation (Narcic idea): autopilot-proven
+        // name first, then the per-operator list. An
+        // unproven MASQUE start on the same network
+        // advances to the next name; a proven one stays.
+        // www.cloudflare.com is never a candidate.
+        val sniList = (listOfNotNull(
+            app.wallweb.vpn.NetworkAutopilot
+                .preferredSni(context, snapshot),
+        ) + NetworkIdentity.masqueSniList(snapshot.operator))
+            .distinct()
+        val masqueMode = "--masque" in modeArgs ||
+            "--mim" in modeArgs || "--gool" in modeArgs
+        if (masqueMode) {
+            sniRotationIndex = when {
+                snapshot.key != prevSniKey || prevSni == null -> 0
+                // Proven/validated name stays: tunnel-ended
+                // clears sessionProven, and rotating away
+                // from the name that just worked discards
+                // it exactly when reconnect speed matters.
+                prevSniProven || prevValidated ||
+                    prevSni == lastProvenSni ->
+                    sniList.indexOf(prevSni).coerceAtLeast(0)
+                else -> (sniList.indexOf(prevSni) + 1)
+                    .coerceAtLeast(1) % sniList.size
+            }
+        }
+        val masqueSni = sniList[
+            sniRotationIndex.coerceIn(0, sniList.lastIndex)
+        ]
         lastMasqueSni = masqueSni
         val effectiveArgs = withMasqueSni(modeArgs, masqueSni)
         if (effectiveArgs != modeArgs ||
@@ -306,6 +336,10 @@ class AetherProcess(private val context: Context) {
     /** SNI used by the latest start (Autopilot learn). */
     @Volatile var lastMasqueSni: String? = null
         private set
+    /** Position in the MASQUE SNI rotation list. */
+    @Volatile private var sniRotationIndex: Int = 0
+    /** Last SNI that proved; never cleared by tunnel end. */
+    @Volatile private var lastProvenSni: String? = null
     @Volatile private var lastNetworkKey: String = "none"
 
     /** Exit-loc policy of the current/last core: part of the
@@ -336,6 +370,7 @@ class AetherProcess(private val context: Context) {
     /** App proof landed for the running core. */
     fun markSessionProven() {
         sessionProven = true
+        lastProvenSni = lastMasqueSni
         clearWrongExitForCurrentPeer()
     }
 
@@ -346,6 +381,7 @@ class AetherProcess(private val context: Context) {
     fun markSessionProvenIfProcess(token: Any?) {
         if (token != null && process === token) {
             sessionProven = true
+            lastProvenSni = lastMasqueSni
             clearWrongExitForCurrentPeer()
         }
     }

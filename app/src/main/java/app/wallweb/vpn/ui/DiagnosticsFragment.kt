@@ -1026,8 +1026,12 @@ class DiagnosticsFragment : Fragment() {
                 ).show()
                 return@setOnClickListener
             }
+            // Plain clip: sensitive clips are hidden
+            // from keyboard history on MIUI/Android 13,
+            // so the user could not paste the IP into
+            // ipin.io (same root cause as report copy).
             clipboard.setPrimaryClip(
-                DiagLog.sensitiveClip("IP", ip),
+                ClipData.newPlainText("IP", ip),
             )
             Toast.makeText(
                 ctx, R.string.ip_copied_for_ipin,
@@ -1064,8 +1068,11 @@ class DiagnosticsFragment : Fragment() {
                     ?: throw IllegalStateException(
                         "no clipboard",
                     )
+                // Plain clip (settings only, no secrets):
+                // sensitive clips vanish from keyboard
+                // history on MIUI, breaking paste-import.
                 clipboard.setPrimaryClip(
-                    DiagLog.sensitiveClip(
+                    ClipData.newPlainText(
                         getString(R.string.ww_backup_title),
                         SettingsBackup.exportJson(ctx),
                     ),

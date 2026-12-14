@@ -331,6 +331,13 @@ class SettingsFragment : Fragment() {
             }
         val version: String =
             installedVersion ?: getString(R.string.version_unknown)
+        val installedCode: Long = try {
+            requireContext().packageManager
+                .getPackageInfo(requireContext().packageName, 0)
+                .longVersionCode
+        } catch (e: Exception) {
+            0L
+        }
         view.findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(
             R.id.smart_routing_switch
         ).apply {
@@ -641,6 +648,10 @@ class SettingsFragment : Fragment() {
                 } catch (_: Throwable) {
                 }
             }
+            Toast.makeText(
+                ctx, R.string.action_failed,
+                Toast.LENGTH_SHORT,
+            ).show()
         }
         view.findViewById<Button>(
             R.id.background_autostart_button,
@@ -667,6 +678,10 @@ class SettingsFragment : Fragment() {
                 } catch (_: Throwable) {
                 }
             }
+            Toast.makeText(
+                ctx, R.string.action_failed,
+                Toast.LENGTH_SHORT,
+            ).show()
         }
 
         // Update check against GitHub Releases.
@@ -688,7 +703,7 @@ class SettingsFragment : Fragment() {
             updateStatus.setText(R.string.checking_update)
             viewLifecycleOwner.lifecycleScope.launch {
               try {
-                when (val result = UpdateChecker.check(version)) {
+                when (val result = UpdateChecker.check(version, installedCode)) {
                     is UpdateChecker.Result.UpToDate -> {
                         // Name both versions: a manually
                         // installed build newer than the
@@ -721,6 +736,24 @@ class SettingsFragment : Fragment() {
                                     getString(R.string.update_available, result.latestVersion)
                                 )
                                 .setPositiveButton(R.string.update_download) { _, _ ->
+                                    if (result.downloadUrl == null) {
+                                        // No APK asset to verify:
+                                        // open the release page
+                                        // instead of dead-ending.
+                                        try {
+                                            startActivity(
+                                                Intent(
+                                                    Intent.ACTION_VIEW,
+                                                    Uri.parse(url),
+                                                ),
+                                            )
+                                        } catch (_: Throwable) {
+                                            updateStatus.setText(
+                                                R.string.update_failed,
+                                            )
+                                        }
+                                        return@setPositiveButton
+                                    }
                                     // Verify first (v1.0.21):
                                     // SHA-256 + signing-cert
                                     // continuity in-app; a

@@ -1,0 +1,4 @@
+• WallWeb 1.0 — official first release
+• Home bottom no longer clipped: error text and diagnostics button always fit on one page, map stays big
+• Copy report fixed on Xiaomi/MIUI: no more false "That did not work" when the copy actually landed
+• Whole-app zero-to-hundred debug: configs, operator detection, update check and every core checked

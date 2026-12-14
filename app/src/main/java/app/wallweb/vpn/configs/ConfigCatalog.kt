@@ -223,10 +223,24 @@ object ConfigCatalog {
             val directKeys = checked.map {
                 it.config.dedupeKey
             }.toSet()
-            checked + chainReserveItems.filter {
-                it.config.dedupeKey !in directKeys
-            }
+            // Cap SHOWN chain rows per country: the
+            // reserve holds 40/country and rendering
+            // direct 20 + chain 40 = 60 rows/country
+            // reintroduced the hang the cap fixed.
+            // The pool itself is untouched; the best
+            // 10 chain rows per country render marked.
+            val shownChain = chainReserveItems
+                .filter { it.config.dedupeKey !in directKeys }
+                .groupBy { it.groupCountryCode ?: "??" }
+                .values.flatMap { rows ->
+                    rows.sortedBy {
+                        it.tcpPingMs ?: Long.MAX_VALUE
+                    }.take(CHAIN_SHOWN_PER_COUNTRY)
+                }
+            checked + shownChain
         }
+
+    const val CHAIN_SHOWN_PER_COUNTRY = 10
 
     fun chainHeldKeys(): Set<String> = synchronized(lock) {
         val directKeys = checked.map {
@@ -240,8 +254,9 @@ object ConfigCatalog {
     const val DIRECT_FLOOR = 50
 
     fun directCollapsed(): Boolean =
-        checked.count { it.alive } < DIRECT_FLOOR &&
-            chainReserveItems.isNotEmpty()
+        (checked.isNotEmpty() ||
+            chainReserveItems.isNotEmpty()) &&
+            checked.count { it.alive } < DIRECT_FLOOR
 
     /** Age of the current catalog by its fetch/save
      *  stamp; null = stamp unknown (legacy cache). */
@@ -500,7 +515,8 @@ object ConfigCatalog {
         // Reserves first, direct last (wins): a
         // chain-kept row is not in `old`, so refresh
         // lost its failed verdict entirely.
-        val known = (reserveItems + chainReserveItems + old)
+        val known = (prevKnownForCarry + reserveItems +
+            chainReserveItems + old)
             .associateBy { it.config.dedupeKey }
         items.map { item ->
             carryMeasured(item, known[item.config.dedupeKey])
@@ -609,6 +625,13 @@ object ConfigCatalog {
      *  #21-40 rows were discarded by TCP ranking. */
     @Volatile
     private var reserveItems: List<CheckedConfig> = emptyList()
+
+    /** Reserve snapshot taken before a load clears the
+     *  pools, so carryMeasured still sees chain-kept
+     *  verdicts (official 1.0 audit). */
+    @Volatile
+    private var prevKnownForCarry: List<CheckedConfig> =
+        emptyList()
 
     /** Chain-only reserve (v0.7.32): usable rows that
      *  are TCP-dead/unresolved direct — exactly what
@@ -1310,7 +1333,13 @@ object ConfigCatalog {
             // on restore and rewritten below, so storage
             // shrinks on upgrade without a refresh.
             val trimmedItems = trimToCap(items)
-            if (trimmedItems.isEmpty()) return false
+            // Chain-only file (direct collapsed to
+            // zero): still restore — applyChecked
+            // rebuilds the chain reserve from the raw
+            // rows; returning false lost it on restart.
+            if (trimmedItems.isEmpty() && items.isEmpty()) {
+                return false
+            }
             val restoredFailures = mutableMapOf<String, String>()
             metaObj.optJSONObject("sourceFailures")?.let { obj ->
                 val keys = obj.keys()
@@ -1369,7 +1398,8 @@ object ConfigCatalog {
                 // rows a pre-cap file held (dropped by
                 // the cap) must not pin the restored
                 // catalog incomplete forever.
-                loadComplete = metaObj.optBoolean("complete") &&
+                loadComplete = trimmedItems.isNotEmpty() &&
+                    metaObj.optBoolean("complete") &&
                     trimmedItems.none { !it.checked } &&
                     !metaObj.optBoolean("truncated") &&
                     (restoredFailures.isEmpty() ||
@@ -1647,6 +1677,12 @@ object ConfigCatalog {
             // refresh's excess must not resurrect as
             // backfill over a fresh list.
             synchronized(lock) {
+                // Snapshot for carryMeasured BEFORE
+                // clearing: chain-kept rows are not in
+                // the old direct list, so clearing first
+                // resurrected them as untested direct.
+                prevKnownForCarry =
+                    reserveItems + chainReserveItems
                 reserveItems = emptyList()
                 chainReserveItems = emptyList()
             }
@@ -2568,13 +2604,14 @@ object ConfigCatalog {
         if (now - lastCollapseRefillMs < 3_600_000L) {
             return false
         }
-        lastCollapseRefillMs = now
         DiagLog.log(
             "config catalog collapsed refill",
             "direct=${checked.count { it.alive }} " +
                 "chainHeld=${chainReserveItems.size}",
         )
-        return load(context, forceFetch = true)
+        val started = load(context, forceFetch = true)
+        if (started) lastCollapseRefillMs = now
+        return started
     }
 
     fun requestFirstRealPing(context: Context) {
@@ -2852,6 +2889,12 @@ object ConfigCatalog {
                     var measuredTotal = 0
                     var passTargets = targets
                     var passes = 0
+                    // Rows already probed this call: a
+                    // mass-failure batch stays unmeasured
+                    // (inconclusive), so without this the
+                    // repeat filter re-probed the same
+                    // dead batch for up to 240 s.
+                    val attemptedKeys = mutableSetOf<String>()
                     while (passTargets.isNotEmpty() &&
                         passes < 16 &&
                         System.currentTimeMillis() < deadline
@@ -2861,6 +2904,7 @@ object ConfigCatalog {
                             deadlineMs = deadline,
                         )
                         measuredTotal += measured.size
+                        attemptedKeys += measured.keys
                         passes++
                         if (measured.isEmpty()) break
                         passTargets = checked.filter {
@@ -2869,7 +2913,9 @@ object ConfigCatalog {
                                     "IR", ignoreCase = true,
                                 ) &&
                                 it.realDelayMs == null &&
-                                !it.realDelayFailed
+                                !it.realDelayFailed &&
+                                it.config.dedupeKey !in
+                                attemptedKeys
                         }
                     }
                     onMeasured(measuredTotal)
@@ -2918,8 +2964,17 @@ object ConfigCatalog {
         // direct pool. Only a batch with a sane success
         // rate may exile its failures to chain-held.
         val successCount = results.values.count { it != null }
-        val massFailure = results.size >= 10 &&
-            successCount * 4 < results.size
+        val failureCount = results.size - successCount
+        // Floor rule too: small/partial chunks and a
+        // sustained ~30% success rate bypassed the
+        // per-chunk guard and exiled the catalog chunk
+        // by chunk. Never exile below the direct floor.
+        val massFailure = (results.size >= 10 &&
+            successCount * 4 < results.size) ||
+            (failureCount >= 5 &&
+                successCount * 2 < results.size &&
+                checked.count { it.alive } - failureCount <
+                DIRECT_FLOOR)
         if (massFailure) {
             DiagLog.log(
                 "config real delay mass failure inconclusive",

@@ -1823,8 +1823,13 @@ class ConfigsFragment : Fragment() {
                     ).show()
                     return@setOnClickListener
                 }
+                // Plain clip: sensitive clips are hidden
+                // from keyboard history on MIUI, so the
+                // IP could not be pasted into ipin.io.
                 clipboard.setPrimaryClip(
-                    DiagLog.sensitiveClip("IP", ip),
+                    android.content.ClipData.newPlainText(
+                        "IP", ip,
+                    ),
                 )
                 Toast.makeText(
                     ctx, R.string.ip_copied_for_ipin,
@@ -2076,8 +2081,10 @@ class ConfigsFragment : Fragment() {
             // when IR is revealed.
             dialog.getButton(AlertDialog.BUTTON_POSITIVE)
                 .visibility = if (
-                    !item.alive || isIrExit() ||
-                    isExcludedExit()
+                    (!item.alive &&
+                        !(chainFor(item) &&
+                            item.config.isUsable)) ||
+                    isIrExit() || isExcludedExit()
                 ) {
                     View.GONE
                 } else {
@@ -2234,7 +2241,7 @@ class ConfigsFragment : Fragment() {
         Prefs.selectedLocationId == "chain"
 
     private fun chainFor(item: CheckedConfig): Boolean =
-        chainEnabled() ||
+        chainEnabled() || item.realDelayFailed ||
             item.config.dedupeKey in ConfigCatalog.chainHeldKeys()
 
     private fun connect(item: CheckedConfig) {

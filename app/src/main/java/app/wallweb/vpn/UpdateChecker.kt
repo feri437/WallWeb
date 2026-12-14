@@ -39,7 +39,10 @@ object UpdateChecker {
         data class Failed(val reason: String) : Result()
     }
 
-    suspend fun check(currentVersion: String): Result = withContext(Dispatchers.IO) {
+    suspend fun check(
+        currentVersion: String,
+        currentCode: Long = 0L,
+    ): Result = withContext(Dispatchers.IO) {
         var conn: HttpURLConnection? = null
         try {
             // List (not /latest) so prerelease filtering is ours:
@@ -84,6 +87,7 @@ object UpdateChecker {
             val currentIsPrerelease = isPrereleaseTag(currentVersion)
             var chosen: JSONObject? = null
             var chosenTag = ""
+            var chosenCode: Long? = null
             for (i in 0 until releases.length()) {
                 val release = releases.optJSONObject(i) ?: continue
                 if (release.optBoolean("draft")) continue
@@ -108,11 +112,26 @@ object UpdateChecker {
                 // on an old line (0.7.1 after 0.8.0-beta)
                 // or a re-published release could shadow
                 // the real newest.
-                if (chosen == null ||
-                    compareVersions(tag, chosenTag) > 0
-                ) {
+                // Official 1.0 (code 115) follows the
+                // 1.0.21 pre-release line: versionName
+                // alone would rank it OLDER. Release
+                // notes carry "Version code: N"; when
+                // present it decides both the maximum
+                // and newness, versionName is display.
+                val code = Regex(
+                    """(?i)version\s*code\s*[:=]\s*(\d+)""",
+                ).find(release.optString("body"))
+                    ?.groupValues?.get(1)?.toLongOrNull()
+                val better = chosen == null ||
+                    (code != null &&
+                        (chosenCode == null ||
+                            code > chosenCode!!)) ||
+                    (code == null && chosenCode == null &&
+                        compareVersions(tag, chosenTag) > 0)
+                if (better) {
                     chosen = release
                     chosenTag = tag
+                    chosenCode = code
                 }
             }
             // Empty / all-ineligible release list (v0.7.9)
@@ -160,7 +179,22 @@ object UpdateChecker {
                 .ifEmpty { null }
                 ?.takeIf { isAllowedUpdateUrl(it) }
 
-            if (isNewer(chosenTag, currentVersion)) {
+            val newer = if (chosenCode != null &&
+                currentCode > 0
+            ) {
+                chosenCode!! > currentCode
+            } else if (chosenTag == "1.0" &&
+                currentVersion.startsWith("1.0.") &&
+                currentVersion != "1.0"
+            ) {
+                // Official 1.0 follows the 1.0.x
+                // pre-release line even if the release
+                // notes omit the version-code line.
+                true
+            } else {
+                isNewer(chosenTag, currentVersion)
+            }
+            if (newer) {
                 val bodyText = json.optString("body")
                 fun hexAfter(label: String): String? =
                     Regex(
