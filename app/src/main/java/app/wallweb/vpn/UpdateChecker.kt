@@ -395,8 +395,11 @@ object UpdateChecker {
 
     /**
      * Pick the APK for this device (v1.0.3). Release
-     * assets are named universal/arm64/armeabi-v7a
-     * (older releases said arm32 — both accepted), while
+     * assets are named WallWebVPN-1.0-universal/arm64/
+     * armeabi-v7a.apk (older releases said WallWeb-1.0-…
+     * and arm32 — all accepted, new WallWebVPN- name
+     * preferred so the download shows the app name;
+     * display name stays "WallWeb VPN"), while
      * Android ABIs are arm64-v8a/armeabi-v7a — the old
      * substring match missed both, and its fallback
      * could hand an arm64 phone the arm32 APK (first
@@ -468,19 +471,27 @@ object UpdateChecker {
         }
         val wants = abis.mapNotNull { wantOf(it) }
             .distinct()
+        // Within one arch class prefer the current
+        // WallWebVPN-… download name over the old
+        // WallWeb-… name (both accepted).
+        fun preferred(
+            matches: List<Pair<String, String>>,
+        ): String? = (matches.firstOrNull { (name, _) ->
+            name.lowercase().startsWith("wallwebvpn-")
+        } ?: matches.firstOrNull())?.second
         fun exact(want: String): String? =
-            safe.firstOrNull { (name, _) ->
+            preferred(safe.filter { (name, _) ->
                 want in archsOf(name)
-            }?.second
+            })
         // 1) Primary ABI exact.
         wants.firstOrNull()?.let { exact(it) }
             ?.let { return it }
         // 2) Universal / no-arch: an explicit arch
         //    token disqualifies, "universal" in the
         //    name notwithstanding.
-        safe.firstOrNull { (name, _) ->
+        preferred(safe.filter { (name, _) ->
             archsOf(name).isEmpty()
-        }?.let { return it.second }
+        })?.let { return it }
         // 3) Secondary ABI exact, in device order.
         for (want in wants.drop(1)) {
             exact(want)?.let { return it }

@@ -39,11 +39,11 @@
 
 | فایل | برای کی؟ |
 | --- | --- |
-| [⁦WallWeb-1.0-arm64.apk⁩](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWeb-1.0-arm64.apk) | بیشتر گوشی‌های امروزی — انتخاب اصلی |
-| [⁦WallWeb-1.0-universal.apk⁩](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWeb-1.0-universal.apk) | اگه نمی‌دونی گوشی‌ت چیه — روی همه نصب می‌شه |
-| [⁦WallWeb-1.0-armeabi-v7a.apk⁩](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWeb-1.0-armeabi-v7a.apk) | گوشی‌های قدیمی‌تر |
-| [⁦WallWeb-Windows-x64-Setup.exe⁩](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWeb-Windows-x64-Setup.exe) | ویندوز — نسخه نصبی |
-| [⁦WallWeb-Windows-x64.zip⁩](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWeb-Windows-x64.zip) | ویندوز — نسخه پرتابل، بدون نصب |
+| [⁦WallWebVPN-1.0-arm64.apk⁩](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWebVPN-1.0-arm64.apk) | بیشتر گوشی‌های امروزی — انتخاب اصلی |
+| [⁦WallWebVPN-1.0-universal.apk⁩](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWebVPN-1.0-universal.apk) | اگه نمی‌دونی گوشی‌ت چیه — روی همه نصب می‌شه |
+| [⁦WallWebVPN-1.0-armeabi-v7a.apk⁩](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWebVPN-1.0-armeabi-v7a.apk) | گوشی‌های قدیمی‌تر |
+| [⁦WallWebVPN-Windows-x64-Setup.exe⁩](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWebVPN-Windows-x64-Setup.exe) | ویندوز — نسخه نصبی |
+| [⁦WallWebVPN-Windows-x64.zip⁩](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWebVPN-Windows-x64.zip) | ویندوز — نسخه پرتابل، بدون نصب |
 
 حداقل اندروید ۱۰ (⁦API 29⁩). ویندوز ۱۰ و ۱۱ نسخه ۶۴ بیتی.
 
@@ -135,11 +135,11 @@ python3 tools/release_verify.py dist/WallWeb.apk
 
 | File | For whom? |
 | --- | --- |
-| [WallWeb-1.0-arm64.apk](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWeb-1.0-arm64.apk) | Most modern phones — the main pick |
-| [WallWeb-1.0-universal.apk](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWeb-1.0-universal.apk) | Not sure about your phone — installs everywhere |
-| [WallWeb-1.0-armeabi-v7a.apk](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWeb-1.0-armeabi-v7a.apk) | Older phones |
-| [WallWeb-Windows-x64-Setup.exe](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWeb-Windows-x64-Setup.exe) | Windows — installer |
-| [WallWeb-Windows-x64.zip](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWeb-Windows-x64.zip) | Windows — portable, no install |
+| [WallWebVPN-1.0-arm64.apk](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWebVPN-1.0-arm64.apk) | Most modern phones — the main pick |
+| [WallWebVPN-1.0-universal.apk](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWebVPN-1.0-universal.apk) | Not sure about your phone — installs everywhere |
+| [WallWebVPN-1.0-armeabi-v7a.apk](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWebVPN-1.0-armeabi-v7a.apk) | Older phones |
+| [WallWebVPN-Windows-x64-Setup.exe](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWebVPN-Windows-x64-Setup.exe) | Windows — installer |
+| [WallWebVPN-Windows-x64.zip](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWebVPN-Windows-x64.zip) | Windows — portable, no install |
 
 Android 10+ (API 29), Windows 10/11 x64.
 

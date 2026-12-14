@@ -8,7 +8,7 @@
 
 <div dir="ltr" align="center">
 
-Version code: 121
+Version code: 122
 
 </div>
 
@@ -28,11 +28,11 @@ Version code: 121
 
 | فایل | برای کی؟ |
 | --- | --- |
-| ⁦`WallWeb-1.0-arm64.apk`⁩ | بیشتر گوشی‌های امروزی — انتخاب اصلی |
-| ⁦`WallWeb-1.0-universal.apk`⁩ | اگه نمی‌دونی گوشی‌ت چیه — روی همه نصب می‌شه |
-| ⁦`WallWeb-1.0-armeabi-v7a.apk`⁩ | گوشی‌های قدیمی‌تر |
-| ⁦`WallWeb-Windows-x64-Setup.exe`⁩ | ویندوز — نسخه نصبی |
-| ⁦`WallWeb-Windows-x64.zip`⁩ | ویندوز — پرتابل، بدون نصب |
+| ⁦`WallWebVPN-1.0-arm64.apk`⁩ | بیشتر گوشی‌های امروزی — انتخاب اصلی |
+| ⁦`WallWebVPN-1.0-universal.apk`⁩ | اگه نمی‌دونی گوشی‌ت چیه — روی همه نصب می‌شه |
+| ⁦`WallWebVPN-1.0-armeabi-v7a.apk`⁩ | گوشی‌های قدیمی‌تر |
+| ⁦`WallWebVPN-Windows-x64-Setup.exe`⁩ | ویندوز — نسخه نصبی |
+| ⁦`WallWebVPN-Windows-x64.zip`⁩ | ویندوز — پرتابل، بدون نصب |
 
 حداقل اندروید ۱۰. ویندوز ۱۰ و ۱۱ نسخه ۶۴ بیتی.
 
@@ -70,11 +70,11 @@ Version code: 121
 
 | File | For whom? |
 | --- | --- |
-| `WallWeb-1.0-arm64.apk` | Most modern phones — the main pick |
-| `WallWeb-1.0-universal.apk` | Not sure about your phone — installs everywhere |
-| `WallWeb-1.0-armeabi-v7a.apk` | Older phones |
-| `WallWeb-Windows-x64-Setup.exe` | Windows — installer |
-| `WallWeb-Windows-x64.zip` | Windows — portable, no install |
+| `WallWebVPN-1.0-arm64.apk` | Most modern phones — the main pick |
+| `WallWebVPN-1.0-universal.apk` | Not sure about your phone — installs everywhere |
+| `WallWebVPN-1.0-armeabi-v7a.apk` | Older phones |
+| `WallWebVPN-Windows-x64-Setup.exe` | Windows — installer |
+| `WallWebVPN-Windows-x64.zip` | Windows — portable, no install |
 
 Android 10+. Windows 10/11 x64.
 
