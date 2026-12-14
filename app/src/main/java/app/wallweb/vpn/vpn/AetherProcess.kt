@@ -527,25 +527,54 @@ class AetherProcess(private val context: Context) {
         return result
     }
 
+    /** Quarantine scope: carrier + exit policy +
+     *  network, same scoping as the lastconn cache
+     *  file (a gateway dead on MCI may be fine on
+     *  Wi-Fi; an IR exit is wrong only for Foreign). */
+    private fun quarantineScope(
+        carrier: String, exitLoc: String?,
+    ): String = "$carrier|${exitLoc ?: "any"}|" +
+        Integer.toHexString(lastNetworkKey.hashCode())
+
     /** A peer that just proved right under this policy
-     *  is no longer negative for it (exit moved). */
+     *  is no longer negative for it (exit moved, or
+     *  the gateway recovered): clear both the
+     *  wrong-exit entry and any failure quarantine. */
     private fun clearWrongExitForCurrentPeer() {
         val carrier = lastCarrier ?: return
         if (carrier == "none") return
-        val map = wrongExitGateways[
-            wrongExitKey(carrier, lastExitLoc),
-        ] ?: return
-        if (map.isEmpty()) return
-        livePeerIp(carrier)?.let { map.remove(it) }
+        val ip = livePeerIp(carrier) ?: return
+        wrongExitGateways[wrongExitKey(carrier, lastExitLoc)]
+            ?.remove(ip)
+        try {
+            app.wallweb.vpn.Prefs.clearGatewayQuarantine(
+                quarantineScope(carrier, lastExitLoc), ip,
+            )
+        } catch (_: Throwable) {
+        }
     }
 
     /** [text] with negative peers removed from peer+
      *  recent, or null when every ring peer is negative
-     *  (caller treats it as a cache miss: full scan). */
+     *  (caller treats it as a cache miss: full scan).
+     *  Negative = proved wrong-exit for this policy
+     *  (in-memory) OR failure-quarantined under this
+     *  carrier+policy+network (persisted, Prefs): the
+     *  next connect must not quick-reconnect to the
+     *  gateway that just failed first. Healthy rings
+     *  pass through untouched, so a proven cached
+     *  connect stays fast. */
     private fun stripWrongExitPeers(
         text: String, carrier: String, exitLoc: String?,
     ): String? {
-        val bad = wrongExitPeers(carrier, exitLoc)
+        val quarantined = try {
+            app.wallweb.vpn.Prefs.quarantinedGateways(
+                quarantineScope(carrier, exitLoc),
+            )
+        } catch (_: Throwable) {
+            emptySet()
+        }
+        val bad = wrongExitPeers(carrier, exitLoc) + quarantined
         if (bad.isEmpty()) return text
         val peer = Regex("peer\\s*=\\s*\"([^\"]*)\"")
             .find(text)?.groupValues?.get(1)
@@ -563,7 +592,16 @@ class AetherProcess(private val context: Context) {
                 val ip = peerIpOf(it)
                 ip == null || ip !in bad
             }
-        if (kept.isEmpty()) return null
+        if (kept.isEmpty()) {
+            DiagLog.log(
+                "aether gateway ring all negative",
+                "carrier=$carrier " +
+                    "exitLoc=${exitLoc ?: "any"} " +
+                    "quarantined=${quarantined.size} " +
+                    "(full scan)",
+            )
+            return null
+        }
         if (kept.size ==
             (listOfNotNull(peer) + recent).distinct().size
         ) {
@@ -585,7 +623,8 @@ class AetherProcess(private val context: Context) {
         DiagLog.log(
             "aether gateway ring stripped wrong-exit",
             "carrier=$carrier exitLoc=${exitLoc ?: "any"} " +
-                "kept=${kept.size}",
+                "kept=${kept.size} " +
+                "quarantined=${quarantined.size}",
         )
         return out
     }
@@ -877,20 +916,46 @@ class AetherProcess(private val context: Context) {
     }
 
     /** Drop cached last-connection gateways (after a failed scan, the
-     *  cached gateway is likely the one that just failed). */
+     *  cached gateway is likely the one that just failed).
+     *  The failed peer is also failure-quarantined
+     *  (persisted, carrier+policy+network scoped,
+     *  [QUARANTINE_TTL_MS]): deleting the cache file
+     *  alone let the next connect's scan re-pick the
+     *  same dead gateway first, and an app restart
+     *  forgot the failure entirely. Quarantine only
+     *  strips it from the restored quick-reconnect
+     *  ring — the core scan has no exclusion list and
+     *  may still pick it, proof decides, and a proof
+     *  clears the entry. */
     fun invalidateLastConnCache() {
         sessionProven = false
         try {
             // Only the current carrier's cache: invalidating h3 must
             // not delete the WireGuard gateway cache (v0.3.8 audit).
             val carrier = lastCarrier
+            var quarantined = false
             if (carrier != null && carrier != "none") {
+                val failedPeer = livePeerIp(carrier)
+                if (failedPeer != null) {
+                    try {
+                        app.wallweb.vpn.Prefs.quarantineGateway(
+                            quarantineScope(carrier, lastExitLoc),
+                            failedPeer, QUARANTINE_TTL_MS,
+                        )
+                        quarantined = true
+                    } catch (_: Throwable) {
+                    }
+                }
                 lastConnCacheFile(
                     identityDir(), carrier, lastExitLoc,
                 ).delete()
                 liveLastConnFile(identityDir(), carrier).delete()
             }
-            DiagLog.log("aether lastconn cache invalidated")
+            DiagLog.log(
+                "aether lastconn cache invalidated",
+                "quarantined=$quarantined " +
+                    "ttlMin=${QUARANTINE_TTL_MS / 60_000}",
+            )
         } catch (_: Throwable) {
         }
     }
@@ -1005,6 +1070,11 @@ class AetherProcess(private val context: Context) {
         private const val WRONG_EXIT_MAX = 16
         /** Hunt abort poll cadence (live-file reads). */
         private const val WRONG_EXIT_POLL_MS = 250L
+        /** Failed-gateway quarantine lifetime: long
+         *  enough that the next manual connect searches
+         *  fresh, short enough that a recovered
+         *  gateway returns the same session. */
+        private const val QUARANTINE_TTL_MS = 30L * 60_000
     }
 }
 

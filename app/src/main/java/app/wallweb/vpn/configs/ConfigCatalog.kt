@@ -2217,6 +2217,52 @@ object ConfigCatalog {
             )
             saveToDisk(context)
             if (complete) {
+                // Inbox: catalog collapse/refill only
+                // (a normal refresh is not inbox-worthy
+                // and would spam it). Collapse = healthy
+                // pool (>= DIRECT_FLOOR alive) fell below
+                // the floor; refill = back above it.
+                // Day-keyed dedupe, previous count
+                // persisted across restarts.
+                try {
+                    val aliveNow = trimmed.count { it.alive }
+                    val alivePrev = Prefs.inboxCatalogAlive
+                    val day =
+                        System.currentTimeMillis() / 86_400_000L
+                    if (alivePrev >= DIRECT_FLOOR &&
+                        aliveNow < DIRECT_FLOOR
+                    ) {
+                        Prefs.inboxAdd(
+                            "configs-collapse:$day",
+                            context.getString(
+                                R.string
+                                    .inbox_configs_collapsed_title,
+                            ),
+                            context.getString(
+                                R.string
+                                    .inbox_configs_collapsed_body,
+                                aliveNow,
+                            ),
+                        )
+                    } else if (alivePrev in 0 until DIRECT_FLOOR &&
+                        aliveNow >= DIRECT_FLOOR
+                    ) {
+                        Prefs.inboxAdd(
+                            "configs-refill:$day",
+                            context.getString(
+                                R.string
+                                    .inbox_configs_refilled_title,
+                            ),
+                            context.getString(
+                                R.string
+                                    .inbox_configs_refilled_body,
+                                aliveNow,
+                            ),
+                        )
+                    }
+                    Prefs.inboxCatalogAlive = aliveNow
+                } catch (_: Throwable) {
+                }
                 app.wallweb.vpn.Notifications.alert(
                     context, "configs",
                     context.getString(R.string.app_name),

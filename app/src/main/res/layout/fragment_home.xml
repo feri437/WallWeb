@@ -20,7 +20,15 @@
     android:paddingBottom="6dp">
 
     <!-- Header: WallWeb title centered at the very top,
-         then tagline/online/operator + status pill row. -->
+         then tagline/online/operator + status pill row.
+         The inbox bell overlays the header's top-end
+         corner (FrameLayout, absolute): it adds NO row
+         and NO height, so the one-page height budget
+         (applyHomeSize fixedDp) is unchanged. -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content">
+
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -31,6 +39,8 @@
                 style="@style/TextAppearance.WallWeb.Display"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:paddingStart="44dp"
+                android:paddingEnd="44dp"
                 android:autoSizeMaxTextSize="24sp"
                 android:autoSizeMinTextSize="19sp"
                 android:autoSizeStepGranularity="1sp"
@@ -117,6 +127,41 @@
         </LinearLayout>
         </LinearLayout>
     </LinearLayout>
+
+    <!-- Inbox bell + red unread badge (overlay). -->
+    <FrameLayout
+        android:id="@+id/inbox_bell"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:layout_gravity="top|end"
+        android:background="@drawable/bg_icon_button"
+        android:clickable="true"
+        android:contentDescription="@string/inbox_bell_desc"
+        android:focusable="true">
+
+        <ImageView
+            android:layout_width="22dp"
+            android:layout_height="22dp"
+            android:layout_gravity="center"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_bell" />
+
+        <TextView
+            android:id="@+id/inbox_badge"
+            android:layout_width="wrap_content"
+            android:layout_height="16dp"
+            android:layout_gravity="top|end"
+            android:background="@drawable/bg_inbox_badge"
+            android:gravity="center"
+            android:minWidth="16dp"
+            android:paddingStart="4dp"
+            android:paddingEnd="4dp"
+            android:textColor="@android:color/white"
+            android:textSize="10sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+    </FrameLayout>
+    </FrameLayout>
 
     <!-- Flat world-map card at the top (reference image):
          flexible height, thin orange continent outlines +

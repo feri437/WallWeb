@@ -378,7 +378,7 @@ class DiagnosticsFragment : Fragment() {
                                 R.string
                                     .diag_report_copied_short
                             DiagLog.CopyResult.FAILED ->
-                                R.string.action_failed
+                                R.string.diag_copy_failed
                         },
                         Toast.LENGTH_LONG,
                     ).show()

@@ -294,7 +294,10 @@ object UpdateChecker {
             if (expected != null && sha != expected) {
                 DiagLog.log(
                     "update verify sha mismatch",
-                    "expected=$expected actual=$sha",
+                    "expected=$expected actual=$sha " +
+                        ErrorCodes.tag(
+                            ErrorCodes.UPDATE_FAILED,
+                        ),
                 )
                 return@withContext VerifyResult.Failed(
                     "sha256 mismatch",

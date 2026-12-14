@@ -58,6 +58,10 @@ class HomeFragment : Fragment() {
     // two sheets and rotation dismisses/reopens exactly one
     // (an untracked sheet leaked its window on recreate).
     private var probeSheet: BottomSheetDialog? = null
+    // Inbox sheet: tracked like the probe sheet so a
+    // double-tap cannot stack two and rotation
+    // dismisses exactly one.
+    private var inboxSheet: BottomSheetDialog? = null
     private var resultsKey: String? = null
     // Winner ping cell inside the open probe sheet, updated
     // in place from PingState: the row claims «live» but
@@ -215,6 +219,283 @@ class HomeFragment : Fragment() {
         // Tint is set per state below; mutate so it cannot leak
         // into a recreated view through the shared drawable state.
         statusDot.background = statusDot.background?.mutate()
+
+        // In-app inbox (RahVPN idea): bell overlays the
+        // header corner (no height budget change), red
+        // badge = unread count, list in a bottom sheet.
+        // Local events only; no push, no permission.
+        val inboxBell = view.findViewById<View>(R.id.inbox_bell)
+        val inboxBadge =
+            view.findViewById<TextView>(R.id.inbox_badge)
+        var lastInboxRevision = -1
+        fun refreshInboxBadge(force: Boolean = false) {
+            val revision = Prefs.inboxRevision
+            if (!force && revision == lastInboxRevision) return
+            lastInboxRevision = revision
+            val unread = try {
+                Prefs.inboxUnreadCount()
+            } catch (_: Throwable) {
+                0
+            }
+            if (unread <= 0) {
+                inboxBadge.visibility = View.GONE
+                inboxBell.contentDescription =
+                    getString(R.string.inbox_bell_desc)
+            } else {
+                val locale = try {
+                    resources.configuration.locales[0]
+                } catch (_: Throwable) {
+                    java.util.Locale.getDefault()
+                }
+                val countText = java.text.NumberFormat
+                    .getIntegerInstance(locale)
+                    .format(unread)
+                inboxBadge.text = countText
+                inboxBadge.visibility = View.VISIBLE
+                inboxBell.contentDescription = getString(
+                    R.string.inbox_bell_unread, countText,
+                )
+            }
+        }
+        fun showInboxSheet() {
+            if (inboxSheet?.isShowing == true) return
+            val ctx = requireContext()
+            val density = resources.displayMetrics.density
+            val sheet = BottomSheetDialog(ctx)
+            val pad = (16 * density).toInt()
+            val content = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(
+                    pad, (10 * density).toInt(), pad, pad,
+                )
+            }
+            content.addView(View(ctx).apply {
+                setBackgroundResource(
+                    R.drawable.bg_configs_count_pill,
+                )
+                layoutParams = LinearLayout.LayoutParams(
+                    (44 * density).toInt(),
+                    (5 * density).toInt(),
+                ).apply {
+                    gravity =
+                        android.view.Gravity.CENTER_HORIZONTAL
+                    bottomMargin = (12 * density).toInt()
+                }
+            })
+            content.addView(TextView(ctx).apply {
+                setText(R.string.inbox_title)
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                textSize = 20f
+                setTypeface(
+                    typeface, android.graphics.Typeface.BOLD,
+                )
+                setTextColor(
+                    ContextCompat.getColor(ctx, R.color.ww_text),
+                )
+            })
+            val items = try {
+                Prefs.inboxItems()
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            if (items.isEmpty()) {
+                content.addView(TextView(ctx).apply {
+                    setText(R.string.inbox_empty)
+                    textSize = 14f
+                    setPadding(
+                        0, (12 * density).toInt(), 0,
+                        (4 * density).toInt(),
+                    )
+                    setTextColor(
+                        ContextCompat.getColor(
+                            ctx, R.color.ww_text_dim,
+                        ),
+                    )
+                })
+            } else {
+                val rowsBox = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.VERTICAL
+                }
+                // Unread dots kept by key so a tap can
+                // clear exactly its own dot.
+                val dots = mutableMapOf<String, View>()
+                items.forEachIndexed { i, item ->
+                    val row = LinearLayout(ctx).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity =
+                            android.view.Gravity.CENTER_VERTICAL
+                        val rowPad = (10 * density).toInt()
+                        setPadding(rowPad, rowPad, rowPad, rowPad)
+                        setBackgroundResource(
+                            R.drawable.bg_protocols_country,
+                        )
+                        layoutParams =
+                            LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams
+                                    .MATCH_PARENT,
+                                LinearLayout.LayoutParams
+                                    .WRAP_CONTENT,
+                            ).apply {
+                                topMargin = if (i == 0) {
+                                    (10 * density).toInt()
+                                } else {
+                                    (8 * density).toInt()
+                                }
+                            }
+                        isClickable = true
+                        isFocusable = true
+                        contentDescription =
+                            item.title + ". " + item.body
+                    }
+                    val dot = View(ctx).apply {
+                        setBackgroundResource(
+                            R.drawable.bg_inbox_badge,
+                        )
+                        layoutParams = LinearLayout.LayoutParams(
+                            (8 * density).toInt(),
+                            (8 * density).toInt(),
+                        ).apply {
+                            marginEnd = (10 * density).toInt()
+                        }
+                        visibility = if (item.read) {
+                            View.INVISIBLE
+                        } else {
+                            View.VISIBLE
+                        }
+                    }
+                    dots[item.key] = dot
+                    row.addView(dot)
+                    val texts = LinearLayout(ctx).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(
+                            0,
+                            LinearLayout.LayoutParams
+                                .WRAP_CONTENT,
+                            1f,
+                        )
+                    }
+                    texts.addView(TextView(ctx).apply {
+                        text = item.title
+                        maxLines = 2
+                        ellipsize =
+                            android.text.TextUtils.TruncateAt.END
+                        textSize = 15f
+                        setTypeface(
+                            typeface,
+                            android.graphics.Typeface.BOLD,
+                        )
+                        setTextColor(
+                            ContextCompat.getColor(
+                                ctx, R.color.ww_text,
+                            ),
+                        )
+                    })
+                    texts.addView(TextView(ctx).apply {
+                        text = item.body
+                        maxLines = 3
+                        ellipsize =
+                            android.text.TextUtils.TruncateAt.END
+                        textSize = 13f
+                        setTextColor(
+                            ContextCompat.getColor(
+                                ctx, R.color.ww_text_dim,
+                            ),
+                        )
+                    })
+                    texts.addView(TextView(ctx).apply {
+                        text = pingAgeText(item.atMs)
+                        maxLines = 1
+                        textSize = 12f
+                        setTextColor(
+                            ContextCompat.getColor(
+                                ctx, R.color.ww_text_dim,
+                            ),
+                        )
+                    })
+                    row.addView(texts)
+                    row.setOnClickListener {
+                        // Per-item read: tap clears its
+                        // dot + badge count at once.
+                        try {
+                            Prefs.inboxMarkRead(item.key)
+                        } catch (_: Throwable) {
+                        }
+                        dots[item.key]?.visibility =
+                            View.INVISIBLE
+                        refreshInboxBadge()
+                    }
+                    rowsBox.addView(row)
+                }
+                val maxRowsH = minOf(
+                    (resources.displayMetrics.heightPixels *
+                        0.55).toInt(),
+                    (items.size * 96 * density).toInt(),
+                    (resources.displayMetrics.heightPixels -
+                        230 * resources.configuration.fontScale *
+                        density).toInt()
+                        .coerceAtLeast((96 * density).toInt()),
+                )
+                content.addView(
+                    android.widget.ScrollView(ctx).apply {
+                        isVerticalScrollBarEnabled = false
+                        addView(rowsBox)
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            maxRowsH,
+                        )
+                    },
+                )
+                content.addView(Button(
+                    ctx, null, 0,
+                    R.style.Widget_WallWeb_Button_Outlined,
+                ).apply {
+                    setText(R.string.inbox_mark_all_read)
+                    isAllCaps = false
+                    minimumHeight = (48 * density).toInt()
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply {
+                        topMargin = (12 * density).toInt()
+                    }
+                    setOnClickListener {
+                        try {
+                            Prefs.inboxMarkAllRead()
+                        } catch (_: Throwable) {
+                        }
+                        dots.values.forEach {
+                            it.visibility = View.INVISIBLE
+                        }
+                        refreshInboxBadge()
+                    }
+                })
+            }
+            content.addView(Button(
+                ctx, null, 0,
+                R.style.Widget_WallWeb_Button_Outlined,
+            ).apply {
+                setText(R.string.probe_close)
+                isAllCaps = false
+                minimumHeight = (48 * density).toInt()
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    topMargin = (12 * density).toInt()
+                }
+                setOnClickListener { sheet.dismiss() }
+            })
+            sheet.setContentView(content)
+            sheet.setOnDismissListener {
+                if (inboxSheet === sheet) inboxSheet = null
+                refreshInboxBadge()
+            }
+            inboxSheet = sheet
+            sheet.show()
+        }
+        inboxBell.setOnClickListener { showInboxSheet() }
+        refreshInboxBadge(force = true)
 
         fun probeRow(
             result: RouteProbeUi, clickable: Boolean,
@@ -1549,6 +1830,7 @@ class HomeFragment : Fragment() {
                     } else {
                         refreshMemoryUi()
                         refreshOperator()
+                        refreshInboxBadge()
                         applyHomeSize()
                     }
                     if (!Prefs.presenceEnabled()) {
@@ -1615,6 +1897,10 @@ class HomeFragment : Fragment() {
                     if (visibility != value) visibility = value
                 }
                 fun renderInfo() {
+                    // Inbox badge tracks its own revision:
+                    // a disconnect/update entry can land
+                    // while VPN info is unchanged.
+                    refreshInboxBadge()
                     val info = VpnState.info.value
                     val stateNow = VpnState.state.value
                     if (info === lastRenderedInfo &&
@@ -2044,6 +2330,8 @@ class HomeFragment : Fragment() {
         choiceSheetKey = null
         probeSheet?.dismiss()
         probeSheet = null
+        inboxSheet?.dismiss()
+        inboxSheet = null
         probeWinnerPing = null
         probeWinnerPingLabel = null
         ringAnimator?.cancel()

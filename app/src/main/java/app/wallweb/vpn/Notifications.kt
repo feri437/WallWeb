@@ -107,8 +107,33 @@ object Notifications {
             val manager = context.getSystemService(
                 NotificationManager::class.java,
             ) ?: return
-            // Permission first: a denied post must not stamp the
-            // throttle and suppress the next alert too.
+            // In-app inbox (RahVPN idea): a sudden
+            // disconnect is recorded on-device even when
+            // system notifications are off — that is the
+            // point of the inbox. Keyed by throttle
+            // window so repeats dedupe; degraded/
+            // failover stay system-only (they can repeat
+            // every window and would fill the inbox).
+            fun recordInbox() {
+                if (kind == "disconnected") {
+                    try {
+                        Prefs.inboxAdd(
+                            "disconnected:" +
+                                "${now / minIntervalMs}",
+                            title, text,
+                        )
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+            // Record before permission/throttle: a
+            // throttled disconnect near a window
+            // boundary must still land in the inbox
+            // (key dedupe prevents spam).
+            recordInbox()
+            // Permission first: a denied post must not
+            // stamp the throttle and suppress the next
+            // alert too. The inbox already recorded it.
             if (!manager.areNotificationsEnabled()) return
             // Reserve atomically: check-then-post let two threads
             // of the same kind both pass and double-post.

@@ -1,0 +1,3 @@
+• Notifications inbox: bell on Home with unread badge — updates, sudden disconnects and config drops, kept on your phone
+• Error codes (WW-E101…E106) on main failures: quote the code when reporting a problem
+• Fresher search each connect: a gateway that just failed is not retried first next time

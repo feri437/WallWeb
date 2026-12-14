@@ -1959,7 +1959,9 @@ class WallWebVpnService : VpnService() {
             // real-ping budgets burn for minutes.
             DiagLog.log(
                 "core missing for location",
-                "location=${location.id} abis=" +
+                app.wallweb.vpn.ErrorCodes.tag(
+                    app.wallweb.vpn.ErrorCodes.CORE_MISSING,
+                ) + " location=${location.id} abis=" +
                     Build.SUPPORTED_ABIS.joinToString(","),
             )
             VpnState.updateInfo {
@@ -2373,7 +2375,14 @@ class WallWebVpnService : VpnService() {
             val winner = outcome.winner
             if (winner == null) {
                 Log.w(TAG, "no candidate connected")
-                DiagLog.log("all routes failed", "core tail=${aether.logTail().takeLast(3)} awg tail=${amneziaWg.logTail().takeLast(3)}")
+                DiagLog.log(
+                    "all routes failed",
+                    app.wallweb.vpn.ErrorCodes.tag(
+                        app.wallweb.vpn.ErrorCodes
+                            .ALL_ROUTES_FAILED,
+                    ) + " core tail=${aether.logTail().takeLast(3)}" +
+                        " awg tail=${amneziaWg.logTail().takeLast(3)}",
+                )
                 VpnState.updateInfo {
                     it.copy(
                         errorRes = when (location.kind) {
@@ -2437,6 +2446,12 @@ class WallWebVpnService : VpnService() {
             }
             if (!tunOk) {
                 if (stale(generation)) return@launch
+                DiagLog.log(
+                    "tun establish failed",
+                    app.wallweb.vpn.ErrorCodes.tag(
+                        app.wallweb.vpn.ErrorCodes.TUN_FAILED,
+                    ) + " method=${winner.candidate.id}",
+                )
                 VpnState.updateInfo { it.copy(errorRes = R.string.error_tun_failed) }
                 stopTunnel(userInitiated = false)
                 return@launch
@@ -2984,7 +2999,7 @@ class WallWebVpnService : VpnService() {
                                     !masqueDeferred.isCompleted
                                 ) {
                                     // Wait for MASQUE up to
-                                    // 20 s from race start
+                                    // 60 s from race start
                                     // before accepting a
                                     // config/Tor win
                                     // (MASQUE priority; a
@@ -4426,7 +4441,10 @@ class WallWebVpnService : VpnService() {
         ) {
             DiagLog.log(
                 "route ${candidate.id} proof rejected",
-                "warpOn=${probe.warpOn} exit=${probe.exitCountry}",
+                app.wallweb.vpn.ErrorCodes.tag(
+                    app.wallweb.vpn.ErrorCodes.PROOF_FAILED,
+                ) + " warpOn=${probe.warpOn} " +
+                    "exit=${probe.exitCountry}",
             )
             // Proven wrong exit (known country, warp
             // on) on a Foreign/target hunt: negative-
@@ -4644,7 +4662,10 @@ class WallWebVpnService : VpnService() {
             ExitPolicy.isExcluded(probe.exitCountry)) {
             DiagLog.log(
                 "route ${candidate.id} proof rejected",
-                "warpOn=${probe.warpOn} exit=${probe.exitCountry}",
+                app.wallweb.vpn.ErrorCodes.tag(
+                    app.wallweb.vpn.ErrorCodes.PROOF_FAILED,
+                ) + " warpOn=${probe.warpOn} " +
+                    "exit=${probe.exitCountry}",
             )
             return fail(R.string.probe_fail_core)
         }
@@ -9132,7 +9153,9 @@ class WallWebVpnService : VpnService() {
             val tail = xrayProcess.logTail()
             DiagLog.log(
                 "config stage proof failed",
-                "name=${config.name} chain=$chain " +
+                app.wallweb.vpn.ErrorCodes.tag(
+                    app.wallweb.vpn.ErrorCodes.PROOF_FAILED,
+                ) + " name=${config.name} chain=$chain " +
                     "tail=${tail.takeLast(3)}",
             )
             val coreDied = !xrayProcess.isRunning

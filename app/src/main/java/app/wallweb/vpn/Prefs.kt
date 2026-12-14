@@ -2457,6 +2457,239 @@ object Prefs {
         set(value) = prefs.edit()
             .putString("tor_transport", value).apply()
 
+    // ------------------------------------------------- inbox
+    // In-app notifications inbox (RahVPN idea,
+    // clean-room): important local events only (update
+    // available, sudden disconnect, config catalog
+    // collapse/refill), persisted on-device, no server
+    // push and no new permission. Bounded and deduped
+    // by key so a repeated event never spams or
+    // resurrects an already-read entry as unread.
+
+    data class InboxItem(
+        val key: String,
+        val title: String,
+        val body: String,
+        val atMs: Long,
+        val read: Boolean,
+    )
+
+    /** Bumped on every inbox change; Home re-reads the
+     *  unread count only when this moves. */
+    @Volatile var inboxRevision: Int = 0
+        private set
+
+    private fun inboxListLocked(): MutableList<InboxItem> {
+        val raw = safeString(KEY_INBOX, null) ?: return mutableListOf()
+        return try {
+            val arr = JSONArray(raw)
+            MutableList(arr.length()) { i ->
+                val o = arr.optJSONObject(i) ?: JSONObject()
+                InboxItem(
+                    key = o.optString("k"),
+                    title = o.optString("t"),
+                    body = o.optString("b"),
+                    atMs = o.optLong("at"),
+                    read = o.optBoolean("r"),
+                )
+            }.filter { it.key.isNotBlank() }.toMutableList()
+        } catch (_: Throwable) {
+            mutableListOf()
+        }
+    }
+
+    private fun saveInboxLocked(items: List<InboxItem>) {
+        val arr = JSONArray()
+        for (item in items.take(MAX_INBOX_ITEMS)) {
+            arr.put(
+                JSONObject()
+                    .put("k", item.key)
+                    .put("t", item.title)
+                    .put("b", item.body)
+                    .put("at", item.atMs)
+                    .put("r", item.read),
+            )
+        }
+        prefs.edit().putString(KEY_INBOX, arr.toString()).apply()
+        inboxRevision++
+    }
+
+    /** Add one entry; false when [key] already exists
+     *  (dedupe: same update version, same-day catalog
+     *  event, same disconnect window). Newest first,
+     *  capped at [MAX_INBOX_ITEMS] (oldest dropped). */
+    fun inboxAdd(key: String, title: String, body: String): Boolean =
+        synchronized(memoryLock) {
+            try {
+                val items = inboxListLocked()
+                if (items.any { it.key == key }) {
+                    false
+                } else {
+                    items.add(
+                        0,
+                        InboxItem(
+                            key = key.take(80),
+                            title = title.take(120),
+                            body = body.take(300),
+                            atMs = System.currentTimeMillis(),
+                            read = false,
+                        ),
+                    )
+                    saveInboxLocked(items)
+                    true
+                }
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+    fun inboxItems(): List<InboxItem> = synchronized(memoryLock) {
+        try {
+            inboxListLocked()
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    fun inboxUnreadCount(): Int =
+        inboxItems().count { !it.read }
+
+    fun inboxMarkRead(key: String) {
+        synchronized(memoryLock) {
+            try {
+                val items = inboxListLocked()
+                val idx = items.indexOfFirst { it.key == key }
+                if (idx >= 0 && !items[idx].read) {
+                    items[idx] = items[idx].copy(read = true)
+                    saveInboxLocked(items)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun inboxMarkAllRead() {
+        synchronized(memoryLock) {
+            try {
+                val items = inboxListLocked()
+                if (items.any { !it.read }) {
+                    saveInboxLocked(
+                        items.map { it.copy(read = true) },
+                    )
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    /** Alive-config count at the last complete catalog
+     *  load (-1 = never): collapse/refill detection for
+     *  the inbox, persisted so a restart does not
+     *  re-report the same state. */
+    var inboxCatalogAlive: Int
+        get() = try {
+            prefs.getInt("inbox_catalog_alive", -1)
+        } catch (_: Throwable) {
+            -1
+        }
+        set(value) = prefs.edit()
+            .putInt("inbox_catalog_alive", value).apply()
+
+    // -------------------------------------- gateway quarantine
+    // Failed MASQUE gateway memory (fresh-search
+    // tightening): a gateway whose attempt just failed
+    // (dead cached ring, proof/exit rejection, hunt
+    // slice failure) is quarantined for a short TTL,
+    // scoped carrier+exitLoc+network like the lastconn
+    // cache, and stripped from the restored ring so
+    // the next connect does not quick-reconnect to it
+    // first. Deprioritize, never ban: the core has no
+    // exclusion list, its scan may still pick the peer
+    // and proof decides; a later proof clears the
+    // entry. Persisted: an app restart must not retry
+    // the same dead gateway first either.
+
+    private fun quarantineObjLocked(): JSONObject {
+        val raw = safeString(KEY_GATEWAY_QUARANTINE, null) ?: "{}"
+        return try {
+            JSONObject(raw)
+        } catch (_: Throwable) {
+            JSONObject()
+        }
+    }
+
+    private fun saveQuarantineLocked(obj: JSONObject) {
+        val now = System.currentTimeMillis()
+        val stale = obj.keys().asSequence().filter {
+            obj.optLong(it) <= now
+        }.toList()
+        stale.forEach { obj.remove(it) }
+        if (obj.length() > MAX_QUARANTINE) {
+            obj.keys().asSequence().toList()
+                .sortedBy { obj.optLong(it) }
+                .take(obj.length() - MAX_QUARANTINE)
+                .forEach { obj.remove(it) }
+        }
+        prefs.edit()
+            .putString(KEY_GATEWAY_QUARANTINE, obj.toString())
+            .apply()
+    }
+
+    /** Quarantine one gateway [peerIp] under [scope]
+     *  (carrier|exitLoc|network) for [ttlMs]. */
+    fun quarantineGateway(scope: String, peerIp: String, ttlMs: Long) {
+        synchronized(memoryLock) {
+            try {
+                val obj = quarantineObjLocked()
+                obj.put(
+                    "$scope|$peerIp",
+                    System.currentTimeMillis() + ttlMs,
+                )
+                saveQuarantineLocked(obj)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    /** Live quarantined peer IPs under [scope]. */
+    fun quarantinedGateways(scope: String): Set<String> =
+        synchronized(memoryLock) {
+            try {
+                val obj = quarantineObjLocked()
+                val now = System.currentTimeMillis()
+                val prefix = "$scope|"
+                obj.keys().asSequence()
+                    .filter {
+                        it.startsWith(prefix) &&
+                            obj.optLong(it) > now
+                    }
+                    .map { it.removePrefix(prefix) }
+                    .toSet()
+            } catch (_: Throwable) {
+                emptySet()
+            }
+        }
+
+    /** A proven gateway is no longer quarantined. */
+    fun clearGatewayQuarantine(scope: String, peerIp: String) {
+        synchronized(memoryLock) {
+            try {
+                val obj = quarantineObjLocked()
+                if (obj.has("$scope|$peerIp")) {
+                    obj.remove("$scope|$peerIp")
+                    saveQuarantineLocked(obj)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private const val KEY_INBOX = "inbox_v1"
+    private const val MAX_INBOX_ITEMS = 30
+    private const val KEY_GATEWAY_QUARANTINE =
+        "gateway_quarantine_v1"
+    private const val MAX_QUARANTINE = 64
+
     private const val KEY_CONFIG_SMART = "config_smart_history"
     private const val KEY_PROOF_FAILED = "proof_failed_endpoints"
     private const val KEY_BURNT = "burnt_ip_sni_v1"

@@ -718,9 +718,25 @@ class SettingsFragment : Fragment() {
                     is UpdateChecker.Result.UpdateAvailable -> {
                         updateStatus.text =
                             getString(R.string.update_available, result.latestVersion)
-                        // Manual check: status + dialog here
-                        // are the feedback; a notification on
-                        // top of them was pure duplication.
+                        // Inbox record (deduped by version):
+                        // the bell badge reminds later even
+                        // if this dialog is dismissed. A
+                        // system notification on top of the
+                        // manual-check dialog stays pure
+                        // duplication and is not posted.
+                        try {
+                            Prefs.inboxAdd(
+                                "update:" + result.latestVersion,
+                                getString(
+                                    R.string.inbox_update_title,
+                                ),
+                                getString(
+                                    R.string.inbox_update_body,
+                                    result.latestVersion,
+                                ),
+                            )
+                        } catch (_: Throwable) {
+                        }
                         val url = result.downloadUrl
                             ?: result.releaseUrl
                             ?: ("https://github.com/" +
@@ -815,6 +831,13 @@ class SettingsFragment : Fragment() {
                         }
                     }
                     is UpdateChecker.Result.Failed -> {
+                        app.wallweb.vpn.DiagLog.log(
+                            "update check failed",
+                            app.wallweb.vpn.ErrorCodes.tag(
+                                app.wallweb.vpn.ErrorCodes
+                                    .UPDATE_FAILED,
+                            ) + " reason=" + result.reason,
+                        )
                         updateStatus.setText(R.string.update_failed)
                     }
                 }
@@ -1819,7 +1842,7 @@ class SettingsFragment : Fragment() {
                             Toast.makeText(
                                 ctx,
                                 if (result == app.wallweb.vpn.DiagLog.CopyResult.FAILED) {
-                                    R.string.action_failed
+                                    R.string.diag_copy_failed
                                 } else {
                                     R.string.error_log_copied
                                 },

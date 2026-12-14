@@ -307,7 +307,11 @@ object DiagLog {
             Context.CLIPBOARD_SERVICE,
         ) as? android.content.ClipboardManager
         if (clipboard == null) {
-            log("report copy", "result=failed reason=no-clipboard")
+            log(
+                "report copy",
+                "result=failed reason=no-clipboard " +
+                    ErrorCodes.tag(ErrorCodes.COPY_FAILED),
+            )
             return CopyResult.FAILED
         }
         // v1.0.22 (Farham phone, MIUI): exact-length
@@ -374,7 +378,11 @@ object DiagLog {
                 return CopyResult.SHORTENED
             }
         }
-        log("report copy", "result=failed chars=${text.length}")
+        log(
+            "report copy",
+            "result=failed chars=${text.length} " +
+                ErrorCodes.tag(ErrorCodes.COPY_FAILED),
+        )
         return CopyResult.FAILED
     }
 

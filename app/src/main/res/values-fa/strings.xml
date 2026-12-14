@@ -57,13 +57,13 @@
     <string name="up_to_date">آخرین نسخه ✓ (تو: %1$s، منتشرشده: %2$s)</string>
     <string name="update_available">نسخه جدید %1$s آماده است</string>
     <string name="update_download">دانلود</string>
-    <string name="update_failed">بررسی به‌روزرسانی ممکن نشد. بعداً دوباره تلاش کن.</string>
+    <string name="update_failed">بررسی به‌روزرسانی ممکن نشد. بعداً دوباره تلاش کن. (WW-E104)</string>
     <string name="settings_background">پس‌زمینه</string>
     <string name="settings_battery_exemption">اجازه پس‌زمینه (باتری)</string>
     <string name="settings_autostart">شروع خودکار (شیائومی)</string>
     <string name="update_verifying">در حال دانلود و بررسی…</string>
     <string name="update_verified">بررسی شد ✓ باز کردن دانلود…</string>
-    <string name="update_verify_failed">بررسی ناموفق — دانلود متوقف شد.</string>
+    <string name="update_verify_failed">بررسی ناموفق — دانلود متوقف شد. (WW-E104)</string>
     <string name="loc_foreign">خارج از ایران — IP خارجی</string>
     <string name="loc_foreign_desc">خروجی خارجی؛ ممکن است کانفیگ/سرور عمومی یا تور استفاده شود. وگرنه نزدیک‌ترین، با اطلاع</string>
     <string name="loc_psiphon">سایفون</string>
@@ -88,7 +88,7 @@
     <string name="notice_reconnect_unprotected">در حال اتصال دوباره — تا برگشتن تونل ممکن است ترافیک مستقیم برود.</string>
     <string name="notice_private_dns">DNS خصوصی روشن است و شاید DNS انتخابی را دور بزند. در تنظیمات شبکه اندروید خاموشش کن.</string>
     <string name="error_connect_failed">اتصال ممکن نشد. اینترنتت را چک کن و دوباره تلاش کن.</string>
-    <string name="error_tun_failed">تونل وی‌پی‌ان روی این گوشی شروع نشد.</string>
+    <string name="error_tun_failed">تونل وی‌پی‌ان روی این گوشی شروع نشد. (WW-E105)</string>
     <string name="notif_connecting">وال‌وب در حال اتصال است…</string>
     <string name="settings_licenses">مجوزهای متن‌باز</string>
     <string name="licenses_body">وال‌وب رایگان و متن‌باز است (AGPL-3.0).\n\nهسته اتصال: اتر (CluvexStudio) با مجوز AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nحالت سبک: ByeDPI ciadpi (hufrea) با مجوز MIT — https://github.com/hufrea/byedpi\n\nسرورهای داوطلبانه: VPN Gate (دانشگاه تسوکوبا) — https://www.vpngate.net\nهسته OpenVPN3 با مجوز MPL-2.0 و mbedTLS (Apache-2.0)، Asio (Boost-1.0)، fmt (MIT)، lz4 (BSD-2-Clause). کلاینت SSTP اقتباس از Open SSTP Client (KOBAYASHI Ittoku، MIT). کلاینت SoftEther پیاده‌سازی خود وال‌وب از پروتکل SoftEther SSL-VPN است (پروژه SoftEtherVPN، Apache-2.0).\n\nتور (BSD-3-Clause) با tor-android/jtorctl (Guardian Project)؛ انتقال‌های پل با IPtProxy (MIT) — Lyrebird (GPL-3.0)، Snowflake (BSD-3-Clause)، DNSTT. پل‌ها هنگام استفاده از سرویس Moat پروژه تور گرفته می‌شوند و داخل برنامه نیستند.\n\nAndroidX و Kotlin و Material و coroutines با مجوز Apache-2.0.\n\nفونت: وزیرمتن، مجوز SIL Open Font 1.1.\n\nمتن کامل مجوزها داخل برنامه (assets/licenses) هست. سورس وال‌وب: https://github.com/feri437/WallWeb\n\nکمک‌برنامه DNS رمزنگاری‌شده: quic-go (MIT)، golang.org/x/crypto (BSD-3-Clause).\n\nبخش کانفیگ‌ها: هسته Xray (XTLS، MPL-2.0) — https://github.com/XTLS/Xray-core. لیست‌های عمومی کانفیگ هنگام استفاده از 0xRadikal و Alirewa و morpheusadam و Mahdi0024 و lagzian و mahdibland و free18 و 4n0nymou3 + آینه‌ها (گیت‌هاب) گرفته می‌شوند و داخل برنامه نیستند. داده IP: DB-IP.com (CC BY 4.0، آفلاین)، IP2Location.io، RIPE NCC (RIPEstat)، ipwho.is، freeipapi.com.\n\nلیست سرورها: لیست VPN Gate وقتی سایت اصلی در دسترس نیست ممکن است از آینه عمومی (GeorgeXie2333/vpngate-list-mirror از راه jsDelivr/Fastly/GitHub) بیاید؛ سرورها باز هم با اتصال واقعی بررسی می‌شوند. DNS راه‌انداز (پیدا کردن آدرس سرورها قبل از اتصال) اول DNS رمزنگاری‌شده کلودفلر، گوگل، AdGuard، LibreDNS، NextDNS و Control D را بدون SNI مسابقه می‌دهد؛ AliDNS و DNSPod فقط آخرین راه‌اند و بعد از آن‌ها DNS ساده است.\n\nوارپ استتاری: AmneziaWG (amnezia-vpn/amneziawg-go) با مجوز MIT — https://github.com/amnezia-vpn/amneziawg-go</string>
@@ -133,7 +133,7 @@
     <string name="error_log_clear">پاک کردن</string>
     <string name="error_log_copied">گزارش خطا کپی شد ✓</string>
     <string name="log_truncated_note">[… بخش قدیمی گزارش برای اشتراک حذف شد؛ جدیدترین بخش در ادامه …]</string>
-    <string name="error_core_missing">هسته اتصال روی این گوشی در دسترس نیست (پردازنده ARM شصت‌وچهاربیتی لازم است).</string>
+    <string name="error_core_missing">هسته اتصال روی این گوشی در دسترس نیست (پردازنده ARM شصت‌وچهاربیتی لازم است). (WW-E106)</string>
 
     <string name="settings_diagnostics">عیب‌یابی</string>
     <string name="settings_diagnostics_desc">تست قدم‌به‌قدم اتصال.</string>
@@ -168,7 +168,7 @@
     <string name="diag_share_report">اشتراک گزارش</string>
     <string name="home_open_diag">عیب‌یابی</string>
     <string name="error_no_internet">اتصال اینترنت نیست. وای‌فای یا اینترنت سیم‌کارت را چک کن و دوباره تلاش کن.</string>
-    <string name="error_all_routes_failed">هیچ مسیری وصل نشد. دوباره تلاش کن، حالت را عوض کن یا عیب‌یابی را باز کن.</string>
+    <string name="error_all_routes_failed">هیچ مسیری وصل نشد. دوباره تلاش کن، حالت را عوض کن یا عیب‌یابی را باز کن. (WW-E101)</string>
     <string name="stage_trying_route">در حال امتحان %1$s (%2$d از %3$d)…</string>
     <string name="stage_fallback_route">خارجی نشد — در حال امتحان %1$s (%2$d از %3$d)…</string>
     <string name="notice_fell_back_nearest">خارجی نشد — نزدیک‌ترین خروجی وصل شد.</string>
@@ -360,7 +360,7 @@
     <string name="ip_check_ipin">بررسی در ipin.io</string>
     <string name="ip_copied_for_ipin">IP کپی شد — در ipin.io پیست کن</string>
     <string name="error_config_invalid">این لینک کانفیگ معتبر نیست.</string>
-    <string name="error_config_failed">وصل نشد. یکی دیگر انتخاب کن.</string>
+    <string name="error_config_failed">وصل نشد. یکی دیگر انتخاب کن. (WW-E102)</string>
     <string name="notice_config_public">با سرور عمومی وصل شدی — صاحبش معلوم نیست و سایت‌هایی که می‌روی را می‌بیند.</string>
     <string name="diag_configs">کانفیگ‌های V2Ray (منابع + لینک‌ها)</string>
     <string name="diag_configs_ok">%1$d کانفیگ از منابع، %2$d زنده بعد از چک لینک‌ها</string>
@@ -613,6 +613,18 @@
     <string name="ww_shortcut_confirm_disconnect">وال‌وب قطع شود؟</string>
     <string name="ww_alert_disconnected_title">اتصال قطع شد</string>
     <string name="ww_alert_disconnected_text">وال‌وب ناگهان قطع شد. برای اتصال دوباره بزن.</string>
+    <string name="inbox_title">اعلان‌ها</string>
+    <string name="inbox_empty">هنوز اعلانی نیست</string>
+    <string name="inbox_bell_desc">اعلان‌ها</string>
+    <string name="inbox_bell_unread">اعلان‌ها، %1$s خوانده‌نشده</string>
+    <string name="inbox_mark_all_read">همه خوانده شد</string>
+    <string name="inbox_update_title">به‌روزرسانی آماده است</string>
+    <string name="inbox_update_body">نسخه %1$s در تنظیمات آماده است.</string>
+    <string name="inbox_configs_collapsed_title">کانفیگ‌ها کم شدند</string>
+    <string name="inbox_configs_collapsed_body">فقط %1$d کانفیگ زنده مانده. کانفیگ‌ها را تازه کن.</string>
+    <string name="inbox_configs_refilled_title">کانفیگ‌ها برگشتند</string>
+    <string name="inbox_configs_refilled_body">حالا %1$d کانفیگ زنده است.</string>
+    <string name="diag_copy_failed">کپی نشد — دوباره تلاش کن (WW-E103)</string>
     <string name="ww_speed_title">تست سرعت</string>
     <string name="ww_speed_run">شروع تست سرعت</string>
     <string name="ww_speed_run_again">تست دوباره</string>
