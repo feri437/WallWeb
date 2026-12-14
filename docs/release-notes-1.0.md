@@ -1,55 +1,99 @@
-# WallWeb VPN 1.0 — نسخه اول رسمی 🎉
+<div dir="rtl" align="center">
 
-اولین نسخه رسمی وال‌وب منتشر شد؛ اندروید و ویندوز، با هم.
+# 🎉 WallWeb VPN 1.0 — نسخه اول رسمی
+
+**اولین نسخه رسمی وال‌وب منتشر شد؛ اندروید و ویندوز، با هم.**
+
+</div>
+
+<div dir="ltr" align="center">
 
 Version code: 121
 
-## چی داره؟
+</div>
 
-- **اسمارت کانکشن** — حالت خودکار اول MASQUE/WARP رو می‌زنه، شبکه‌ت رو یاد می‌گیره، سرور خراب رو کنار می‌ذاره و قطع بشه خودش دوباره وصل می‌شه.
+<div dir="rtl" align="right">
+
+## ✨ چی داره؟
+
+- **اسمارت کانکشن** — حالت خودکار اول ⁦MASQUE/WARP⁩ رو می‌زنه، شبکه‌ت رو یاد می‌گیره، سرور خراب رو کنار می‌ذاره و قطع بشه خودش دوباره وصل می‌شه.
 - **انتخاب کشور** — کانفیگ‌ها بر اساس کشور، با پینگ واقعی؛ یا بذار برنامه همه رو تست کنه و ازت بپرسه.
-- **پروکسی چین** — MASQUE اول، کانفیگ از داخلش؛ خروجی کشور کانفیگ.
-- **تور** با پل خودکار، به‌علاوه VPN Gate، ‏ByeDPI و DNS تحریم‌شکن.
+- **پروکسی چین** — اول ⁦MASQUE⁩، بعد کانفیگ از داخلش؛ خروجی کشور کانفیگه.
+- **تور** با پل خودکار، به‌علاوه ⁦VPN Gate⁩، ‏⁦ByeDPI⁩ و ⁦DNS⁩ تحریم‌شکن.
 - **نقشه زنده** با پرچم کشور خروجی و پینگ واقعی داخل تونل.
 - **اعلان داخل برنامه** و کد خطای مشخص برای عیب‌یابی راحت.
 - فارسی و انگلیسی، تم روشن و تیره. بدون حساب، بدون اشتراک، بدون کانفیگ دستی.
 
-## کدوم فایل رو بگیرم؟
+## 📥 کدوم فایل رو بگیرم؟
 
 | فایل | برای کی؟ |
-|---|---|
-| `WallWeb-1.0-arm64.apk` | بیشتر گوشی‌های امروزی — انتخاب اصلی |
-| `WallWeb-1.0-universal.apk` | اگه نمی‌دونی گوشی‌ت چیه — روی همه نصب می‌شه |
-| `WallWeb-1.0-armeabi-v7a.apk` | گوشی‌های قدیمی‌تر |
-| `WallWeb-Windows-x64-Setup.exe` | ویندوز — نسخه نصبی |
-| `WallWeb-Windows-x64.zip` | ویندوز — پرتابل، بدون نصب |
+| --- | --- |
+| ⁦`WallWeb-1.0-arm64.apk`⁩ | بیشتر گوشی‌های امروزی — انتخاب اصلی |
+| ⁦`WallWeb-1.0-universal.apk`⁩ | اگه نمی‌دونی گوشی‌ت چیه — روی همه نصب می‌شه |
+| ⁦`WallWeb-1.0-armeabi-v7a.apk`⁩ | گوشی‌های قدیمی‌تر |
+| ⁦`WallWeb-Windows-x64-Setup.exe`⁩ | ویندوز — نسخه نصبی |
+| ⁦`WallWeb-Windows-x64.zip`⁩ | ویندوز — پرتابل، بدون نصب |
 
 حداقل اندروید ۱۰. ویندوز ۱۰ و ۱۱ نسخه ۶۴ بیتی.
 
-## نصب
+## 📲 نصب
 
-**اندروید:** APK رو باز کن. اگه Play Protect هشدار اسکن داد، **Scan app** رو بزن و بعد **Install anyway**. Play Protect رو خاموش نکن.
+**اندروید:** فایل ⁦APK⁩ رو باز کن. اگه ⁦Play Protect⁩ هشدار اسکن داد، **⁦Scan app⁩** رو بزن و بعد **⁦Install anyway⁩**. ‏⁦Play Protect⁩ رو خاموش نکن.
 
-**ویندوز:** Setup رو اجرا کن، ادمین رو **Yes** بزن. اگه SmartScreen هشدار داد: **More info** بعد **Run anyway**.
+**ویندوز:** فایل ⁦Setup⁩ رو اجرا کن، ادمین رو **⁦Yes⁩** بزن. اگه ⁦SmartScreen⁩ هشدار داد: **⁦More info⁩** بعد **⁦Run anyway⁩**.
 
-## یه نکته صادقانه
+## 💬 یه نکته صادقانه
 
 هیچ وی‌پی‌ان رایگانی همیشه و همه‌جا وصل نمی‌مونه؛ برای همین چند روش کنار همه تا اگه یکی بست، بعدی باشه. نسخه ویندوز تازه‌ست — خطایی دیدی اسکرین‌شات بفرست.
 
+</div>
+
 ---
 
-# WallWeb VPN 1.0 — official first release 🎉
+<div dir="ltr" align="left">
 
-The first official WallWeb VPN release — Android and Windows together.
+# 🎉 WallWeb VPN 1.0 — official first release
 
-**Smart Connection** (Auto tries MASQUE/WARP first, learns your network, quarantines dead servers, reconnects itself), country-grouped configs with real ping, proxy chain, Tor with automatic bridges, VPN Gate, ByeDPI and anti-sanction DNS, live map with exit-country flag, in-app notifications and clear error codes. Persian and English, light and dark. No account, no subscription, no manual configs.
+**The first official WallWeb VPN release — Android and Windows together.**
 
-**Which file?** `arm64` for most modern phones, `universal` if unsure, `armeabi-v7a` for older phones; Windows `Setup.exe` installer or portable zip. Android 10+, Windows 10/11 x64.
+## ✨ What's inside?
 
-**Install:** if Play Protect asks to scan, tap **Scan app**, then **Install anyway** — never disable Play Protect. On Windows, approve the admin prompt; if SmartScreen appears, **More info → Run anyway**.
+- **Smart Connection** — Auto tries MASQUE/WARP first, learns your network, quarantines dead servers and reconnects itself.
+- **Country picker** — configs grouped by country with real ping, or let the app test everything and ask you.
+- **Proxy chain** — MASQUE first, then a config through it; the exit is the config's country.
+- **Tor** with automatic bridges, plus VPN Gate, ByeDPI and anti-sanction DNS.
+- **Live map** with the exit-country flag and real in-tunnel ping.
+- **In-app notifications** and clear error codes.
+- Persian and English, light and dark themes. No account, no subscription, no manual configs.
+
+## 📥 Which file?
+
+| File | For whom? |
+| --- | --- |
+| `WallWeb-1.0-arm64.apk` | Most modern phones — the main pick |
+| `WallWeb-1.0-universal.apk` | Not sure about your phone — installs everywhere |
+| `WallWeb-1.0-armeabi-v7a.apk` | Older phones |
+| `WallWeb-Windows-x64-Setup.exe` | Windows — installer |
+| `WallWeb-Windows-x64.zip` | Windows — portable, no install |
+
+Android 10+. Windows 10/11 x64.
+
+## 📲 Install
+
+**Android:** open the APK. If Play Protect asks to scan, tap **Scan app**, then **Install anyway**. Never disable Play Protect.
+
+**Windows:** run Setup and approve the admin prompt with **Yes**. If SmartScreen appears: **More info**, then **Run anyway**.
+
+## 💬 One honest note
 
 No free VPN works everywhere, always — that's why several methods sit side by side. The Windows build is new; send a screenshot if you hit an error.
 
+</div>
+
 ---
 
-توسعه داده شده توسط **@Mr_f_ho** · [@WallWeb](https://t.me/WallWeb) · لایسنس AGPL-3.0
+<div dir="rtl" align="center">
+
+توسعه داده شده توسط **⁦@Mr_f_ho⁩** · کانال تلگرام: ⁦[@WallWeb](https://t.me/WallWeb)⁩ · لایسنس ⁦AGPL-3.0⁩
+
+</div>
