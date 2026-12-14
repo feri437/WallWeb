@@ -142,7 +142,7 @@ object CrashLog {
         } catch (_: Throwable) {
             "?"
         }
-        return "WallWeb $version | Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})" +
+        return "WallWeb VPN $version | Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})" +
             " | ${Build.MANUFACTURER} ${Build.MODEL} | ABI ${Build.SUPPORTED_ABIS.joinToString(",")}"
     }
 }

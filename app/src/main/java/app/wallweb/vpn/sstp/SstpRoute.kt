@@ -473,7 +473,7 @@ class SstpRoute(
                 )
             }
             val builder = service.Builder()
-                .setSession("WallWeb")
+                .setSession("WallWeb VPN")
                 // Honour peer MRU in the TUN MTU itself so
                 // TCP MSS follows it; pump-dropping oversize
                 // alone is a PMTU blackhole (PART C audit).

@@ -546,7 +546,7 @@ object DiagLog {
         // Code too (audit 125): 1.0 builds differ only
         // by versionCode, and a report that cannot say
         // which 1.0 it came from cannot be acted on.
-        sb.append("WallWeb ").append(version)
+        sb.append("WallWeb VPN ").append(version)
             .append(" (code ")
             .append(pkg?.longVersionCode ?: 0)
             .append(") — diagnostic report\n")

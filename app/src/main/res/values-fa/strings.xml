@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">وال‌وب</string>
+    <string name="app_name">WallWeb VPN</string>
     <string name="app_description">وی‌پی‌ان رایگان با روش‌های اتصال گوناگون و کانفیگ کشورها.</string>
     <string name="online_count">آنلاین: %1$d</string>
     <string name="home_globe_exit">خروجی: %1$s</string>
@@ -42,10 +42,10 @@
     <string name="settings_dns">DNS تحریم‌شکن</string>
     <string name="settings_about">درباره</string>
     <string name="developed_by">توسعه داده شده توسط ⁦@Mr_f_ho⁩</string>
-    <string name="about_text">وال‌وب %1$s — رایگان و متن‌باز (AGPL-3.0).</string>
+    <string name="about_text">WallWeb VPN %1$s — رایگان و متن‌باز (AGPL-3.0).</string>
     <string name="vpn_permission_denied">اجازه وی‌پی‌ان داده نشد.</string>
     <string name="notif_channel_name">وضعیت وی‌پی‌ان</string>
-    <string name="notif_connected">وال‌وب متصل است</string>
+    <string name="notif_connected">WallWeb VPN متصل است</string>
     <string name="stat_ping">پینگ واقعی زنده</string>
     <string name="stat_download">دانلود</string>
     <string name="stat_upload">آپلود</string>
@@ -89,9 +89,9 @@
     <string name="notice_private_dns">DNS خصوصی روشن است و شاید DNS انتخابی را دور بزند. در تنظیمات شبکه اندروید خاموشش کن.</string>
     <string name="error_connect_failed">اتصال ممکن نشد. اینترنتت را چک کن و دوباره تلاش کن.</string>
     <string name="error_tun_failed">تونل وی‌پی‌ان روی این گوشی شروع نشد. (WW-E105)</string>
-    <string name="notif_connecting">وال‌وب در حال اتصال است…</string>
+    <string name="notif_connecting">WallWeb VPN در حال اتصال است…</string>
     <string name="settings_licenses">مجوزهای متن‌باز</string>
-    <string name="licenses_body">وال‌وب رایگان و متن‌باز است (AGPL-3.0).\n\nهسته اتصال: اتر (CluvexStudio) با مجوز AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nحالت سبک: ByeDPI ciadpi (hufrea) با مجوز MIT — https://github.com/hufrea/byedpi\n\nسرورهای داوطلبانه: VPN Gate (دانشگاه تسوکوبا) — https://www.vpngate.net\nهسته OpenVPN3 با مجوز MPL-2.0 و mbedTLS (Apache-2.0)، Asio (Boost-1.0)، fmt (MIT)، lz4 (BSD-2-Clause). کلاینت SSTP اقتباس از Open SSTP Client (KOBAYASHI Ittoku، MIT). کلاینت SoftEther پیاده‌سازی خود وال‌وب از پروتکل SoftEther SSL-VPN است (پروژه SoftEtherVPN، Apache-2.0).\n\nتور (BSD-3-Clause) با tor-android/jtorctl (Guardian Project)؛ انتقال‌های پل با IPtProxy (MIT) — Lyrebird (GPL-3.0)، Snowflake (BSD-3-Clause)، DNSTT. پل‌ها هنگام استفاده از سرویس Moat پروژه تور گرفته می‌شوند و داخل برنامه نیستند.\n\nAndroidX و Kotlin و Material و coroutines با مجوز Apache-2.0.\n\nفونت: وزیرمتن، مجوز SIL Open Font 1.1.\n\nمتن کامل مجوزها داخل برنامه (assets/licenses) هست. سورس وال‌وب: https://github.com/feri437/WallWeb\n\nکمک‌برنامه DNS رمزنگاری‌شده: quic-go (MIT)، golang.org/x/crypto (BSD-3-Clause).\n\nبخش کانفیگ‌ها: هسته Xray (XTLS، MPL-2.0) — https://github.com/XTLS/Xray-core. لیست‌های عمومی کانفیگ هنگام استفاده از 0xRadikal و Alirewa و morpheusadam و Mahdi0024 و lagzian و mahdibland و free18 و 4n0nymou3 + آینه‌ها (گیت‌هاب) گرفته می‌شوند و داخل برنامه نیستند. داده IP: DB-IP.com (CC BY 4.0، آفلاین)، IP2Location.io، RIPE NCC (RIPEstat)، ipwho.is، freeipapi.com.\n\nلیست سرورها: لیست VPN Gate وقتی سایت اصلی در دسترس نیست ممکن است از آینه عمومی (GeorgeXie2333/vpngate-list-mirror از راه jsDelivr/Fastly/GitHub) بیاید؛ سرورها باز هم با اتصال واقعی بررسی می‌شوند. DNS راه‌انداز (پیدا کردن آدرس سرورها قبل از اتصال) اول DNS رمزنگاری‌شده کلودفلر، گوگل، AdGuard، LibreDNS، NextDNS و Control D را بدون SNI مسابقه می‌دهد؛ AliDNS و DNSPod فقط آخرین راه‌اند و بعد از آن‌ها DNS ساده است.\n\nوارپ استتاری: AmneziaWG (amnezia-vpn/amneziawg-go) با مجوز MIT — https://github.com/amnezia-vpn/amneziawg-go</string>
+    <string name="licenses_body">WallWeb VPN رایگان و متن‌باز است (AGPL-3.0).\n\nهسته اتصال: اتر (CluvexStudio) با مجوز AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nحالت سبک: ByeDPI ciadpi (hufrea) با مجوز MIT — https://github.com/hufrea/byedpi\n\nسرورهای داوطلبانه: VPN Gate (دانشگاه تسوکوبا) — https://www.vpngate.net\nهسته OpenVPN3 با مجوز MPL-2.0 و mbedTLS (Apache-2.0)، Asio (Boost-1.0)، fmt (MIT)، lz4 (BSD-2-Clause). کلاینت SSTP اقتباس از Open SSTP Client (KOBAYASHI Ittoku، MIT). کلاینت SoftEther پیاده‌سازی خود WallWeb VPN از پروتکل SoftEther SSL-VPN است (پروژه SoftEtherVPN، Apache-2.0).\n\nتور (BSD-3-Clause) با tor-android/jtorctl (Guardian Project)؛ انتقال‌های پل با IPtProxy (MIT) — Lyrebird (GPL-3.0)، Snowflake (BSD-3-Clause)، DNSTT. پل‌ها هنگام استفاده از سرویس Moat پروژه تور گرفته می‌شوند و داخل برنامه نیستند.\n\nAndroidX و Kotlin و Material و coroutines با مجوز Apache-2.0.\n\nفونت: وزیرمتن، مجوز SIL Open Font 1.1.\n\nمتن کامل مجوزها داخل برنامه (assets/licenses) هست. سورس WallWeb VPN: https://github.com/feri437/WallWeb\n\nکمک‌برنامه DNS رمزنگاری‌شده: quic-go (MIT)، golang.org/x/crypto (BSD-3-Clause).\n\nبخش کانفیگ‌ها: هسته Xray (XTLS، MPL-2.0) — https://github.com/XTLS/Xray-core. لیست‌های عمومی کانفیگ هنگام استفاده از 0xRadikal و Alirewa و morpheusadam و Mahdi0024 و lagzian و mahdibland و free18 و 4n0nymou3 + آینه‌ها (گیت‌هاب) گرفته می‌شوند و داخل برنامه نیستند. داده IP: DB-IP.com (CC BY 4.0، آفلاین)، IP2Location.io، RIPE NCC (RIPEstat)، ipwho.is، freeipapi.com.\n\nلیست سرورها: لیست VPN Gate وقتی سایت اصلی در دسترس نیست ممکن است از آینه عمومی (GeorgeXie2333/vpngate-list-mirror از راه jsDelivr/Fastly/GitHub) بیاید؛ سرورها باز هم با اتصال واقعی بررسی می‌شوند. DNS راه‌انداز (پیدا کردن آدرس سرورها قبل از اتصال) اول DNS رمزنگاری‌شده کلودفلر، گوگل، AdGuard، LibreDNS، NextDNS و Control D را بدون SNI مسابقه می‌دهد؛ AliDNS و DNSPod فقط آخرین راه‌اند و بعد از آن‌ها DNS ساده است.\n\nوارپ استتاری: AmneziaWG (amnezia-vpn/amneziawg-go) با مجوز MIT — https://github.com/amnezia-vpn/amneziawg-go</string>
 
     <string name="dns_purpose_public">عمومی</string>
     <string name="dns_purpose_gaming">بازی</string>
@@ -109,7 +109,7 @@
     <string name="dns_only_disable">خاموش‌کردن حالت فقط DNS</string>
     <string name="dns_only_desc">فقط DNS عوض می‌شود؛ IP همان می‌ماند.</string>
     <string name="method_dns">فقط DNS</string>
-    <string name="notif_dns_connected">DNS وال‌وب روشن است</string>
+    <string name="notif_dns_connected">DNS WallWeb VPN روشن است</string>
 
     <string name="vpngate_title">کشورهای VPN Gate</string>
     <string name="vpngate_volunteer">داوطلبانه (OpenVPN/SSTP/SoftEther) — سرعت متغیر</string>
@@ -589,8 +589,8 @@
     <string name="diag_report_copied">گزارش کپی شد ✓</string>
     <string name="diag_copying">در حال کپی…</string>
     <string name="diag_report_copied_short">جدیدترین بخش گزارش کپی شد ✓</string>
-    <string name="diag_report_subject">گزارش عیب‌یابی وال‌وب</string>
-    <string name="error_log_subject">گزارش خطای وال‌وب</string>
+    <string name="diag_report_subject">گزارش عیب‌یابی WallWeb VPN</string>
+    <string name="error_log_subject">گزارش خطای WallWeb VPN</string>
     <string name="diag_report_warning">رمزها، IPها و نام سرورها حذف شده‌اند. فقط برای فرد مورد اعتماد بفرست.</string>
     <string name="log_empty">(خالی)</string>
     <string name="ww_widget_description">وضعیت اتصال و اتصال با یک ضربه</string>
@@ -602,17 +602,17 @@
     <string name="ww_widget_disconnect">قطع اتصال</string>
     <string name="ww_widget_cancel">لغو</string>
     <string name="ww_widget_ping">%1$d میلی‌ثانیه</string>
-    <string name="ww_widget_open">باز کردن وال‌وب</string>
+    <string name="ww_widget_open">باز کردن WallWeb VPN</string>
     <string name="ww_shortcut_connect_short">اتصال</string>
-    <string name="ww_shortcut_connect_long">اتصال وال‌وب</string>
+    <string name="ww_shortcut_connect_long">اتصال WallWeb VPN</string>
     <string name="ww_shortcut_disconnect_short">قطع اتصال</string>
-    <string name="ww_shortcut_disconnect_long">قطع اتصال وال‌وب</string>
+    <string name="ww_shortcut_disconnect_long">قطع اتصال WallWeb VPN</string>
     <string name="ww_shortcut_configs_short">کانفیگ‌ها</string>
     <string name="ww_shortcut_configs_long">باز کردن کانفیگ‌ها</string>
-    <string name="ww_shortcut_confirm_connect">وال‌وب وصل شود؟</string>
-    <string name="ww_shortcut_confirm_disconnect">وال‌وب قطع شود؟</string>
+    <string name="ww_shortcut_confirm_connect">WallWeb VPN وصل شود؟</string>
+    <string name="ww_shortcut_confirm_disconnect">WallWeb VPN قطع شود؟</string>
     <string name="ww_alert_disconnected_title">اتصال قطع شد</string>
-    <string name="ww_alert_disconnected_text">وال‌وب ناگهان قطع شد. برای اتصال دوباره بزن.</string>
+    <string name="ww_alert_disconnected_text">WallWeb VPN ناگهان قطع شد. برای اتصال دوباره بزن.</string>
     <string name="inbox_title">اعلان‌ها</string>
     <string name="inbox_empty">هنوز اعلانی نیست</string>
     <string name="inbox_bell_desc">اعلان‌ها</string>
@@ -671,7 +671,7 @@
     <string name="ww_backup_import_apply">اعمال</string>
     <string name="ww_backup_import_done">%1$d تنظیم اعمال شد.</string>
     <string name="ww_backup_import_empty">کلیپ‌بورد خالی است. اول یک پشتیبان کپی کن.</string>
-    <string name="ww_backup_import_invalid">کلیپ‌بورد پشتیبان معتبر WallWeb ندارد.</string>
+    <string name="ww_backup_import_invalid">کلیپ‌بورد پشتیبان معتبر WallWeb VPN ندارد.</string>
     <string name="ww_backup_import_version">این پشتیبان از نسخه جدیدتر است و قابل وارد کردن نیست.</string>
     <string name="ww_profile_title">پروفایل</string>
     <string name="ww_profile_fast">سریع</string>

@@ -734,7 +734,7 @@ class VpnServiceOpenVpnHost(
             return false
         }
         builder = service.Builder()
-            .setSession("WallWeb")
+            .setSession("WallWeb VPN")
             .setBlocking(true)
         dnsServers = emptyList()
         sawAddress = false

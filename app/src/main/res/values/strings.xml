@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">WallWeb</string>
+    <string name="app_name">WallWeb VPN</string>
     <string name="app_description">Free VPN with multiple connection methods and country configs.</string>
     <string name="online_count">Online: %1$d</string>
     <string name="home_globe_exit">Exit: %1$s</string>
@@ -42,10 +42,10 @@
     <string name="settings_dns">Anti-sanction DNS</string>
     <string name="settings_about">About</string>
     <string name="developed_by">Developed by ⁦@Mr_f_ho⁩</string>
-    <string name="about_text">WallWeb %1$s — free, open source (AGPL-3.0).</string>
+    <string name="about_text">WallWeb VPN %1$s — free, open source (AGPL-3.0).</string>
     <string name="vpn_permission_denied">VPN permission was denied.</string>
     <string name="notif_channel_name">VPN status</string>
-    <string name="notif_connected">WallWeb is connected</string>
+    <string name="notif_connected">WallWeb VPN is connected</string>
     <string name="stat_ping">Live real ping</string>
     <string name="stat_download">Download</string>
     <string name="stat_upload">Upload</string>
@@ -89,9 +89,9 @@
     <string name="notice_private_dns">Private DNS on: may bypass chosen DNS. Turn off in Android network settings.</string>
     <string name="error_connect_failed">Could not connect. Check your internet and try again.</string>
     <string name="error_tun_failed">Could not start the VPN tunnel on this device. (WW-E105)</string>
-    <string name="notif_connecting">WallWeb is connecting…</string>
+    <string name="notif_connecting">WallWeb VPN is connecting…</string>
     <string name="settings_licenses">Open-source licenses</string>
-    <string name="licenses_body">WallWeb is free and open source under AGPL-3.0.\n\nConnection core: Aether (CluvexStudio), AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nLight mode: ByeDPI ciadpi (hufrea), MIT — https://github.com/hufrea/byedpi\n\nVolunteer servers: VPN Gate (University of Tsukuba) — https://www.vpngate.net\nOpenVPN3 core (MPL-2.0) with mbedTLS (Apache-2.0), Asio (Boost-1.0), fmt (MIT), lz4 (BSD-2-Clause). SSTP client adapted from Open SSTP Client (KOBAYASHI Ittoku, MIT). SoftEther client is an original WallWeb implementation of the SoftEther SSL-VPN protocol (SoftEtherVPN project, Apache-2.0).\n\nTor (BSD-3-Clause) via tor-android/jtorctl (Guardian Project, BSD-3-Clause); pluggable transports via IPtProxy (MIT) — Lyrebird (GPL-3.0), Snowflake (BSD-3-Clause), DNSTT. Bridges are fetched from the Tor Project Moat service at runtime, never bundled.\n\nAndroidX, Kotlin, Material and coroutines: Apache-2.0.\n\nFont: Vazirmatn, SIL Open Font License 1.1.\n\nFull license texts are included in the app package (assets/licenses). WallWeb source: https://github.com/feri437/WallWeb\n\nEncrypted DNS helper: quic-go (MIT), golang.org/x/crypto (BSD-3-Clause).\n\nConfig section: Xray-core (XTLS, MPL-2.0) — https://github.com/XTLS/Xray-core. Public config lists fetched at runtime from 0xRadikal, Alirewa, morpheusadam, Mahdi0024, lagzian, mahdibland, free18, 4n0nymou3 (GitHub), never bundled. IP data: DB-IP.com (CC BY 4.0, offline), IP2Location.io, RIPE NCC (RIPEstat), ipwho.is, freeipapi.com.\n\nServer lists: the VPN Gate list may come from a public mirror (GeorgeXie2333/vpngate-list-mirror via jsDelivr/Fastly/GitHub) when the official site is unreachable; servers are still verified by connecting. Bootstrap DNS (finding server addresses before connecting) races Cloudflare, Google, AdGuard, LibreDNS, NextDNS and Control D encrypted DNS without SNI first; AliDNS and DNSPod are last-resort only, then plain DNS.\n\nStealth WARP: AmneziaWG (amnezia-vpn/amneziawg-go), MIT — https://github.com/amnezia-vpn/amneziawg-go</string>
+    <string name="licenses_body">WallWeb VPN is free and open source under AGPL-3.0.\n\nConnection core: Aether (CluvexStudio), AGPL-3.0 — https://github.com/CluvexStudio/Aether\n\nLight mode: ByeDPI ciadpi (hufrea), MIT — https://github.com/hufrea/byedpi\n\nVolunteer servers: VPN Gate (University of Tsukuba) — https://www.vpngate.net\nOpenVPN3 core (MPL-2.0) with mbedTLS (Apache-2.0), Asio (Boost-1.0), fmt (MIT), lz4 (BSD-2-Clause). SSTP client adapted from Open SSTP Client (KOBAYASHI Ittoku, MIT). SoftEther client is an original WallWeb VPN implementation of the SoftEther SSL-VPN protocol (SoftEtherVPN project, Apache-2.0).\n\nTor (BSD-3-Clause) via tor-android/jtorctl (Guardian Project, BSD-3-Clause); pluggable transports via IPtProxy (MIT) — Lyrebird (GPL-3.0), Snowflake (BSD-3-Clause), DNSTT. Bridges are fetched from the Tor Project Moat service at runtime, never bundled.\n\nAndroidX, Kotlin, Material and coroutines: Apache-2.0.\n\nFont: Vazirmatn, SIL Open Font License 1.1.\n\nFull license texts are included in the app package (assets/licenses). WallWeb VPN source: https://github.com/feri437/WallWeb\n\nEncrypted DNS helper: quic-go (MIT), golang.org/x/crypto (BSD-3-Clause).\n\nConfig section: Xray-core (XTLS, MPL-2.0) — https://github.com/XTLS/Xray-core. Public config lists fetched at runtime from 0xRadikal, Alirewa, morpheusadam, Mahdi0024, lagzian, mahdibland, free18, 4n0nymou3 (GitHub), never bundled. IP data: DB-IP.com (CC BY 4.0, offline), IP2Location.io, RIPE NCC (RIPEstat), ipwho.is, freeipapi.com.\n\nServer lists: the VPN Gate list may come from a public mirror (GeorgeXie2333/vpngate-list-mirror via jsDelivr/Fastly/GitHub) when the official site is unreachable; servers are still verified by connecting. Bootstrap DNS (finding server addresses before connecting) races Cloudflare, Google, AdGuard, LibreDNS, NextDNS and Control D encrypted DNS without SNI first; AliDNS and DNSPod are last-resort only, then plain DNS.\n\nStealth WARP: AmneziaWG (amnezia-vpn/amneziawg-go), MIT — https://github.com/amnezia-vpn/amneziawg-go</string>
 
     <string name="dns_purpose_public">Public</string>
     <string name="dns_purpose_gaming">Gaming</string>
@@ -109,7 +109,7 @@
     <string name="dns_only_disable">Disable DNS only</string>
     <string name="dns_only_desc">Only DNS changes; your IP stays the same.</string>
     <string name="method_dns">DNS only</string>
-    <string name="notif_dns_connected">WallWeb DNS is on</string>
+    <string name="notif_dns_connected">WallWeb VPN DNS is on</string>
 
     <string name="vpngate_title">VPN Gate countries</string>
     <string name="vpngate_volunteer">Volunteer (OpenVPN/SSTP/SoftEther) — speed varies</string>
@@ -589,8 +589,8 @@
     <string name="diag_report_copied">Report copied ✓</string>
     <string name="diag_copying">Copying…</string>
     <string name="diag_report_copied_short">Newest part of report copied ✓</string>
-    <string name="diag_report_subject">WallWeb diagnostic report</string>
-    <string name="error_log_subject">WallWeb error log</string>
+    <string name="diag_report_subject">WallWeb VPN diagnostic report</string>
+    <string name="error_log_subject">WallWeb VPN error log</string>
     <string name="diag_report_warning">Secrets, IPs and hostnames removed. Share only with someone you trust.</string>
     <string name="log_empty">(empty)</string>
     <string name="ww_widget_description">Connection status and one-tap connect</string>
@@ -602,17 +602,17 @@
     <string name="ww_widget_disconnect">Disconnect</string>
     <string name="ww_widget_cancel">Cancel</string>
     <string name="ww_widget_ping">%1$d ms</string>
-    <string name="ww_widget_open">Open WallWeb</string>
+    <string name="ww_widget_open">Open WallWeb VPN</string>
     <string name="ww_shortcut_connect_short">Connect</string>
-    <string name="ww_shortcut_connect_long">Connect WallWeb</string>
+    <string name="ww_shortcut_connect_long">Connect WallWeb VPN</string>
     <string name="ww_shortcut_disconnect_short">Disconnect</string>
-    <string name="ww_shortcut_disconnect_long">Disconnect WallWeb</string>
+    <string name="ww_shortcut_disconnect_long">Disconnect WallWeb VPN</string>
     <string name="ww_shortcut_configs_short">Configs</string>
     <string name="ww_shortcut_configs_long">Open configs</string>
-    <string name="ww_shortcut_confirm_connect">Connect WallWeb?</string>
-    <string name="ww_shortcut_confirm_disconnect">Disconnect WallWeb?</string>
+    <string name="ww_shortcut_confirm_connect">Connect WallWeb VPN?</string>
+    <string name="ww_shortcut_confirm_disconnect">Disconnect WallWeb VPN?</string>
     <string name="ww_alert_disconnected_title">Connection lost</string>
-    <string name="ww_alert_disconnected_text">WallWeb disconnected unexpectedly. Tap to reconnect.</string>
+    <string name="ww_alert_disconnected_text">WallWeb VPN disconnected unexpectedly. Tap to reconnect.</string>
     <string name="inbox_title">Notifications</string>
     <string name="inbox_empty">No notifications yet</string>
     <string name="inbox_bell_desc">Notifications</string>
@@ -671,7 +671,7 @@
     <string name="ww_backup_import_apply">Apply</string>
     <string name="ww_backup_import_done">%1$d settings applied.</string>
     <string name="ww_backup_import_empty">Clipboard is empty. Copy a backup first.</string>
-    <string name="ww_backup_import_invalid">Clipboard does not contain a valid WallWeb backup.</string>
+    <string name="ww_backup_import_invalid">Clipboard does not contain a valid WallWeb VPN backup.</string>
     <string name="ww_backup_import_version">This backup is from a newer version and cannot be imported.</string>
     <string name="ww_profile_title">Profile</string>
     <string name="ww_profile_fast">Fast</string>

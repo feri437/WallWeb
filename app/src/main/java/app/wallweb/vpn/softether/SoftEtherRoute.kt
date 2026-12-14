@@ -423,7 +423,7 @@ class SoftEtherRoute(
                 )
             }
             val builder = service.Builder()
-                .setSession("WallWeb")
+                .setSession("WallWeb VPN")
                 .setMtu(TUN_MTU)
                 .addAddress(
                     InetAddress.getByAddress(session.localIp),
