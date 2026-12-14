@@ -215,32 +215,52 @@ object NetworkAutopilot {
         // well-known anycast resolver address on 443.
         // No DNS lookup, no payload, sockets closed at once.
         val pool = Executors.newFixedThreadPool(2)
-        fun probe(host: String): Boolean {
-            val future = pool.submit<Boolean> {
-                try {
-                    Socket().use { socket ->
-                        socket.connect(
-                            InetSocketAddress(host, 443),
-                            budgetMs.toInt(),
-                        )
-                    }
-                    true
-                } catch (_: Throwable) {
-                    false
+        // Both probes start together (the old code
+        // raced them in name only: v6 then v4
+        // sequentially, so one calibration could block
+        // for twice its budget).
+        val v6Future = pool.submit<Boolean> {
+            try {
+                Socket().use { socket ->
+                    socket.connect(
+                        InetSocketAddress(
+                            "2606:4700:4700::1111", 443,
+                        ),
+                        budgetMs.toInt(),
+                    )
                 }
-            }
-            return try {
-                future.get(budgetMs + 250L, TimeUnit.MILLISECONDS)
+                true
             } catch (_: Throwable) {
-                future.cancel(true)
                 false
             }
         }
+        val v4Future = pool.submit<Boolean> {
+            try {
+                Socket().use { socket ->
+                    socket.connect(
+                        InetSocketAddress("1.1.1.1", 443),
+                        budgetMs.toInt(),
+                    )
+                }
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+        fun await(
+            future: java.util.concurrent.Future<Boolean>,
+        ): Boolean = try {
+            future.get(
+                budgetMs + 250L, TimeUnit.MILLISECONDS,
+            )
+        } catch (_: Throwable) {
+            future.cancel(true)
+            false
+        }
         return try {
-            val v6 = probe("2606:4700:4700::1111")
-            if (v6) {
+            if (await(v6Future)) {
                 Ipv6State.OK
-            } else if (probe("1.1.1.1")) {
+            } else if (await(v4Future)) {
                 Ipv6State.BLACKHOLE
             } else {
                 Ipv6State.UNKNOWN

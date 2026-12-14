@@ -117,13 +117,16 @@ class AetherProcess(private val context: Context) {
         // from every previous core and misled the read.
         logGeneration++
         synchronized(logLock) { recentLog.clear() }
-        tunnelValidatedAtMs = 0
         // SNI rotation evidence from the previous core
-        // (captured before the proven flag resets).
+        // (captured BEFORE the validated/proven state
+        // resets — tunnelValidatedAtMs used to be zeroed
+        // first, so prevValidated was always false and a
+        // validated-but-unproven SNI rotated away).
         val prevSniProven = sessionProven
         val prevSni = lastMasqueSni
         val prevSniKey = lastNetworkKey
         val prevValidated = tunnelValidatedAtMs > 0
+        tunnelValidatedAtMs = 0
         // New core, nothing proven yet (stop() above
         // already snapshotted the previous session
         // under its own proven flag).

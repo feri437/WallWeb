@@ -1,0 +1,2 @@
+• Deep debug pass: MASQUE SNI memory, update build number shown, network learning fixes
+• عیب‌یابی عمیق: حافظه SNI ماسک، نمایش شماره ساخت به‌روزرسانی، اصلاح یادگیری شبکه

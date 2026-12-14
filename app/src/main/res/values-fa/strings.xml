@@ -133,7 +133,7 @@
     <string name="error_log_clear">پاک کردن</string>
     <string name="error_log_copied">گزارش خطا کپی شد ✓</string>
     <string name="log_truncated_note">[… بخش قدیمی گزارش برای اشتراک حذف شد؛ جدیدترین بخش در ادامه …]</string>
-    <string name="error_core_missing">هسته اتصال روی این گوشی در دسترس نیست (پردازنده ARM شصت‌وچهاربیتی لازم است). (WW-E106)</string>
+    <string name="error_core_missing">هسته اتصال روی این گوشی در دسترس نیست. (WW-E106)</string>
 
     <string name="settings_diagnostics">عیب‌یابی</string>
     <string name="settings_diagnostics_desc">تست قدم‌به‌قدم اتصال.</string>
@@ -276,7 +276,7 @@
     <string name="diag_tor_cached">پل‌های ذخیره‌شده آماده‌اند (%1$s)</string>
     <string name="diag_tor_connected">متصل از راه %1$s — پیشرفت اتصال %2$d٪، خروجی %3$s</string>
     <string name="diag_tor_fail">پل‌ها اینجا گرفته نشدند. بعداً/شبکه دیگر امتحان کن.</string>
-    <string name="diag_tor_missing">هسته تور روی این گوشی در دسترس نیست (پردازنده ARM شصت‌وچهاربیتی لازم است).</string>
+    <string name="diag_tor_missing">هسته تور روی این گوشی در دسترس نیست.</string>
     <string name="probe_fail_not_needed">لازم نشد — مسیر سریع‌تری وصل شد</string>
     <string name="notif_channel_desc">وضعیت اتصال، سرعت و حجم مصرفی</string>
     <string name="notif_open">باز کردن</string>

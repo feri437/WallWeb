@@ -2,7 +2,7 @@
 
 اولین نسخه رسمی وال‌وب منتشر شد؛ اندروید و ویندوز، با هم.
 
-Version code: 120
+Version code: 121
 
 ## چی داره؟
 
@@ -40,7 +40,7 @@ Version code: 120
 
 # WallWeb VPN 1.0 — official first release 🎉
 
-The first official WallWeb release — Android and Windows together.
+The first official WallWeb VPN release — Android and Windows together.
 
 **Smart Connection** (Auto tries MASQUE/WARP first, learns your network, quarantines dead servers, reconnects itself), country-grouped configs with real ping, proxy chain, Tor with automatic bridges, VPN Gate, ByeDPI and anti-sanction DNS, live map with exit-country flag, in-app notifications and clear error codes. Persian and English, light and dark. No account, no subscription, no manual configs.
 

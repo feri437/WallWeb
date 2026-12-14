@@ -703,6 +703,16 @@ class SettingsFragment : Fragment() {
             updateStatus.setText(R.string.checking_update)
             viewLifecycleOwner.lifecycleScope.launch {
               try {
+                // 1.0 -> 1.0 updates differ only by
+                // versionCode: show it, or "new version
+                // 1.0" over an installed 1.0 reads as a
+                // broken checker.
+                fun versionLabel(name: String, code: Long?): String =
+                    if (code != null && code > 0) {
+                        "$name ($code)"
+                    } else {
+                        name
+                    }
                 when (val result = UpdateChecker.check(version, installedCode)) {
                     is UpdateChecker.Result.UpToDate -> {
                         // Name both versions: a manually
@@ -711,13 +721,23 @@ class SettingsFragment : Fragment() {
                         // reads as a broken checker.
                         updateStatus.text = getString(
                             R.string.up_to_date,
-                            result.currentVersion,
-                            result.latestPublished,
+                            versionLabel(
+                                result.currentVersion,
+                                installedCode,
+                            ),
+                            versionLabel(
+                                result.latestPublished,
+                                result.latestCode,
+                            ),
                         )
                     }
                     is UpdateChecker.Result.UpdateAvailable -> {
+                        val latestLabel = versionLabel(
+                            result.latestVersion,
+                            result.latestCode,
+                        )
                         updateStatus.text =
-                            getString(R.string.update_available, result.latestVersion)
+                            getString(R.string.update_available, latestLabel)
                         // Inbox record (deduped by version):
                         // the bell badge reminds later even
                         // if this dialog is dismissed. A
@@ -741,7 +761,7 @@ class SettingsFragment : Fragment() {
                                 ),
                                 getString(
                                     R.string.inbox_update_body,
-                                    result.latestVersion,
+                                    latestLabel,
                                 ),
                             )
                         } catch (_: Throwable) {
@@ -758,7 +778,7 @@ class SettingsFragment : Fragment() {
                                 AlertDialog.Builder(requireContext())
                                 .setTitle(R.string.settings_update)
                                 .setMessage(
-                                    getString(R.string.update_available, result.latestVersion)
+                                    getString(R.string.update_available, latestLabel)
                                 )
                                 .setPositiveButton(R.string.update_download) { _, _ ->
                                     if (result.downloadUrl == null) {

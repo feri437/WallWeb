@@ -175,7 +175,16 @@ class WallWebVpnService : VpnService() {
         val sniProven = carrier != null ||
             candidateId == Candidates.mimForeign.id ||
             candidateId == Candidates.goolForeign.id
-        val config = activeConfig
+        // Config transport only when a config route
+        // actually won: activeConfig survives a
+        // failover away from a dead config, and its
+        // transport used to be re-learned (freshness
+        // refreshed) by the MASQUE/Tor winner.
+        val config = activeConfig?.takeIf {
+            candidateId == Candidates.configDirect.id ||
+                candidateId == Candidates.configChain.id ||
+                candidateId == Candidates.xrayConfig.id
+        }
         app.wallweb.vpn.NetworkAutopilot.recordSuccess(
             this, snapshot,
             masqueCarrier = carrier,

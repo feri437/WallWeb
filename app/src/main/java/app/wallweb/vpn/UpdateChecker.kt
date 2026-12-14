@@ -25,6 +25,9 @@ object UpdateChecker {
         data class UpToDate(
             val currentVersion: String,
             val latestPublished: String,
+            /** Published versionCode when stated, so a
+             *  1.0 / 1.0 pair can show which build. */
+            val latestCode: Long? = null,
         ) : Result()
         data class UpdateAvailable(
             val latestVersion: String,
@@ -129,8 +132,13 @@ object UpdateChecker {
                 // last silently parsed as no code, so
                 // a 1.0 -> 1.0 update (same name, newer
                 // code) was never offered (audit 125).
+                // Markdown-tolerant separator: a notes
+                // line "Version code: **121**" (or with
+                // an em dash / parentheses) used to parse
+                // as no code, so a 1.0 -> 1.0 update was
+                // never offered.
                 val code = Regex(
-                    """(?i)version\s*code\s*[:=]?\s*`?(\d+)""",
+                    """(?i)version\s*code[\s:=*_`\-\u2014()]{0,12}(\d+)""",
                 ).find(release.optString("body"))
                     ?.groupValues?.get(1)?.toLongOrNull()
                 val better = chosen == null ||
@@ -222,7 +230,7 @@ object UpdateChecker {
                     latestCode = chosenCode,
                 )
             } else {
-                Result.UpToDate(currentVersion, chosenTag)
+                Result.UpToDate(currentVersion, chosenTag, chosenCode)
             }
         } catch (e: CancellationException) {
             throw e

@@ -133,7 +133,7 @@
     <string name="error_log_clear">Clear</string>
     <string name="error_log_copied">Error log copied ✓</string>
     <string name="log_truncated_note">[… earlier log truncated for sharing; newest part below …]</string>
-    <string name="error_core_missing">Connection core is not available for this phone (needs a 64-bit ARM processor). (WW-E106)</string>
+    <string name="error_core_missing">Connection core is not available for this phone. (WW-E106)</string>
 
     <string name="settings_diagnostics">Troubleshooting</string>
     <string name="settings_diagnostics_desc">Step-by-step connection tests.</string>
@@ -276,7 +276,7 @@
     <string name="diag_tor_cached">Saved bridges ready (%1$s)</string>
     <string name="diag_tor_connected">Connected via %1$s — bootstrap %2$d%%, exit %3$s</string>
     <string name="diag_tor_fail">Bridges failed here. Try later/another network.</string>
-    <string name="diag_tor_missing">Tor core is not available for this phone (needs a 64-bit ARM processor).</string>
+    <string name="diag_tor_missing">Tor core is not available for this phone.</string>
     <string name="probe_fail_not_needed">Not needed — a faster route connected</string>
     <string name="notif_channel_desc">Connection status, speed and traffic</string>
     <string name="notif_open">Open</string>

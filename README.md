@@ -95,7 +95,7 @@ python3 tools/release_verify.py dist/WallWeb.apk
 
 ## English
 
-**WallWeb** is a free, open-source VPN for Android and Windows. One tap to connect — no account, no subscription, no configs to import.
+**WallWeb VPN** is a free, open-source VPN for Android and Windows. One tap to connect — no account, no subscription, no configs to import.
 
 - **Smart Connection** — Auto mode tries MASQUE/WARP first (the fastest route), then falls back to other methods. It learns your network, quarantines dead servers, and reconnects on its own.
 - **Country picker** — public configs grouped by country with real in-tunnel ping; pick a country, or let the app test everything and ask you.
@@ -103,11 +103,11 @@ python3 tools/release_verify.py dist/WallWeb.apk
 - **Tor** with automatic bridges, plus VPN Gate, ByeDPI and anti-sanction DNS.
 - Live map with the exit-country flag, in-app notifications, clear error codes, Persian (RTL) and English UI, light and dark themes.
 
-**Download:** [WallWeb 1.0](https://github.com/feri437/WallWeb/releases/tag/v1.0.0) — `arm64` for most modern phones, `universal` if unsure, `armeabi-v7a` for older phones; Windows installer (`Setup.exe`) or portable zip. Android 10+ (API 29), Windows 10/11 x64.
+**Download:** [WallWeb VPN 1.0](https://github.com/feri437/WallWeb/releases/tag/v1.0.0) — `arm64` for most modern phones, `universal` if unsure, `armeabi-v7a` for older phones; Windows installer (`Setup.exe`) or portable zip. Android 10+ (API 29), Windows 10/11 x64.
 
 **Install notes:** if Play Protect asks to scan, tap **Scan app**, then **Install anyway** — never disable Play Protect. On Windows, if SmartScreen appears, choose **More info → Run anyway** and approve the admin prompt.
 
-No free VPN works everywhere, always — that's why WallWeb carries several methods side by side. VPN Gate servers are volunteer-run, with the speed and privacy caveats that implies. Psiphon and similar services will only be added with their owners' permission and are not included yet.
+No free VPN works everywhere, always — that's why WallWeb VPN carries several methods side by side. VPN Gate servers are volunteer-run, with the speed and privacy caveats that implies. Psiphon and similar services will only be added with their owners' permission and are not included yet.
 
 ---
 
