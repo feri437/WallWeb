@@ -1,61 +1,121 @@
-# WallWeb — وی‌پی‌ان رایگان | Free VPN
+<div align="center">
 
-**فارسی:** وال‌وب یک وی‌پی‌ان رایگان و متن‌باز اندرویدی است. هیچ کانفیگی نه لازم
-است وارد کنی نه داخل برنامه هست؛ مسیرها خودِ سرویس‌های رایگان‌اند: اتر/WARP،
-سرورهای داوطلبانه VPN Gate با OpenVPN، تور (پل‌ها خودکار از Moat گرفته
-می‌شوند)، ByeDPI و DNS تحریم‌شکن. سایفون فقط با اجازه شرکت سایفون اضافه
-می‌شود و هنوز فعال نیست. یک دکمه، اتصال. فارسی و انگلیسی.
+# WallWeb
 
-**English:** WallWeb is a free, open-source Android VPN. No configs to add,
-import, or bundled — routes are the free services themselves: Aether/WARP,
-VPN Gate volunteer servers via OpenVPN, Tor (bridges fetched automatically
-from Moat), ByeDPI and anti-sanction DNS. Psiphon needs Psiphon Inc.
-sponsor permission and is not available yet. One tap to connect.
-Persian (RTL) and English UI.
+### وی‌پی‌ان رایگان و متن‌باز — اندروید و ویندوز
 
-## Status
+یک دکمه، اتصال. بدون حساب، بدون اشتراک، بدون کانفیگ دستی.
 
-Version 1.0 — official first release. Aether/WARP (MASQUE + WireGuard),
-public configs grouped by country, VPN Gate (OpenVPN/SSTP/SoftEther),
-Tor, ByeDPI, VPNBook and anti-sanction DNS. Releases:
-https://github.com/feri437/WallWeb/releases
+[![نسخه](https://img.shields.io/badge/نسخه-1.0-f97316?style=flat-square)](https://github.com/feri437/WallWeb/releases/tag/v1.0.0)
+[![پلتفرم](https://img.shields.io/badge/پلتفرم-Android%20%7C%20Windows-111827?style=flat-square)](https://github.com/feri437/WallWeb/releases/tag/v1.0.0)
+[![لایسنس](https://img.shields.io/badge/لایسنس-AGPL--3.0-111827?style=flat-square)](LICENSE)
 
-## Build
+[📥 دانلود نسخه 1.0](https://github.com/feri437/WallWeb/releases/tag/v1.0.0) ·
+[کانال تلگرام](https://t.me/WallWeb) ·
+[English](#english)
+
+</div>
+
+---
+
+## وال‌وب چیه؟
+
+وال‌وب چند روش اتصال رایگان رو توی یه برنامه جمع کرده و خودش بهترین مسیر رو پیدا می‌کنه. لازم نیست کانفیگ بخری، وارد کنی یا دنبال لینک بگردی؛ برنامه رو باز می‌کنی و وصل می‌شی.
+
+## امکانات
+
+- **اسمارت کانکشن** — حالت خودکار اول MASQUE/WARP رو امتحان می‌کنه (سریع‌ترین مسیر)، بعد سراغ بقیه روش‌ها می‌ره. شبکه‌ت رو یاد می‌گیره، سرور خراب رو کنار می‌ذاره و اگه اتصال قطع بشه خودش دوباره وصل می‌شه.
+- **انتخاب کشور** — کانفیگ‌های عمومی بر اساس کشور دسته‌بندی شدن، با پینگ واقعی. کشور رو انتخاب کن، برنامه بهترین گزینه همون کشور رو پیدا می‌کنه؛ یا بذار خودش همه رو تست کنه و ازت بپرسه.
+- **پروکسی چین** — اول MASQUE، بعد کانفیگ از داخلش؛ خروجی کشور کانفیگه، ولی مسیر اول از فیلتر رد می‌شه.
+- **تور** — با پل‌های خودکار، برای وقتی بقیه راه‌ها بسته‌ست.
+- **روش‌های بیشتر** — VPN Gate، ‏ByeDPI و DNS تحریم‌شکن هم داخل برنامه‌ست.
+- **نقشه زنده** — کشور خروجی با پرچم روی نقشه مشخصه؛ پینگ واقعی داخل تونل، یه عدد، همه‌جا.
+- **اعلان‌ها و کد خطا** — خبر نسخه جدید و قطع ناگهانی داخل خود برنامه میاد؛ خطاها کد مشخص دارن تا عیب‌یابی راحت بشه.
+- **فارسی و انگلیسی** — راست‌چین کامل، تم روشن و تیره.
+
+## دانلود
+
+| فایل | برای کی؟ |
+|---|---|
+| [WallWeb-1.0-arm64.apk](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWeb-1.0-arm64.apk) | بیشتر گوشی‌های امروزی — انتخاب اصلی |
+| [WallWeb-1.0-universal.apk](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWeb-1.0-universal.apk) | اگه نمی‌دونی گوشی‌ت چیه — روی همه نصب می‌شه |
+| [WallWeb-1.0-arm32.apk](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWeb-1.0-arm32.apk) | گوشی‌های قدیمی‌تر |
+| [WallWeb-Windows-x64-Setup.exe](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWeb-Windows-x64-Setup.exe) | ویندوز — نسخه نصبی |
+| [WallWeb-Windows-x64.zip](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWeb-Windows-x64.zip) | ویندوز — نسخه پرتابل، بدون نصب |
+
+حداقل اندروید ۱۰ (API 29). ویندوز ۱۰ و ۱۱ نسخه ۶۴ بیتی.
+
+## نصب
+
+**اندروید:** فایل APK رو باز کن و نصب رو بزن. اگه Play Protect هشدار اسکن داد، **Scan app** رو بزن و بعد **Install anyway** رو انتخاب کن؛ این هشدار برای برنامه‌های خارج از گوگل‌پلی طبیعیه و با اسکن هر نسخه کمتر می‌شه. Play Protect رو خاموش نکن.
+
+**ویندوز:** فایل Setup رو اجرا کن و دسترسی ادمین رو **Yes** بزن. اگه SmartScreen هشدار داد، **More info** بعد **Run anyway** رو بزن. حذف برنامه از Settings ← Apps انجام می‌شه.
+
+## راستش رو بگیم
+
+- وال‌وب رایگانه و حساب و اشتراک نمی‌خواد، ولی هیچ وی‌پی‌ان رایگانی همیشه و همه‌جا وصل نمی‌مونه؛ برای همین چند روش کنار هم گذاشتیم تا اگه یکی بست، بعدی باشه.
+- سرورهای VPN Gate داوطلبانه‌ان؛ سرعت و حریم خصوصی‌شون مثل بقیه روش‌ها نیست و برنامه اینو داخل خودش می‌گه.
+- نسخه ویندوز تازه‌ست؛ اگه خطایی دیدی اسکرین‌شاتش رو بفرست تا درستش کنیم.
+- سایفون و سرویس‌های مشابه فقط با اجازه رسمی خودشون اضافه می‌شن و فعلاً داخل برنامه نیستن.
+
+## بررسی اصالت فایل اندروید
+
+نام بسته: `app.wallweb.vpn`
+
+امضای گواهی (SHA-256):
+
+```text
+c8240e906df61fc0ec91087f8b2841fa5c12f88d6948f44e447ce659446b5328
+```
+
+فقط APKای رو نصب کن که با همین امضا باشه.
+
+## ساخت از سورس
 
 ```bash
 source ~/workspace/tools/env.sh   # JDK 17 + Android SDK
 ./gradlew assembleDebug
 # APK: app/build/outputs/apk/debug/app-debug.apk
 
-# Native cores (binaries in jniLibs are gitignored):
+# هسته‌های نیتیو (باینری‌ها در jniLibs گیت‌ایگنورن):
 ./tools-build-aether.sh     # libaether.so (arm64)
-./tools-build-amneziawg.sh  # libamneziawg.so (all ABIs, stealth WARP)
+./tools-build-amneziawg.sh  # libamneziawg.so
 ./tools-build-byedpi.sh     # libbyedpi.so
-./tools-build-openvpn.sh    # libwallwebovpn.so (OpenVPN3 core + JNI glue)
-./tools-fetch-tor.sh        # libtor.so + geoip (tor-android AAR, pinned)
+./tools-build-openvpn.sh    # libwallwebovpn.so
+./tools-fetch-tor.sh        # libtor.so + geoip
 ```
 
-## Verify a release APK
-
-Package: `app.wallweb.vpn`  
-Signing certificate SHA-256: `c8240e906df61fc0ec91087f8b2841fa5c12f88d6948f44e447ce659446b5328`
-
-Only trust a WallWeb APK signed with that certificate. A new sideloaded
-build may show Play Protect's "App scan recommended" prompt until Google
-has scanned that exact build; choosing **Scan app** is the legitimate way
-to build reputation. Never disable Play Protect to install WallWeb.
-
-Maintainers: verify every public APK before publishing (package,
-certificate, permissions, whole-APK SHA-256 for the release notes):
+بررسی فایل ریلیس قبل از انتشار:
 
 ```bash
 python3 tools/release_verify.py dist/WallWeb.apk
 ```
 
-## License
+---
 
-AGPL-3.0 — see [LICENSE](LICENSE). Bundled Vazirmatn font is SIL OFL 1.1
-(see `licenses/Vazirmatn-OFL.txt`). Aether core © CluvexStudio (AGPL-3.0). AmneziaWG core: amneziawg-go (MIT).
-OpenVPN3 core MPL-2.0; Tor BSD-3-Clause (tor-android/jtorctl, Guardian
-Project); pluggable transports via IPtProxy (MIT) / Lyrebird (GPL-3.0) /
-Snowflake (BSD-3-Clause). Full texts in `app/src/main/assets/licenses/`.
+## English
+
+**WallWeb** is a free, open-source VPN for Android and Windows. One tap to connect — no account, no subscription, no configs to import.
+
+- **Smart Connection** — Auto mode tries MASQUE/WARP first (the fastest route), then falls back to other methods. It learns your network, quarantines dead servers, and reconnects on its own.
+- **Country picker** — public configs grouped by country with real in-tunnel ping; pick a country, or let the app test everything and ask you.
+- **Proxy chain** — MASQUE first, then a config through it; the exit is the config's country.
+- **Tor** with automatic bridges, plus VPN Gate, ByeDPI and anti-sanction DNS.
+- Live map with the exit-country flag, in-app notifications, clear error codes, Persian (RTL) and English UI, light and dark themes.
+
+**Download:** [WallWeb 1.0](https://github.com/feri437/WallWeb/releases/tag/v1.0.0) — `arm64` for most modern phones, `universal` if unsure, `arm32` for older phones; Windows installer (`Setup.exe`) or portable zip. Android 10+ (API 29), Windows 10/11 x64.
+
+**Install notes:** if Play Protect asks to scan, tap **Scan app**, then **Install anyway** — never disable Play Protect. On Windows, if SmartScreen appears, choose **More info → Run anyway** and approve the admin prompt.
+
+No free VPN works everywhere, always — that's why WallWeb carries several methods side by side. VPN Gate servers are volunteer-run, with the speed and privacy caveats that implies. Psiphon and similar services will only be added with their owners' permission and are not included yet.
+
+---
+
+<div align="center">
+
+توسعه داده شده توسط **@Mr_f_ho** · کانال تلگرام: [@WallWeb](https://t.me/WallWeb)
+
+لایسنس [AGPL-3.0](LICENSE) — فونت وزیرمتن SIL OFL 1.1؛ هسته Aether © CluvexStudio (AGPL-3.0)؛
+AmneziaWG ‏(MIT)؛ OpenVPN3 ‏(MPL-2.0)؛ Tor ‏(BSD-3-Clause). متن کامل لایسنس‌ها در `app/src/main/assets/licenses/`.
+
+</div>
