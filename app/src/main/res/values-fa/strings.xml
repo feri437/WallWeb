@@ -23,7 +23,7 @@
 
     <string name="loc_auto">خودکار</string>
     <string name="loc_warp">وارپ نزدیک</string>
-    <string name="loc_auto_desc">اول نزدیک‌ترین؛ ممکن است خارجی، کانفیگ/سرور عمومی و در آخر تور استفاده شود</string>
+    <string name="loc_auto_desc">اول MASQUE؛ بعد خارجی، کانفیگ/سرور عمومی و در آخر تور</string>
     <string name="loc_warp_desc">سریع؛ سایت تحریمی شاید باز نشود</string>
     <string name="locations_note">سرویس‌های رایگان. کانفیگ عمومی: تب کانفیگ‌ها.</string>
     <string name="protocols_subtitle">روش‌های رایگان — یکی را انتخاب کن، در خانه وصل شو</string>

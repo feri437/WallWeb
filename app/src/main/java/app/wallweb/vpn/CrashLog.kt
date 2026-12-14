@@ -32,10 +32,17 @@ object CrashLog {
 
     @Volatile
     private var appContext: Context? = null
+    @Volatile
+    private var installed = false
 
     fun install(context: Context) {
+        // Idempotent (audit code 127): a second
+        // install would capture our own handler as
+        // "previous" and recurse on every crash.
+        if (installed) return
         try {
             appContext = context.applicationContext
+            installed = true
             val previous = Thread.getDefaultUncaughtExceptionHandler()
             Thread.setDefaultUncaughtExceptionHandler { thread, error ->
                 try {
@@ -158,8 +165,12 @@ object CrashLog {
     }
 
     private fun deviceInfo(context: Context): String {
+        // Version code too: 1.0 builds differ only
+        // by code (same rule as the full report).
         val version = try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+            val pkg = context.packageManager
+                .getPackageInfo(context.packageName, 0)
+            "${pkg.versionName} (code ${pkg.longVersionCode})"
         } catch (_: Throwable) {
             "?"
         }

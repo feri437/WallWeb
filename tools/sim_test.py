@@ -10302,7 +10302,7 @@ _svc119 = _read("app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt")
 check("119 ask/target exempt from priority caps",
       "alternativesRemain && !askMode" in _svc119
       and "60_000L" in _svc119 and "raceMasqueSecond" in _svc119
-      and "if (askMode) 90_000L" in _svc119)
+      and "90_000L" in _svc119 and "raceBudget(" in _svc119)
 check("119 masque grace 20s ends on verdict",
       "raceStartedAtMs + 60_000L" in _svc119
       and "masqueDeferred.isCompleted" in _svc119)
@@ -11167,9 +11167,81 @@ check("135 entry cooldown persisted, radar stale-only",
       and "auto cooldown ageMs" in _cat135
       and "it.needsAutoRealDelay(now)" in _cat135
       and "scheduleSaveToDisk()" in _cat135
-      and "versionCode = 127" in _read("app/build.gradle.kts")
+      and "versionCode = 128" in _read("app/build.gradle.kts")
       and len(_read("fastlane/metadata/android/en-US/changelogs/127.txt"))>10
       and len(_read("fastlane/metadata/android/fa/changelogs/127.txt"))>10)
+
+# --- 136 audit: battery/background + texts + touch ---
+_cat136=_read("app/src/main/java/app/wallweb/vpn/configs/ConfigCatalog.kt")
+_home136=_read("app/src/main/java/app/wallweb/vpn/ui/HomeFragment.kt")
+_globe136=_read("app/src/main/java/app/wallweb/vpn/ui/GlobeOrbitViews.kt")
+check("136 screen-off auto real-delay no cooldown burn",
+      "do not stamp" in _cat136
+      and "scheduleFirstRealPingRetry(app, 60_000L)" in _cat136
+      and _cat136.index("do not stamp") <
+          _cat136.index("Prefs.autoRealDelayLastMs ="))
+check("136 country retry + radar + presence QoS gates",
+      "config country retry skipped" in _cat136
+      and _cat136.count(".screenOff(") >= 3
+      and "presenceConstrained" in _home136)
+check("136 auto text MASQUE first fa/en, bell 48dp touch, orbit 15fps connected",
+      "MASQUE first" in _read("app/src/main/res/values/strings.xml")
+      and "اول MASQUE" in _read("app/src/main/res/values-fa/strings.xml")
+      and "TouchDelegate(rect, inboxBell)" in _home136
+      and "MODE_CONNECTED) 66L else 33L" in _globe136)
+
+# --- 137 audit: protocols/cores/integrity (code 127) ---
+_svc137=_read("app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt")
+_eng137=_read("app/src/main/java/app/wallweb/vpn/engine/AutoBestEngine.kt")
+_upd137=_read("app/src/main/java/app/wallweb/vpn/UpdateChecker.kt")
+_iran137=_read("app/src/main/java/app/wallweb/vpn/routing/IranRoutes.kt")
+_core137=_read("app/src/main/java/app/wallweb/vpn/CoreAvailability.kt")
+def _keep137(success,byedpi,exit_cc,foreign,warp_exit,warp_on,target,config_cc):
+    if not success: return False
+    if byedpi: return True
+    if exit_cc in ("RU","CN"): return False
+    if foreign and exit_cc=="IR": return False
+    if warp_exit and not warp_on: return False
+    if target and exit_cc and exit_cc!=target: return False
+    if config_cc and exit_cc and exit_cc!=config_cc: return False
+    return True
+check("137 network keep proof exit bar",
+      _keep137(True,False,"DE",True,True,True,"DE",None)
+      and not _keep137(True,False,"RU",False,False,False,None,None)
+      and not _keep137(True,False,"IR",True,True,True,None,None)
+      and not _keep137(True,False,"DE",False,True,False,None,None)
+      and not _keep137(True,False,"NL",False,False,False,"DE",None)
+      and _keep137(True,False,None,True,False,False,"DE",None)
+      and "val keepOk = proof?.success == true" in _svc137
+      and "candidate.kind.isWarpExit" in _svc137)
+check("137 race budgets deadline-capped, masque grace kept",
+      "fun raceBudget(nominalMs: Long)" in _svc137
+      and _svc137.count("raceBudget(") >= 5
+      and "raceStartedAtMs + 60_000L" in _svc137)
+check("137 country ladder RU/CN gate + UK=GB",
+      _eng137.count("ExitPolicy.isExcluded(it)") >= 2
+      and 'if (it == "UK") "GB"' in _read(
+          "app/src/main/java/app/wallweb/vpn/ExitPolicy.kt")
+      and "no candidates for selection" in _svc137)
+check("137 update verify code equality + deadline + cert history",
+      "version code mismatch" in _upd137
+      and "downloadDeadlineMs" in _upd137
+      and "signingCertificateHistory" in _upd137
+      and "ensureActive()" in _upd137)
+check("137 iran routes masked merged, learned public only",
+      "Mask host bits" in _iran137
+      and "isPublicIpv4(value)" in _iran137
+      and "merged.toLongArray()" in _iran137)
+check("137 core availability vpnbook any-core, gate pure-kotlin routes",
+      "LocationKind.VPNBOOK -> amneziaWg(context)" in _core137
+      and "fun openVpn" in _core137
+      and "fun byeDpi" in _core137)
+check("137 diag writer generation recheck + crash install idempotent",
+      "Recheck inside the lock" in _read(
+          "app/src/main/java/app/wallweb/vpn/DiagLog.kt")
+      and "if (installed) return" in _read(
+          "app/src/main/java/app/wallweb/vpn/CrashLog.kt"))
+
 
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

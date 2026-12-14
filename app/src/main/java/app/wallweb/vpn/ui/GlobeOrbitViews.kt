@@ -1098,11 +1098,14 @@ class OrbitRingView @JvmOverloads constructor(
             interpolator = LinearInterpolator()
             addUpdateListener {
                 phase = (it.animatedValue as Float) % 1f
-                // 30 fps is plenty for a slow orbit and
-                // halves redraw/battery vs vsync rate,
-                // esp. the 9 s connected loop.
+                // Connecting: 30 fps. Connected: the
+                // 9 s loop needs only ~15 fps; halving
+                // redraws again is free battery while
+                // Home sits open connected.
                 val now = android.os.SystemClock.uptimeMillis()
-                if (isShown && now - lastInvalidateMs >= 33L) {
+                val frameMs =
+                    if (mode == MODE_CONNECTED) 66L else 33L
+                if (isShown && now - lastInvalidateMs >= frameMs) {
                     lastInvalidateMs = now
                     invalidate()
                 }

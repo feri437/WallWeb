@@ -20,10 +20,14 @@ object ExitPolicy {
 
     val excluded: Set<String> = setOf("RU", "CN")
 
-    /** Normalized ISO code, or null when not a code. */
+    /** Normalized ISO code, or null when not a code.
+     *  UK is the reserved alias feeds/pickers spell;
+     *  the ISO/GeoIP code every proof reports is GB,
+     *  so a UK pin could never match its own exit. */
     fun normalize(code: String?): String? =
         code?.trim()?.uppercase()
             ?.takeIf { it.matches(Regex("[A-Z]{2}")) }
+            ?.let { if (it == "UK") "GB" else it }
 
     fun isExcluded(code: String?): Boolean =
         normalize(code) in excluded

@@ -31,6 +31,15 @@ object CoreAvailability {
         present(context, "libtor.so") &&
             present(context, "libgojni.so")
 
+    fun openVpn(context: Context): Boolean =
+        present(context, "libwallwebovpn.so")
+
+    fun byeDpi(context: Context): Boolean =
+        present(context, "libbyedpi.so")
+
+    fun dnsHelper(context: Context): Boolean =
+        present(context, "libdnshelper.so")
+
     /**
      * True when [kind] can run on this device. AUTO/FOREIGN
      * keep working without Aether (OpenVPN/SSTP/ByeDPI
@@ -49,6 +58,17 @@ object CoreAvailability {
         LocationKind.CHAIN -> xray(context) && aether(context)
         LocationKind.CONFIG -> xray(context)
         LocationKind.TOR -> tor(context)
+        // VPN Gate's first route is OpenVPN; SSTP /
+        // SoftEther are pure Kotlin, so the method
+        // still works without the OpenVPN core —
+        // never gate it on that core alone.
+        LocationKind.VPNGATE -> true
+        // VPNBook ladder is WG (Amnezia core) ->
+        // Outline (Xray) -> OpenVPN: any one core
+        // can carry it; none = honest core-missing
+        // up front instead of three probe failures.
+        LocationKind.VPNBOOK -> amneziaWg(context) ||
+            xray(context) || openVpn(context)
         else -> true
     }
 }

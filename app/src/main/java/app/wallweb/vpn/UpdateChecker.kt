@@ -283,6 +283,14 @@ object UpdateChecker {
                 readTimeout = 30_000
                 setRequestProperty("User-Agent", "WallWeb-Android")
             }
+            // Total deadline + cancellation (audit
+            // code 127): per-read timeout alone let a
+            // slow-drip server hold the verify (and
+            // the Settings spinner) indefinitely, and
+            // a cancelled coroutine kept downloading
+            // up to 250 MB in the background.
+            val downloadDeadlineMs =
+                System.currentTimeMillis() + 180_000
             try {
                 if (conn.responseCode !in 200..299) {
                     return@withContext VerifyResult.Failed(
@@ -293,6 +301,14 @@ object UpdateChecker {
                     file.outputStream().use { output ->
                         val buffer = ByteArray(64 * 1024)
                         while (true) {
+                            currentCoroutineContext()
+                                .ensureActive()
+                            if (System.currentTimeMillis() >
+                                downloadDeadlineMs
+                            ) {
+                                return@withContext VerifyResult
+                                    .Failed("download timeout")
+                            }
                             val read = input.read(buffer)
                             if (read < 0) break
                             total += read
@@ -346,23 +362,52 @@ object UpdateChecker {
                     "not newer",
                 )
             }
+            // The verified file must BE the advertised
+            // release (audit code 127): newer-than-
+            // installed + same cert alone would accept
+            // a substituted older-but-still-newer
+            // signed build (rollback) when no digest
+            // was published.
+            val advertisedCode = update.latestCode
+            if (advertisedCode != null &&
+                archive.longVersionCode != advertisedCode
+            ) {
+                return@withContext VerifyResult.Failed(
+                    "version code mismatch",
+                )
+            }
             fun certHashes(
-                info: android.content.pm.PackageInfo,
+                signatures: Array<
+                    out android.content.pm.Signature>?,
             ): Set<String> =
-                info.signingInfo?.apkContentsSigners
-                    ?.map { signature ->
-                        java.security.MessageDigest
-                            .getInstance("SHA-256")
-                            .digest(signature.toByteArray())
-                            .joinToString("") {
-                                "%02x".format(it)
-                            }
-                    }?.toSet() ?: emptySet()
-            val archiveCerts = certHashes(archive)
-            val installedCerts = certHashes(installed)
+                signatures?.map { signature ->
+                    java.security.MessageDigest
+                        .getInstance("SHA-256")
+                        .digest(signature.toByteArray())
+                        .joinToString("") {
+                            "%02x".format(it)
+                        }
+                }?.toSet() ?: emptySet()
+            val archiveCerts = certHashes(
+                archive.signingInfo?.apkContentsSigners,
+            )
+            val installedCerts = certHashes(
+                installed.signingInfo?.apkContentsSigners,
+            )
+            // Key rotation (v3 signing is enabled):
+            // a legitimately rotated archive's current
+            // signer differs, but its signing history
+            // contains the installed signer — that is
+            // the continuity Android itself accepts.
+            val archiveHistory = certHashes(
+                archive.signingInfo
+                    ?.signingCertificateHistory,
+            )
             if (archiveCerts.isEmpty() ||
-                archiveCerts.intersect(installedCerts)
-                    .isEmpty()
+                (archiveCerts.intersect(installedCerts)
+                    .isEmpty() &&
+                    archiveHistory.intersect(installedCerts)
+                        .isEmpty())
             ) {
                 return@withContext VerifyResult.Failed(
                     "signing cert mismatch",

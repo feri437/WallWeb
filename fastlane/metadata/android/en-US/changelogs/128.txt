@@ -1,0 +1,1 @@
+Full audit: buttons, links, texts, protocols, integrity and battery. MASQUE-first text fixed, network-switch exit proof, update verification, lower background work.

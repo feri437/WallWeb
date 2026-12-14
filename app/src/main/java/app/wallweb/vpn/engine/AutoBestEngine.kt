@@ -583,7 +583,16 @@ object Candidates {
      * filters the Aether carrier family.
      */
     fun forCountry(country: String, mode: WarpMode): List<Candidate> {
-        val cc = country.uppercase()
+        // Central ExitPolicy gate (audit code 127):
+        // pickers/Prefs already filter RU/CN, but the
+        // ladder builder itself must never pin an
+        // excluded or malformed country if a stale /
+        // restored value reaches it — empty ladder,
+        // and the service fails honestly instead of
+        // hunting an RU/CN exit for minutes.
+        val cc = ExitPolicy.normalize(country)
+            ?.takeUnless { ExitPolicy.isExcluded(it) }
+            ?: return emptyList()
         fun Candidate.pinned(
             exit: String? = exitLoc,
             foreign: Boolean = cc != "IR",
@@ -669,8 +678,15 @@ object Candidates {
         mode: WarpMode,
         country: String?,
     ): List<Candidate> {
-        val cc = country?.uppercase()
-            ?: return forSelection(location, mode)
+        if (country == null) {
+            return forSelection(location, mode)
+        }
+        // Same central gate as forCountry: an
+        // explicit protocol must not be pinned to
+        // RU/CN (or a malformed code) either.
+        val cc = ExitPolicy.normalize(country)
+            ?.takeUnless { ExitPolicy.isExcluded(it) }
+            ?: return emptyList()
         if (location == LocationKind.AUTO ||
             location == LocationKind.FOREIGN
         ) {

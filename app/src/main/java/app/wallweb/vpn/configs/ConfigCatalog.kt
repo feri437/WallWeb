@@ -3,6 +3,7 @@ package app.wallweb.vpn.configs
 import android.content.Context
 import app.wallweb.vpn.ConnectionState
 import app.wallweb.vpn.DiagLog
+import app.wallweb.vpn.NetworkIdentity
 import app.wallweb.vpn.Prefs
 import app.wallweb.vpn.R
 import app.wallweb.vpn.VpnState
@@ -2344,6 +2345,25 @@ object ConfigCatalog {
                     if (generation != currentGeneration()) {
                         return@launch
                     }
+                    // Background grouping yields to
+                    // screen-off / battery-thermal QoS:
+                    // re-resolve + batch lookup is radio
+                    // work nobody watches. Skip this
+                    // round; a later load/refresh or
+                    // the next round retries grouping.
+                    if (NetworkIdentity
+                            .screenOff(app) ||
+                        ((Prefs.batteryAware ||
+                            Prefs.batteryProfile) &&
+                            NetworkIdentity
+                                .qosConstrained(app))
+                    ) {
+                        DiagLog.log(
+                            "config country retry skipped",
+                            "screen-off or QoS constrained",
+                        )
+                        continue
+                    }
                     // v0.7.16: proven-dead dns-failed
                     // hosts (no IP, not alive) never move;
                     // retrying them each round only
@@ -2484,7 +2504,7 @@ object ConfigCatalog {
         // entry (v0.7.13).
         try {
             app.wallweb.vpn.dns.ResolverRacer.noteNetworkKey(
-                app.wallweb.vpn.NetworkIdentity
+                NetworkIdentity
                     .snapshot(context).key,
             )
         } catch (_: Throwable) {}
@@ -2732,6 +2752,20 @@ object ConfigCatalog {
             }
             return
         }
+        // Screen-off: do not start (and do not stamp
+        // the 2 h entry cooldown for) a pass whose
+        // chunks the screen gate would all skip —
+        // that burned the cooldown unmeasured and
+        // left stale rows on TCP until it expired.
+        // Bounded 60 s retry covers wake-into-tab;
+        // after that the next entry revives it.
+        if (NetworkIdentity.screenOff(app)) {
+            if (firstRealPingBlockedRetries < 10) {
+                firstRealPingBlockedRetries++
+                scheduleFirstRealPingRetry(app, 60_000L)
+            }
+            return
+        }
         firstRealPingBlockedRetries = 0
         // Entry cooldown (code 127): one automatic pass
         // per 2 h across processes. A budget-cut or
@@ -2880,7 +2914,12 @@ object ConfigCatalog {
         // Thermal/battery QoS (v1.0.21): hot or low
         // battery also skips radar.
         if (Prefs.batteryProfile) return false
-        if (app.wallweb.vpn.NetworkIdentity
+        if (NetworkIdentity
+                .screenOff(context)
+        ) {
+            return false
+        }
+        if (NetworkIdentity
                 .qosConstrained(context)
         ) {
             return false

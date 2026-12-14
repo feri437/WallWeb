@@ -495,6 +495,20 @@ class HomeFragment : Fragment() {
             sheet.show()
         }
         inboxBell.setOnClickListener { showInboxSheet() }
+        // 40dp visual, 48dp touch target (a11y floor):
+        // expand the hit rect without growing the
+        // header / shrinking the one-page budget.
+        (inboxBell.parent as? View)?.post {
+            val parent = inboxBell.parent as? View
+                ?: return@post
+            val extra = (4 * resources.displayMetrics.density)
+                .toInt()
+            val rect = android.graphics.Rect()
+            inboxBell.getHitRect(rect)
+            rect.inset(-extra, -extra)
+            parent.touchDelegate =
+                android.view.TouchDelegate(rect, inboxBell)
+        }
         refreshInboxBadge(force = true)
 
         fun probeRow(
@@ -1950,7 +1964,18 @@ class HomeFragment : Fragment() {
                         refreshInboxBadge()
                         applyHomeSize()
                     }
-                    if (!Prefs.presenceEnabled()) {
+                    // Battery saver / thermal: the online
+                    // count is optional; skip its radio
+                    // wake while constrained (count hides
+                    // at once, like opt-out).
+                    val presenceConstrained =
+                        Prefs.batteryAware &&
+                            context?.let {
+                                NetworkIdentity
+                                    .qosConstrained(it)
+                            } == true
+                    if (!Prefs.presenceEnabled() ||
+                        presenceConstrained) {
                         // Opt-out must hide the count at once,
                         // not after 3 "misses" (90 s of stale
                         // count), and must not even call the

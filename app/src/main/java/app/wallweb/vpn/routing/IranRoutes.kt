@@ -50,11 +50,34 @@ object IranRoutes {
                         ?.takeIf { it in 0..32 }
                         ?: continue
                     val size = 1L shl (32 - prefix)
-                    list.add(base)
-                    list.add(base + size - 1)
+                    // Mask host bits (audit code 127):
+                    // a non-aligned base in the asset
+                    // shifted the whole range.
+                    val network = base and (size - 1).inv()
+                    list.add(network)
+                    list.add(network + size - 1)
                 }
             }
-            ranges = list.toLongArray()
+            // Guarantee the binary-search invariant
+            // here, not by asset convention: sort by
+            // start and merge overlaps/adjacency.
+            val pairs = (0 until list.size / 2)
+                .map { list[it * 2] to list[it * 2 + 1] }
+                .sortedBy { it.first }
+            val merged = mutableListOf<Long>()
+            for ((start, end) in pairs) {
+                if (merged.isNotEmpty() &&
+                    start <= merged[merged.lastIndex] + 1
+                ) {
+                    if (end > merged[merged.lastIndex]) {
+                        merged[merged.lastIndex] = end
+                    }
+                } else {
+                    merged.add(start)
+                    merged.add(end)
+                }
+            }
+            ranges = merged.toLongArray()
             Log.i(TAG, "loaded ${ranges.size / 2} Iran prefixes")
         } catch (e: Exception) {
             Log.w(TAG, "Iran prefix load failed; smart routing off", e)
@@ -108,6 +131,13 @@ object IranRoutes {
             ((bytes[1].toLong() and 0xFF) shl 16) or
             ((bytes[2].toLong() and 0xFF) shl 8) or
             (bytes[3].toLong() and 0xFF)
+        // Public answers only (audit code 127): a
+        // poisoned/spoofed answer pointing an
+        // Iranian name at a private/reserved address
+        // must not teach the bypass that address —
+        // LAN/private direct is the smart-routing
+        // rule's own decision, not a DNS answer's.
+        if (!isPublicIpv4(value)) return
         if (learned.size >= MAX_LEARNED) {
             val now = System.currentTimeMillis()
             learned.entries.removeIf { it.value <= now }
@@ -152,6 +182,28 @@ object IranRoutes {
             }
         }
         return false
+    }
+
+    /** Not private/reserved/loopback/link-local/
+     *  CGNAT/documentation/multicast/broadcast. */
+    private fun isPublicIpv4(value: Long): Boolean {
+        val a = (value shr 24).toInt()
+        val b = ((value shr 16) and 0xFF).toInt()
+        val c = ((value shr 8) and 0xFF).toInt()
+        return when {
+            a == 0 || a == 10 || a == 127 -> false
+            a == 100 && b in 64..127 -> false
+            a == 169 && b == 254 -> false
+            a == 172 && b in 16..31 -> false
+            a == 192 && b == 0 && c in setOf(0, 2) -> false
+            a == 192 && b == 88 && c == 99 -> false
+            a == 192 && b == 168 -> false
+            a == 198 && b in 18..19 -> false
+            a == 198 && b == 51 && c == 100 -> false
+            a == 203 && b == 0 && c == 113 -> false
+            a >= 224 -> false
+            else -> true
+        }
     }
 
     private fun ipv4ToLong(ip: String): Long? {

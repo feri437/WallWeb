@@ -1300,7 +1300,36 @@ class WallWebVpnService : VpnService() {
                 scheduleNetworkCheck()
                 return@launch
             }
-            if (proof?.success == true) {
+            // Keep bar = monitor bar (audit code 127):
+            // a surviving tunnel whose exit MOVED on
+            // the new network (MASQUE migration to
+            // RU/CN or IR on a foreign/pinned method,
+            // warp lost) is not a keep — adopting it
+            // published the wrong exit as "kept" until
+            // the next monitor cycle. Tor T1/null exit
+            // is unverified, not drift (monitor's real
+            // -exit lookup owns that verdict).
+            val proofExit = normalizeCountry(
+                proof?.exitCountry,
+            )
+            val keepOk = proof?.success == true &&
+                (byedpi || candidate == null ||
+                    (!ExitPolicy.isExcluded(proofExit) &&
+                        !(candidate.foreignExit &&
+                            proofExit == "IR") &&
+                        !(candidate.kind.isWarpExit &&
+                            !proof.warpOn) &&
+                        (candidate.targetCountry == null ||
+                            proofExit == null ||
+                            proofExit == normalizeCountry(
+                                candidate.targetCountry,
+                            )) &&
+                        (activeConfigCountry == null ||
+                            proofExit == null ||
+                            proofExit == normalizeCountry(
+                                activeConfigCountry,
+                            ))))
+            if (keepOk && proof != null) {
                 activeNetworkKey = snapshot.key
                 activeNetworkLabel = snapshot.label
                 activeSnapshot = snapshot
@@ -1310,18 +1339,34 @@ class WallWebVpnService : VpnService() {
                     val cm = getSystemService(
                         ConnectivityManager::class.java,
                     )
-                    val physical = cm?.allNetworks?.firstOrNull {
-                        val caps = cm.getNetworkCapabilities(it)
-                        caps != null &&
-                            caps.hasCapability(
-                                NetworkCapabilities
-                                    .NET_CAPABILITY_INTERNET,
-                            ) &&
-                            caps.hasCapability(
-                                NetworkCapabilities
-                                    .NET_CAPABILITY_NOT_VPN,
-                            )
-                    }
+                    // Prefer the validated default
+                    // physical network: first-listed can
+                    // be a captive/unvalidated Wi-Fi
+                    // while cellular carries the tunnel.
+                    val physicalNetworks =
+                        cm?.allNetworks?.filter {
+                            val caps =
+                                cm.getNetworkCapabilities(it)
+                            caps != null &&
+                                caps.hasCapability(
+                                    NetworkCapabilities
+                                        .NET_CAPABILITY_INTERNET,
+                                ) &&
+                                caps.hasCapability(
+                                    NetworkCapabilities
+                                        .NET_CAPABILITY_NOT_VPN,
+                                )
+                        }.orEmpty()
+                    val physical = physicalNetworks
+                        .firstOrNull { it == cm?.activeNetwork }
+                        ?: physicalNetworks.firstOrNull {
+                            cm?.getNetworkCapabilities(it)
+                                ?.hasCapability(
+                                    NetworkCapabilities
+                                        .NET_CAPABILITY_VALIDATED,
+                                ) == true
+                        }
+                        ?: physicalNetworks.firstOrNull()
                     if (physical != null) {
                         setUnderlyingNetworks(
                             arrayOf(physical),
@@ -1353,7 +1398,10 @@ class WallWebVpnService : VpnService() {
                 DiagLog.log(
                     "network changed, tunnel dead, reconnecting",
                     "network=${snapshot.key} " +
-                        "method=${candidate?.id ?: "byedpi"}",
+                        "method=${candidate?.id ?: "byedpi"} " +
+                        "proof=${proof?.success} " +
+                        "exit=$proofExit " +
+                        "warp=${proof?.warpOn}",
                 )
                 reconnectForNetworkChange(snapshot)
             }
@@ -2122,6 +2170,25 @@ class WallWebVpnService : VpnService() {
             emptyList()
         } else {
             Candidates.fallbackFor(location.kind, mode)
+        }
+        if (candidates.isEmpty()) {
+            // Excluded/malformed picked country (the
+            // central ladder gate) or an unavailable
+            // method: fail honestly now instead of
+            // probing an empty ladder / another exit.
+            DiagLog.log(
+                "no candidates for selection",
+                "location=${location.id} " +
+                    "country=$sessionTargetCountry",
+            )
+            VpnState.updateInfo {
+                it.copy(
+                    errorRes =
+                        R.string.error_country_failed_fallback,
+                )
+            }
+            stopTunnel(userInitiated = false)
+            return
         }
         if (!app.wallweb.vpn.CoreAvailability.locationAvailable(
                 this, location.kind,
@@ -3055,19 +3122,36 @@ class WallWebVpnService : VpnService() {
                         kotlinx.coroutines.SupervisorJob() +
                             Dispatchers.IO,
                     )
+                    // Race budgets obey the ladder
+                    // deadline like the sequential path
+                    // (audit code 127): nominal 45-90 s
+                    // racer budgets used to run far past
+                    // TOTAL/ASK/TARGET caps when the race
+                    // started with ~21 s left, and the
+                    // second MASQUE carrier added another
+                    // full budget after the first.
+                    fun raceBudget(nominalMs: Long): Long =
+                        minOf(
+                            nominalMs,
+                            deadline -
+                                System.currentTimeMillis(),
+                        ).coerceAtLeast(1_000L)
                     val raceResults = run {
                         val masqueDeferred =
                             raceScope.async {
                                 val first = probeCandidate(
                                     raceMasque,
-                                    if (askMode) {
-                                        60_000L
-                                    } else {
-                                        raceMasque.budgetMs
-                                            .coerceIn(
-                                                45_000L, 75_000L,
-                                            )
-                                    },
+                                    raceBudget(
+                                        if (askMode) {
+                                            60_000L
+                                        } else {
+                                            raceMasque.budgetMs
+                                                .coerceIn(
+                                                    45_000L,
+                                                    75_000L,
+                                                )
+                                        },
+                                    ),
                                     generation,
                                     keepConnected = !askMode,
                                 ).copy(fellBack = fellBack)
@@ -3081,11 +3165,13 @@ class WallWebVpnService : VpnService() {
                                         first,
                                         probeCandidate(
                                             raceMasqueSecond,
-                                            if (askMode) {
-                                                60_000L
-                                            } else {
-                                                45_000L
-                                            },
+                                            raceBudget(
+                                                if (askMode) {
+                                                    60_000L
+                                                } else {
+                                                    45_000L
+                                                },
+                                            ),
                                             generation,
                                             keepConnected =
                                                 !askMode,
@@ -3099,7 +3185,13 @@ class WallWebVpnService : VpnService() {
                             raceScope.async {
                                 probeCandidate(
                                     raceConfig,
-                                    if (askMode) 90_000L else 30_000L,
+                                    raceBudget(
+                                        if (askMode) {
+                                            90_000L
+                                        } else {
+                                            30_000L
+                                        },
+                                    ),
                                     generation,
                                     keepConnected = !askMode,
                                 ).copy(fellBack = fellBack)
@@ -3108,7 +3200,13 @@ class WallWebVpnService : VpnService() {
                             raceScope.async {
                                 probeCandidate(
                                     tor,
-                                    if (askMode) 90_000L else 60_000L,
+                                    raceBudget(
+                                        if (askMode) {
+                                            90_000L
+                                        } else {
+                                            60_000L
+                                        },
+                                    ),
                                     generation,
                                     keepConnected = true,
                                 ).copy(fellBack = fellBack)

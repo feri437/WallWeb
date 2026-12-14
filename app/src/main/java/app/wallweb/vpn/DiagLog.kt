@@ -144,21 +144,32 @@ object DiagLog {
                         if (gen != generation) continue
                         val ctx = appContext ?: continue
                         synchronized(this) {
-                            val file = File(ctx.filesDir, FILE_NAME)
-                            if (file.exists() &&
-                                file.length() > MAX_BYTES
-                            ) {
-                                // Line-safe truncation via a
-                                // bounded tail read: never
-                                // readText() a file a rogue
-                                // line already blew past cap.
-                                file.writeText(
-                                    readTailText(
-                                        file, MAX_BYTES / 2,
-                                    ),
-                                )
+                            // Recheck inside the lock
+                            // (audit code 127): clear()
+                            // bumps generation before
+                            // taking this lock, so a line
+                            // that passed the check above
+                            // and queued on the lock could
+                            // resurrect the cleared file.
+                            if (gen == generation) {
+                                val file =
+                                    File(ctx.filesDir, FILE_NAME)
+                                if (file.exists() &&
+                                    file.length() > MAX_BYTES
+                                ) {
+                                    // Line-safe truncation via
+                                    // a bounded tail read:
+                                    // never readText() a file
+                                    // a rogue line blew past
+                                    // cap.
+                                    file.writeText(
+                                        readTailText(
+                                            file, MAX_BYTES / 2,
+                                        ),
+                                    )
+                                }
+                                file.appendText(line + "\n")
                             }
-                            file.appendText(line + "\n")
                         }
                     } catch (_: InterruptedException) {
                         break

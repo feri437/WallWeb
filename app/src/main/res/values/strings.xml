@@ -23,7 +23,7 @@
 
     <string name="loc_auto">Auto</string>
     <string name="loc_warp">Nearest WARP</string>
-    <string name="loc_auto_desc">Nearest first; may use foreign, public config/server, Tor last</string>
+    <string name="loc_auto_desc">MASQUE first; then foreign, public config/server, Tor last</string>
     <string name="loc_warp_desc">Fast; sanctioned sites may fail</string>
     <string name="locations_note">Free services. Public configs: Configs tab.</string>
     <string name="protocols_subtitle">Free methods — pick one, connect on Home</string>

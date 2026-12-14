@@ -2009,9 +2009,8 @@ object Prefs {
     private fun countryPin(
         key: String,
         allowIr: Boolean = false,
-    ): String? = prefs.getString(key, null)?.trim()
-        ?.uppercase()
-        ?.takeIf { it.matches(Regex("[A-Z]{2}")) }
+    ): String? = safeString(key, null)?.trim()
+        ?.let { ExitPolicy.normalize(it) }
         ?.takeUnless {
             (!allowIr && it == "IR") ||
                 ExitPolicy.isExcluded(it)
