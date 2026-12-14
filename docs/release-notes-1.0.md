@@ -2,7 +2,7 @@
 
 اولین نسخه رسمی وال‌وب منتشر شد؛ اندروید و ویندوز، با هم.
 
-Version code: 118
+Version code: 119
 
 ## چی داره؟
 
@@ -20,7 +20,7 @@ Version code: 118
 |---|---|
 | `WallWeb-1.0-arm64.apk` | بیشتر گوشی‌های امروزی — انتخاب اصلی |
 | `WallWeb-1.0-universal.apk` | اگه نمی‌دونی گوشی‌ت چیه — روی همه نصب می‌شه |
-| `WallWeb-1.0-arm32.apk` | گوشی‌های قدیمی‌تر |
+| `WallWeb-1.0-armeabi-v7a.apk` | گوشی‌های قدیمی‌تر |
 | `WallWeb-Windows-x64-Setup.exe` | ویندوز — نسخه نصبی |
 | `WallWeb-Windows-x64.zip` | ویندوز — پرتابل، بدون نصب |
 
@@ -44,7 +44,7 @@ The first official WallWeb release — Android and Windows together.
 
 **Smart Connection** (Auto tries MASQUE/WARP first, learns your network, quarantines dead servers, reconnects itself), country-grouped configs with real ping, proxy chain, Tor with automatic bridges, VPN Gate, ByeDPI and anti-sanction DNS, live map with exit-country flag, in-app notifications and clear error codes. Persian and English, light and dark. No account, no subscription, no manual configs.
 
-**Which file?** `arm64` for most modern phones, `universal` if unsure, `arm32` for older phones; Windows `Setup.exe` installer or portable zip. Android 10+, Windows 10/11 x64.
+**Which file?** `arm64` for most modern phones, `universal` if unsure, `armeabi-v7a` for older phones; Windows `Setup.exe` installer or portable zip. Android 10+, Windows 10/11 x64.
 
 **Install:** if Play Protect asks to scan, tap **Scan app**, then **Install anyway** — never disable Play Protect. On Windows, approve the admin prompt; if SmartScreen appears, **More info → Run anyway**.
 

@@ -39,7 +39,7 @@
 |---|---|
 | [WallWeb-1.0-arm64.apk](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWeb-1.0-arm64.apk) | بیشتر گوشی‌های امروزی — انتخاب اصلی |
 | [WallWeb-1.0-universal.apk](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWeb-1.0-universal.apk) | اگه نمی‌دونی گوشی‌ت چیه — روی همه نصب می‌شه |
-| [WallWeb-1.0-arm32.apk](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWeb-1.0-arm32.apk) | گوشی‌های قدیمی‌تر |
+| [WallWeb-1.0-armeabi-v7a.apk](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWeb-1.0-armeabi-v7a.apk) | گوشی‌های قدیمی‌تر |
 | [WallWeb-Windows-x64-Setup.exe](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWeb-Windows-x64-Setup.exe) | ویندوز — نسخه نصبی |
 | [WallWeb-Windows-x64.zip](https://github.com/feri437/WallWeb/releases/download/v1.0.0/WallWeb-Windows-x64.zip) | ویندوز — نسخه پرتابل، بدون نصب |
 
@@ -103,7 +103,7 @@ python3 tools/release_verify.py dist/WallWeb.apk
 - **Tor** with automatic bridges, plus VPN Gate, ByeDPI and anti-sanction DNS.
 - Live map with the exit-country flag, in-app notifications, clear error codes, Persian (RTL) and English UI, light and dark themes.
 
-**Download:** [WallWeb 1.0](https://github.com/feri437/WallWeb/releases/tag/v1.0.0) — `arm64` for most modern phones, `universal` if unsure, `arm32` for older phones; Windows installer (`Setup.exe`) or portable zip. Android 10+ (API 29), Windows 10/11 x64.
+**Download:** [WallWeb 1.0](https://github.com/feri437/WallWeb/releases/tag/v1.0.0) — `arm64` for most modern phones, `universal` if unsure, `armeabi-v7a` for older phones; Windows installer (`Setup.exe`) or portable zip. Android 10+ (API 29), Windows 10/11 x64.
 
 **Install notes:** if Play Protect asks to scan, tap **Scan app**, then **Install anyway** — never disable Play Protect. On Windows, if SmartScreen appears, choose **More info → Run anyway** and approve the admin prompt.
 

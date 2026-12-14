@@ -387,7 +387,8 @@ object UpdateChecker {
 
     /**
      * Pick the APK for this device (v1.0.3). Release
-     * assets are named universal/arm64/arm32, while
+     * assets are named universal/arm64/armeabi-v7a
+     * (older releases said arm32 — both accepted), while
      * Android ABIs are arm64-v8a/armeabi-v7a — the old
      * substring match missed both, and its fallback
      * could hand an arm64 phone the arm32 APK (first
@@ -432,7 +433,8 @@ object UpdateChecker {
             ) {
                 found += "arm64"
             }
-            if (has("armeabi") || has("arm32") ||
+            if (has("armeabi-v7a") || has("armeabi") ||
+                has("arm32") ||
                 has("armv7") || has("armv7l") ||
                 has("armv7a")
             ) {

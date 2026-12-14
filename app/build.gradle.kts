@@ -26,7 +26,7 @@ android {
         applicationId = "app.wallweb.vpn"
         minSdk = 29 // Aether v2.5.0 Android builds require API 29+
         targetSdk = 35
-        versionCode = 118
+        versionCode = 119
         versionName = "1.0"
         // FA/EN only: strip the ~100 library locales
         // (Material/AppCompat/emoji2) from resources.arsc
@@ -34,8 +34,8 @@ android {
         // which is already the app's behaviour (only
         // values/ + values-fa/ exist).
         resourceConfigurations += listOf("en", "fa")
-        // Universal + arm64 + arm32 APKs. All cores
-        // now ship both ABIs (Aether/Xray/DNS/Tor arm32
+        // Universal + arm64 + armeabi-v7a APKs. All cores
+        // now ship both ABIs (Aether/Xray/DNS/Tor armeabi-v7a
         // built/fetched 2026-12-13).
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }

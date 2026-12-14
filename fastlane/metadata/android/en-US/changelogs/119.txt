@@ -1,0 +1,1 @@
+• Older-phone APK renamed to the standard armeabi-v7a
