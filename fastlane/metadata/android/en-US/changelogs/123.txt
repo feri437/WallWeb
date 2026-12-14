@@ -1,0 +1,2 @@
+• Real delay is much faster: cached results show instantly on entry, only stale configs retest, auto pass capped at 60 seconds
+• ریل‌دیلی خیلی سریع‌تر شد: نتیجه کش‌شده موقع ورود فوری دیده می‌شه، فقط کانفیگ‌های قدیمی دوباره تست می‌شن و تست خودکار حداکثر ۶۰ ثانیه‌ست

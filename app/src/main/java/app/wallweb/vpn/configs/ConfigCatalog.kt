@@ -338,6 +338,9 @@ object ConfigCatalog {
     @Volatile private var firstRealPingRetryAtMs = 0L
     @Volatile private var firstRealPingAttempts = 0
     @Volatile private var firstRealPingBlockedRetries = 0
+    // Manual refresh retests fresh failures too; plain
+    // entry reuses the cached failure verdict (2 h).
+    @Volatile private var firstRealPingForceFailed = false
     private var firstRealPingRetryJob: Job? = null
 
     /** Auto real-delay requested but not finished yet. */
@@ -1501,6 +1504,7 @@ object ConfigCatalog {
             firstRealPingAttempts = 0
             firstRealPingBlockedRetries = 0
             firstRealPingRetryAtMs = 0L
+            firstRealPingForceFailed = true
             DiagLog.log(
                 "config refresh re-arms auto real delay", "",
             )
@@ -2729,6 +2733,28 @@ object ConfigCatalog {
             return
         }
         firstRealPingBlockedRetries = 0
+        // Cached entry is instant: fresh successes (6 h)
+        // and fresh failures (2 h) already on screen are
+        // the result; no pass, no spinner, every entry.
+        val staleCount = checked.count {
+            it.alive && !it.excludedExit &&
+                it.groupCountryCode != null &&
+                !it.groupCountryCode.equals(
+                    "IR", ignoreCase = true,
+                ) && it.needsAutoRealDelay(
+                    forceFailed = firstRealPingForceFailed,
+                )
+        }
+        if (staleCount == 0) {
+            firstRealPingDone = true
+            firstRealPingPending = false
+            firstRealPingForceFailed = false
+            DiagLog.log(
+                "config first real delay cached",
+                "all grouped rows fresh, no pass",
+            )
+            return
+        }
         // Explicit order: first grouped appearance
         // always auto-measures, battery profile too.
         firstRealPingPending = false
@@ -2739,7 +2765,12 @@ object ConfigCatalog {
         )
         val started = realPingAll(
             app, skipFresh = true,
-            onMeasured = { measured ->
+            forceFailed = firstRealPingForceFailed,
+            // Bounded auto pass (was up to 240 s + retries):
+            // best rows first, tail stays cached/TCP and
+            // is picked up next entry/refresh, not now.
+            budgetMs = 60_000L,
+            onMeasured = { measured, budgetHit ->
                 // Done only when no grouped alive row is
                 // left unmeasured (endpoint dupes are
                 // omitted per pass and keep TCP labels
@@ -2752,17 +2783,25 @@ object ConfigCatalog {
                         it.groupCountryCode != null &&
                         !it.groupCountryCode.equals(
                             "IR", ignoreCase = true,
-                        ) &&
-                        it.realDelayMs == null &&
-                        !it.realDelayFailed
+                        ) && it.needsAutoRealDelay(
+                            forceFailed =
+                                firstRealPingForceFailed,
+                        )
                 }
-                if (remaining == 0) {
+                if (remaining == 0 || budgetHit) {
+                    // Budget hit: stop for this process.
+                    // Retrying in 15 s x4 made one entry
+                    // burn minutes; cached rows show now,
+                    // stale tail retests next entry.
                     firstRealPingDone = true
                     firstRealPingPending = false
                     firstRealPingAttempts = 0
+                    firstRealPingForceFailed = false
                     DiagLog.log(
                         "config first real delay done",
-                        "measured=$measured remaining=0",
+                        "measured=$measured " +
+                            "remaining=$remaining " +
+                            "budgetHit=$budgetHit",
                     )
                 } else {
                     // Screen-off/deadline/omitted rows:
@@ -2894,7 +2933,9 @@ object ConfigCatalog {
         context: Context,
         onDone: () -> Unit = {},
         skipFresh: Boolean = false,
-        onMeasured: (Int) -> Unit = {},
+        forceFailed: Boolean = false,
+        budgetMs: Long = 240_000L,
+        onMeasured: (Int, Boolean) -> Unit = { _, _ -> },
     ): Boolean {
         synchronized(lock) {
             if (pingJob?.isActive == true ||
@@ -2923,22 +2964,26 @@ object ConfigCatalog {
                             !it.groupCountryCode.equals(
                                 "IR", ignoreCase = true,
                             ) &&
-                            // Skip only a fresh SUCCESS.
-                            // A fresh timestamp with no
-                            // number and no failed verdict
-                            // is still unmeasured and must
-                            // not be skipped into TCP limbo.
+                            // Auto: skip fresh success AND
+                            // fresh failure (cached verdicts).
+                            // Unmeasured/stale only.
                             (!skipFresh ||
-                                it.realDelayMs == null ||
-                                it.realDelayAtMs <= 0 ||
-                                nowMs - it.realDelayAtMs >
-                                CheckedConfig.FRESH_MS)
-                    }.sortedByDescending {
-                        pinnedIds.isNotEmpty() &&
-                            Prefs.pinIdFor(
-                                it.config.dedupeKey,
-                            ) in pinnedIds
-                    }
+                                it.needsAutoRealDelay(
+                                    nowMs, forceFailed,
+                                ))
+                    }.sortedWith(
+                        // Pinned first, then fastest TCP:
+                        // inside a bounded budget the rows
+                        // most likely to win measure first.
+                        compareByDescending<CheckedConfig> {
+                            pinnedIds.isNotEmpty() &&
+                                Prefs.pinIdFor(
+                                    it.config.dedupeKey,
+                                ) in pinnedIds
+                        }.thenBy {
+                            it.tcpPingMs ?: Long.MAX_VALUE
+                        },
+                    )
                     // Repeat passes: endpoint duplicates
                     // are omitted untested per batch (no
                     // inherited ping), so one pass left
@@ -2946,7 +2991,7 @@ object ConfigCatalog {
                     // next pass probes the remaining
                     // unmeasured rows as owners.
                     val deadline =
-                        System.currentTimeMillis() + 240_000
+                        System.currentTimeMillis() + budgetMs
                     var measuredTotal = 0
                     var passTargets = targets
                     var passes = 0
@@ -2979,7 +3024,11 @@ object ConfigCatalog {
                                 attemptedKeys
                         }
                     }
-                    onMeasured(measuredTotal)
+                    onMeasured(
+                        measuredTotal,
+                        System.currentTimeMillis() >= deadline &&
+                            passTargets.isNotEmpty(),
+                    )
                 }
             } catch (t: Throwable) {
                 DiagLog.log("config catalog ping failed", t.toString())

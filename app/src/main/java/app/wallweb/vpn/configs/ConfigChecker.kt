@@ -125,6 +125,25 @@ data class CheckedConfig(
     companion object {
         /** Ranking freshness for config measures. */
         const val FRESH_MS: Long = 6L * 60 * 60 * 1000
+        /** A direct-failed verdict is cached for auto
+         *  entry: re-probing every failure on every app
+         *  start was the long real-delay tail Farham saw.
+         *  Manual refresh / manual real-ping bypass it. */
+        const val FAILED_FRESH_MS: Long = 2L * 60 * 60 * 1000
+    }
+
+    /** Auto real-delay only for unmeasured/stale rows:
+     *  fresh success (6 h) and fresh failure (2 h) are
+     *  both cached results, shown instantly on entry. */
+    fun needsAutoRealDelay(
+        nowMs: Long = System.currentTimeMillis(),
+        forceFailed: Boolean = false,
+    ): Boolean = when {
+        freshRealDelayMs(nowMs) != null -> false
+        realDelayFailed && !forceFailed ->
+            realDelayAtMs <= 0 ||
+                nowMs - realDelayAtMs !in -60_000..FAILED_FRESH_MS
+        else -> true
     }
 
     /** Real-delay probe identity (v0.7.31): endpoint +
@@ -257,6 +276,7 @@ object ConfigChecker {
     // short-lived connects, ~100 B each on the wire.
     private const val PARALLEL = 96
     private const val BATCH_CHUNK = 20
+    private const val BATCH_WAVES = 2
 
     /**
      * Screen-off stop (ACTIONABLE rank 7): catalog
@@ -1017,7 +1037,9 @@ object ConfigChecker {
                         "single bind failed " +
                             "name=${chunk[0].config.name} tail=$tail",
                     )
-                    result[chunk[0].config.dedupeKey] = null
+                    synchronized(result) {
+                        result[chunk[0].config.dedupeKey] = null
+                    }
                     done.incrementAndGet()
                     reportProgress()
                     onChunkResults(
@@ -1048,7 +1070,7 @@ object ConfigChecker {
                     // 4.5 s direct / 6 s through the hop
                     // is ample and halves dead waves.
                     val probeCapMs = when {
-                        !fastProof -> 12_000L
+                        !fastProof -> 9_000L
                         chainSocksPort != null -> 6_000L
                         else -> 4_500L
                     }
@@ -1240,9 +1262,9 @@ object ConfigChecker {
                         // A null under a deadline-truncated
                         // probe timeout (v0.6.8) is untested,
                         // not failed: the probe got less than
-                        // its normal 12 s, so its silence proves
+                        // its normal 9 s, so its silence proves
                         // nothing. A success still counts, and
-                        // a null at the full 12 s is a genuine
+                        // a null at the full 9 s is a genuine
                         // real-ping failure.
                         if (delay == null &&
                             probeTimeout < probeCapMs
@@ -1257,7 +1279,9 @@ object ConfigChecker {
                 }
                 if (xray.isRunning) {
                     for ((item, delay) in outcomes) {
-                        result[item.config.dedupeKey] = delay
+                        synchronized(result) {
+                            result[item.config.dedupeKey] = delay
+                        }
                         done.incrementAndGet()
                         reportProgress()
                     }
@@ -1272,7 +1296,9 @@ object ConfigChecker {
                     // nothing about their configs.
                     for ((item, delay) in outcomes) {
                         if (delay != null) {
-                            result[item.config.dedupeKey] = delay
+                            synchronized(result) {
+                                result[item.config.dedupeKey] = delay
+                            }
                             done.incrementAndGet()
                             reportProgress()
                         } else {
@@ -1324,7 +1350,19 @@ object ConfigChecker {
         }
 
         val screenGate = ScreenOffGate(context)
-        for (chunk in probeItems.chunked(BATCH_CHUNK)) {
+        val chunks = probeItems.chunked(BATCH_CHUNK)
+        // Two Xray chunks in parallel (40 tunnels): the
+        // old strictly-sequential chunks made a 364-row
+        // catalog ~19 x up-to-12 s waves. Fast-proof
+        // races stay single-chunk (early exit semantics).
+        val waveSize = if (fastProof) 1 else BATCH_WAVES
+        for (wave in chunks.chunked(waveSize)) {
+          val wavePool = if (wave.size > 1) {
+              Executors.newFixedThreadPool(wave.size)
+          } else null
+          val waveFutures = wave.map { chunk ->
+            val task = Callable {
+            // chunk body below (indentation kept)
             if (screenGate.stopped()) {
                 // Screen off: remaining configs stay
                 // UNTESTED (absent from result), never
@@ -1333,16 +1371,21 @@ object ConfigChecker {
                     "config real ping stopped: screen off",
                     "tested=${result.size}/${items.size}",
                 )
-                break
+                return@Callable
             }
             if (System.currentTimeMillis() >= deadlineMs) {
                 DiagLog.log(
                     "config real ping batch deadline",
                     "tested=${result.size}/${items.size}",
                 )
-                break
+                return@Callable
             }
             runChunk(chunk)
+            }
+            wavePool?.submit(task) ?: run { task.call(); null }
+          }
+          waveFutures.forEach { it?.get() }
+          wavePool?.shutdownNow()
         }
         // Duplicates do NOT inherit (v0.7.25): endpoint
         // key excludes credentials, so a bad-uuid sibling
