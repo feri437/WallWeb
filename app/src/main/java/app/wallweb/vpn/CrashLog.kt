@@ -127,11 +127,17 @@ object CrashLog {
                 rawText.take(MAX_RECORD_CHARS),
             )
         } catch (_: Throwable) {
+            // Code 126: keep header + exception line
+            // (first line alone hid the crash class).
             rawText.lineSequence()
-                .firstOrNull { it.isNotBlank() }
-                ?.take(200)
-                ?.replace(Regex("[^A-Za-z0-9 _\\-.:=]"), " ")
-                ?: "[record redacted]"
+                .filter { it.isNotBlank() }
+                .take(3)
+                .joinToString("\n") { line ->
+                    line.take(200).replace(
+                        Regex("[^A-Za-z0-9 _\\-.:=]"), " ",
+                    )
+                }
+                .ifBlank { "[record redacted]" }
         }
         synchronized(this) {
             try {

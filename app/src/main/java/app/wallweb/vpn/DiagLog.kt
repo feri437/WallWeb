@@ -95,7 +95,16 @@ object DiagLog {
         "(?i)\\b([A-Za-z0-9_.\\-]{0,64}(?:$SECRET_WORD)" +
             "[A-Za-z0-9_.\\-]{0,64})" +
             "\\s*[:=]\\s*" +
-            "(\"[^\"]*\"|'[^']*'|[^&\\s,;}\\])\"'[]+)",
+            // Code 126 CRASH FIX: the '[' in this class
+            // was unescaped — PatternSyntaxException
+            // (unclosed character class) on EVERY
+            // redactSecrets call since the pattern was
+            // introduced (log empty + copy «That did
+            // not work»), and code 125 moving it to
+            // object init made DiagLog class-init throw
+            // in WallWebApp.onCreate = crash on launch,
+            // app cannot be entered (Farham).
+            "(\"[^\"]*\"|'[^']*'|[^&\\s,;}\\])\"'\\[]+)",
     )
     private val RE_EMAIL = Regex(
         "[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,255}\\.[A-Za-z]{2,24}",

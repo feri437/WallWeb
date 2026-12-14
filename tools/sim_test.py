@@ -11134,5 +11134,17 @@ check("133 crashlog redact fallback, settings copy try inside launch",
       and len(_read("fastlane/metadata/android/en-US/changelogs/125.txt"))>10
       and len(_read("fastlane/metadata/android/fa/changelogs/125.txt"))>10)
 
+# --- 134 launch crash fix (code 126) ---
+_diag134=_read("app/src/main/java/app/wallweb/vpn/DiagLog.kt")
+_app134=_read("app/src/main/java/app/wallweb/vpn/WallWebApp.kt")
+check("134 bare-secret regex bracket escaped (launch crash)",
+      r"""[^&\\s,;}\\])\"'\\[]+""" in _diag134
+      and r"""[^&\\s,;}\\])\"'[]+""" not in _diag134)
+check("134 startup inits isolated, changelog 126",
+      "runCatching { DiagLog.init(this) }" in _app134
+      and "runCatching { Prefs.init(this) }" in _app134
+      and len(_read("fastlane/metadata/android/en-US/changelogs/126.txt"))>10
+      and len(_read("fastlane/metadata/android/fa/changelogs/126.txt"))>10)
+
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

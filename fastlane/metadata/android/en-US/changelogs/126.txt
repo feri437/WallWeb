@@ -1,0 +1,2 @@
+• Fixed crash on launch (app could not be opened): a broken log-redaction pattern is fixed; log and Copy report work again
+• Startup is hardened so no single init step can block opening the app
