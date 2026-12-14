@@ -535,13 +535,21 @@ object DiagLog {
 
     /** Full shareable report: device + connection log + crash/error log. */
     fun fullReport(context: Context): String {
-        val version = try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        val pkg = try {
+            context.packageManager
+                .getPackageInfo(context.packageName, 0)
         } catch (_: Throwable) {
-            "?"
+            null
         }
+        val version = pkg?.versionName ?: "?"
         val sb = StringBuilder()
-        sb.append("WallWeb ").append(version).append(" — diagnostic report\n")
+        // Code too (audit 125): 1.0 builds differ only
+        // by versionCode, and a report that cannot say
+        // which 1.0 it came from cannot be acted on.
+        sb.append("WallWeb ").append(version)
+            .append(" (code ")
+            .append(pkg?.longVersionCode ?: 0)
+            .append(") — diagnostic report\n")
         // Header must match redactForShare below:
         // secrets/IPs/hostnames are masked before the
         // report leaves the phone.

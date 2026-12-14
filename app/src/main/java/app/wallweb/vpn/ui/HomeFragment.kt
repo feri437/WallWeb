@@ -1087,6 +1087,18 @@ class HomeFragment : Fragment() {
 
         val lastUsedText = view.findViewById<TextView>(R.id.last_used_text)
         val suggestionButton = view.findViewById<Button>(R.id.suggestion_button)
+        // Home size tier + intended visibility of the
+        // droppable rows (audit 125): the emergency tier
+        // hides notice/last-used/suggestion, but render
+        // ticks kept re-showing the notice and the next
+        // size pass saw its old key and returned early,
+        // defeating the hide and re-clipping the bottom.
+        // Intended (not actual) visibility now drives
+        // the height budget and the size key, so the
+        // emergency tier is stable until rows truly fit.
+        var homeSizeTier = -1
+        var lastUsedIntended = false
+        var suggestionIntended = false
 
         fun methodNameRes(candidateId: String): Int? = when (candidateId) {
             "byedpi" -> R.string.method_byedpi
@@ -1117,12 +1129,20 @@ class HomeFragment : Fragment() {
                         getString(lastRes),
                     ) + " • " + pingAgeText(last.atMs)
                 }
-                lastUsedText.visibility = View.VISIBLE
+                lastUsedIntended = true
+                lastUsedText.visibility =
+                    if (homeSizeTier == 6) {
+                        View.GONE
+                    } else {
+                        View.VISIBLE
+                    }
             } else {
+                lastUsedIntended = false
                 lastUsedText.visibility = View.GONE
             }
             // Suggestion chip: only when the remembered fastest would NOT
             // already be tried first under the current selection.
+            suggestionIntended = false
             suggestionButton.visibility = View.GONE
             if (VpnState.state.value != ConnectionState.DISCONNECTED) return
             // A location pick keeps the selected protocol,
@@ -1286,8 +1306,15 @@ class HomeFragment : Fragment() {
             }
             // Suggestion already names a method + ping; the
             // last-used line would repeat the same kind of info.
+            lastUsedIntended = false
             lastUsedText.visibility = View.GONE
-            suggestionButton.visibility = View.VISIBLE
+            suggestionIntended = true
+            suggestionButton.visibility =
+                if (homeSizeTier == 6) {
+                    View.GONE
+                } else {
+                    View.VISIBLE
+                }
             suggestionButton.isEnabled = true
             suggestionButton.setOnClickListener {
                 // One-shot: a double-tap (or a re-rendered
@@ -1303,6 +1330,7 @@ class HomeFragment : Fragment() {
                 suggestionAppliedKey = applyKey
                 suggestionAppliedMs = nowMs
                 suggestionButton.isEnabled = false
+                suggestionIntended = false
                 suggestionButton.visibility = View.GONE
                 // State may have flipped since render (tile /
                 // notification connect): applying switches
@@ -1331,6 +1359,7 @@ class HomeFragment : Fragment() {
                     }
                 }
                 refreshLocationRow()
+                suggestionIntended = false
                 suggestionButton.visibility = View.GONE
                 if (!SwitchDispatch.switchNow(
                         ctx, getString(bestRes),
@@ -1532,7 +1561,6 @@ class HomeFragment : Fragment() {
         // session/ping-label lines. Landscape has its own layout;
         // only a very short/large-font landscape shrinks further.
         var sessionReserve = true
-        var homeSizeTier = -1
         // Emergency tier sticks while the error row is
         // up: hiding droppable rows shrinks the next
         // measurement, which would bounce tier 6<->4
@@ -1576,11 +1604,18 @@ class HomeFragment : Fragment() {
             // line and 4-line suggestion). The globe absorbs
             // the first ~60dp by shrinking before the connect
             // cluster steps down a tier.
+            fun intendedOf(row: View): Boolean = when (row) {
+                noticeText ->
+                    VpnState.info.value.noticeRes != null
+                lastUsedText -> lastUsedIntended
+                suggestionButton -> suggestionIntended
+                else -> row.visibility == View.VISIBLE
+            }
             val sizeKey = buildString {
                 append(view.width).append('x').append(view.height)
                 append('/').append(resources.configuration.fontScale)
                 for (row in optionalRows.filterNotNull()) {
-                    append('|').append(row.visibility)
+                    append('|').append(intendedOf(row))
                     append(':')
                     val rowText = (row as? TextView)?.text
                         ?: (row as?
@@ -1592,7 +1627,7 @@ class HomeFragment : Fragment() {
             if (sizeKey == lastHomeSizeKey) return
             lastHomeSizeKey = sizeKey
             fun extraDp(child: View): Int {
-                if (child.visibility != View.VISIBLE) return 0
+                if (!intendedOf(child)) return 0
                 val parent = child.parent as? View
                 val availW = if (parent != null &&
                     parent.width > 0
@@ -1676,6 +1711,28 @@ class HomeFragment : Fragment() {
                 errorText.maxLines = 3
                 diagButton.minimumHeight =
                     (48 * density).toInt()
+                // Rows the emergency tier hid come back
+                // as soon as they fit again (audit 125);
+                // intended visibility was already counted
+                // in this tier's budget, so no re-clip.
+                noticeText.visibility =
+                    if (VpnState.info.value.noticeRes != null) {
+                        View.VISIBLE
+                    } else {
+                        View.GONE
+                    }
+                lastUsedText.visibility =
+                    if (lastUsedIntended) {
+                        View.VISIBLE
+                    } else {
+                        View.GONE
+                    }
+                suggestionButton.visibility =
+                    if (suggestionIntended) {
+                        View.VISIBLE
+                    } else {
+                        View.GONE
+                    }
             }
             if (tier == homeSizeTier) return
             homeSizeTier = tier
@@ -2098,7 +2155,16 @@ class HomeFragment : Fragment() {
                                     getString(info.noticeRes)
                                 },
                             )
-                            noticeText.setVisIfChanged(View.VISIBLE)
+                            // Emergency tier hides the
+                            // notice; a render tick must
+                            // not resurrect it (audit 125).
+                            noticeText.setVisIfChanged(
+                                if (homeSizeTier == 6) {
+                                    View.GONE
+                                } else {
+                                    View.VISIBLE
+                                },
+                            )
                         } else {
                             noticeText.setVisIfChanged(View.GONE)
                         }

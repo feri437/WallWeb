@@ -81,7 +81,7 @@ object NetworkAutopilot {
         val p = profile(context, snapshot)
         return p.masqueCarrier?.takeIf {
             it in ALLOWED_CARRIER &&
-                nowMs - p.successAtMs < PREFERENCE_FRESH_MS
+                nowMs - p.successAtMs in 0 until PREFERENCE_FRESH_MS
         }
     }
 
@@ -94,7 +94,7 @@ object NetworkAutopilot {
         val p = profile(context, snapshot)
         return p.masqueSni?.takeIf {
             it in ALLOWED_SNI &&
-                nowMs - p.successAtMs < PREFERENCE_FRESH_MS
+                nowMs - p.successAtMs in 0 until PREFERENCE_FRESH_MS
         }
     }
 
@@ -106,7 +106,7 @@ object NetworkAutopilot {
     ): String? {
         val p = profile(context, snapshot)
         return p.configTransport?.takeIf {
-            nowMs - p.successAtMs < PREFERENCE_FRESH_MS
+            nowMs - p.successAtMs in 0 until PREFERENCE_FRESH_MS
         }
     }
 
@@ -137,16 +137,28 @@ object NetworkAutopilot {
         nowMs: Long = System.currentTimeMillis(),
     ) {
         if (snapshot.key in setOf("none", "unknown", "vpn")) return
+        // Nothing actually learned (audit 125): a Tor /
+        // volunteer win used to refresh successAtMs and
+        // keep a stale carrier/SNI/transport preference
+        // "fresh" for another 7 days without re-proof.
+        val learnedCarrier = masqueCarrier
+            ?.takeIf { it in ALLOWED_CARRIER }
+        val learnedSni = masqueSni
+            ?.takeIf { it in ALLOWED_SNI }
+        val learnedConfig = configTransport
+            ?.takeIf { it.isNotBlank() }?.take(64)
+        if (learnedCarrier == null && learnedSni == null &&
+            learnedConfig == null
+        ) {
+            return
+        }
         val current = profile(context, snapshot)
         val updated = current.copy(
-            masqueCarrier = masqueCarrier
-                ?.takeIf { it in ALLOWED_CARRIER }
+            masqueCarrier = learnedCarrier
                 ?: current.masqueCarrier,
-            masqueSni = masqueSni
-                ?.takeIf { it in ALLOWED_SNI }
+            masqueSni = learnedSni
                 ?: current.masqueSni,
-            configTransport = configTransport
-                ?.take(64)
+            configTransport = learnedConfig
                 ?: current.configTransport,
             successAtMs = nowMs,
         )
@@ -174,9 +186,9 @@ object NetworkAutopilot {
         ) {
             return current
         }
-        if (nowMs - current.calibratedAtMs <
-            CALIBRATION_FRESH_MS &&
-            current.calibratedAtMs > 0L
+        if (current.calibratedAtMs > 0L &&
+            nowMs - current.calibratedAtMs in
+            0 until CALIBRATION_FRESH_MS
         ) {
             DiagLog.log(
                 "autopilot profile cached",

@@ -2818,9 +2818,20 @@ object ConfigCatalog {
         }
         val now = System.currentTimeMillis()
         synchronized(lock) {
+            // Persisted cap too (audit 125): a cold
+            // start used to re-radar at once, so
+            // repeated process deaths could probe
+            // 16 configs far oftener than 10 min.
+            // Future stamp (clock moved) never blocks.
+            val persisted = try {
+                Prefs.radarLastMs
+            } catch (_: Throwable) {
+                0L
+            }
             if (pingJob?.isActive == true ||
                 loadJob?.isActive == true ||
-                now - lastRadarMs < 600_000L
+                now - lastRadarMs in 0 until 600_000L ||
+                now - persisted in 0 until 600_000L
             ) {
                 return false
             }
@@ -2842,6 +2853,10 @@ object ConfigCatalog {
             ).take(16)
             if (head.isEmpty()) return false
             lastRadarMs = now
+            try {
+                Prefs.radarLastMs = now
+            } catch (_: Throwable) {
+            }
             pinging = true
             val app = context.applicationContext
             DiagLog.log(

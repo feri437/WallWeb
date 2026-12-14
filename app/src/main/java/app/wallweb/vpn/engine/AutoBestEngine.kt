@@ -351,9 +351,10 @@ object Candidates {
      * ACTIONABLE rank 1), then the picked country's best
      * config (TCP/443 shapes first) through it via Xray
      * dialerProxy. Exit must prove the config's country.
-     * If the WARP hop dies, the same config pool connects
-     * DIRECT instead of failing the method (the winner is
-     * then honestly reported as config_direct).
+     * Explicit chain NEVER falls back to direct (Farham):
+     * a dead MASQUE hop fails the method honestly; only
+     * a chain candidate inside Auto/Foreign ladders may
+     * degrade to config_direct, reported as such.
      */
     val configChain = Candidate(
         "config_chain", CandidateKind.XRAY_CHAIN, R.string.method_config_chain,
@@ -775,16 +776,6 @@ data class ProbeResult(
         else latencyMs.toDouble() - (throughputKbps / 1024.0) * 10.0
 }
 
-/**
- * Choose-a-location ranking (Farham): after EVERY method
- * for the picked country is tested, the winner is the
- * lowest exit-IP risk score — not the first method/config
- * that worked and not merely the fastest. Ping breaks
- * risk ties (unknown risk ranks after every known risk,
- * then by ping), throughput and connect time break the
- * rest. Used only in target-country mode; Auto keeps
- * first-success / fastest semantics.
- */
 /**
  * Picked-country ranking (Farham 2026-12-13): every
  * protocol/core that can exit there is tested, then

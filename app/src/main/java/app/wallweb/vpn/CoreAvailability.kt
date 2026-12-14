@@ -5,12 +5,12 @@ import java.io.File
 
 /**
  * Which native cores actually shipped for this device's ABI
- * (core audit P1): Aether/Xray/Tor/IPtProxy are arm64-v8a
- * only, while OpenVPN/ByeDPI ship all ABIs and SSTP/DNS-only
- * are pure Kotlin. Method cards and connect paths check
- * here up front and show the honest core-missing message
- * instead of burning catalog/ping budgets or failing with
- * a generic error on armv7/x86_64.
+ * (core audit P1): arm64-v8a + armeabi-v7a ship every core;
+ * x86_64 ships only AmneziaWG/ByeDPI/OpenVPN (no split is
+ * published for it) and SSTP/DNS-only are pure Kotlin.
+ * Method cards and connect paths check here up front and
+ * show the honest core-missing message instead of burning
+ * catalog/ping budgets or failing with a generic error.
  */
 object CoreAvailability {
 

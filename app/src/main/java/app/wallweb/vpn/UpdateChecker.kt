@@ -35,6 +35,10 @@ object UpdateChecker {
             val expectedSha256: String? = null,
             /** Signing-cert SHA-256 stated in the release. */
             val expectedCertSha256: String? = null,
+            /** Release versionCode from the notes, when
+             *  stated: 1.0 -> 1.0 updates differ only by
+             *  code, so identity/dedupe must carry it. */
+            val latestCode: Long? = null,
         ) : Result()
         data class Failed(val reason: String) : Result()
     }
@@ -118,8 +122,15 @@ object UpdateChecker {
                 // notes carry "Version code: N"; when
                 // present it decides both the maximum
                 // and newness, versionName is display.
+                // Accept every notes shape we have
+                // shipped: "Version code: 117",
+                // "version code = 117" and the prepare
+                // script's "versionCode `117`" — the
+                // last silently parsed as no code, so
+                // a 1.0 -> 1.0 update (same name, newer
+                // code) was never offered (audit 125).
                 val code = Regex(
-                    """(?i)version\s*code\s*[:=]\s*(\d+)""",
+                    """(?i)version\s*code\s*[:=]?\s*`?(\d+)""",
                 ).find(release.optString("body"))
                     ?.groupValues?.get(1)?.toLongOrNull()
                 val better = chosen == null ||
@@ -208,6 +219,7 @@ object UpdateChecker {
                     } ?: hexAfter("APK SHA-256"),
                     expectedCertSha256 =
                         hexAfter("Signing certificate SHA-256"),
+                    latestCode = chosenCode,
                 )
             } else {
                 Result.UpToDate(currentVersion, chosenTag)

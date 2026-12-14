@@ -726,7 +726,16 @@ class SettingsFragment : Fragment() {
                         // duplication and is not posted.
                         try {
                             Prefs.inboxAdd(
-                                "update:" + result.latestVersion,
+                                // Code in the key: 1.0 ->
+                                // 1.0 updates share the
+                                // version name, and a
+                                // name-only key deduped
+                                // the newer one away
+                                // (audit 125).
+                                "update:" +
+                                    result.latestVersion +
+                                    ":" +
+                                    (result.latestCode ?: 0),
                                 getString(
                                     R.string.inbox_update_title,
                                 ),

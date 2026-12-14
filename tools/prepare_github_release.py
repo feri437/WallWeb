@@ -57,7 +57,8 @@ public configs by country with real ping + IP risk, VPN Gate, Tor,
 ByeDPI, VPNBook, anti-sanction DNS.
 
 ## Verify before installing
-- Package: `{info['package']}`  versionCode `{info['version_code']}`
+- Package: `{info['package']}`
+- Version code: {info['version_code']}
 - APK SHA-256: `{digest}`
 - Signing certificate SHA-256: `{info['certificate_sha256'][0]}`
 - Check: `sha256sum -c SHA256SUMS.txt`

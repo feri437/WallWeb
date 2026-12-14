@@ -135,6 +135,19 @@ object Prefs {
         }
     }
 
+    /** Last config radar warm (audit 125): persisted
+     *  so the 16-config/10-min battery+data cap also
+     *  holds across process restarts, not only while
+     *  the process lives. */
+    var radarLastMs: Long
+        get() = try {
+            prefs.getLong("radar_last_ms", 0L)
+        } catch (_: Throwable) {
+            0L
+        }
+        set(value) = prefs.edit()
+            .putLong("radar_last_ms", value).apply()
+
     /** App theme: "system" | "light" | "dark" | "amoled". */
     var themeMode: String
         get() = safeString("theme_mode", "system")
@@ -2521,14 +2534,20 @@ object Prefs {
     fun inboxAdd(key: String, title: String, body: String): Boolean =
         synchronized(memoryLock) {
             try {
+                // Normalize BEFORE dedupe (audit 125):
+                // the stored key is capped at 80, so
+                // comparing the raw key never matched
+                // a stored long key and repeats
+                // duplicated instead of deduping.
+                val storedKey = key.take(80)
                 val items = inboxListLocked()
-                if (items.any { it.key == key }) {
+                if (items.any { it.key == storedKey }) {
                     false
                 } else {
                     items.add(
                         0,
                         InboxItem(
-                            key = key.take(80),
+                            key = storedKey,
                             title = title.take(120),
                             body = body.take(300),
                             atMs = System.currentTimeMillis(),

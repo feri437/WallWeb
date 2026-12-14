@@ -52,11 +52,32 @@ class ConnectionHealth(
      */
     fun onDegraded(nowMs: Long): Boolean {
         return when (state) {
-            State.NORMAL, State.RECOVERING -> {
+            State.NORMAL -> {
                 state = State.DEGRADED
                 degradedSinceMs = nowMs
                 cleanSinceMs = 0L
                 false
+            }
+            State.RECOVERING -> {
+                // Brief good sample inside a mostly-bad
+                // stretch (audit 125): keep the
+                // accumulated degraded time, excluding
+                // only the clean interval. Resetting
+                // the hold here let an intermittent
+                // bad/good/bad pattern postpone
+                // failover forever.
+                if (degradedSinceMs > 0L &&
+                    cleanSinceMs > 0L
+                ) {
+                    degradedSinceMs +=
+                        (nowMs - cleanSinceMs)
+                            .coerceAtLeast(0L)
+                } else {
+                    degradedSinceMs = nowMs
+                }
+                state = State.DEGRADED
+                cleanSinceMs = 0L
+                nowMs - degradedSinceMs >= holdMs
             }
             State.DEGRADED ->
                 nowMs - degradedSinceMs >= holdMs

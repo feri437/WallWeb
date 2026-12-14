@@ -161,16 +161,25 @@ class WallWebVpnService : VpnService() {
 
     private fun recordAutopilotSuccess(candidateId: String) {
         val snapshot = activeSnapshot ?: return
+        // masque_foreign IS plain MASQUE h2 (audit
+        // 125): its win proves carrier + SNI exactly
+        // like masque_h2, but was learned as nothing.
+        // mim/gool prove the h2 outer SNI passes, not
+        // the plain carrier choice, so SNI only.
         val carrier = when (candidateId) {
             Candidates.masqueH3.id -> "h3"
-            Candidates.masqueH2.id -> "h2"
+            Candidates.masqueH2.id,
+            Candidates.masqueForeign.id -> "h2"
             else -> null
         }
+        val sniProven = carrier != null ||
+            candidateId == Candidates.mimForeign.id ||
+            candidateId == Candidates.goolForeign.id
         val config = activeConfig
         app.wallweb.vpn.NetworkAutopilot.recordSuccess(
             this, snapshot,
             masqueCarrier = carrier,
-            masqueSni = if (carrier != null &&
+            masqueSni = if (sniProven &&
                 ::aether.isInitialized
             ) {
                 aether.lastMasqueSni
