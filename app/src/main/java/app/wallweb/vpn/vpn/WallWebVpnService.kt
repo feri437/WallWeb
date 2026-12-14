@@ -754,10 +754,14 @@ class WallWebVpnService : VpnService() {
     // connected notice instead of being overwritten.
     @Volatile private var sessionPrivateDns: Boolean = false
     @Volatile private var sessionDnsAutoPickedId: String? = null
-    // Volatile Iran-bypass (v0.7.23, D3): the Tun2Socks
-    // closure reads this live, so a failover from a
-    // nearest route to a foreign exit drops the Iran
-    // direct-bypass without a TUN rebuild (and back).
+    // Volatile Iran-bypass: the Tun2Socks closure reads
+    // this live. Geo rules (code 124): every Tun2Socks
+    // route allows it — nearest, foreign, config and
+    // chain alike, so Iranian/bank sites stay direct
+    // on a foreign exit; only Tor and the route-TUN
+    // cores (OpenVPN/SSTP/SoftEther, own TUN, no
+    // forwarder to bypass in) keep it off. The user's
+    // smart-routing toggle still gates all of it.
     @Volatile private var sessionIranBypassAllowed: Boolean =
         false
 
@@ -906,6 +910,9 @@ class WallWebVpnService : VpnService() {
     /** True only when the USER tapped Disconnect (stops auto-reconnect). */
     private val userStopped = java.util.concurrent.atomic.AtomicBoolean(false)
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    // Network-switch keep-alive probe (code 124): one at
+    // a time; a newer change cancels the older probe.
+    private var networkKeepJob: Job? = null
     private var choiceDeferred: CompletableDeferred<String?>? = null
 
     override fun onCreate() {
@@ -1201,7 +1208,156 @@ class WallWebVpnService : VpnService() {
             VpnState.updateInfo { it.copy(noticeRes = R.string.notice_network_changed_manual) }
             return
         }
+        // Network-switch stability (code 124): a Wi-Fi /
+        // mobile / operator change used to tear the whole
+        // session down and re-run the ladder even when
+        // the tunnel itself survives the switch (MASQUE
+        // migration, WireGuard roaming, Tor circuits,
+        // config TCP re-dial by the core). Probe the LIVE
+        // tunnel first; only a failed proof rebuilds.
+        // The 2.5 s debounce above stays the anti-flap
+        // gate, and MASQUE priority is untouched — the
+        // winning method simply keeps running.
+        if (VpnState.state.value ==
+            ConnectionState.CONNECTED &&
+            (activeCandidate != null || activeByeDpi)
+        ) {
+            probeKeepTunnelOnNetworkChange(snapshot)
+            return
+        }
         reconnectForNetworkChange(snapshot)
+    }
+
+    /** Proof through the live tunnel on the new network;
+     *  success adopts the network with NO teardown, no
+     *  TUN rebuild and no method switch. Failure falls
+     *  back to the existing full reconnect. */
+    private fun probeKeepTunnelOnNetworkChange(
+        snapshot: NetworkIdentity.Snapshot,
+    ) {
+        val generation = connectGeneration
+        val candidate = activeCandidate
+        val byedpi = activeByeDpi
+        networkKeepJob?.cancel()
+        networkKeepJob = scope.launch {
+            val proof = withContext(Dispatchers.IO) {
+                try {
+                    when {
+                        byedpi -> TunnelProber.probeOnce(
+                            timeoutMs = 8_000,
+                            port = Config.BYEDPI_SOCKS_PORT,
+                            fastAccept = true,
+                        )
+                        candidate == null -> null
+                        candidate.kind.isRouteTun ->
+                            TunnelProber.probeDirect(
+                                timeoutMs = 8_000,
+                                context = this@WallWebVpnService,
+                                pingCapMs = 0,
+                            )
+                        candidate.kind == CandidateKind.TOR ->
+                            TunnelProber.probeOnce(
+                                timeoutMs = 15_000,
+                                port = Config.TOR_SOCKS_PORT,
+                                fastAccept = true,
+                                allowTorExit = true,
+                            )
+                        candidate.kind.isXrayConfig ->
+                            TunnelProber.probeOnce(
+                                timeoutMs = 8_000,
+                                port = Config.XRAY_SOCKS_PORT,
+                                fastAccept = true,
+                                configProof = true,
+                            )
+                        else -> TunnelProber.probeOnce(
+                            timeoutMs = 8_000,
+                            port = Config.AETHER_SOCKS_PORT,
+                            fastAccept = true,
+                        )
+                    }
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+            if (generation != connectGeneration ||
+                userStopped.get() ||
+                VpnState.state.value !=
+                ConnectionState.CONNECTED
+            ) {
+                return@launch
+            }
+            // The network may have moved again while
+            // probing: only adopt the snapshot we proved
+            // on; a newer change re-enters the watcher.
+            val now = NetworkIdentity.snapshot(
+                this@WallWebVpnService,
+            )
+            if (now.key != snapshot.key) {
+                DiagLog.log(
+                    "network keep probe stale",
+                    "proved=${snapshot.key} now=${now.key}",
+                )
+                scheduleNetworkCheck()
+                return@launch
+            }
+            if (proof?.success == true) {
+                activeNetworkKey = snapshot.key
+                activeNetworkLabel = snapshot.label
+                activeSnapshot = snapshot
+                // Tell Android which physical network the
+                // VPN now rides (metering/validation UI).
+                try {
+                    val cm = getSystemService(
+                        ConnectivityManager::class.java,
+                    )
+                    val physical = cm?.allNetworks?.firstOrNull {
+                        val caps = cm.getNetworkCapabilities(it)
+                        caps != null &&
+                            caps.hasCapability(
+                                NetworkCapabilities
+                                    .NET_CAPABILITY_INTERNET,
+                            ) &&
+                            caps.hasCapability(
+                                NetworkCapabilities
+                                    .NET_CAPABILITY_NOT_VPN,
+                            )
+                    }
+                    if (physical != null) {
+                        setUnderlyingNetworks(
+                            arrayOf(physical),
+                        )
+                    }
+                } catch (_: Throwable) {
+                }
+                DiagLog.log(
+                    "network changed, tunnel kept",
+                    "network=${snapshot.key} " +
+                        "method=${candidate?.id ?: "byedpi"} " +
+                        "exit=${proof.exitCountry}",
+                )
+                logRoutePath(
+                    candidate,
+                    proof.exitCountry
+                        ?: VpnState.info.value.exitCountry,
+                    byedpi = byedpi,
+                )
+                VpnState.updateInfo {
+                    it.copy(
+                        noticeRes =
+                            R.string.notice_network_kept,
+                        exitCountry = proof.exitCountry
+                            ?: it.exitCountry,
+                    )
+                }
+            } else {
+                DiagLog.log(
+                    "network changed, tunnel dead, reconnecting",
+                    "network=${snapshot.key} " +
+                        "method=${candidate?.id ?: "byedpi"}",
+                )
+                reconnectForNetworkChange(snapshot)
+            }
+        }
     }
 
     private fun reconnectForNetworkChange(snapshot: NetworkIdentity.Snapshot) {
@@ -2379,6 +2535,10 @@ class WallWebVpnService : VpnService() {
                 activeByeDpi = true
                 VpnState.set(ConnectionState.CONNECTED)
                 DiagLog.log("connected", "method=byedpi (user pick)")
+                logRoutePath(
+                    null, VpnState.info.value.exitCountry,
+                    byedpi = true,
+                )
                 startForegroundSafe(connected = true)
                 startMonitor(candidates + fallbackCandidates)
                 startStats()
@@ -2445,11 +2605,11 @@ class WallWebVpnService : VpnService() {
                 winner.candidate.kind.isXrayConfig ->
                     establishTun(
                         Config.XRAY_SOCKS_PORT, generation,
+                        iranBypassAllowed = true,
                     )
                 else -> establishTun(
                     generation = generation,
-                    iranBypassAllowed =
-                        !winner.candidate.foreignExit,
+                    iranBypassAllowed = true,
                 )
             }
             if (tunOk && (winner.candidate.kind.isOpenVpn ||
@@ -2545,6 +2705,9 @@ class WallWebVpnService : VpnService() {
             DiagLog.log(
                 "connected",
                 "method=${winner.candidate.id} ping=${winner.latencyMs}ms fellBack=${winner.fellBack}"
+            )
+            logRoutePath(
+                winner.candidate, winner.exitCountry,
             )
             startForegroundSafe(connected = true)
             startMonitor(candidates + fallbackCandidates)
@@ -6534,13 +6697,89 @@ class WallWebVpnService : VpnService() {
         }
     }
 
+    /**
+     * Route log (code 124): one plain path line per
+     * established connection in the diagnostic/UI log,
+     * e.g. "Phone -> MASQUE -> config -> exit DE".
+     * Method/path + exit country ONLY — never a visited
+     * domain, never history. Iran geo direct traffic is
+     * noted as a rule, not per destination.
+     */
+    private fun logRoutePath(
+        candidate: Candidate?,
+        exitCountry: String?,
+        byedpi: Boolean = false,
+        dnsOnly: Boolean = false,
+    ) {
+        val hops = when {
+            dnsOnly -> listOf("Phone", "DNS-only")
+            byedpi -> listOf("Phone", "ByeDPI (direct)")
+            candidate == null -> listOf("Phone", "tunnel")
+            else -> when (candidate.kind) {
+                CandidateKind.MASQUE_H3 ->
+                    listOf("Phone", "MASQUE h3 (WARP)")
+                CandidateKind.MASQUE_H2 ->
+                    listOf("Phone", "MASQUE h2 (WARP)")
+                CandidateKind.WIREGUARD ->
+                    listOf("Phone", "WireGuard (WARP)")
+                CandidateKind.AMNEZIAWG ->
+                    listOf("Phone", "AmneziaWG (WARP)")
+                CandidateKind.WARP_SCAN ->
+                    listOf("Phone", "WARP scan")
+                CandidateKind.WARP_IN_WARP -> listOf(
+                    "Phone", "WARP", "WARP (nested)",
+                )
+                CandidateKind.GOOL_FOREIGN,
+                CandidateKind.MIM_FOREIGN -> listOf(
+                    "Phone", "MASQUE (WARP)", "foreign hop",
+                )
+                CandidateKind.XRAY_CHAIN -> listOf(
+                    "Phone", "MASQUE (WARP)", "config",
+                )
+                CandidateKind.XRAY_CONFIG ->
+                    listOf("Phone", "config")
+                CandidateKind.OUTLINE_VPNBOOK ->
+                    listOf("Phone", "VPNBook Outline")
+                CandidateKind.WG_VPNBOOK ->
+                    listOf("Phone", "VPNBook WireGuard")
+                CandidateKind.OPENVPN_VPNBOOK ->
+                    listOf("Phone", "VPNBook OpenVPN")
+                CandidateKind.OPENVPN_VPNGATE ->
+                    listOf("Phone", "VPN Gate OpenVPN")
+                CandidateKind.SSTP_VPNGATE ->
+                    listOf("Phone", "VPN Gate SSTP")
+                CandidateKind.SOFTETHER_VPNGATE ->
+                    listOf("Phone", "VPN Gate SoftEther")
+                CandidateKind.TOR ->
+                    if (torOverWarp) {
+                        listOf("Phone", "MASQUE (WARP)", "Tor")
+                    } else {
+                        listOf("Phone", "Tor")
+                    }
+            }
+        }
+        val exit = exitCountry?.uppercase()
+            ?.takeIf { it.matches(Regex("[A-Z]{2}")) }
+        val geo = if (sessionSmartRouting &&
+            sessionIranBypassAllowed && !dnsOnly && !byedpi
+        ) {
+            " + Iran direct (geo rules)"
+        } else {
+            ""
+        }
+        DiagLog.log(
+            "route",
+            hops.joinToString(" -> ") +
+                (exit?.let { " -> exit $it" } ?: "") + geo,
+        )
+    }
+
     private fun establishTun(
         proxyPort: Int = Config.AETHER_SOCKS_PORT,
         generation: Int = connectGeneration,
-        // Iran bypass only for nearest/Auto-class routes
-        // (v0.7.13): chain/config/foreign keep LAN-only
-        // direct, so a pinned foreign exit never leaks
-        // Iranian destinations direct.
+        // Iran geo bypass (code 124): all Tun2Socks
+        // routes pass true (see sessionIranBypassAllowed);
+        // the smart-routing toggle is the user gate.
         iranBypassAllowed: Boolean = false,
     ): Boolean = synchronized(blockingLock) {
       if (generation != connectGeneration) {
@@ -6593,15 +6832,19 @@ class WallWebVpnService : VpnService() {
         tun2Socks = Tun2Socks(
             fd, "127.0.0.1", proxyPort,
             directBypass = { address ->
-                // LAN/private direct only under smart
-                // routing snapshot (v0.7.13); Iranian
-                // ranges only on nearest/Auto routes.
+                // LAN/private + Iranian geo rules direct
+                // only under the smart-routing snapshot;
+                // everything else rides the tunnel.
                 sessionSmartRouting && (
                     address.isSiteLocalAddress ||
                         address.isLinkLocalAddress ||
                         (sessionIranBypassAllowed &&
                             IranRoutes.isIranian(address))
                     )
+            },
+            iranGeoRules = {
+                sessionSmartRouting &&
+                    sessionIranBypassAllowed
             },
             // No substitution: OpenDNS has no DoH; queries then go
             // DNS-over-TCP to the chosen resolver, not Cloudflare.
@@ -8115,11 +8358,11 @@ class WallWebVpnService : VpnService() {
         }
         clearRouteFailure(winner.candidate.id)
         activeCandidate = winner.candidate
-        // Failover exit class drives the live bypass
-        // (v0.7.23): foreign winner = no Iran bypass,
-        // nearest winner = bypass back, TUN untouched.
-        sessionIranBypassAllowed =
-            !winner.candidate.foreignExit
+        // Geo rules survive failover (code 124): the
+        // Iran bypass stays on for the new winner too,
+        // TUN untouched. (Tor/route-TUN winners never
+        // reach this Aether failover path.)
+        sessionIranBypassAllowed = true
         activeFellBack = !winner.candidate.foreignExit &&
             sessionLocationId == "foreign"
         // Success bucket by proven exit class (v0.7.7): a
@@ -8141,6 +8384,7 @@ class WallWebVpnService : VpnService() {
             winner.exitCountry,
         )
         DiagLog.log("switched route", "method=${winner.candidate.id} ping=${winner.latencyMs}ms")
+        logRoutePath(winner.candidate, winner.exitCountry)
         VpnState.updateInfo {
             it.copy(
                 methodNameRes = winner.candidate.plainNameRes,
@@ -8604,6 +8848,10 @@ class WallWebVpnService : VpnService() {
         if (userInitiated) {
             reconnectLoopActive = false
             reconnectEpoch++
+            // Learned Iran-domain answers are session
+            // memory only; forget them with the session.
+            IranRoutes.clearLearned()
+            try { networkKeepJob?.cancel() } catch (_: Throwable) {}
             try { networkCheckJob?.cancel() } catch (_: Throwable) {}
             try { reconnectJob?.cancel() } catch (_: Throwable) {}
         }
@@ -11689,7 +11937,10 @@ class WallWebVpnService : VpnService() {
                     manualItem?.reputationKeys
                         ?: config.reputationKeys(null),
                 )
-                if (!establishTun(Config.XRAY_SOCKS_PORT, generation)) {
+                if (!establishTun(
+                        Config.XRAY_SOCKS_PORT, generation,
+                        iranBypassAllowed = true,
+                    )) {
                     if (stale(generation)) return@launch
                     VpnState.updateInfo {
                         it.copy(errorRes = R.string.error_tun_failed)
@@ -11738,6 +11989,9 @@ class WallWebVpnService : VpnService() {
                     "connected",
                     "method=xray_config name=${config.name} " +
                         "ping=${probe.latencyMs}ms exit=${probe.exitCountry}",
+                )
+                logRoutePath(
+                    activeCandidate, probe.exitCountry,
                 )
                 startForegroundSafe(connected = true)
                 startMonitor(listOf(activeCandidate!!))
@@ -12114,6 +12368,7 @@ class WallWebVpnService : VpnService() {
             )
             VpnState.set(ConnectionState.CONNECTED)
             DiagLog.log("DNS-only on", "service=${service.name} probe=ok")
+            logRoutePath(null, null, dnsOnly = true)
             startForegroundSafe(connected = true, dnsOnly = true)
             startDnsOnlyMonitor(forwarder, generation)
         }

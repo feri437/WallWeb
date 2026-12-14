@@ -8,7 +8,7 @@
 
 <div dir="ltr" align="center">
 
-Version code: 123
+Version code: 124
 
 </div>
 
@@ -31,6 +31,7 @@ Version code: 123
 | ⁦`WallWebVPN-1.0-arm64.apk`⁩ | بیشتر گوشی‌های امروزی — انتخاب اصلی |
 | ⁦`WallWebVPN-1.0-universal.apk`⁩ | اگه نمی‌دونی گوشی‌ت چیه — روی همه نصب می‌شه |
 | ⁦`WallWebVPN-1.0-armeabi-v7a.apk`⁩ | گوشی‌های قدیمی‌تر |
+| ⁦`WallWebVPN-1.0-x86_64.apk`⁩ | کروم‌بوک و شبیه‌ساز |
 | ⁦`WallWebVPN-Windows-x64-Setup.exe`⁩ | ویندوز — نسخه نصبی |
 | ⁦`WallWebVPN-Windows-x64.zip`⁩ | ویندوز — پرتابل، بدون نصب |
 
@@ -73,6 +74,7 @@ Version code: 123
 | `WallWebVPN-1.0-arm64.apk` | Most modern phones — the main pick |
 | `WallWebVPN-1.0-universal.apk` | Not sure about your phone — installs everywhere |
 | `WallWebVPN-1.0-armeabi-v7a.apk` | Older phones |
+| `WallWebVPN-1.0-x86_64.apk` | Chromebooks and emulators |
 | `WallWebVPN-Windows-x64-Setup.exe` | Windows — installer |
 | `WallWebVPN-Windows-x64.zip` | Windows — portable, no install |
 

@@ -6,10 +6,10 @@
 # Why vendored instead of a plain Gradle dependency on tor-android: its AAR
 # declares minCompileSdk=37 and Java-24 bytecode, which our compileSdk 35 /
 # AGP 8.7.3 / JDK 17 build rejects. So we take only:
-#   - jni/arm64-v8a/libtor.so  -> app/src/main/jniLibs/arm64-v8a/
-#     (arm64 only: +~3.1 MB compressed; armv7/x86_64 would add ~3.2/3.3 MB
-#     each for libtor and ~9.6/10.1 MB each for IPtProxy's libgojni —
-#     revisit with per-ABI splits. Aether is arm64-only anyway.)
+#   - jni/<abi>/libtor.so -> app/src/main/jniLibs/<abi>/
+#     for arm64-v8a + armeabi-v7a + x86_64 (per-ABI
+#     splits ship, code 124; IPtProxy's AAR likewise
+#     carries libgojni for all three ABIs).
 #   - res/raw/geoip            -> app/src/main/res/raw/geoip (exit country)
 #   - TorService.java + jtorctl sources, recompiled in-app from
 #     app/src/main/java/org/torproject/jni + net/freehaven/tor/control
@@ -41,11 +41,18 @@ fetch "IPtProxy-$IPT_VER.pom" \
   "https://repo.maven.apache.org/maven2/com/netzarchitekten/IPtProxy/$IPT_VER/IPtProxy-$IPT_VER.pom"
 
 rm -rf extract && mkdir extract
-unzip -o -q "tor-android-$TOR_VER.aar" -d extract jni/arm64-v8a/libtor.so res/raw/geoip
-mkdir -p "$APP_DIR/app/src/main/jniLibs/arm64-v8a" "$APP_DIR/app/src/main/res/raw"
-cp extract/jni/arm64-v8a/libtor.so "$APP_DIR/app/src/main/jniLibs/arm64-v8a/libtor.so"
+unzip -o -q "tor-android-$TOR_VER.aar" -d extract \
+  jni/arm64-v8a/libtor.so jni/armeabi-v7a/libtor.so \
+  jni/x86_64/libtor.so res/raw/geoip
+mkdir -p "$APP_DIR/app/src/main/res/raw"
+for abi in arm64-v8a armeabi-v7a x86_64; do
+  mkdir -p "$APP_DIR/app/src/main/jniLibs/$abi"
+  cp "extract/jni/$abi/libtor.so" \
+    "$APP_DIR/app/src/main/jniLibs/$abi/libtor.so"
+done
 cp extract/res/raw/geoip "$APP_DIR/app/src/main/res/raw/geoip"
-ls -lh "$APP_DIR/app/src/main/jniLibs/arm64-v8a/libtor.so" "$APP_DIR/app/src/main/res/raw/geoip"
+ls -lh "$APP_DIR"/app/src/main/jniLibs/*/libtor.so \
+  "$APP_DIR/app/src/main/res/raw/geoip"
 
 # Prefetch IPtProxy into the VM local Maven repo (offline Gradle build).
 LOCAL_REPO="$TOOLS/local-maven/com/netzarchitekten/IPtProxy/$IPT_VER"

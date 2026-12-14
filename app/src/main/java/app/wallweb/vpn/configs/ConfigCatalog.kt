@@ -3182,6 +3182,8 @@ object ConfigCatalog {
         val appliedKeys = mutableSetOf<String>()
         val results = ConfigChecker.realDelayBatch(
             context, items, deadlineMs = deadlineMs,
+            gentle = VpnState.state.value ==
+                app.wallweb.vpn.ConnectionState.CONNECTED,
             onChunkResults = { chunk ->
                 appliedKeys += chunk.keys
                 applyRealDelayResults(
@@ -3243,6 +3245,9 @@ object ConfigCatalog {
                 .realDelayBatch(
                     context, refill,
                     deadlineMs = deadlineMs,
+                    gentle = VpnState.state.value ==
+                        app.wallweb.vpn
+                            .ConnectionState.CONNECTED,
                     onChunkResults = { chunk ->
                         refillApplied += chunk.keys
                         applyRealDelayResults(

@@ -26,7 +26,7 @@ android {
         applicationId = "app.wallweb.vpn"
         minSdk = 29 // Aether v2.5.0 Android builds require API 29+
         targetSdk = 35
-        versionCode = 123
+        versionCode = 124
         versionName = "1.0"
         // FA/EN only: strip the ~100 library locales
         // (Material/AppCompat/emoji2) from resources.arsc
@@ -34,17 +34,23 @@ android {
         // which is already the app's behaviour (only
         // values/ + values-fa/ exist).
         resourceConfigurations += listOf("en", "fa")
-        // Universal + arm64 + armeabi-v7a APKs. All cores
-        // now ship both ABIs (Aether/Xray/DNS/Tor armeabi-v7a
-        // built/fetched 2026-12-13).
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+        // Universal + arm64 + armeabi-v7a + x86_64 APKs.
+        // All cores ship all three ABIs (x86_64 round,
+        // code 124: Aether/Xray/DNSHelper built, Tor +
+        // IPtProxy fetched, AmneziaWG/ByeDPI/OpenVPN
+        // already present) — no broken partial variant.
+        ndk {
+            abiFilters += listOf(
+                "arm64-v8a", "armeabi-v7a", "x86_64",
+            )
+        }
     }
 
     splits {
         abi {
             isEnable = true
             reset()
-            include("arm64-v8a", "armeabi-v7a")
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
             isUniversalApk = true
         }
     }
@@ -160,7 +166,9 @@ tasks.register("verifyReleaseInputs") {
             "libxray.so",
         )
         val missing = mutableListOf<String>()
-        for (abi in listOf("arm64-v8a", "armeabi-v7a")) {
+        for (abi in listOf(
+            "arm64-v8a", "armeabi-v7a", "x86_64",
+        )) {
             for (lib in libs) {
                 val f = file("src/main/jniLibs/$abi/$lib")
                 if (!f.isFile || f.length() == 0L) {

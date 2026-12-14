@@ -120,7 +120,7 @@
     <string name="method_openvpn">OpenVPN — سرور داوطلبانه</string>
 
     <string name="settings_smart_routing">مسیریابی هوشمند</string>
-    <string name="settings_smart_routing_desc">سایت ایرانی در مسیر نزدیک مستقیم؛ خارجی از تونل.</string>
+    <string name="settings_smart_routing_desc">سایت و اپ ایرانی مستقیم (بانک کار می‌کند)، بقیه از تونل. در تور و VPN Gate همه از تونل می‌رود.</string>
     <string name="settings_byedpi">حالت سبک ByeDPI</string>
     <string name="settings_byedpi_desc">فقط خودکار؛ شبکه‌ات را یاد می‌گیرد.</string>
     <string name="byedpi_probing">در حال تست استراتژی‌های ByeDPI روی شبکه‌ات…</string>
@@ -207,6 +207,7 @@
     <string name="notice_network_reconnecting">شبکه عوض شد — در حال اتصال دوباره…</string>
     <string name="notice_network_reconnected">شبکه عوض شد و خودکار دوباره وصل شدی.</string>
     <string name="notice_network_changed_manual">شبکه عوض شد. ضعیف است؟ دوباره وصل شو.</string>
+    <string name="notice_network_kept">شبکه عوض شد — اتصال حفظ شد، نیازی به اتصال دوباره نیست.</string>
     <string name="notice_quality_weak">اتصال ضعیف است. تعویض خودکار خاموش است.</string>
     <string name="notice_quality_switching">اتصال ضعیف شد — در حال تعویض به روش بهتر…</string>
     <string name="notice_quality_switched">خودکار به روش بهتر تعویض شد.</string>

@@ -1752,6 +1752,33 @@ class HomeFragment : Fragment() {
                         View.GONE
                     }
             }
+            // Short-screen emergency (visual audit code
+            // 124): even tier 6 overflowed a <=600dp
+            // fragment with optional rows up (small
+            // phone / split-screen), clipping the
+            // tested-methods button above the nav. The
+            // map is fixed 224dp at every normal tier;
+            // only here it yields exactly the overflow
+            // (floor 140dp) so the bottom row stays
+            // fully visible instead of a sliver.
+            if (!landscape) {
+                val overflow = fixedDp(tier) +
+                    optionalExtra - (heightDp - 6f)
+                val globeDp = if (tier == 6 &&
+                    overflow > 0f
+                ) {
+                    (224f - overflow).coerceAtLeast(140f)
+                } else {
+                    224f
+                }
+                val globePx = (globeDp * density).toInt()
+                if (globe.layoutParams.height != globePx) {
+                    globe.layoutParams =
+                        globe.layoutParams.apply {
+                            height = globePx
+                        }
+                }
+            }
             if (tier == homeSizeTier) return
             homeSizeTier = tier
             // Smaller disc, bigger globe (Farham):

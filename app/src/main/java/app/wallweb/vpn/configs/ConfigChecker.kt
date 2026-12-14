@@ -854,6 +854,15 @@ object ConfigChecker {
         // the live first hop; unresolved rows stay usable
         // (hop resolves), proof cap gets hop headroom.
         chainSocksPort: Int? = null,
+        // Gentle mode (code 124): a live tunnel (above
+        // all a chain, whose first hop shares the same
+        // radio) must not be starved by the catalog
+        // test — one chunk at a time, half-size chunks,
+        // no download sample. Throwaway cores on
+        // ephemeral ports already cannot kill the live
+        // core; this keeps them from congesting it into
+        // a false "quality weak" auto-switch.
+        gentle: Boolean = false,
         // Incremental chunk results (v1.0.14): labels
         // flip TCP -> real ping as each chunk lands,
         // not after the whole catalog batch.
@@ -1118,7 +1127,7 @@ object ConfigChecker {
                                     deadlineMs =
                                         System.currentTimeMillis() +
                                             probeTimeout,
-                                    sampleThroughput = true,
+                                    sampleThroughput = !gentle,
                                 )
                             }
                         })
@@ -1350,12 +1359,14 @@ object ConfigChecker {
         }
 
         val screenGate = ScreenOffGate(context)
-        val chunks = probeItems.chunked(BATCH_CHUNK)
+        val chunks = probeItems.chunked(
+            if (gentle) BATCH_CHUNK / 2 else BATCH_CHUNK,
+        )
         // Two Xray chunks in parallel (40 tunnels): the
         // old strictly-sequential chunks made a 364-row
         // catalog ~19 x up-to-12 s waves. Fast-proof
         // races stay single-chunk (early exit semantics).
-        val waveSize = if (fastProof) 1 else BATCH_WAVES
+        val waveSize = if (fastProof || gentle) 1 else BATCH_WAVES
         for (wave in chunks.chunked(waveSize)) {
           val wavePool = if (wave.size > 1) {
               Executors.newFixedThreadPool(wave.size)

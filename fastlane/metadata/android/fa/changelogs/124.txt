@@ -1,0 +1,8 @@
+• Iranian sites/apps now go direct on every method (banking works), the rest via tunnel — local rules only, toggle in Settings
+• Network change (Wi-Fi/mobile/operator) keeps the connection when the tunnel still works, no full reconnect
+• Route log shows the connection path (e.g. Phone → MASQUE → config → exit country), never visited sites
+• New x86_64 build for Chromebooks/emulators, all cores included
+• سایت و اپ ایرانی حالا در همه روش‌ها مستقیم می‌رود (بانک کار می‌کند)، بقیه از تونل — فقط قواعد محلی، کلیدش در تنظیمات است
+• با عوض شدن شبکه (وای‌فای/موبایل/اپراتور) اگر تونل هنوز کار کند اتصال حفظ می‌شود، بدون اتصال دوباره کامل
+• لاگ مسیر، راه اتصال را نشان می‌دهد (مثلاً گوشی ← ماسک ← کانفیگ ← کشور خروجی)، هرگز سایت‌های بازدیدشده را نه
+• نسخه x86_64 برای کروم‌بوک و شبیه‌ساز اضافه شد، با همه هسته‌ها

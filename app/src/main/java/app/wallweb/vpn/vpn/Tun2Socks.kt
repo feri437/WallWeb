@@ -5,6 +5,7 @@ import android.util.Log
 import app.wallweb.vpn.DiagLog
 import app.wallweb.vpn.HttpBody
 import app.wallweb.vpn.dns.DnsResponseCheck
+import app.wallweb.vpn.routing.IranRoutes
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.DatagramPacket
@@ -75,6 +76,15 @@ class Tun2Socks(
     /** ByeDPI (v0.7.13): plain DNS-over-TCP/UDP through
      *  ciadpi is DPI-visible; DoH-or-fail only. */
     private val dnsDohOnly: Boolean = false,
+    /** Iran geo domain rules live gate (smart routing
+     *  snapshot + this route allows the Iran bypass):
+     *  DNS answers for Iranian domains teach
+     *  [IranRoutes] their IPs (memory only, no domain
+     *  is logged or stored) so the following flows go
+     *  direct even when the site sits on a non-Iranian
+     *  IP. Read live: a failover that drops the bypass
+     *  stops learning at once. */
+    private val iranGeoRules: () -> Boolean = { false },
 ) {
     val bytesUp = AtomicLong(0)    // client -> internet payload
     val bytesDown = AtomicLong(0)  // internet -> client payload
@@ -1419,6 +1429,77 @@ class Tun2Socks(
         java.util.concurrent.CompletableFuture<ByteArray?>,
         >()
 
+    /** Iran geo domain rules: if [query] asks for an
+     *  Iranian domain, learn the A-record IPs in
+     *  [response] (TTL-bounded, memory only). The
+     *  domain name is parsed, matched and dropped —
+     *  never logged, never persisted. */
+    private fun learnIranianFromDns(
+        query: ByteArray,
+        response: ByteArray,
+    ) {
+        if (!iranGeoRules()) return
+        try {
+            if (query.size < 17 || response.size < 12) return
+            // QNAME labels (no compression in a query).
+            val labels = mutableListOf<String>()
+            var i = 12
+            while (i < query.size) {
+                val len = query[i].toInt() and 0xFF
+                if (len == 0) break
+                if (len and 0xC0 != 0) return
+                if (i + 1 + len > query.size) return
+                labels += String(
+                    query, i + 1, len, Charsets.US_ASCII,
+                )
+                i += 1 + len
+            }
+            if (!IranRoutes.isIranianDomain(
+                    labels.joinToString("."),
+                )
+            ) {
+                return
+            }
+            // Answer section A records.
+            fun skipName(start: Int): Int {
+                var j = start
+                while (j < response.size) {
+                    val len = response[j].toInt() and 0xFF
+                    if (len == 0) return j + 1
+                    if (len and 0xC0 == 0xC0) return j + 2
+                    j += len + 1
+                }
+                return j
+            }
+            var off = 12
+            repeat(u16(response, 4)) {
+                off = skipName(off) + 4
+            }
+            repeat(u16(response, 6)) {
+                off = skipName(off)
+                if (off + 10 > response.size) return
+                val type = u16(response, off)
+                val ttl = i32(response, off + 4)
+                    .toLong() and 0xFFFFFFFFL
+                val rdlen = u16(response, off + 8)
+                if (type == 1 && rdlen == 4 &&
+                    off + 14 <= response.size
+                ) {
+                    IranRoutes.learnIranianAnswer(
+                        InetAddress.getByAddress(
+                            response.copyOfRange(
+                                off + 10, off + 14,
+                            ),
+                        ),
+                        ttl,
+                    )
+                }
+                off += 10 + rdlen
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun dnsCacheKey(query: ByteArray): String? {
         if (query.size < 17) return null
         val labels = mutableListOf<String>()
@@ -1557,6 +1638,7 @@ class Tun2Socks(
                 // stored TTL verbatim let the stub resolver
                 // re-cache at full TTL on every hit.
                 ageDnsTtls(response, (now - hit.storedAtMs) / 1000)
+                learnIranianFromDns(query, response)
                 val fitted = fitDnsResponse(response)
                 bytesDown.addAndGet(fitted.size.toLong())
                 writeTun(buildUdpPacket(key, fitted))
@@ -1648,6 +1730,7 @@ class Tun2Socks(
             return
         }
         dnsOkCount.incrementAndGet()
+        learnIranianFromDns(query, response)
         if (loggedFirstDns.compareAndSet(false, true)) {
             DiagLog.log("TUN first DNS answer ok", "cache=${dnsCache.size}")
         }

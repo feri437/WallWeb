@@ -53,6 +53,11 @@ build_one() {
     # android/arm needs external linking (cgo) even for pure Go.
     cgo=1
     cc="$TOOLS/android-ndk-r28c/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi29-clang"
+  elif [ "$goarch" = amd64 ]; then
+    # android/amd64 likewise: "requires external (cgo)
+    # linking" with CGO_ENABLED=0 (x86_64 round).
+    cgo=1
+    cc="$TOOLS/android-ndk-r28c/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android29-clang"
   fi
   ( cd "$SRC" && CGO_ENABLED=$cgo CC="$cc" GOOS=android GOARCH="$goarch" GOARM=7 go build \
       -trimpath -buildvcs=false \

@@ -5,9 +5,10 @@ import java.io.File
 
 /**
  * Which native cores actually shipped for this device's ABI
- * (core audit P1): arm64-v8a + armeabi-v7a ship every core;
- * x86_64 ships only AmneziaWG/ByeDPI/OpenVPN (no split is
- * published for it) and SSTP/DNS-only are pure Kotlin.
+ * (core audit P1): arm64-v8a + armeabi-v7a + x86_64 all
+ * ship every core (code 124); SSTP/DNS-only are pure
+ * Kotlin. The check stays as the honest guard for a
+ * restored backup / foreign-ABI install.
  * Method cards and connect paths check here up front and
  * show the honest core-missing message instead of burning
  * catalog/ping budgets or failing with a generic error.

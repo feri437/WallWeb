@@ -120,7 +120,7 @@
     <string name="method_openvpn">OpenVPN — volunteer server</string>
 
     <string name="settings_smart_routing">Smart routing</string>
-    <string name="settings_smart_routing_desc">Iranian sites direct on nearest routes; foreign via tunnel.</string>
+    <string name="settings_smart_routing_desc">Iranian sites/apps direct (banking works), rest via tunnel. On Tor/VPN Gate all traffic uses the tunnel.</string>
     <string name="settings_byedpi">ByeDPI light mode</string>
     <string name="settings_byedpi_desc">Auto only; learns your network.</string>
     <string name="byedpi_probing">Testing ByeDPI strategies on your network…</string>
@@ -207,6 +207,7 @@
     <string name="notice_network_reconnecting">Network changed — reconnecting…</string>
     <string name="notice_network_reconnected">Network changed, so you were reconnected automatically.</string>
     <string name="notice_network_changed_manual">Network changed. Weak? Reconnect.</string>
+    <string name="notice_network_kept">Network changed — connection kept, no reconnect needed.</string>
     <string name="notice_quality_weak">Weak connection. Auto-switch is off.</string>
     <string name="notice_quality_switching">Connection got weak — switching to a better method…</string>
     <string name="notice_quality_switched">Switched to a better method automatically.</string>
