@@ -195,7 +195,11 @@ class AetherProcess(private val context: Context) {
         val masqueSni = sniList[
             sniRotationIndex.coerceIn(0, sniList.lastIndex)
         ]
-        lastMasqueSni = masqueSni
+        // Only a MASQUE start may claim an SNI (1.1):
+        // a WireGuard success used to mark an untested
+        // MASQUE SNI proven and freeze rotation on it.
+        if (masqueMode) lastMasqueSni = masqueSni
+        lastStartWasMasque = masqueMode
         val effectiveArgs = withMasqueSni(modeArgs, masqueSni)
         if (effectiveArgs != modeArgs ||
             "--masque-sni" in effectiveArgs
@@ -339,6 +343,7 @@ class AetherProcess(private val context: Context) {
     /** SNI used by the latest start (Autopilot learn). */
     @Volatile var lastMasqueSni: String? = null
         private set
+    @Volatile private var lastStartWasMasque: Boolean = false
     /** Position in the MASQUE SNI rotation list. */
     @Volatile private var sniRotationIndex: Int = 0
     /** Last SNI that proved; never cleared by tunnel end. */
@@ -373,7 +378,9 @@ class AetherProcess(private val context: Context) {
     /** App proof landed for the running core. */
     fun markSessionProven() {
         sessionProven = true
-        lastProvenSni = lastMasqueSni
+        if (lastStartWasMasque) {
+            lastProvenSni = lastMasqueSni
+        }
         clearWrongExitForCurrentPeer()
     }
 
@@ -384,7 +391,9 @@ class AetherProcess(private val context: Context) {
     fun markSessionProvenIfProcess(token: Any?) {
         if (token != null && process === token) {
             sessionProven = true
-            lastProvenSni = lastMasqueSni
+            if (lastStartWasMasque) {
+                lastProvenSni = lastMasqueSni
+            }
             clearWrongExitForCurrentPeer()
         }
     }
@@ -1155,8 +1164,9 @@ object TunnelProber {
          *  (null = unmeasured; 0 = ~zero bytes moved). */
         val throughputKbps: Long? = null,
         val throughputAtMs: Long = 0,
-        /** Fast-proof race exit (v0.7.63); null on the
-         *  median-ping path, which never reads loc. */
+        /** Proven exit from a trace sample (1.1: the
+         *  median path reads loc/ip too, so real-delay
+         *  regrouping is not dead code). */
         val exitCountry: String? = null,
         val exitIp: String? = null,
     )
@@ -1542,7 +1552,7 @@ object TunnelProber {
         }
         val delay = measureMedian(
             samples, traceDeadlineMs,
-        ) { capMs -> timedTraceMs(port, capMs) }
+        ) { capMs -> timedTraceSampleMs(port, capMs) }
             ?: return null
         if (!sampleThroughput ||
             deadlineMs - System.currentTimeMillis() < 1_200
@@ -1633,16 +1643,18 @@ object TunnelProber {
         samples: Int = SAMPLES,
         network: Network? = null,
     ): RealDelay? = measureMedian(samples, deadlineMs) { capMs ->
-        timedTraceDirectMs(capMs, network)
+        timedTraceDirectSampleMs(capMs, network)
     }
 
     private fun measureMedian(
         samples: Int,
         deadlineMs: Long,
-        sample: (capMs: Int) -> Long?,
+        sample: (capMs: Int) -> Triple<Long, String?, String?>?,
     ): RealDelay? {
         val wanted = samples.coerceAtLeast(2)
         val values = mutableListOf<Long>()
+        var exitCountry: String? = null
+        var exitIp: String? = null
         repeat(wanted) { index ->
             val remaining = deadlineMs - System.currentTimeMillis()
             if (remaining < 300) return@repeat
@@ -1653,8 +1665,17 @@ object TunnelProber {
                 remaining / (wanted - index),
                 minOf(1_500L, remaining),
             ).toInt()
-            sample(cap)?.takeIf { it in 1..600_000 }
-                ?.let { values += it }
+            sample(cap)?.takeIf { it.first in 1..600_000 }
+                ?.let {
+                    values += it.first
+                    if (exitCountry == null &&
+                        validExitCountry(it.second)
+                    ) {
+                        exitCountry =
+                            it.second?.uppercase()
+                        exitIp = it.third
+                    }
+                }
         }
         if (values.size < 2) return null
         val median = medianMs(values) ?: return null
@@ -1662,6 +1683,8 @@ object TunnelProber {
             ms = median,
             measuredAtMs = System.currentTimeMillis(),
             samples = values.size,
+            exitCountry = exitCountry,
+            exitIp = exitIp,
         )
     }
 
@@ -1670,7 +1693,13 @@ object TunnelProber {
      * sample of the real-delay measure, timed per endpoint
      * attempt. Null on failure. Blocking — IO.
      */
-    fun timedTraceMs(port: Int, timeoutMs: Int = 8_000): Long? {
+    fun timedTraceMs(port: Int, timeoutMs: Int = 8_000): Long? =
+        timedTraceSampleMs(port, timeoutMs)?.first
+
+    fun timedTraceSampleMs(
+        port: Int,
+        timeoutMs: Int = 8_000,
+    ): Triple<Long, String?, String?>? {
         val started = System.currentTimeMillis()
         val deadlineMs = started + timeoutMs
         // First endpoint gets the whole sample cap; the
@@ -1690,7 +1719,12 @@ object TunnelProber {
             val hit = traceAttempt(
                 endpoint, socksProxy(port), deadlineMs,
             )
-            if (hit != null) return hit.first
+            if (hit != null) {
+                val fields = parseTrace(hit.second)
+                return Triple(
+                    hit.first, fields["loc"], fields["ip"],
+                )
+            }
         }
         return null
     }
@@ -1700,7 +1734,13 @@ object TunnelProber {
     fun timedTraceDirectMs(
         timeoutMs: Int = 8_000,
         network: Network? = null,
-    ): Long? {
+    ): Long? =
+        timedTraceDirectSampleMs(timeoutMs, network)?.first
+
+    fun timedTraceDirectSampleMs(
+        timeoutMs: Int = 8_000,
+        network: Network? = null,
+    ): Triple<Long, String?, String?>? {
         val started = System.currentTimeMillis()
         val deadlineMs = started + timeoutMs
         for ((index, endpoint) in
@@ -1713,7 +1753,12 @@ object TunnelProber {
             val hit = traceAttempt(
                 endpoint, null, deadlineMs, network,
             )
-            if (hit != null) return hit.first
+            if (hit != null) {
+                val fields = parseTrace(hit.second)
+                return Triple(
+                    hit.first, fields["loc"], fields["ip"],
+                )
+            }
         }
         return null
     }

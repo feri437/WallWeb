@@ -35,7 +35,10 @@ import java.net.URL
  *   diagnostics DNS step result when a run has one.
  *   Neither proves tunnel DNS does not leak, and the UI
  *   says so; no verdict is fabricated.
- * - IPv6: not measured by this check — unknown.
+ * - IPv6: on SOCKS routes, direct IPv6 vs IPv6 through
+ *   the tunnel (api6 echo, 4 s cap); equal = leak,
+ *   direct-only = blocked/tunneled, no direct IPv6 =
+ *   unknown. Own-TUN routes stay unknown.
  *
  * Blocking — call on IO.
  */
@@ -64,9 +67,24 @@ object LeakCheck {
          *  (resolver reachability, direct — see UI note). */
         val dnsStepDetail: String?,
         val dnsStepPassed: Boolean?,
-        /** Always true today: IPv6 egress is not probed. */
-        val ipv6Unknown: Boolean = true,
+        /** Direct-path IPv6 (SOCKS routes only). */
+        val ipv6Direct: String? = null,
+        /** IPv6 seen through the tunnel (SOCKS only). */
+        val ipv6Exit: String? = null,
+        /** True when an IPv6 probe actually ran. */
+        val ipv6Probed: Boolean = false,
     ) {
+        /** True = tunnel shows the direct IPv6 (leak);
+         *  false = direct IPv6 exists but the tunnel does
+         *  not show it; null = not measurable. */
+        val ipv6Leak: Boolean?
+            get() = when {
+                ipv6Direct == null -> null
+                ipv6Exit == ipv6Direct -> true
+                ipv6Probed -> false
+                else -> null
+            }
+
         /** Factual comparison, only when both measured. */
         val exitEqualsDirect: Boolean?
             get() = if (exitIp != null && directIp != null) {
@@ -91,6 +109,9 @@ object LeakCheck {
         var exitCountry: String? = null
         var exitSource = ExitSource.NONE
         var directIp: String? = null
+        var ipv6Direct: String? = null
+        var ipv6Exit: String? = null
+        var ipv6Probed = false
 
         if (connected && !info.dnsOnly) {
             when (val endpoint = TunnelSocks.liveEndpoint()) {
@@ -118,6 +139,20 @@ object LeakCheck {
                     // routes: plain fetch = direct path.
                     directIp = trace(null)?.get("ip")
                         ?.takeIf { it.isNotBlank() }
+                    // IPv6 leak probe (1.1): direct v6 vs
+                    // v6 through the tunnel. Only factual
+                    // on SOCKS routes (app excluded from
+                    // TUN, so direct is really direct).
+                    ipv6Probed = true
+                    ipv6Direct = fetchIpv6(null)
+                    ipv6Exit = fetchIpv6(
+                        Proxy(
+                            Proxy.Type.SOCKS,
+                            InetSocketAddress(
+                                "127.0.0.1", endpoint.port,
+                            ),
+                        ),
+                    )
                 }
                 is TunnelSocks.Endpoint.None -> {
                     if (endpoint.reason ==
@@ -174,8 +209,45 @@ object LeakCheck {
             dnsStepPassed = dnsStepUsable?.let {
                 it.status == DiagStep.Status.PASS
             },
+            ipv6Direct = ipv6Direct,
+            ipv6Exit = ipv6Exit,
+            ipv6Probed = ipv6Probed,
         )
     }
+
+    /** IPv6-only echo; null = no IPv6 on that path. */
+    private fun fetchIpv6(proxy: Proxy?): String? {
+        val timeoutMs = 4_000
+        val deadlineMs =
+            System.currentTimeMillis() + timeoutMs
+        return try {
+            val conn = (
+                if (proxy != null) {
+                    URL(IPV6_URL).openConnection(proxy)
+                } else {
+                    URL(IPV6_URL).openConnection()
+                }
+                ) as HttpURLConnection
+            conn.connectTimeout = timeoutMs
+            conn.readTimeout = timeoutMs
+            conn.setRequestProperty(
+                "User-Agent", "WallWeb-Android",
+            )
+            HttpBody.withDeadline(conn, deadlineMs) {
+                if (conn.responseCode != 200) {
+                    return@withDeadline null
+                }
+                HttpBody.readText(
+                    conn, deadlineMs, 4_096,
+                )?.trim()?.takeIf { it.contains(':') }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private const val IPV6_URL =
+        "https://api6.ipify.org"
 
     /** One trace fetch; [proxy] null = direct path. */
     private fun trace(proxy: Proxy?): Map<String, String>? {

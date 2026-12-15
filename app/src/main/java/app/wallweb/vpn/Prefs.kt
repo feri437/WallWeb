@@ -162,6 +162,19 @@ object Prefs {
             .putLong("auto_real_delay_last_ms", value)
             .apply()
 
+    /** Last collapsed-catalog refill (1.1): persisted
+     *  so process death cannot re-force-refresh hourly
+     *  bound away on every cold Configs entry. */
+    var collapseRefillLastMs: Long
+        get() = try {
+            prefs.getLong("collapse_refill_last_ms", 0L)
+        } catch (_: Throwable) {
+            0L
+        }
+        set(value) = prefs.edit()
+            .putLong("collapse_refill_last_ms", value)
+            .apply()
+
     /** App theme: "system" | "light" | "dark" | "amoled". */
     var themeMode: String
         get() = safeString("theme_mode", "system")

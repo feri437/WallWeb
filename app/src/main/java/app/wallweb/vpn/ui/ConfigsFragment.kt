@@ -2954,6 +2954,18 @@ class ConfigsFragment : Fragment() {
                 append(item.config.protocol.uppercase())
                 if (item.config.security != "none") {
                     append(" \u2022 ${item.config.security.uppercase()}")
+                } else if (
+                    item.config.protocol != "ss" &&
+                    item.config.protocol != "shadowsocks"
+                ) {
+                    // Plain/no-TLS config (1.1): mark it
+                    // weak so it is never picked blind.
+                    append(" \u2022 ")
+                    append(
+                        ctx.getString(
+                            R.string.config_weak_security,
+                        ),
+                    )
                 }
                 append(" \u2022 ")
                 append(pingPart(ctx, item, row.chainHeld))

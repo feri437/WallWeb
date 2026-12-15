@@ -1781,10 +1781,34 @@ class HomeFragment : Fragment() {
                 val globeDp = if (tier == 6 &&
                     overflow > 0f
                 ) {
-                    (224f - overflow).coerceAtLeast(140f)
+                    (224f - overflow).coerceAtLeast(96f)
                 } else {
                     224f
                 }
+                val globePx = (globeDp * density).toInt()
+                if (globe.layoutParams.height != globePx) {
+                    globe.layoutParams =
+                        globe.layoutParams.apply {
+                            height = globePx
+                        }
+                }
+            }
+            if (landscape) {
+                // Landscape start column (header + fixed
+                // 160dp globe + optional rows) clipped the
+                // tested-methods / diagnostics button on
+                // short landscape phones (audit 1.1): the
+                // globe yields exactly the overflow, floor
+                // 96dp, mirroring portrait tier 6.
+                val startExtra = listOf(
+                    methodText, noticeText, lastUsedText,
+                    suggestionButton, probeButton, errorText,
+                    diagButton,
+                ).sumOf { extraDp(it) }
+                val overflow = 64f + 166f + startExtra -
+                    (heightDp - 6f)
+                val globeDp = (160f - overflow)
+                    .coerceIn(96f, 160f)
                 val globePx = (globeDp * density).toInt()
                 if (globe.layoutParams.height != globePx) {
                     globe.layoutParams =

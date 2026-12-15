@@ -141,10 +141,15 @@ object UpdateChecker {
                     """(?i)version\s*code[\s:=*_`\-\u2014()]{0,12}(\d+)""",
                 ).find(release.optString("body"))
                     ?.groupValues?.get(1)?.toLongOrNull()
+                // One-sided code (1.1): a newer tag whose
+                // notes omit the code must not be shadowed
+                // by an older coded release (and vice
+                // versa) — fall back to tag comparison.
                 val better = chosen == null ||
-                    (code != null &&
-                        (chosenCode == null ||
-                            code > chosenCode!!)) ||
+                    (code != null && chosenCode != null &&
+                        code > chosenCode!!) ||
+                    ((code == null) != (chosenCode == null) &&
+                        compareVersions(tag, chosenTag) > 0) ||
                     (code == null && chosenCode == null &&
                         compareVersions(tag, chosenTag) > 0)
                 if (better) {
@@ -222,9 +227,25 @@ object UpdateChecker {
                         ?.lowercase()
                 Result.UpdateAvailable(
                     chosenTag, apkUrl, releaseUrl,
+                    // Notes hash only when it is tied to
+                    // the chosen asset name (1.1): the
+                    // first hash in multi-asset notes may
+                    // belong to another ABI and false-fail.
                     expectedSha256 = apkUrl?.let {
                         apkDigests[it]
-                    } ?: hexAfter("APK SHA-256"),
+                    } ?: apkUrl?.let { url ->
+                        releaseApks.firstOrNull {
+                            it.second == url
+                        }?.first?.let { assetName ->
+                            Regex(
+                                Regex.escape(assetName) +
+                                    "[^0-9a-fA-F]*" +
+                                    "([0-9a-fA-F]{64})",
+                                RegexOption.IGNORE_CASE,
+                            ).find(bodyText)?.groupValues
+                                ?.get(1)?.lowercase()
+                        }
+                    },
                     expectedCertSha256 =
                         hexAfter("Signing certificate SHA-256"),
                     latestCode = chosenCode,

@@ -23,7 +23,7 @@
 
     <string name="loc_auto">خودکار</string>
     <string name="loc_warp">وارپ نزدیک</string>
-    <string name="loc_auto_desc">اول MASQUE؛ بعد خارجی، کانفیگ/سرور عمومی و در آخر تور</string>
+    <string name="loc_auto_desc">اول MASQUE؛ بعد خارجی، کانفیگ/سرور عمومی و در آخر تور. رفع فیلتر است، نه ناشناس‌ماندن</string>
     <string name="loc_warp_desc">سریع؛ سایت تحریمی شاید باز نشود</string>
     <string name="locations_note">سرویس‌های رایگان. کانفیگ عمومی: تب کانفیگ‌ها.</string>
     <string name="protocols_subtitle">روش‌های رایگان — یکی را انتخاب کن، در خانه وصل شو</string>
@@ -357,7 +357,7 @@
     <string name="ip_type_label">نوع IP</string>
     <string name="ip_native">احتمالاً بومی</string>
     <string name="ip_non_native">احتمالاً غیربومی</string>
-    <string name="ip_risk_note">سلامت و ریسک، امتیاز دقیق ipin.io برای همان IP است؛ عدد سایت دیگری نشان داده نمی‌شود.</string>
+    <string name="ip_risk_note">سلامت و ریسک دقیق فقط در ipin.io است؛ پایین بزن تا همان IP را آنجا چک کنی. برنامه به‌جای عدد سایت دیگر، نامشخص نشان می‌دهد.</string>
     <string name="ip_check_ipin">بررسی در ipin.io</string>
     <string name="ip_copied_for_ipin">IP کپی شد — در ipin.io پیست کن</string>
     <string name="error_config_invalid">این لینک کانفیگ معتبر نیست.</string>
@@ -659,7 +659,10 @@
     <string name="ww_leak_dns_only">حالت فقط DNS: ترافیک داخل تونل نیست.</string>
     <string name="ww_leak_direct_unknown">در این روش نمی‌شود مطمئن مقایسه کرد.</string>
     <string name="ww_leak_dns_note">فقط سرویس تنظیم‌شده است — ثابت نمی‌کند DNS نشتی ندارد.</string>
-    <string name="ww_leak_ipv6_note">IPv6 در این بررسی اندازه‌گیری نمی‌شود.</string>
+    <string name="ww_leak_ipv6_note">IPv6 روی این روش/شبکه قابل اندازه‌گیری نبود.</string>
+    <string name="ww_leak_ipv6_leak">نشت IPv6: تونل، IPv6 مستقیم تو را نشان می‌دهد.</string>
+    <string name="ww_leak_ipv6_ok">نشت IPv6 نیست: IPv6 مستقیم تو از تونل دیده نمی‌شود.</string>
+    <string name="config_weak_security">⚠ بدون TLS</string>
     <string name="ww_leak_no_ip">هنوز آی‌پی خروجی اندازه‌گیری نشده. وقتی وصل هستی بررسی را اجرا کن.</string>
     <string name="ww_backup_title">پشتیبان تنظیمات</string>
     <string name="ww_backup_note">فقط تنظیمات داخلش است — بدون کانفیگ، کلید یا تاریخچه.</string>

@@ -1,0 +1,1 @@
+1.1 full debug: ask mode tests every method, both MASQUE carriers for a chosen country, chain always MASQUE-first, real config exit reading, landscape home fit, lower battery use.

@@ -1674,7 +1674,7 @@ check("67 P3 private-ip literal dead reason",
 # Parity: no new strings this round; EN=FA keys+placeholders
 # already asserted above, version asserted at 0.7.22/37.
 check("67 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("1.0") == 2)
+      'versionName = "1.1"' in _read("app/build.gradle.kts"))
 
 
 # --- v0.6.8 night pass5 fix round
@@ -1800,7 +1800,7 @@ check("68 doc prefix exact db8/0db8 only",
 # Parity: no new strings this round; EN=FA keys+placeholders
 # already asserted above, version asserted at 0.7.22/37.
 check("68 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("1.0") == 2
+      'versionName = "1.1"' in _read("app/build.gradle.kts")
       and "versionCode = 125" in _read("app/build.gradle.kts"))
 
 
@@ -1995,7 +1995,7 @@ check("69 P3 proof probes deadline-capped",
 # Parity: no new strings this round; EN=FA keys+placeholders
 # already asserted above, version asserted at 0.7.22/37.
 check("69 parity no new string keys needed",
-      _read("app/build.gradle.kts").count("1.0") == 2
+      'versionName = "1.1"' in _read("app/build.gradle.kts")
       and "versionCode = 125" in _read("app/build.gradle.kts"))
 
 
@@ -2101,7 +2101,7 @@ check("70 P3 ipinfo sanitize + header first-non-null/Locale",
 # Parity: no new strings this round (diag_partial_label
 # reused); EN=FA keys+placeholders asserted above.
 check("70 parity no new string keys, version 0.7.22/44",
-      _read("app/build.gradle.kts").count("1.0") == 2
+      'versionName = "1.1"' in _read("app/build.gradle.kts")
       and "versionCode = 125" in _read("app/build.gradle.kts")
       and 'versionName = "1.0"' in _read("app/build.gradle.kts"))
 
@@ -2237,7 +2237,7 @@ check("71 diag atomic snapshot, no torn catalog reads",
 # Parity: no new strings this round (diag_partial_label
 # reused); EN=FA keys+placeholders asserted above.
 check("71 parity no new string keys, version 0.7.22/44",
-      _read("app/build.gradle.kts").count("1.0") == 2
+      'versionName = "1.1"' in _read("app/build.gradle.kts")
       and "versionCode = 125" in _read("app/build.gradle.kts")
       and 'versionName = "1.0"' in _read("app/build.gradle.kts"))
 
@@ -2364,7 +2364,7 @@ check("72 P3 diag methods all-skipped SKIP, mixed partial",
 check("72 parity new IR string + version 0.7.22/44",
       _en72.count('name="config_ir_no_connect"') == 1
       and _fa72.count('name="config_ir_no_connect"') == 1
-      and _read("app/build.gradle.kts").count("1.0") == 2
+      and 'versionName = "1.1"' in _read("app/build.gradle.kts")
       and "versionCode = 125" in _read("app/build.gradle.kts")
       and 'versionName = "1.0"' in _read("app/build.gradle.kts"))
 
@@ -2640,7 +2640,7 @@ check("73 parity new strings + version 0.7.22/44",
       and _fa73.count('name="diag_skip_connecting"') == 1
       and _en73.count('name="country_picker_incomplete"') == 1
       and _fa73.count('name="country_picker_incomplete"') == 1
-      and _read("app/build.gradle.kts").count("1.0") == 2
+      and 'versionName = "1.1"' in _read("app/build.gradle.kts")
       and "versionCode = 125" in _read("app/build.gradle.kts")
       and 'versionName = "1.0"'
           in _read("app/build.gradle.kts"))
@@ -2848,7 +2848,7 @@ check("74 P3 traffic gen recheck + warp/bye snapshot",
 # Parity: no new string keys this round (EN=FA keys
 # + placeholders asserted above); version 0.7.22/44.
 check("74 parity no new strings, version 0.7.22/44",
-      _read("app/build.gradle.kts").count("1.0") == 2
+      'versionName = "1.1"' in _read("app/build.gradle.kts")
       and "versionCode = 125" in _read("app/build.gradle.kts")
       and 'versionName = "1.0"'
           in _read("app/build.gradle.kts"))
@@ -3090,7 +3090,7 @@ check("75 parity new strings + version 0.7.22/44",
       and _fa75.count('name="diag_vpngate_partial"') == 1
       and _en75.count('name="vpngate_partial_list"') == 1
       and _fa75.count('name="vpngate_partial_list"') == 1
-      and _read("app/build.gradle.kts").count("1.0") == 2
+      and 'versionName = "1.1"' in _read("app/build.gradle.kts")
       and "versionCode = 125" in _read("app/build.gradle.kts")
       and 'versionName = "1.0"'
           in _read("app/build.gradle.kts"))
@@ -3268,7 +3268,7 @@ check("76 parity new strings + version 0.7.22/44",
           'name="vpngate_cached_list"')[1].split("</string>")[0]
       and "%1$d" in _fa76.split(
           'name="vpngate_cached_list"')[1].split("</string>")[0]
-      and _read("app/build.gradle.kts").count("1.0") == 2
+      and 'versionName = "1.1"' in _read("app/build.gradle.kts")
       and "versionCode = 125" in _read("app/build.gradle.kts")
       and 'versionName = "1.0"'
           in _read("app/build.gradle.kts"))
@@ -3614,7 +3614,7 @@ check("77 P3 aether recentLog cleared start",
 # version 0.7.22/44.
 check("77 parity no new strings, version 0.7.22/44",
       en == fa and en_ph == fa_ph
-      and _read("app/build.gradle.kts").count("1.0") == 2
+      and 'versionName = "1.1"' in _read("app/build.gradle.kts")
       and "versionCode = 125" in _read("app/build.gradle.kts")
       and 'versionName = "1.0"' in _read("app/build.gradle.kts"))
 
@@ -3975,7 +3975,7 @@ check("78 21P3-15 byedpi probe budget deadline split",
 check("78 parity new string + version 0.7.22/44",
       en == fa and en_ph == fa_ph
       and "log_truncated_note" in en
-      and _read("app/build.gradle.kts").count("1.0") == 2
+      and 'versionName = "1.1"' in _read("app/build.gradle.kts")
       and "versionCode = 125" in _read("app/build.gradle.kts")
       and 'versionName = "1.0"' in _read("app/build.gradle.kts"))
 
@@ -4174,7 +4174,7 @@ _new79 = ["diag_tor_builtin", "diag_foreign_routes",
 check("79 parity new strings + version 0.7.22/44",
       en == fa and en_ph == fa_ph
       and all(k in en for k in _new79)
-      and _read("app/build.gradle.kts").count("1.0") == 2
+      and 'versionName = "1.1"' in _read("app/build.gradle.kts")
       and "versionCode = 125" in _read("app/build.gradle.kts")
       and 'versionName = "1.0"' in _read("app/build.gradle.kts"))
 
@@ -9323,7 +9323,7 @@ check("111 ask tests all user picks no timeout",
       and "sessionAskAfterTest) &&" in _svc111)
 check("111 masque priority grace",
       "MASQUE priority (Farham" in _svc111
-      and "raceStartedAtMs + 60_000L" in _svc111)
+      and "raceStartedAtMs + 105_000L" in _svc111)
 check("111 location all protocols best ping speed",
       "sortedByLocationBest" in _svc111
       and "target instant win" not in _svc111
@@ -10304,7 +10304,7 @@ check("119 ask/target exempt from priority caps",
       and "60_000L" in _svc119 and "raceMasqueSecond" in _svc119
       and "90_000L" in _svc119 and "raceBudget(" in _svc119)
 check("119 masque grace 20s ends on verdict",
-      "raceStartedAtMs + 60_000L" in _svc119
+      "raceStartedAtMs + 105_000L" in _svc119
       and "masqueDeferred.isCompleted" in _svc119)
 check("119 explicit chain never direct/WG substitute",
       "explicitChain" in _svc119
@@ -10533,7 +10533,7 @@ check("123 masque sni rotation mci/samantel/irancell, no cloudflare",
 _svc123 = _read("app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt")
 check("123 masque priority final sort + race grace/budget",
       "compareBy<ProbeResult>" in _svc123
-      and "raceStartedAtMs + 60_000L" in _svc123
+      and "raceStartedAtMs + 105_000L" in _svc123
       and "45_000L" in _svc123)
 check("123 chain-held never falls back direct",
       "var effective = chain" in _svc123
@@ -10731,7 +10731,7 @@ check("124 masque-first auto ladder + ordering guards",
       < _plain_auto124.index("tor")
       and "masque priority order" in _svc124
       and "ordered.addAll(0, masque)" in _svc124
-      and "raceStartedAtMs + 60_000L" in _svc124
+      and "raceStartedAtMs + 105_000L" in _svc124
       and "wins.firstOrNull {" in _svc124
       and "if (r.candidate.id in MASQUE_IDS)" in _svc124
       and "preferredCarrier" in _svc124
@@ -10902,7 +10902,7 @@ check("125 smart semantics guards",
       and "smartNetworkReconnect" in _svc125
       and "quarantineGateway" in _read(
           "app/src/main/java/app/wallweb/vpn/Prefs.kt")
-      and "raceStartedAtMs + 60_000L" in _svc125
+      and "raceStartedAtMs + 105_000L" in _svc125
       and "fun switchNow" in _read(
           "app/src/main/java/app/wallweb/vpn/ui/"
           "SwitchDispatch.kt"))
@@ -11167,7 +11167,7 @@ check("135 entry cooldown persisted, radar stale-only",
       and "auto cooldown ageMs" in _cat135
       and "it.needsAutoRealDelay(now)" in _cat135
       and "scheduleSaveToDisk()" in _cat135
-      and "versionCode = 128" in _read("app/build.gradle.kts")
+      and "versionCode = 129" in _read("app/build.gradle.kts")
       and len(_read("fastlane/metadata/android/en-US/changelogs/127.txt"))>10
       and len(_read("fastlane/metadata/android/fa/changelogs/127.txt"))>10)
 
@@ -11217,7 +11217,7 @@ check("137 network keep proof exit bar",
 check("137 race budgets deadline-capped, masque grace kept",
       "fun raceBudget(nominalMs: Long)" in _svc137
       and _svc137.count("raceBudget(") >= 5
-      and "raceStartedAtMs + 60_000L" in _svc137)
+      and "raceStartedAtMs + 105_000L" in _svc137)
 check("137 country ladder RU/CN gate + UK=GB",
       _eng137.count("ExitPolicy.isExcluded(it)") >= 2
       and 'if (it == "UK") "GB"' in _read(
@@ -11242,6 +11242,53 @@ check("137 diag writer generation recheck + crash install idempotent",
       and "if (installed) return" in _read(
           "app/src/main/java/app/wallweb/vpn/CrashLog.kt"))
 
+
+# --- 138 release 1.1 full debug ---
+_svc138=_read("app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt")
+_cat138=_read("app/src/main/java/app/wallweb/vpn/configs/ConfigCatalog.kt")
+_upd138=_read("app/src/main/java/app/wallweb/vpn/UpdateChecker.kt")
+_home138=_read("app/src/main/java/app/wallweb/vpn/ui/HomeFragment.kt")
+check("138 version 1.1 code129 + notes + changelogs",
+      "versionCode = 129" in _read("app/build.gradle.kts")
+      and 'versionName = "1.1"' in _read("app/build.gradle.kts")
+      and "Version code: 129" in _read("docs/release-notes-1.1.md")
+      and all(n in _read("docs/release-notes-1.1.md") for n in [
+          "WallWebVPN-1.1-universal.apk","WallWebVPN-1.1-arm64.apk",
+          "WallWebVPN-1.1-armeabi-v7a.apk","WallWebVPN-1.1-x86_64.apk"])
+      and len(_read("fastlane/metadata/android/en-US/changelogs/129.txt"))>10
+      and len(_read("fastlane/metadata/android/fa/changelogs/129.txt"))>10)
+check("138 ask every method + budget + grace",
+      "(first.success &&" in _svc138 and "!askMode)" in _svc138
+      and "askMode -> AutoBestPolicy.ASK_TOTAL_BUDGET_MS" in _svc138
+      and "raceStartedAtMs + 105_000L" in _svc138
+      and "sessionTargetCountry == null &&" in _svc138)
+check("138 chain masque-only + tor drift + route log geo",
+      "masqueOnly = true" in _svc138
+      and "Always look up the real" in _svc138
+      and "routeTunKind" in _svc138
+      and "masque excluded-exit retry" in _svc138)
+check("138 config cap20 joint + cooldown stamp + refill gates",
+      "Joint display cap (1.1)" in _cat138
+      and "Stamp the 2 h cooldown only" in _cat138
+      and "collapseRefillLastMs" in _cat138
+      and "qosConstrained(app)" in _cat138)
+check("138 real-delay exit loc + update one-sided code",
+      "timedTraceSampleMs" in _read("app/src/main/java/app/wallweb/vpn/vpn/AetherProcess.kt")
+      and "lastStartWasMasque" in _read("app/src/main/java/app/wallweb/vpn/vpn/AetherProcess.kt")
+      and "(code == null) != (chosenCode == null)" in _upd138
+      and "Regex.escape(assetName)" in _upd138)
+check("138 landscape globe shrink + ipin honest note",
+      "Landscape start column" in _home138
+      and "coerceIn(96f, 160f)" in _home138
+      and "only on ipin.io" in _read("app/src/main/res/values/strings.xml"))
+
+
+check("138 picks ipv6 leak measured + weak config mark + honest auto",
+      "ipv6Leak" in _read("app/src/main/java/app/wallweb/vpn/diag/LeakCheck.kt")
+      and "api6.ipify.org" in _read("app/src/main/java/app/wallweb/vpn/diag/LeakCheck.kt")
+      and "config_weak_security" in _read("app/src/main/java/app/wallweb/vpn/ui/ConfigsFragment.kt")
+      and "Circumvention, not anonymity" in _read("app/src/main/res/values/strings.xml")
+      and "WallWebTileService" in _read("app/src/main/AndroidManifest.xml"))
 
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

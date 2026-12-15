@@ -238,7 +238,37 @@ object ConfigCatalog {
                         it.tcpPingMs ?: Long.MAX_VALUE
                     }.take(CHAIN_SHOWN_PER_COUNTRY)
                 }
-            checked + shownChain
+            // Joint display cap (1.1): 20 rows per country
+            // TOTAL, not direct 20 + chain 10 = 30. Shown
+            // chain rows displace the direct display tail
+            // (pool untouched; pinned rows stay exempt).
+            val chainByCountry = shownChain.groupBy {
+                it.groupCountryCode ?: "??"
+            }
+            val shownDirect = checked
+                .groupBy { it.groupCountryCode ?: "??" }
+                .values.flatMap { rows ->
+                    val ccKey = rows.first()
+                        .groupCountryCode ?: "??"
+                    val room = (MAX_PER_COUNTRY -
+                        (chainByCountry[ccKey]?.size ?: 0))
+                        .coerceAtLeast(0)
+                    val pinnedIds = try {
+                        Prefs.pinnedConfigIds().toSet()
+                    } catch (_: Throwable) {
+                        emptySet()
+                    }
+                    fun isPinned(item: CheckedConfig) =
+                        pinnedIds.isNotEmpty() &&
+                            Prefs.pinIdFor(
+                                item.config.dedupeKey,
+                            ) in pinnedIds
+                    val pinned = rows.filter { isPinned(it) }
+                    pinned + rows.filterNot { isPinned(it) }
+                        .take((room - pinned.size)
+                            .coerceAtLeast(0))
+                }
+            shownDirect + shownChain
         }
 
     const val CHAIN_SHOWN_PER_COUNTRY = 10
@@ -2670,8 +2700,24 @@ object ConfigCatalog {
         if (loading || pinging || !directCollapsed()) {
             return false
         }
+        // Manual-refresh contract + battery (1.1): a
+        // collapsed refill is a force fetch, so it never
+        // runs screen-off or QoS-constrained, and its
+        // hourly bound persists across process death.
+        if (NetworkIdentity.screenOff(context) ||
+            NetworkIdentity.qosConstrained(context)
+        ) {
+            return false
+        }
         val now = System.currentTimeMillis()
-        if (now - lastCollapseRefillMs < 3_600_000L) {
+        val persisted = try {
+            Prefs.collapseRefillLastMs
+        } catch (_: Throwable) {
+            0L
+        }
+        if (now - maxOf(lastCollapseRefillMs, persisted) <
+            3_600_000L
+        ) {
             return false
         }
         DiagLog.log(
@@ -2680,7 +2726,13 @@ object ConfigCatalog {
                 "chainHeld=${chainReserveItems.size}",
         )
         val started = load(context, forceFetch = true)
-        if (started) lastCollapseRefillMs = now
+        if (started) {
+            lastCollapseRefillMs = now
+            try {
+                Prefs.collapseRefillLastMs = now
+            } catch (_: Throwable) {
+            }
+        }
         return started
     }
 
@@ -2814,14 +2866,18 @@ object ConfigCatalog {
             )
             return
         }
-        // Explicit order: first grouped appearance
-        // always auto-measures, battery profile too.
-        firstRealPingPending = false
-        try {
-            Prefs.autoRealDelayLastMs =
-                System.currentTimeMillis()
-        } catch (_: Throwable) {
+        // First grouped appearance auto-measures, but
+        // not while QoS-constrained (low battery/thermal,
+        // 1.1): retry bounded like screen-off instead of
+        // burning radio + the 2 h cooldown unmeasured.
+        if (NetworkIdentity.qosConstrained(app)) {
+            if (firstRealPingBlockedRetries < 10) {
+                firstRealPingBlockedRetries++
+                scheduleFirstRealPingRetry(app, 60_000L)
+            }
+            return
         }
+        firstRealPingPending = false
         DiagLog.log(
             "config first real delay auto",
             "grouped=${checked.count { it.groupCountryCode != null }} " +
@@ -2889,7 +2945,17 @@ object ConfigCatalog {
                 }
             },
         )
-        if (!started) {
+        if (started) {
+            // Stamp the 2 h cooldown only once a pass
+            // really started (1.1): stamping before a
+            // !started race burned it with nothing
+            // measured and blocked the retry.
+            try {
+                Prefs.autoRealDelayLastMs =
+                    System.currentTimeMillis()
+            } catch (_: Throwable) {
+            }
+        } else {
             firstRealPingPending = true
             if (firstRealPingBlockedRetries < 100) {
                 firstRealPingBlockedRetries++

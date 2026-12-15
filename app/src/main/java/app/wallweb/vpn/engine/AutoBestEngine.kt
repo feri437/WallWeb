@@ -653,7 +653,13 @@ object Candidates {
         }
         val masqueLead = when (mode) {
             WarpMode.WIREGUARD -> emptyList()
-            else -> listOf(masqueForeign.pinned(cc))
+            // Chosen country tests every MASQUE carrier
+            // offering it (1.1): h3 pinned hunts the same
+            // exit with app proof, not only h2 foreign.
+            else -> listOf(
+                masqueForeign.pinned(cc),
+                masqueH3.pinned(cc),
+            )
         }
         return masqueLead + listOf(
             configDirect.pinned(budget = 120_000),

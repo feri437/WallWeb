@@ -932,9 +932,24 @@ class DiagnosticsFragment : Fragment() {
             leakRows.addView(
                 leakRow(
                     getString(R.string.ww_leak_ipv6),
-                    "—",
-                    R.string.ww_leak_unknown,
-                    getString(R.string.ww_leak_ipv6_note),
+                    report.ipv6Exit
+                        ?: report.ipv6Direct ?: "—",
+                    if (report.ipv6Leak != null) {
+                        R.string.ww_leak_measured
+                    } else {
+                        R.string.ww_leak_unknown
+                    },
+                    when (report.ipv6Leak) {
+                        true -> getString(
+                            R.string.ww_leak_ipv6_leak,
+                        )
+                        false -> getString(
+                            R.string.ww_leak_ipv6_ok,
+                        )
+                        null -> getString(
+                            R.string.ww_leak_ipv6_note,
+                        )
+                    },
                 ),
             )
         }

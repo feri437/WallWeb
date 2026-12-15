@@ -2440,8 +2440,15 @@ class WallWebVpnService : VpnService() {
                         try { probed.first.stop() } catch (_: Throwable) {}
                         if (byeDpi === probed.first) byeDpi = null
                     }
-                    if (!sessionAskAfterTest && byeProbe.success) {
-                        // Auto mode keeps the old light-mode-first behavior.
+                    if (!sessionAskAfterTest &&
+                        sessionTargetCountry == null &&
+                        byeProbe.success
+                    ) {
+                        // Auto mode keeps the old light-mode-first
+                        // behavior. A chosen country (even IR)
+                        // tests every method first (1.1):
+                        // ByeDPI is one recorded result, the
+                        // ladder still runs.
                         // Stop any stuck predecessor core first
                         // (v0.7.7): the instant gate switch does
                         // not wait for predecessor stops, and
@@ -2862,9 +2869,12 @@ class WallWebVpnService : VpnService() {
         val askMode = sessionAskAfterTest || targetAllMethods
         val startedAt = System.currentTimeMillis()
         val hardDeadline = startedAt + when {
+            // Ask/chosen-country tests EVERY method (1.1):
+            // the 300 s target cap skipped late methods
+            // after race+sequential caps; ask budget wins.
+            askMode -> AutoBestPolicy.ASK_TOTAL_BUDGET_MS
             sessionTargetCountry != null ->
                 AutoBestPolicy.TARGET_TOTAL_BUDGET_MS
-            askMode -> AutoBestPolicy.ASK_TOTAL_BUDGET_MS
             else -> AutoBestPolicy.TOTAL_BUDGET_MS
         }
         // Auto first-success needs no restart reserve (winner stays up);
@@ -3155,10 +3165,16 @@ class WallWebVpnService : VpnService() {
                                     generation,
                                     keepConnected = !askMode,
                                 ).copy(fellBack = fellBack)
-                                if (first.success ||
+                                if ((first.success &&
+                                        !askMode) ||
                                     raceMasqueSecond == null ||
                                     stale(generation)
                                 ) {
+                                    // Ask mode (1.1): the
+                                    // second carrier is
+                                    // probed too — every
+                                    // method gets a verdict
+                                    // row, no shortcut.
                                     listOf(first)
                                 } else {
                                     listOf(
@@ -3278,13 +3294,16 @@ class WallWebVpnService : VpnService() {
                                     !masqueDeferred.isCompleted
                                 ) {
                                     // Wait for MASQUE up to
-                                    // 60 s from race start
+                                    // 105 s from race start
+                                    // (both carriers, 1.1:
+                                    // 60 s cut the second
+                                    // carrier mid-verdict)
                                     // before accepting a
                                     // config/Tor win
                                     // (MASQUE priority; a
                                     // 12-30 s MASQUE landing
                                     // is normal in Iran).
-                                    (raceStartedAtMs + 60_000L -
+                                    (raceStartedAtMs + 105_000L -
                                         winnerAtMs)
                                         .coerceAtLeast(0L)
                                 } else {
@@ -4400,8 +4419,34 @@ class WallWebVpnService : VpnService() {
             val hunt = candidate.foreignExit ||
                 candidate.targetCountry != null
             if (!hunt || budgetMs < 25_000) {
-                val result =
+                val huntStartedAt = System.currentTimeMillis()
+                var result =
                     tryCandidateOnce(candidate, budgetMs, generation)
+                // Plain MASQUE landing RU/CN (1.1): one
+                // fresh-gateway retry inside the budget
+                // instead of losing MASQUE priority to a
+                // nearest-exit coin flip.
+                val remainingAfterExcluded = budgetMs -
+                    (System.currentTimeMillis() - huntStartedAt)
+                if (!result.success &&
+                    ExitPolicy.isExcluded(result.exitCountry) &&
+                    remainingAfterExcluded >= 15_000 &&
+                    !stale(generation)
+                ) {
+                    DiagLog.log(
+                        "masque excluded-exit retry",
+                        "method=${candidate.id} " +
+                            "exit=${result.exitCountry}",
+                    )
+                    aether.invalidateLastConnCacheIfProcess(
+                        result.aetherToken,
+                    )
+                    aether.stopIfProcess(result.aetherToken)
+                    result = tryCandidateOnce(
+                        candidate, remainingAfterExcluded,
+                        generation,
+                    )
+                }
                 if (!result.success &&
                     candidate.id == Candidates.masqueH2.id &&
                     !stale(generation)
@@ -4937,14 +4982,29 @@ class WallWebVpnService : VpnService() {
         }
         // Same proof strictness as Aether: warp=on or it is
         // not a WARP exit (stale listener / wrong route).
+        val targetMismatch = candidate.targetCountry != null &&
+            !probe.exitCountry.equals(
+                candidate.targetCountry, ignoreCase = true,
+            )
         if (!probe.warpOn ||
-            ExitPolicy.isExcluded(probe.exitCountry)) {
+            ExitPolicy.isExcluded(probe.exitCountry) ||
+            targetMismatch ||
+            (candidate.foreignExit &&
+                (probe.exitCountry == null ||
+                    probe.exitCountry.equals(
+                        "IR", ignoreCase = true,
+                    )))
+        ) {
+            // Pinned/foreign exit enforced here (1.1),
+            // before the endpoint is remembered as a
+            // winner for the wrong country.
             DiagLog.log(
                 "route ${candidate.id} proof rejected",
                 app.wallweb.vpn.ErrorCodes.tag(
                     app.wallweb.vpn.ErrorCodes.PROOF_FAILED,
                 ) + " warpOn=${probe.warpOn} " +
-                    "exit=${probe.exitCountry}",
+                    "exit=${probe.exitCountry} " +
+                    "target=${candidate.targetCountry}",
             )
             return fail(R.string.probe_fail_core)
         }
@@ -6858,8 +6918,16 @@ class WallWebVpnService : VpnService() {
         }
         val exit = exitCountry?.uppercase()
             ?.takeIf { it.matches(Regex("[A-Z]{2}")) }
+        val routeTunKind = candidate?.kind in setOf(
+            CandidateKind.OPENVPN_VPNGATE,
+            CandidateKind.OPENVPN_VPNBOOK,
+            CandidateKind.SSTP_VPNGATE,
+            CandidateKind.SOFTETHER_VPNGATE,
+            CandidateKind.TOR,
+        )
         val geo = if (sessionSmartRouting &&
-            sessionIranBypassAllowed && !dnsOnly && !byedpi
+            sessionIranBypassAllowed && !dnsOnly && !byedpi &&
+            !routeTunKind
         ) {
             " + Iran direct (geo rules)"
         } else {
@@ -7357,9 +7425,10 @@ class WallWebVpnService : VpnService() {
                             // look up the REAL exit through
                             // Tor SOCKS (bounded); null stays
                             // unverified.
-                            if (torProbe.success &&
-                                sessionTorExitCountry != null
-                            ) {
+                            if (torProbe.success) {
+                                // Always look up the real
+                                // exit (1.1): without a pin,
+                                // loc=T1 hid RU/CN drift.
                                 val realExit = torEngine
                                     .currentExitCountry(10_000)
                                 if (realExit != null) {
@@ -9356,7 +9425,10 @@ class WallWebVpnService : VpnService() {
         if (chain && !hopUp) {
             val hop = startChainFirstHop(
                 generation, deadlineMs,
-                masqueOnly = sessionLocationId == "chain",
+                // Explicit chain (methods list OR Configs
+                // toggle) is MASQUE-first only (1.1): no
+                // WireGuard hop substitution.
+                masqueOnly = true,
             )
             if (hop == null) {
                 return ConfigTryResult(

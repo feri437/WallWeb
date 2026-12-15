@@ -23,7 +23,7 @@
 
     <string name="loc_auto">Auto</string>
     <string name="loc_warp">Nearest WARP</string>
-    <string name="loc_auto_desc">MASQUE first; then foreign, public config/server, Tor last</string>
+    <string name="loc_auto_desc">MASQUE first; then foreign, public config/server, Tor last. Circumvention, not anonymity</string>
     <string name="loc_warp_desc">Fast; sanctioned sites may fail</string>
     <string name="locations_note">Free services. Public configs: Configs tab.</string>
     <string name="protocols_subtitle">Free methods — pick one, connect on Home</string>
@@ -357,7 +357,7 @@
     <string name="ip_type_label">IP Type</string>
     <string name="ip_native">Likely Native</string>
     <string name="ip_non_native">Likely Non-native</string>
-    <string name="ip_risk_note">Health/risk is ipin.io’s exact fraud score for that IP; no other site’s number is shown.</string>
+    <string name="ip_risk_note">Exact health/risk is only on ipin.io — tap below to check that IP there. The app shows unknown rather than another site’s number.</string>
     <string name="ip_check_ipin">Check on ipin.io</string>
     <string name="ip_copied_for_ipin">IP copied — paste it on ipin.io</string>
     <string name="error_config_invalid">This config link is not valid.</string>
@@ -659,7 +659,10 @@
     <string name="ww_leak_dns_only">DNS-only mode: traffic is not in a tunnel.</string>
     <string name="ww_leak_direct_unknown">Cannot compare safely on this method.</string>
     <string name="ww_leak_dns_note">Configured service only — this does not prove DNS does not leak.</string>
-    <string name="ww_leak_ipv6_note">IPv6 is not measured by this check.</string>
+    <string name="ww_leak_ipv6_note">IPv6 could not be measured on this method/network.</string>
+    <string name="ww_leak_ipv6_leak">IPv6 leak: the tunnel shows your direct IPv6.</string>
+    <string name="ww_leak_ipv6_ok">No IPv6 leak: your direct IPv6 does not show through the tunnel.</string>
+    <string name="config_weak_security">⚠ no TLS</string>
     <string name="ww_leak_no_ip">No measured exit IP yet. Run the check while connected.</string>
     <string name="ww_backup_title">Settings backup</string>
     <string name="ww_backup_note">Only settings are included — no configs, keys or history.</string>
