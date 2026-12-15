@@ -11249,7 +11249,7 @@ _cat138=_read("app/src/main/java/app/wallweb/vpn/configs/ConfigCatalog.kt")
 _upd138=_read("app/src/main/java/app/wallweb/vpn/UpdateChecker.kt")
 _home138=_read("app/src/main/java/app/wallweb/vpn/ui/HomeFragment.kt")
 check("138 version 1.1 code129 + notes + changelogs",
-      "versionCode = 129" in _read("app/build.gradle.kts")
+      "versionCode = 130" in _read("app/build.gradle.kts")
       and 'versionName = "1.1"' in _read("app/build.gradle.kts")
       and "Version code: 129" in _read("docs/release-notes-1.1.md")
       and all(n in _read("docs/release-notes-1.1.md") for n in [
@@ -11289,6 +11289,47 @@ check("138 picks ipv6 leak measured + weak config mark + honest auto",
       and "config_weak_security" in _read("app/src/main/java/app/wallweb/vpn/ui/ConfigsFragment.kt")
       and "Circumvention, not anonymity" in _read("app/src/main/res/values/strings.xml")
       and "WallWebTileService" in _read("app/src/main/AndroidManifest.xml"))
+
+
+# --- 139 code130 connected log shows method + SNI ---
+_svc139=_read("app/src/main/java/app/wallweb/vpn/vpn/WallWebVpnService.kt")
+_diag139=_read("app/src/main/java/app/wallweb/vpn/DiagLog.kt")
+check("139 connected detail method sni exit all routes",
+      "private fun connectedDetail(" in _svc139
+      and "private fun connectedSni(" in _svc139
+      and 'it == "grok.com" || it == "chatgpt.com"' in _svc139
+      and "CandidateKind.XRAY_CHAIN -> true" in _svc139
+      and "CandidateKind.TOR -> torOverWarp" in _svc139
+      and "connectedDetail(\n                    winner.candidate" in _svc139
+      and '"method=byedpi exit="' in _svc139
+      and '"protocol=${config.protocol} "' in _svc139
+      and '"method=dns_only service=' in _svc139
+      and '" sni=$it"' in _svc139)
+def _share139(t):
+    return _re89.sub(
+        r"(?i)\b(?!(?:grok|chatgpt)\.com\b)"
+        r"(?:[a-z0-9-]{1,63}\.){1,8}[a-z]{2,24}\b",
+        "[host]", t)
+check("139 share scrub keeps only proven sni names",
+      "(?!(?:grok|chatgpt)" in _diag139
+      and _share139("connected — method=masque_h3 sni=grok.com exit=IR")
+          == "connected — method=masque_h3 sni=grok.com exit=IR"
+      and _share139("sni=chatgpt.com via example.com sub.grok.com xgrok.com")
+          == "sni=chatgpt.com via [host] [host] [host]")
+check("139 version code130 name 1.1",
+      "versionCode = 130" in _read("app/build.gradle.kts")
+      and 'versionName = "1.1"' in _read("app/build.gradle.kts"))
+
+
+# --- 140 code130 vpngate degraded loop ---
+check("140 vpngate slow-but-alive not degraded, sentinel ping label",
+      "activeKind == CandidateKind.SSTP_VPNGATE" in _svc139
+      and "probe.latencyMs > 4_000 -> badSamples + 1" in _svc139
+      and "probe.latencyMs < 2_500 -> 0" in _svc139
+      and "bounced" in _svc139
+      and "latencyMs=${probe.latencyMs}" in _svc139
+      and "ping=unmeasured" in _svc139
+      and "private fun pingLabel(" in _svc139)
 
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

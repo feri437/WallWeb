@@ -118,8 +118,14 @@ object DiagLog {
     private val RE_IPV4 = Regex(
         "\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b",
     )
+    // Whitelist exactly the two proven MASQUE SNI
+    // names (code 130, Farham: log must show which
+    // SNI connected): grok.com / chatgpt.com survive
+    // share redaction; every other hostname (incl.
+    // subdomains of those two) stays [host].
     private val RE_HOST = Regex(
-        "(?i)\\b(?:[a-z0-9-]{1,63}\\.){1,8}" +
+        "(?i)\\b(?!(?:grok|chatgpt)\\.com\\b)" +
+            "(?:[a-z0-9-]{1,63}\\.){1,8}" +
             "[a-z]{2,24}\\b",
     )
 

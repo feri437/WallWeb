@@ -2608,7 +2608,12 @@ class WallWebVpnService : VpnService() {
                 }
                 activeByeDpi = true
                 VpnState.set(ConnectionState.CONNECTED)
-                DiagLog.log("connected", "method=byedpi (user pick)")
+                DiagLog.log(
+                    "connected",
+                    "method=byedpi exit=" +
+                        "${VpnState.info.value.exitCountry ?: "?"} " +
+                        "(user pick)",
+                )
                 logRoutePath(
                     null, VpnState.info.value.exitCountry,
                     byedpi = true,
@@ -2778,7 +2783,11 @@ class WallWebVpnService : VpnService() {
             VpnState.set(ConnectionState.CONNECTED)
             DiagLog.log(
                 "connected",
-                "method=${winner.candidate.id} ping=${winner.latencyMs}ms fellBack=${winner.fellBack}"
+                connectedDetail(
+                    winner.candidate, winner.exitCountry,
+                    "${pingLabel(winner.latencyMs)} " +
+                        "fellBack=${winner.fellBack}",
+                ),
             )
             logRoutePath(
                 winner.candidate, winner.exitCountry,
@@ -6863,6 +6872,49 @@ class WallWebVpnService : VpnService() {
      * domain, never history. Iran geo direct traffic is
      * noted as a rule, not per destination.
      */
+    /**
+     * SNI that actually connected (code 130, Farham:
+     * «بزار تو لاگ نشون بده کدوم اس ان ای وصل شده،
+     * کدوم روش http2, http3 یا هر چی»). Only the two
+     * proven names are ever logged, and only for
+     * MASQUE-family routes (h3/h2/mim/gool), the
+     * chain's MASQUE hop, and Tor-over-WARP.
+     */
+    private fun connectedSni(candidate: Candidate?): String? {
+        val masqueHop = when (candidate?.kind) {
+            CandidateKind.MASQUE_H3,
+            CandidateKind.MASQUE_H2,
+            CandidateKind.MIM_FOREIGN,
+            CandidateKind.GOOL_FOREIGN,
+            CandidateKind.XRAY_CHAIN -> true
+            CandidateKind.TOR -> torOverWarp
+            else -> false
+        }
+        if (!masqueHop) return null
+        return aether.lastMasqueSni?.lowercase()
+            ?.takeIf { it == "grok.com" || it == "chatgpt.com" }
+    }
+
+    /** Unmeasured ping sentinel never prints raw. */
+    private fun pingLabel(latencyMs: Long): String =
+        if (latencyMs in 0..60_000) "ping=${latencyMs}ms"
+        else "ping=unmeasured"
+
+    /** One plain connected line: method + SNI + exit. */
+    private fun connectedDetail(
+        candidate: Candidate?,
+        exitCountry: String?,
+        extra: String = "",
+    ): String = buildString {
+        append("method=")
+        append(candidate?.id ?: "unknown")
+        connectedSni(candidate)?.let { append(" sni=$it") }
+        exitCountry?.uppercase()
+            ?.takeIf { it.matches(Regex("[A-Z]{2}")) }
+            ?.let { append(" exit=$it") }
+        if (extra.isNotBlank()) append(" $extra")
+    }
+
     private fun logRoutePath(
         candidate: Candidate?,
         exitCountry: String?,
@@ -6936,7 +6988,9 @@ class WallWebVpnService : VpnService() {
         DiagLog.log(
             "route",
             hops.joinToString(" -> ") +
-                (exit?.let { " -> exit $it" } ?: "") + geo,
+                (exit?.let { " -> exit $it" } ?: "") +
+                (connectedSni(candidate)
+                    ?.let { " sni=$it" } ?: "") + geo,
         )
     }
 
@@ -7754,10 +7808,27 @@ class WallWebVpnService : VpnService() {
                         !probe.pingMeasured
                     ) {
                         badSamples
-                    } else if (activeKind == CandidateKind.TOR) {
+                    } else if (activeKind == CandidateKind.TOR ||
+                        activeKind == CandidateKind.OPENVPN_VPNGATE ||
+                        activeKind == CandidateKind.SSTP_VPNGATE ||
+                        activeKind == CandidateKind.SOFTETHER_VPNGATE
+                    ) {
+                        // Tor/VPN Gate ping is naturally high
+                        // (code 130, Farham phone log): a JP
+                        // volunteer HTTPS real delay routinely
+                        // sits over the 1_200 ms failover bar,
+                        // so 2-3 healthy samples read
+                        // "degraded" and the app bounced
+                        // SSTP<->SoftEther every ~2.5 min with
+                        // failures=0 and proof passing — the
+                        // other protocol on the same pool is
+                        // equally slow, so switching fixes
+                        // nothing. Only extreme latency counts
+                        // here; real death still fails over via
+                        // failures/coreDied above.
                         when {
                             probe.latencyMs > 4_000 -> badSamples + 1
-                            probe.latencyMs < 2_000 -> 0
+                            probe.latencyMs < 2_500 -> 0
                             else -> (badSamples - 1).coerceAtLeast(0)
                         }
                     } else {
@@ -7795,6 +7866,9 @@ class WallWebVpnService : VpnService() {
                         // was not already counted bad
                         // (v0.7.26 double-count).
                         if (activeKind != CandidateKind.TOR &&
+                            activeKind != CandidateKind.OPENVPN_VPNGATE &&
+                            activeKind != CandidateKind.SSTP_VPNGATE &&
+                            activeKind != CandidateKind.SOFTETHER_VPNGATE &&
                             pingTrend > 400 && pingEwma > 1_000 &&
                             probe.latencyMs <=
                             AutoBestPolicy.FAILOVER_PING_MS
@@ -7955,7 +8029,7 @@ class WallWebVpnService : VpnService() {
                 if (generation != connectGeneration || userStopped.get()) break
                 DiagLog.log(
                     "connection degraded, switching route",
-                    "coreDied=$coreDied failures=$failures badSamples=$badSamples kind=$activeKind"
+                    "coreDied=$coreDied failures=$failures badSamples=$badSamples kind=$activeKind latencyMs=${probe.latencyMs} pingMeasured=${probe.pingMeasured}"
                 )
                 Log.w(TAG, "failover: coreDied=$coreDied failures=$failures bad=$badSamples")
                 VpnState.updateInfo {
@@ -8550,7 +8624,13 @@ class WallWebVpnService : VpnService() {
             winner.latencyMs, winner.connectDurationMs,
             winner.exitCountry,
         )
-        DiagLog.log("switched route", "method=${winner.candidate.id} ping=${winner.latencyMs}ms")
+        DiagLog.log(
+            "switched route",
+            connectedDetail(
+                winner.candidate, winner.exitCountry,
+                "${pingLabel(winner.latencyMs)}",
+            ),
+        )
         logRoutePath(winner.candidate, winner.exitCountry)
         VpnState.updateInfo {
             it.copy(
@@ -12157,8 +12237,13 @@ class WallWebVpnService : VpnService() {
                 VpnState.set(ConnectionState.CONNECTED)
                 DiagLog.log(
                     "connected",
-                    "method=xray_config name=${config.name} " +
-                        "ping=${probe.latencyMs}ms exit=${probe.exitCountry}",
+                    connectedDetail(
+                        activeCandidate, probe.exitCountry,
+                        "protocol=${config.protocol} " +
+                            "transport=${config.network} " +
+                            "security=${config.security} " +
+                            "${pingLabel(probe.latencyMs)}",
+                    ),
                 )
                 logRoutePath(
                     activeCandidate, probe.exitCountry,
@@ -12537,7 +12622,7 @@ class WallWebVpnService : VpnService() {
                 )
             )
             VpnState.set(ConnectionState.CONNECTED)
-            DiagLog.log("DNS-only on", "service=${service.name} probe=ok")
+            DiagLog.log("connected", "method=dns_only service=${service.name} probe=ok")
             logRoutePath(null, null, dnsOnly = true)
             startForegroundSafe(connected = true, dnsOnly = true)
             startDnsOnlyMonitor(forwarder, generation)
