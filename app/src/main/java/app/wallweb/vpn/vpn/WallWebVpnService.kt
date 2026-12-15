@@ -3064,6 +3064,38 @@ class WallWebVpnService : VpnService() {
                     )
                 }
             }
+            // WireGuard priority tier (code 130, Farham:
+            // «سرعتش خیلی بالاس باید جز اولویت ها باشه»):
+            // plain Auto/WARP order is lead MASQUE, then
+            // WireGuard, then the other MASQUE carrier —
+            // WG shares the Aether core/port with MASQUE
+            // so true parallel is impossible; interleaving
+            // gives the fast WG verdict before a second
+            // full MASQUE scan. Chosen-country/foreign
+            // ladders unchanged (WG nearest exit only).
+            if (!askMode && pickedCountry == null &&
+                locationKind in setOf(
+                    LocationKind.AUTO, LocationKind.WARP,
+                )
+            ) {
+                val wg = ordered.firstOrNull {
+                    it.id == Candidates.wireGuard.id
+                }
+                val leadMasque = ordered.firstOrNull {
+                    it.id in MASQUE_IDS &&
+                        it.id != "masque_foreign"
+                }
+                if (wg != null && leadMasque != null &&
+                    ordered.indexOf(wg) > 1
+                ) {
+                    ordered.remove(wg)
+                    ordered.add(1, wg)
+                    DiagLog.log(
+                        "wireguard priority order",
+                        "order=${ordered.map { it.id }}",
+                    )
+                }
+            }
             DiagLog.log(
                 "learned route order",
                 "network=$activeNetworkKey askMode=$askMode " +
@@ -3122,6 +3154,23 @@ class WallWebVpnService : VpnService() {
                         it.id != raceMasque?.id &&
                         it.id != "masque_foreign"
                 }.firstOrNull()
+                // WG priority tier inside the race (code
+                // 130): same Aether core/port as MASQUE,
+                // so it runs between the two carriers in
+                // the MASQUE deferred; a WG win returns
+                // at once, never held for carrier two.
+                val raceWg = if (!askMode &&
+                    pickedCountry == null &&
+                    locationKind in setOf(
+                        LocationKind.AUTO, LocationKind.WARP,
+                    )
+                ) {
+                    ordered.firstOrNull {
+                        it.id == Candidates.wireGuard.id
+                    }
+                } else {
+                    null
+                }
                 if (raceMasque != null && raceConfig != null &&
                     !stale(generation) &&
                     deadline - System.currentTimeMillis() >
@@ -3133,10 +3182,13 @@ class WallWebVpnService : VpnService() {
                     }
                     ordered.remove(raceConfig)
                     if (raceTor != null) ordered.remove(raceTor)
+                    if (raceWg != null) ordered.remove(raceWg)
                     attempt += if (raceTor != null) 3 else 2
                     DiagLog.log(
                         "parallel race",
-                        "methods=${raceMasque.id},config_direct" +
+                        "methods=${raceMasque.id}" +
+                            (if (raceWg != null) ",wg" else "") +
+                            ",config_direct" +
                             (if (raceTor != null) ",tor" else "") +
                             " askMode=$askMode",
                     )
@@ -3184,8 +3236,23 @@ class WallWebVpnService : VpnService() {
                                     generation,
                                     keepConnected = !askMode,
                                 ).copy(fellBack = fellBack)
+                                val wgResult = if (
+                                    !first.success && !askMode &&
+                                    raceWg != null &&
+                                    !stale(generation)
+                                ) {
+                                    probeCandidate(
+                                        raceWg,
+                                        raceBudget(25_000L),
+                                        generation,
+                                        keepConnected = true,
+                                    ).copy(fellBack = fellBack)
+                                } else {
+                                    null
+                                }
                                 if ((first.success &&
                                         !askMode) ||
+                                    wgResult?.success == true ||
                                     raceMasqueSecond == null ||
                                     stale(generation)
                                 ) {
@@ -3194,10 +3261,10 @@ class WallWebVpnService : VpnService() {
                                     // probed too — every
                                     // method gets a verdict
                                     // row, no shortcut.
-                                    listOf(first)
+                                    listOfNotNull(first, wgResult)
                                 } else {
-                                    listOf(
-                                        first,
+                                    listOfNotNull(
+                                        first, wgResult,
                                         probeCandidate(
                                             raceMasqueSecond,
                                             raceBudget(

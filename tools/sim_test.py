@@ -11359,5 +11359,14 @@ check("143 plain masque caps cover cache-miss scan",
       and "Candidates.masqueH3.id -> 35_000L" in _svc139
       and "cache-miss full scan" in _svc139)
 
+
+# --- 144 code130 wireguard priority tier ---
+check("144 wg priority tier between masque carriers",
+      "wireguard priority order" in _svc139
+      and "val raceWg" in _svc139
+      and "wgResult?.success == true" in _svc139
+      and "raceBudget(25_000L)" in _svc139
+      and "pickedCountry == null" in _svc139)
+
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)
