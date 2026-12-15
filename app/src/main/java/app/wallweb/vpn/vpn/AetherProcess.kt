@@ -343,7 +343,8 @@ class AetherProcess(private val context: Context) {
     /** SNI used by the latest start (Autopilot learn). */
     @Volatile var lastMasqueSni: String? = null
         private set
-    @Volatile private var lastStartWasMasque: Boolean = false
+    @Volatile var lastStartWasMasque: Boolean = false
+        private set
     /** Position in the MASQUE SNI rotation list. */
     @Volatile private var sniRotationIndex: Int = 0
     /** Last SNI that proved; never cleared by tunnel end. */

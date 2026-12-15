@@ -1,0 +1,1 @@
+1.1: connection log shows method (MASQUE h3/h2) and connected SNI; VPN Gate no longer switches protocols every few minutes on naturally high volunteer ping.

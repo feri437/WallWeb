@@ -2495,6 +2495,16 @@ class WallWebVpnService : VpnService() {
                         )
                         activeByeDpi = true
                         VpnState.set(ConnectionState.CONNECTED)
+                        DiagLog.log(
+                            "connected",
+                            "method=byedpi exit=" +
+                                "${byeProbe.exitCountry ?: "?"} " +
+                                pingLabel(byeProbe.latencyMs),
+                        )
+                        logRoutePath(
+                            null, byeProbe.exitCountry,
+                            byedpi = true,
+                        )
                         startForegroundSafe(connected = true)
                         startMonitor(candidates + fallbackCandidates)
                         startStats()
@@ -6881,13 +6891,21 @@ class WallWebVpnService : VpnService() {
      * chain's MASQUE hop, and Tor-over-WARP.
      */
     private fun connectedSni(candidate: Candidate?): String? {
+        // gool_classic is WG-in-WG (no SNI) and an
+        // Auto chain/Tor hop may ride WireGuard: only
+        // claim an SNI when the live Aether start
+        // really was MASQUE (audit code 130).
         val masqueHop = when (candidate?.kind) {
             CandidateKind.MASQUE_H3,
             CandidateKind.MASQUE_H2,
-            CandidateKind.MIM_FOREIGN,
-            CandidateKind.GOOL_FOREIGN,
-            CandidateKind.XRAY_CHAIN -> true
-            CandidateKind.TOR -> torOverWarp
+            CandidateKind.MIM_FOREIGN -> true
+            CandidateKind.GOOL_FOREIGN ->
+                candidate.id != "gool_classic" &&
+                    aether.lastStartWasMasque
+            CandidateKind.XRAY_CHAIN ->
+                aether.lastStartWasMasque
+            CandidateKind.TOR ->
+                torOverWarp && aether.lastStartWasMasque
             else -> false
         }
         if (!masqueHop) return null
@@ -6941,10 +6959,22 @@ class WallWebVpnService : VpnService() {
                 )
                 CandidateKind.GOOL_FOREIGN,
                 CandidateKind.MIM_FOREIGN -> listOf(
-                    "Phone", "MASQUE (WARP)", "foreign hop",
+                    "Phone",
+                    if (candidate.id == "gool_classic") {
+                        "WireGuard (WARP)"
+                    } else {
+                        "MASQUE (WARP)"
+                    },
+                    "foreign hop",
                 )
                 CandidateKind.XRAY_CHAIN -> listOf(
-                    "Phone", "MASQUE (WARP)", "config",
+                    "Phone",
+                    if (aether.lastStartWasMasque) {
+                        "MASQUE (WARP)"
+                    } else {
+                        "WireGuard (WARP)"
+                    },
+                    "config",
                 )
                 CandidateKind.XRAY_CONFIG ->
                     listOf("Phone", "config")
@@ -6962,7 +6992,15 @@ class WallWebVpnService : VpnService() {
                     listOf("Phone", "VPN Gate SoftEther")
                 CandidateKind.TOR ->
                     if (torOverWarp) {
-                        listOf("Phone", "MASQUE (WARP)", "Tor")
+                        listOf(
+                            "Phone",
+                            if (aether.lastStartWasMasque) {
+                                "MASQUE (WARP)"
+                            } else {
+                                "WireGuard (WARP)"
+                            },
+                            "Tor",
+                        )
                     } else {
                         listOf("Phone", "Tor")
                     }
@@ -7811,7 +7849,10 @@ class WallWebVpnService : VpnService() {
                     } else if (activeKind == CandidateKind.TOR ||
                         activeKind == CandidateKind.OPENVPN_VPNGATE ||
                         activeKind == CandidateKind.SSTP_VPNGATE ||
-                        activeKind == CandidateKind.SOFTETHER_VPNGATE
+                        activeKind == CandidateKind.SOFTETHER_VPNGATE ||
+                        activeKind == CandidateKind.OPENVPN_VPNBOOK ||
+                        activeKind == CandidateKind.WG_VPNBOOK ||
+                        activeKind == CandidateKind.OUTLINE_VPNBOOK
                     ) {
                         // Tor/VPN Gate ping is naturally high
                         // (code 130, Farham phone log): a JP
@@ -7869,6 +7910,9 @@ class WallWebVpnService : VpnService() {
                             activeKind != CandidateKind.OPENVPN_VPNGATE &&
                             activeKind != CandidateKind.SSTP_VPNGATE &&
                             activeKind != CandidateKind.SOFTETHER_VPNGATE &&
+                            activeKind != CandidateKind.OPENVPN_VPNBOOK &&
+                            activeKind != CandidateKind.WG_VPNBOOK &&
+                            activeKind != CandidateKind.OUTLINE_VPNBOOK &&
                             pingTrend > 400 && pingEwma > 1_000 &&
                             probe.latencyMs <=
                             AutoBestPolicy.FAILOVER_PING_MS

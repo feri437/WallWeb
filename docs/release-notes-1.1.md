@@ -8,7 +8,7 @@
 
 <div dir="ltr" align="center">
 
-Version code: 129
+Version code: 130
 
 </div>
 
@@ -18,6 +18,8 @@ Version code: 129
 
 - **اسمارت کانکشن** — حالت خودکار اول ⁦MASQUE/WARP⁩ رو می‌زنه، شبکه‌ت رو یاد می‌گیره، سرور خراب رو کنار می‌ذاره و قطع بشه خودش دوباره وصل می‌شه.
 - **عیب‌یابی کامل ۱.۱** — حالت پرسش همه روش‌ها رو تست می‌کنه، کشور انتخابی با هر دو حامل ⁦MASQUE⁩، زنجیره فقط با ⁦MASQUE⁩ شروع می‌شه، خروجی واقعی کانفیگ خونده می‌شه و مصرف باتری کمتر شده.
+- **لاگ شفاف اتصال** — توی لاگ دقیق نوشته می‌شه با کدوم روش وصل شدی، ⁦MASQUE h3⁩ یا ⁦h2⁩، و کدوم ⁦SNI⁩ وصل شده.
+- **⁦VPN Gate⁩ پایدارتر** — دیگه به‌خاطر پینگ طبیعی بالای سرورهای داوطلب، هر چند دقیقه بین پروتکل‌ها سوئیچ نمی‌کنه.
 - **انتخاب کشور** — کانفیگ‌ها بر اساس کشور، با پینگ واقعی؛ یا بذار برنامه همه رو تست کنه و ازت بپرسه.
 - **پروکسی چین** — اول ⁦MASQUE⁩، بعد کانفیگ از داخلش؛ خروجی کشور کانفیگه.
 - **تور** با پل خودکار، به‌علاوه ⁦VPN Gate⁩، ‏⁦ByeDPI⁩ و ⁦DNS⁩ تحریم‌شکن.
@@ -67,6 +69,8 @@ Version code: 129
 
 - **Smart Connection** — Auto tries MASQUE/WARP first, learns your network, quarantines dead servers and reconnects itself.
 - **Full 1.1 debug pass** — ask mode tests every method, chosen country tries both MASQUE carriers, chain always starts with MASQUE, real config exit is read, and battery use is lower.
+- **Clear connection log** — the log now says exactly which method connected, MASQUE h3 or h2, and which SNI it used.
+- **Steadier VPN Gate** — no more switching protocols every few minutes just because volunteer servers naturally ping high.
 - **Country picker** — configs grouped by country with real ping, or let the app test everything and ask you.
 - **Proxy chain** — MASQUE first, then a config through it; the exit is the config's country.
 - **Tor** with automatic bridges, plus VPN Gate, ByeDPI and anti-sanction DNS.

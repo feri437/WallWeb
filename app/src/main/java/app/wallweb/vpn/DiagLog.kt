@@ -124,7 +124,7 @@ object DiagLog {
     // share redaction; every other hostname (incl.
     // subdomains of those two) stays [host].
     private val RE_HOST = Regex(
-        "(?i)\\b(?!(?:grok|chatgpt)\\.com\\b)" +
+        "(?i)\\b(?!(?:grok|chatgpt)\\.com(?![\\w.-]))" +
             "(?:[a-z0-9-]{1,63}\\.){1,8}" +
             "[a-z]{2,24}\\b",
     )

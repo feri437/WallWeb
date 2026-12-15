@@ -11094,7 +11094,7 @@ check("132 real-delay gentle while connected (chain-safe)",
       and _cat132.count("gentle = VpnState.state.value")>=2)
 check("132 route log path only, no domains",
       "fun logRoutePath" in _svc
-      and '"Phone", "MASQUE (WARP)", "config"' in _svc
+      and '"MASQUE (WARP)"' in _svc and '"config",' in _svc
       and "-> exit $it" in _svc
       and "Iran direct (geo rules)" in _svc)
 _gradle132=_read("app/build.gradle.kts")
@@ -11298,8 +11298,8 @@ check("139 connected detail method sni exit all routes",
       "private fun connectedDetail(" in _svc139
       and "private fun connectedSni(" in _svc139
       and 'it == "grok.com" || it == "chatgpt.com"' in _svc139
-      and "CandidateKind.XRAY_CHAIN -> true" in _svc139
-      and "CandidateKind.TOR -> torOverWarp" in _svc139
+      and "CandidateKind.XRAY_CHAIN ->" in _svc139
+      and "torOverWarp && aether.lastStartWasMasque" in _svc139
       and "connectedDetail(\n                    winner.candidate" in _svc139
       and '"method=byedpi exit="' in _svc139
       and '"protocol=${config.protocol} "' in _svc139
@@ -11307,15 +11307,15 @@ check("139 connected detail method sni exit all routes",
       and '" sni=$it"' in _svc139)
 def _share139(t):
     return _re89.sub(
-        r"(?i)\b(?!(?:grok|chatgpt)\.com\b)"
+        r"(?i)\b(?!(?:grok|chatgpt)\.com(?![\w.-]))"
         r"(?:[a-z0-9-]{1,63}\.){1,8}[a-z]{2,24}\b",
         "[host]", t)
 check("139 share scrub keeps only proven sni names",
       "(?!(?:grok|chatgpt)" in _diag139
       and _share139("connected — method=masque_h3 sni=grok.com exit=IR")
           == "connected — method=masque_h3 sni=grok.com exit=IR"
-      and _share139("sni=chatgpt.com via example.com sub.grok.com xgrok.com")
-          == "sni=chatgpt.com via [host] [host] [host]")
+      and _share139("sni=chatgpt.com via example.com sub.grok.com xgrok.com grok.com.evil.com")
+          == "sni=chatgpt.com via [host] [host] [host] [host]")
 check("139 version code130 name 1.1",
       "versionCode = 130" in _read("app/build.gradle.kts")
       and 'versionName = "1.1"' in _read("app/build.gradle.kts"))
@@ -11330,6 +11330,16 @@ check("140 vpngate slow-but-alive not degraded, sentinel ping label",
       and "latencyMs=${probe.latencyMs}" in _svc139
       and "ping=unmeasured" in _svc139
       and "private fun pingLabel(" in _svc139)
+
+
+# --- 141 code130 audit fixes ---
+check("141 audit false-sni + byedpi auto log + vpnbook thresholds",
+      'candidate.id != "gool_classic"' in _svc139
+      and "aether.lastStartWasMasque" in _svc139
+      and '"WireGuard (WARP)"' in _svc139
+      and _svc139.count('"method=byedpi exit="') == 2
+      and "CandidateKind.OUTLINE_VPNBOOK" in _svc139
+      and "Version code: 130" in _read("docs/release-notes-1.1.md"))
 
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)
