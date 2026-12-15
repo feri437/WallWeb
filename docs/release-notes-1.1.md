@@ -111,3 +111,20 @@ No free VPN works everywhere, always — that's why several methods sit side by 
 توسعه داده شده توسط **⁦@Mr_f_ho⁩** · کانال تلگرام: ⁦[@WallWeb](https://t.me/WallWeb)⁩ · لایسنس ⁦AGPL-3.0⁩
 
 </div>
+
+---
+
+<div dir="ltr" align="left">
+
+## 🔐 SHA-256
+
+```
+68e6a5b3b7724c893720103abef8bd5c5eb3d56bc6083dfdf1af51d510e60a3b  WallWebVPN-1.1-arm64.apk
+d0814f4f4c7959a671fb198185ae1bcbaacb4871de3176480213579165a468d1  WallWebVPN-1.1-armeabi-v7a.apk
+e8512f2a9df5d090f7cf2df3cde49e56e63258f7a62475d48ff8ddba80d434ff  WallWebVPN-1.1-universal.apk
+9c0d2a28300127ab56514f933f927408248f0b644f5b2f716c02be719f1df51c  WallWebVPN-1.1-x86_64.apk
+8e5c445fad510003ff243f914f96346e5dc816c2c5451c2698f253fdb6939b74  WallWebVPN-Windows-x64-Setup.exe
+30c6eefd6caa37f9937c49663299d9816ad94a3b73546000eb777381625e797c  WallWebVPN-Windows-x64.zip
+```
+
+</div>
