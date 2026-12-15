@@ -3823,8 +3823,15 @@ class WallWebVpnService : VpnService() {
                     // Learned best keeps +10 s headroom
                     // instead of full exemption.
                     val priorityCap = (when (candidate.id) {
-                        Candidates.masqueH2.id -> 15_000L
-                        Candidates.masqueH3.id -> 20_000L
+                        // Code 130 (Taha Wi-Fi log): 15/20 s
+                        // caps killed a cache-miss full scan
+                        // (core turbo prober budget 45 s)
+                        // before it could land; WG then
+                        // connected. Plain MASQUE gets a
+                        // realistic scan window; recent-fail
+                        // leash below still cuts dead routes.
+                        Candidates.masqueH2.id -> 30_000L
+                        Candidates.masqueH3.id -> 35_000L
                         Candidates.wireGuard.id -> 20_000L
                         Candidates.amneziaWg.id,
                         Candidates.warpScan.id -> 25_000L

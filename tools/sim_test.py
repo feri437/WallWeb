@@ -11352,5 +11352,12 @@ check("142 masque grace cap + stale refresh + server dedupe",
       and "serverKeyOf(it) !in failedServers" in _svc139
       and "failedServers += serverKeyOf(item)" in _svc139)
 
+
+# --- 143 code130 masque scan budget ---
+check("143 plain masque caps cover cache-miss scan",
+      "Candidates.masqueH2.id -> 30_000L" in _svc139
+      and "Candidates.masqueH3.id -> 35_000L" in _svc139
+      and "cache-miss full scan" in _svc139)
+
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)
