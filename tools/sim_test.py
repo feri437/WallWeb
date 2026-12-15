@@ -11341,5 +11341,16 @@ check("141 audit false-sni + byedpi auto log + vpnbook thresholds",
       and "CandidateKind.OUTLINE_VPNBOOK" in _svc139
       and "Version code: 130" in _read("docs/release-notes-1.1.md"))
 
+
+# --- 142 code130 Taha log fixes ---
+check("142 masque grace cap + stale refresh + server dedupe",
+      "minOf(\n                                        15_000L," in _svc139
+      and "never held hostage" in _svc139
+      and "remainingMs < 18_000" in _svc139
+      and "deadline - 8_000" in _svc139
+      and "failedServers" in _svc139
+      and "serverKeyOf(it) !in failedServers" in _svc139
+      and "failedServers += serverKeyOf(item)" in _svc139)
+
 print(f"\n{'ALL PASS' if not failures else 'FAILURES: ' + str(failures)}")
 sys.exit(1 if failures else 0)

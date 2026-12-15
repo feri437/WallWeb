@@ -3312,19 +3312,23 @@ class WallWebVpnService : VpnService() {
                                         MASQUE_IDS &&
                                     !masqueDeferred.isCompleted
                                 ) {
-                                    // Wait for MASQUE up to
-                                    // 105 s from race start
-                                    // (both carriers, 1.1:
-                                    // 60 s cut the second
-                                    // carrier mid-verdict)
-                                    // before accepting a
-                                    // config/Tor win
-                                    // (MASQUE priority; a
-                                    // 12-30 s MASQUE landing
-                                    // is normal in Iran).
-                                    (raceStartedAtMs + 105_000L -
-                                        winnerAtMs)
-                                        .coerceAtLeast(0L)
+                                    // MASQUE priority, but a
+                                    // proven config/Tor win is
+                                    // never held hostage
+                                    // (code 130, Taha log: Tor
+                                    // exit US proven, Auto
+                                    // waited on dead MASQUE
+                                    // h2+h3 until user gave
+                                    // up): at most 15 s past
+                                    // the proven win, and
+                                    // never past 105 s from
+                                    // race start.
+                                    minOf(
+                                        15_000L,
+                                        (raceStartedAtMs + 105_000L -
+                                            winnerAtMs)
+                                            .coerceAtLeast(0L),
+                                    )
                                 } else {
                                     0L
                                 }
@@ -10218,7 +10222,12 @@ class WallWebVpnService : VpnService() {
             }
             val remainingMs =
                 deadline - System.currentTimeMillis()
-            if (remainingMs < 40_000) {
+            // Stale+all-dead catalog must still
+            // refresh (code 130, Taha log: 7.3 h stale,
+            // 48/48 proof-dead, refresh skipped every
+            // time at remaining<40 s): 18 s is enough
+            // for a partial publish to land.
+            if (remainingMs < 18_000) {
                 DiagLog.log(
                     "config method refresh skipped",
                     "reason=$reason remainingMs=$remainingMs",
@@ -10236,7 +10245,7 @@ class WallWebVpnService : VpnService() {
                 ConfigCatalog.refreshForConnectBlocking(
                     this@WallWebVpnService,
                     deadlineMs = minOf(
-                        deadline - 20_000,
+                        deadline - 8_000,
                         System.currentTimeMillis() + 32_000,
                     ),
                     reason = reason,
@@ -10460,6 +10469,15 @@ class WallWebVpnService : VpnService() {
         // Declared here (was phase section): race waves
         // must not re-test endpoints already tried.
         val triedEndpoints = mutableSetOf<String>()
+        // Server-level dedupe (code 130, Taha log:
+        // same GB server retried 1/4,2/4,3/4 with
+        // identical TLS failure — endpointKey differs
+        // by path/SNI, but a dead server:port is dead
+        // for every config behind it).
+        val failedServers = mutableSetOf<String>()
+        fun serverKeyOf(item: app.wallweb.vpn.configs.CheckedConfig): String =
+            (item.serverIp ?: item.config.server.lowercase()) +
+                ":" + item.config.port
         val triedItems = mutableListOf<CheckedConfig>()
         fun matchingProvenCount(): Int =
             raceProven.values.count { delay ->
@@ -10905,7 +10923,8 @@ class WallWebVpnService : VpnService() {
                     .distinctBy { it.endpointKey }
             }
             val orderedPool = riskRanked(poolNow).filter {
-                it.endpointKey !in triedEndpoints
+                it.endpointKey !in triedEndpoints &&
+                    serverKeyOf(it) !in failedServers
             }
             // Best risk among PROVEN matching first.
             val provenItem = orderedPool.firstOrNull {
@@ -11229,6 +11248,9 @@ class WallWebVpnService : VpnService() {
                 consecutiveProofTimeouts++
             } else {
                 consecutiveProofTimeouts = 0
+            }
+            if (proofEvidence) {
+                failedServers += serverKeyOf(item)
             }
             if (proofEvidence && !chainEffective) {
                 directProofFailures++
