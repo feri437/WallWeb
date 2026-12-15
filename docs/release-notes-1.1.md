@@ -42,8 +42,10 @@ Version code: 130
 | ⁦`WallWebVPN-1.1-x86_64.apk`⁩ | کروم‌بوک و شبیه‌ساز |
 | ⁦`WallWebVPN-Windows-x64-Setup.exe`⁩ | ویندوز — نسخه نصبی |
 | ⁦`WallWebVPN-Windows-x64.zip`⁩ | ویندوز — پرتابل، بدون نصب |
+| ⁦`WallWebVPN-Windows-x86-Setup.exe`⁩ | ویندوز قدیمی ۷ و ۸.۱ — ۳۲ و ۶۴ بیتی |
+| ⁦`WallWebVPN-Windows-x64-legacy-Setup.exe`⁩ | ویندوز قدیمی ۷ و ۸.۱ — ۶۴ بیتی |
 
-حداقل اندروید ۱۰. ویندوز ۱۰ و ۱۱ نسخه ۶۴ بیتی.
+حداقل اندروید ۱۰. ویندوز اصلی ۱۰ و ۱۱ نسخه ۶۴ بیتی؛ نسخه قدیمی برای ویندوز ۷ و ۸.۱ با کانفیگ و تور (MASQUE روی ویندوز قدیمی اجرا نمی‌شه).
 
 ## 📲 نصب
 
@@ -93,8 +95,10 @@ Version code: 130
 | `WallWebVPN-1.1-x86_64.apk` | Chromebooks and emulators |
 | `WallWebVPN-Windows-x64-Setup.exe` | Windows — installer |
 | `WallWebVPN-Windows-x64.zip` | Windows — portable, no install |
+| `WallWebVPN-Windows-x86-Setup.exe` | Old Windows 7/8.1 — 32 and 64-bit |
+| `WallWebVPN-Windows-x64-legacy-Setup.exe` | Old Windows 7/8.1 — 64-bit |
 
-Android 10+. Windows 10/11 x64.
+Android 10+. Main Windows build: 10/11 x64; legacy build for Windows 7/8.1 with configs and Tor (MASQUE cannot run on old Windows).
 
 ## 📲 Install
 
@@ -127,8 +131,12 @@ No free VPN works everywhere, always — that's why several methods sit side by 
 3be76ec24369c00b205accfad8e1a50005f3684d31c52d85ef934dbede14bb6b  WallWebVPN-1.1-armeabi-v7a.apk
 763a4f49d65816e317be770967be8d7d867b708d0fb577bb9b290712af0b879d  WallWebVPN-1.1-universal.apk
 cf1a6912727a69ca3ae891fb4de55661ceb730181504fd623b688e7e9bb4423d  WallWebVPN-1.1-x86_64.apk
-8e5c445fad510003ff243f914f96346e5dc816c2c5451c2698f253fdb6939b74  WallWebVPN-Windows-x64-Setup.exe
-30c6eefd6caa37f9937c49663299d9816ad94a3b73546000eb777381625e797c  WallWebVPN-Windows-x64.zip
+25140e9a6142eb91f2ee472ca7823eaba119f1f799911c8f387f35f679c2b244  WallWebVPN-Windows-x64-Setup.exe
+00e84393e808d68ded62674c1f880e52d90e8af2f4925824508bad90ff016b07  WallWebVPN-Windows-x64.zip
+87e11a9fe9a9f59e5a75b7334383e697c71e7edcce4a9595a65723d3d9d19fdc  WallWebVPN-Windows-x86-Setup.exe
+5acbf28857933843a032c1b3d941f58950b35da32a956a16c39b1c51a40efc28  WallWebVPN-Windows-x86.zip
+fa16dd30980f30dbcdf9401be01d0ed7c0d55e312c2a4590d20a364c84adfe55  WallWebVPN-Windows-x64-legacy-Setup.exe
+2b0eb496e1069c4b3805734c31020f5e462a1357ccedc76ed386ba4b13f41fda  WallWebVPN-Windows-x64-legacy.zip
 ```
 
 </div>
