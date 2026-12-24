@@ -1,0 +1,1 @@
+1.1.2: BelNet fixed (no crash on country switch), smarter Auto that remembers the winning method per location, plain Auto starts with Aether/WARP, Chain config/Gate/Tor order, map origin marker inside Iran, full audit fixes.
