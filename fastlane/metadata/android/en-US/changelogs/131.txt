@@ -1,0 +1,1 @@
+1.1.1: faster, more reliable connections — proxy chain by real traffic volume, better Tor/VPN Gate, AMOLED default theme, deletable notifications, full visual/text/button/link audit fixes.
