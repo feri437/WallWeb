@@ -1,8 +1,8 @@
 WallWeb VPN is a free, open-source Android VPN in Persian and English.
 
-One tap connects through genuinely free routes: Aether/WARP (MASQUE and WireGuard), public V2Ray configs grouped by country with real ping, VPN Gate volunteer servers via OpenVPN/SSTP/SoftEther, Tor with automatic bridges, ByeDPI desync, VPNBook, and anti-sanction DNS. Choose a location and WallWeb VPN tests the methods for that country and connects to a proven exit IP.
+One tap connects through genuinely free routes: WARP (MASQUE and WireGuard), public V2Ray configs grouped by country with real ping, a proxy chain (MASQUE first, then a config), VPN Gate volunteer servers via OpenVPN/SSTP/SoftEther, Tor with automatic bridges, BelNet, and anti-sanction DNS. Choose a location and WallWeb VPN tests the methods for that country and connects to a proven exit IP.
 
-No account, no ads, no tracking SDKs. Psiphon and similar services are only added with their owners' permission and are not included yet.
+No account, no ads, no tracking SDKs. The online count on Home is pseudonymous, not anonymous: it sends a daily-changing hashed id; its server sees that request's source IP (usually your real IP), and it cannot be turned off. Psiphon and similar services are only added with their owners' permission and are not included yet.
 
 Important: public configs and volunteer servers are operated by third parties who can see the sites you visit through them. The app warns about this in its interface. Russia and China exits are excluded.
 
